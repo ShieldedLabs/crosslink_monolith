@@ -1,4 +1,4 @@
-//! Delegation bond database access and write methods.
+//! Bond database access and write methods.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,15 +9,15 @@ use crate::{
     request::FinalizedBlock,
     service::finalized_state::{
         disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
-        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, HotKeyVersion, SnapshotHotKey, TransactionLocation},
+        disk_format::{AggregatedStakes, BondKey, BondStatus, Bond, HotKeyVersion, SnapshotHotKey, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
     },
     BoxError,
 };
 
-/// The name of the delegation bond by key column family.
-pub const DELEGATION_BOND_BY_KEY: &str = "delegation_bond_by_key";
+/// The name of the bond by key column family.
+pub const BOND_BY_KEY: &str = "delegation_bond_by_key";
 
 /// The name of the bond status by key column family.
 pub const BOND_STATUS_BY_KEY: &str = "bond_status_by_key";
@@ -29,8 +29,8 @@ pub const AGGREGATED_STAKES_BY_HASH: &str = "aggregated_stakes_by_hash";
 /// commission. Only keys that have ever earned commission have a row.
 pub const FINALIZER_REWARD_BY_KEY: &str = "finalizer_reward_by_key";
 
-/// The type for reading delegation bonds from the database.
-pub type DelegationBondByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, DelegationBond>;
+/// The type for reading bonds from the database.
+pub type BondByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, Bond>;
 
 /// The type for reading bond status from the database.
 pub type BondStatusByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, BondStatus>;
@@ -46,8 +46,8 @@ pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<N
 ///
 /// An identity cannot be turned into an address: the address carries the intent secret `r`, which
 /// the identity commits to by hash and only the cold seed gives. So the only honest source of an
-/// address is one the chain already carried, in a `CreateNewDelegationBond` target or either end
-/// of a `RetargetDelegationBond`. An address whose stamp passes names exactly one identity on the
+/// address is one the chain already carried, in a `Create` target or either end
+/// of a `Redelegate`. An address whose stamp passes names exactly one identity on the
 /// chain, so the first one seen is kept and rows are never rewritten or deleted.
 pub const FINALIZER_ADDRESS_BY_KEY: &str = "finalizer_address_by_key";
 
@@ -72,7 +72,7 @@ pub type FinalizerHotKeyCertificateByIdVersionCf<'cf> = TypedColumnFamily<'cf, H
 /// The type for reading finalizer addresses from the database.
 pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
 
-/// The finalizer addresses a staking action carries: Create's target, and Retarget's
+/// The finalizer addresses a staking action carries: Create's target, and Redelegate's
 /// destination and source. Consensus checks each one's stamp, but they are unchecked data here;
 /// callers check before trusting one.
 pub(crate) fn staking_action_finalizer_addresses(
@@ -84,9 +84,9 @@ pub(crate) fn staking_action_finalizer_addresses(
 impl ZebraDb {
     // Column family convenience methods
 
-    /// Returns a typed handle to the delegation bond by key column family.
-    pub(crate) fn delegation_bond_by_key_cf(&self) -> DelegationBondByKeyCf<'_> {
-        DelegationBondByKeyCf::new(&self.db, DELEGATION_BOND_BY_KEY)
+    /// Returns a typed handle to the bond by key column family.
+    pub(crate) fn bond_by_key_cf(&self) -> BondByKeyCf<'_> {
+        BondByKeyCf::new(&self.db, BOND_BY_KEY)
             .expect("column family was created when database was created")
     }
 
@@ -173,11 +173,11 @@ impl ZebraDb {
             .collect()
     }
 
-    // Read delegation bond methods
+    // Read bond methods
 
-    /// Returns the [`DelegationBond`] for a bond key, if it is in the finalized state.
-    pub fn delegation_bond(&self, bond_key: &BondKey) -> Option<DelegationBond> {
-        self.delegation_bond_by_key_cf().zs_get(bond_key)
+    /// Returns the [`Bond`] for a bond key, if it is in the finalized state.
+    pub fn bond(&self, bond_key: &BondKey) -> Option<Bond> {
+        self.bond_by_key_cf().zs_get(bond_key)
     }
 
     /// Returns the [`BondStatus`] for a bond key, if it is in the finalized state.
@@ -185,13 +185,13 @@ impl ZebraDb {
         self.bond_status_by_key_cf().zs_get(bond_key)
     }
 
-    /// Returns the [`DelegationBond`] and [`BondStatus`] for a bond key,
+    /// Returns the [`Bond`] and [`BondStatus`] for a bond key,
     /// if it is in the finalized state.
-    pub fn delegation_bond_with_status(
+    pub fn bond_with_status(
         &self,
         bond_key: &BondKey,
-    ) -> Option<(DelegationBond, BondStatus)> {
-        let bond = self.delegation_bond(bond_key)?;
+    ) -> Option<(Bond, BondStatus)> {
+        let bond = self.bond(bond_key)?;
         let status = self.bond_status(bond_key)?;
         Some((bond, status))
     }
@@ -208,7 +208,7 @@ impl ZebraDb {
     /// This is used to:
     /// - Apply rewards in finalized state
     /// - Count active bonds when validating non-finalized blocks
-    pub fn active_bonds(&self) -> impl Iterator<Item = (BondKey, DelegationBond)> + '_ {
+    pub fn active_bonds(&self) -> impl Iterator<Item = (BondKey, Bond)> + '_ {
         self.all_bonds()
             .filter(|(_key, _bond, status)| status.is_active())
             .map(|(key, bond, _status)| (key, bond))
@@ -221,16 +221,16 @@ impl ZebraDb {
 
     /// Returns an iterator over all bond keys, their data, and their status.
     ///
-    /// Used to initialize the non-finalized chain's delegation_bonds HashMap.
-    pub fn all_bonds(&self) -> impl Iterator<Item = (BondKey, DelegationBond, BondStatus)> + '_ {
+    /// Used to initialize the non-finalized chain's bonds HashMap.
+    pub fn all_bonds(&self) -> impl Iterator<Item = (BondKey, Bond, BondStatus)> + '_ {
         let bond_status_cf = self.bond_status_by_key_cf();
-        let delegation_bond_cf = self.delegation_bond_by_key_cf();
+        let bond_cf = self.bond_by_key_cf();
 
         bond_status_cf
             .zs_items_in_range_ordered(..)
             .into_iter()
             .filter_map(move |(key, status)| {
-                let bond = delegation_bond_cf.zs_get(&key)?;
+                let bond = bond_cf.zs_get(&key)?;
                 Some((key, bond, status))
             })
     }
@@ -320,7 +320,7 @@ pub(crate) fn snapshot_hot_keys(
 /// between the two writes leaves a committed block with no stakes row, permanently.
 #[derive(Default)]
 pub struct BondBatchOverlay {
-    bonds: HashMap<BondKey, DelegationBond>,
+    bonds: HashMap<BondKey, Bond>,
     statuses: HashMap<BondKey, BondStatus>,
     /// Post-block bank balance of every finalizer this block touched.
     banks: HashMap<PubKeyID, u64>,
@@ -362,13 +362,13 @@ impl DiskWriteBatch {
         }
     }
 
-    /// Prepare the delegation bond writes for `finalized.block` into this batch, and
+    /// Prepare the bond writes for `finalized.block` into this batch, and
     /// return the overlay of those writes for the stakes snapshot.
     ///
     /// # Errors
     ///
-    /// - Returns an error if any delegation bond operation is invalid.
-    pub fn prepare_delegation_bonds_batch(
+    /// - Returns an error if any bond operation is invalid.
+    pub fn prepare_bonds_batch(
         &mut self,
         db: &ZebraDb,
         finalized: &FinalizedBlock,
@@ -378,10 +378,10 @@ impl DiskWriteBatch {
         use zcash_primitives::transaction::StakingActionKind;
 
         // Also serves the in-block role of `bonds_created_in_block`: rewards and
-        // retargets must see bonds created or modified earlier in this same block,
+        // redelegates must see bonds created or modified earlier in this same block,
         // which aren't in the DB yet.
         let mut overlay = BondBatchOverlay::default();
-        // Finalizer banks this block changes (Convert debits, commission credits),
+        // Finalizer banks this block changes (ConvertFinalizerReward debits, commission credits),
         // read once from the db and written once at the end.
         // A slash empties its finalizers' banks before the block's staking actions and
         // commissions, as the non-finalized state does, so they start from zero. The value
@@ -403,29 +403,29 @@ impl DiskWriteBatch {
                     TransactionLocation::from_usize(*height, transaction_index);
 
                 match staking_action.kind() {
-                    StakingActionKind::CreateNewDelegationBond => {
+                    StakingActionKind::Create => {
                         // Extract bond data
                         let amount = Amount::try_from(staking_action.amount_zats())?;
                         let target_finalizer = staking_action.target_finalizer(&chain_id);
 
                         let bond =
-                            DelegationBond::new(amount, target_finalizer, transaction_location);
+                            Bond::new(amount, target_finalizer, transaction_location);
 
                         // Insert new bond
-                        self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
+                        self.prepare_new_bond(&db.db, bond_key, bond, &mut overlay);
                     }
-                    StakingActionKind::BeginDelegationUnbonding => {
+                    StakingActionKind::Unbond => {
                         // Mark bond as unbonding
-                        self.prepare_unbonding_delegation_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
+                        self.prepare_unbonding_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
                     }
-                    StakingActionKind::WithdrawDelegationBond => {
+                    StakingActionKind::Withdraw => {
                         // Mark bond as withdrawn
-                        self.prepare_withdrawn_delegation_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
+                        self.prepare_withdrawn_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
                     }
-                    StakingActionKind::RetargetDelegationBond => {
+                    StakingActionKind::Redelegate => {
                         // Update the bond's target_finalizer
                         let new_target = staking_action.target_finalizer(&chain_id);
-                        self.prepare_retarget_delegation_bond(
+                        self.prepare_redelegated_bond(
                             &db.db,
                             db,
                             bond_key,
@@ -433,7 +433,7 @@ impl DiskWriteBatch {
                             &mut overlay,
                         )?;
                     }
-                    StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
+                    StakingActionKind::ConvertFinalizerReward => {
                         let finalizer = staking_action.target_finalizer(&chain_id);
                         let amount_zats = staking_action.amount_zats();
                         let bank = banks.entry(finalizer).or_insert_with(|| db.finalizer_reward(&finalizer));
@@ -441,8 +441,8 @@ impl DiskWriteBatch {
                             format!("finalizer {} bank cannot cover conversion of {amount_zats}", finalizer)
                         })?;
 
-                        let bond = DelegationBond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
-                        self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
+                        let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
+                        self.prepare_new_bond(&db.db, bond_key, bond, &mut overlay);
                     }
                     StakingActionKind::PublishHotKey => {
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
@@ -453,12 +453,12 @@ impl DiskWriteBatch {
 
                 if staking_action.spends().is_some() {
                     let mut bond = overlay.bonds.get(&bond_key).cloned()
-                        .or_else(|| db.delegation_bond(&bond_key))
+                        .or_else(|| db.bond(&bond_key))
                         .ok_or_else(|| format!("bond {} not found for a spent bond txid", bond_key))?;
                     bond.bond_txid = Some(zcash_primitives::transaction::TxId::from(transaction.hash()));
                     overlay.bonds.insert(bond_key, bond);
-                    let delegation_bond_by_key_cf = db.db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
-                    self.zs_insert(&delegation_bond_by_key_cf, bond_key, bond);
+                    let bond_by_key_cf = db.db.cf_handle(BOND_BY_KEY).unwrap();
+                    self.zs_insert(&bond_by_key_cf, bond_key, bond);
                 }
             }
         }
@@ -475,19 +475,19 @@ impl DiskWriteBatch {
         overlay.banks = banks;
 
         // Apply bond rewards accumulated in the non-finalized state
-        let delegation_bond_by_key_cf = db.db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
+        let bond_by_key_cf = db.db.cf_handle(BOND_BY_KEY).unwrap();
         for (bond_key, reward_amount) in &finalized.bond_rewards {
             // Get current bond from bonds modified in this block first, then fall back to DB.
-            // This ensures we use the updated bond if it was retargeted/created in this block.
+            // This ensures we use the updated bond if it was redelegated/created in this block.
             let bond_opt = overlay.bonds.get(bond_key).cloned()
-                .or_else(|| db.delegation_bond(bond_key));
+                .or_else(|| db.bond(bond_key));
 
             if let Some(mut bond) = bond_opt {
                 // Add reward to bond amount
                 bond.amount = (bond.amount + Amount::try_from(*reward_amount as i64)?)?;
                 // Write updated bond back
                 overlay.bonds.insert(*bond_key, bond.clone());
-                self.zs_insert(&delegation_bond_by_key_cf, *bond_key, bond);
+                self.zs_insert(&bond_by_key_cf, *bond_key, bond);
             }
         }
 
@@ -581,7 +581,7 @@ impl DiskWriteBatch {
                 .bonds
                 .get(&key)
                 .cloned()
-                .or_else(|| db.delegation_bond(&key))
+                .or_else(|| db.bond(&key))
             else {
                 continue;
             };
@@ -611,38 +611,38 @@ impl DiskWriteBatch {
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
     }
 
-    /// Insert a new delegation bond into the database batch.
+    /// Insert a new bond into the database batch.
     ///
     /// Inserts into:
-    /// - `delegation_bond_by_key`: stores the bond data
+    /// - `bond_by_key`: stores the bond data
     /// - `bond_status_by_key`: stores Active status
-    fn prepare_new_delegation_bond(
+    fn prepare_new_bond(
         &mut self,
         db: &DiskDb,
         bond_key: BondKey,
-        bond: DelegationBond,
+        bond: Bond,
         overlay: &mut BondBatchOverlay,
     ) {
-        let delegation_bond_by_key_cf = db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
+        let bond_by_key_cf = db.cf_handle(BOND_BY_KEY).unwrap();
         let bond_status_by_key_cf = db.cf_handle(BOND_STATUS_BY_KEY).unwrap();
 
         // Insert bond data
         overlay.bonds.insert(bond_key, bond.clone());
-        self.zs_insert(&delegation_bond_by_key_cf, bond_key, bond);
+        self.zs_insert(&bond_by_key_cf, bond_key, bond);
 
         // Insert active status
         overlay.statuses.insert(bond_key, BondStatus::Active);
         self.zs_insert(&bond_status_by_key_cf, bond_key, BondStatus::Active);
     }
 
-    /// Mark a delegation bond as unbonding in the database batch.
+    /// Mark a bond as unbonding in the database batch.
     ///
     /// Updates `bond_status_by_key` to Unbonding status.
     ///
     /// # Errors
     ///
     /// Returns an error if the bond doesn't exist or is not active.
-    fn prepare_unbonding_delegation_bond(
+    fn prepare_unbonding_bond(
         &mut self,
         disk_db: &DiskDb,
         zebra_db: &ZebraDb,
@@ -671,14 +671,14 @@ impl DiskWriteBatch {
         Ok(())
     }
 
-    /// Mark a delegation bond as withdrawn in the database batch.
+    /// Mark a bond as withdrawn in the database batch.
     ///
     /// Updates `bond_status_by_key` to Withdrawn status.
     ///
     /// # Errors
     ///
     /// Returns an error if the bond doesn't exist or is not unbonding.
-    fn prepare_withdrawn_delegation_bond(
+    fn prepare_withdrawn_bond(
         &mut self,
         disk_db: &DiskDb,
         zebra_db: &ZebraDb,
@@ -707,14 +707,14 @@ impl DiskWriteBatch {
         Ok(())
     }
 
-    /// Retarget a delegation bond to a new finalizer in the database batch.
+    /// Redelegate a bond to a new finalizer in the database batch.
     ///
     /// Updates only the bond's `target_finalizer` field (not `created_at` or `amount`).
     ///
     /// # Errors
     ///
     /// Returns an error if the bond doesn't exist.
-    fn prepare_retarget_delegation_bond(
+    fn prepare_redelegated_bond(
         &mut self,
         disk_db: &DiskDb,
         zebra_db: &ZebraDb,
@@ -722,14 +722,14 @@ impl DiskWriteBatch {
         new_target: PubKeyID,
         overlay: &mut BondBatchOverlay,
     ) -> Result<(), BoxError> {
-        let delegation_bond_by_key_cf = disk_db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
+        let bond_by_key_cf = disk_db.cf_handle(BOND_BY_KEY).unwrap();
 
         // Get current bond from bonds modified in this block first, then fall back to DB.
         // This ensures we use the updated bond if it was modified earlier in this block.
         let bond_opt = overlay.bonds.get(&bond_key).cloned()
-            .or_else(|| zebra_db.delegation_bond(&bond_key));
+            .or_else(|| zebra_db.bond(&bond_key));
 
-        let mut bond = bond_opt.ok_or_else(|| format!("bond {} not found for retarget", bond_key))?;
+        let mut bond = bond_opt.ok_or_else(|| format!("bond {} not found for redelegate", bond_key))?;
 
         // Update only target_finalizer (not created_at or amount)
         bond.target_finalizer = new_target;
@@ -739,7 +739,7 @@ impl DiskWriteBatch {
         overlay.bonds.insert(bond_key, bond.clone());
 
         // Write updated bond
-        self.zs_insert(&delegation_bond_by_key_cf, bond_key, bond);
+        self.zs_insert(&bond_by_key_cf, bond_key, bond);
 
         Ok(())
     }
@@ -781,7 +781,7 @@ mod finalizer_address_tests {
     }
 
     fn create(target_finalizer: FinalizerAddress) -> StakingAction {
-        StakingAction::CreateNewDelegationBond {
+        StakingAction::Create {
             amount_zats: 1000,
             unique_pubkey: BondKey([1; 32]),
             bond_salt: BondSalt([2; 32]),
@@ -790,8 +790,8 @@ mod finalizer_address_tests {
         }
     }
 
-    fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
-        StakingAction::RetargetDelegationBond {
+    fn redelegate(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
+        StakingAction::Redelegate {
             unique_pubkey: BondKey([1; 32]),
             signature: BondSignature::NIL,
             from_finalizer,
@@ -922,7 +922,7 @@ mod finalizer_address_tests {
     }
 
     #[test]
-    fn committed_create_and_retarget_addresses_are_indexed_once_their_stamp_passes() {
+    fn committed_create_and_redelegate_addresses_are_indexed_once_their_stamp_passes() {
         let state = finalized_state();
         let db = &state.db;
         let (a, b, c) = (address(1), address(2), address(3));
@@ -932,7 +932,7 @@ mod finalizer_address_tests {
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(
             db,
-            &[create(forged(a)), create(a), retarget(b, forged(c))],
+            &[create(forged(a)), create(a), redelegate(b, forged(c))],
         );
         db.write_batch(batch).unwrap();
 
@@ -941,9 +941,9 @@ mod finalizer_address_tests {
         assert_eq!(db.finalizer_address(&identity(c)), None);
         assert_eq!(db.finalizer_address(&forged(a).identity(&chain_id())), None);
 
-        // A later block reveals `c` as a retarget destination; the stored `a` is never replaced.
+        // A later block reveals `c` as a redelegate destination; the stored `a` is never replaced.
         let mut batch = DiskWriteBatch::new();
-        batch.prepare_finalizer_addresses_batch(db, &[retarget(forged(a), c)]);
+        batch.prepare_finalizer_addresses_batch(db, &[redelegate(forged(a), c)]);
         db.write_batch(batch).unwrap();
 
         assert_eq!(db.finalizer_address(&identity(a)), Some(a));
@@ -960,8 +960,8 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
-                StakingAction::ConvertFinalizerRewardToDelegationBond {
+                StakingAction::Unbond { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
+                StakingAction::ConvertFinalizerReward {
                     this_finalizer: PubKeyID([5; 32]),
                     amount_zats: 1,
                     unique_pubkey: BondKey([3; 32]),
@@ -973,7 +973,7 @@ mod finalizer_address_tests {
         );
         db.write_batch(batch).unwrap();
 
-        // An identity (Convert's `this_finalizer`) is never turned into an address.
+        // An identity (ConvertFinalizerReward's `this_finalizer`) is never turned into an address.
         assert!(db.all_finalizer_addresses().is_empty());
     }
 }

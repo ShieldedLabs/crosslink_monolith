@@ -20,7 +20,7 @@ WithdrawalAllowed(parent, cited, sigma, unbonded) ==
 
 \* ## S2.3. Contextual admission of one staking action
 \*
-\* Use the bond and lockbox after burns and all earlier transactions of
+\* Use the bond and finalizer rewards after burns and all earlier transactions of
 \* this block, before any rewards. Assume a well-formed, authorized action
 \* with valid addresses, value balance and amount bounds. The
 \* calendar and the staking height are chain parameters.
@@ -40,10 +40,10 @@ ValidAction(p, n, bond, bank, a, pastUnbond) ==
                 /\ bond.state = "Missing"
                 /\ StakingDay(p, n)
                 /\ a.powerOfTen
-         [] a.kind = "Convert" ->
+         [] a.kind = "ConvertFinalizerReward" ->
                 /\ bond.state = "Missing"
                 /\ 0 < a.amount /\ a.amount <= bank
-         [] a.kind = "Retarget" ->
+         [] a.kind = "Redelegate" ->
                 /\ NamesCurrentTx(bond, a)
                 /\ bond.state = "Active" /\ a.source = bond.target
          [] a.kind = "Unbond" ->

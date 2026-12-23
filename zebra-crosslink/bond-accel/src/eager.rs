@@ -91,9 +91,9 @@ impl Model for Eager {
         self.ever_created += 1;
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         self.writes += 1;
-        self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
+        self.bonds.get_mut(&bond).expect("the workload redelegates only active bonds").1 = to;
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {

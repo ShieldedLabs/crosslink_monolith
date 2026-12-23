@@ -9,13 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "fork_choice/traces"))
 from participation import HASH, boolean, history
 
-KINDS = {
-    "CreateNewDelegationBond": "Create",
-    "BeginDelegationUnbonding": "Unbond",
-    "WithdrawDelegationBond": "Withdraw",
-    "RetargetDelegationBond": "Retarget",
-    "ConvertFinalizerRewardToDelegationBond": "Convert",
-}
+KINDS = {"Create", "Redelegate", "Unbond", "Withdraw", "ConvertFinalizerReward"}
 
 
 def number(value, bits=32):
@@ -112,7 +106,7 @@ class Action:
     @classmethod
     def parse(cls, fields):
         block, parent, height, index, tx, kind, key, source, target, amount, spends, result, ok = fields
-        if kind not in KINDS or (source != "-") != (KINDS[kind] == "Retarget"):
+        if kind not in KINDS or (source != "-") != (kind == "Redelegate"):
             raise ValueError("unexpected staking action or source")
         if source != "-":
             identity(source)
@@ -121,7 +115,7 @@ class Action:
         if result not in ("unread", "-"):
             number(result)
         return cls(identity(block), identity(parent), number(height), number(index), identity(tx),
-                   KINDS[kind], identity(key), source, identity(target), number(amount, 64),
+                   kind, identity(key), source, identity(target), number(amount, 64),
                    spends, result, boolean(ok))
 
 

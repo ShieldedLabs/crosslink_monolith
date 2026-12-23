@@ -155,13 +155,14 @@ survives a break of the voting schemes and signs only hot-key certificates. It v
 of an Ed25519 key and an ML-DSA-44 key whose signature is valid only if both parts are, so a break
 of one scheme alone forges no vote.
 
-A key rotation replaces the hot key. A finalizer signs a certificate of a higher key version with its
-cold key and publishes it in a proof-of-work transaction, so a roster stays a function of its
+A key rotation replaces the hot key. A finalizer signs a certificate of a higher key version with
+its cold key and publishes it in a proof-of-work transaction, so a roster stays a function of its
 proof-of-work snapshot alone. The new key takes effect at the first roster whose snapshot holds the
 certificate, and until then a thief of the old key can still sign valid votes. A finalizer with no
-hot key in force has no seat on the roster: otherwise stake retargeted to a new cold key could leave
-too little stake able to vote, and the BFT chain would stop for good. A retired hot key keeps its force at every height at which it was in force, so a
-second vote signed with it is evidence of equivocation.
+hot key in force has no seat on the roster: otherwise stake redelegated to a new cold key could
+leave too little stake able to vote, and the BFT chain would stop for good. A retired hot key keeps
+its force at every height at which it was in force, so a second vote signed with it is evidence of
+equivocation.
 
 The ZIP defines keys and rotations in [Finalizer keys and
 signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).

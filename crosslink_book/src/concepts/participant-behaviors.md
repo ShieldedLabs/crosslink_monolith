@@ -9,7 +9,7 @@ Two rules decide what gets its own entry:
 - Two **behaviors** are separate only if they can lead to different scenarios, or if they pay somebody differently.
 - Two **scenarios** are separate only if some role has different moves available, or gets a different result from the same move.
 
-For example, a finalizer whose server crashed and a finalizer who refuses to vote are the same behavior in this model, because the rest of the system sees and pays the same thing. A finality stall and miners refusing to cite finality are different scenarios, because retargeting a bond changes the roster in one and not in the other.
+For example, a finalizer whose server crashed and a finalizer who refuses to vote are the same behavior in this model, because the rest of the system sees and pays the same thing. A finality stall and miners refusing to cite finality are different scenarios, because redelegating a bond changes the roster in one and not in the other.
 
 ## Simplifying assumptions
 
@@ -59,7 +59,7 @@ graph TD
     Withheld(["Withheld Pointer"]):::storage
 
     Steady -->|"some finalizers stop voting"| Thin
-    Thin -->|"they return, or stakers retarget"| Steady
+    Thin -->|"they return, or stakers redelegate"| Steady
     Thin -->|"one more stops voting"| Stall
     Steady -->|"1/3 or more stop at once"| Stall
     Stall -->|"voters return, or a slash fork removes them"| CatchUp
@@ -87,7 +87,7 @@ Green means finality is progressing with margin to spare. Orange means finality 
 
 ### The staking calendar
 
-Staking days are not a scenario. They limit when some staker moves are available: creating, unbonding, and withdrawing a bond are possible only on a staking day, while retargeting is always possible (see [Bonds](../design/staking/bonds.md)).
+Staking days are not a scenario. They limit when some staker moves are available: creating, unbonding, and withdrawing a bond are possible only on a staking day, while redelegating is always possible (see [Bonds](../design/staking/bonds.md)).
 
 ## How to read the role sections
 
@@ -153,7 +153,7 @@ Each role below has two tables. The first names the role's choices, with the opt
 | Identity | `single`: run one finalizer. `split`: spread stake over several. `exit`: shut down permanently, with or without notice. |
 | Slash forks | `adopt`, or `decline`: which set of rules to sign votes under. |
 
-Moving commission out of the finalizer's lockbox and into a bond is treated as a staker move.
+Converting finalizer rewards into a bond is treated as a staker move.
 
 | Scenario | What the choices mean here |
 |---|---|
@@ -176,7 +176,7 @@ Moving commission out of the finalizer's lockbox and into a bond is treated as a
 | Entry | `create` a bond, or `stay-out`. |
 | Target | `pick-diligent`: choose on evidence of performance. `pick-careless`: choose by default, brand, or chance. `self-delegate`: choose a finalizer they run. |
 | Attention | `monitor` the chosen finalizer, or `ignore` it. |
-| Adjustment | `retarget` to another finalizer at any time, or `stay`. |
+| Adjustment | `redelegate` to another finalizer at any time, or `stay`. |
 | Exit | `unbond` on one staking day and `withdraw` on a later one, or `hold`. |
 
 Stakers also choose a slash fork, which is covered under [Users](#users).
@@ -184,14 +184,14 @@ Stakers also choose a slash fork, which is covered under [Users](#users).
 | Scenario | What the choices mean here |
 |---|---|
 | **Steady** | `pick-careless` and `ignore` cost nothing directly. |
-| **Thin Quorum** | Moving a bond from an absent finalizer to a working one helps everyone and pays the mover nothing extra. This is the last scenario in which `retarget` can prevent a _Stall_. |
-| **Stall** | The roster is frozen, so `retarget` cannot restart finality. It can still limit slash exposure if done early enough. `create` earns at once and adds no votes until finality resumes. `unbond` is accepted, but `withdraw` works only for bonds whose unbond was already final. |
+| **Thin Quorum** | Moving a bond from an absent finalizer to a working one helps everyone and pays the mover nothing extra. This is the last scenario in which `redelegate` can prevent a _Stall_. |
+| **Stall** | The roster is frozen, so `redelegate` cannot restart finality. It can still limit slash exposure if done early enough. `create` earns at once and adds no votes until finality resumes. `unbond` is accepted, but `withdraw` works only for bonds whose unbond was already final. |
 | **Catch-Up** | Waiting staking actions take effect as the blocks containing them become final, possibly many at once. |
-| **Withheld Pointer** | `retarget` does change the roster, but finalizers are not at fault. Staking income is unchanged, and `withdraw` is blocked, since withdrawal finality reads the certificates that the chain cites. |
-| **Censorship** | Staking actions are recognizable on chain, so they can be targeted. Stakers may be unable to `retarget` or `unbond`, and so stay exposed to a slash they tried to avoid. |
+| **Withheld Pointer** | `redelegate` does change the roster, but finalizers are not at fault. Staking income is unchanged, and `withdraw` is blocked, since withdrawal finality reads the certificates that the chain cites. |
+| **Censorship** | Staking actions are recognizable on chain, so they can be targeted. Stakers may be unable to `redelegate` or `unbond`, and so stay exposed to a slash they tried to avoid. |
 | **Unfinalized Rollback** | A staking action can be undone and need resubmitting. A `create`, `unbond`, or `withdraw` may then miss its staking day. |
 | **Finality Conflict** | The same bond exists on both branches and may be handled differently on each. |
-| **Pending Slash Fork** | The burn covers every bond delegated to a named finalizer at the end of any block in a window before the activation height, about five days on the Crosslink test network, which is the shortest window in which no such bond can have withdrawn by then. `retarget` therefore helps only if it happens before that window opens, and a bond that left earlier by unbond and withdrawal is not burned. |
+| **Pending Slash Fork** | The burn covers every bond delegated to a named finalizer at the end of any block in a window before the activation height, about five days on the Crosslink test network, which is the shortest window in which no such bond can have withdrawn by then. `redelegate` therefore helps only if it happens before that window opens, and a bond that left earlier by unbond and withdrawal is not burned. |
 
 ## Users
 
@@ -221,7 +221,7 @@ Stakers also choose a slash fork, which is covered under [Users](#users).
 These observations follow from the tables above. They are hypotheses for the model to test, not results.
 
 1. **Choosing a good finalizer has no direct reward.** A bond earns the same whichever finalizer it targets. Stakers hold finalizers accountable only to protect the shared income stream and to avoid a slash fork.
-2. **Retargeting can prevent a _Stall_ but cannot end one.** The roster is frozen during a _Stall_, so the only ways out are for enough voters to return or for a slash fork to remove the absent ones.
+2. **Redelegating can prevent a _Stall_ but cannot end one.** The roster is frozen during a _Stall_, so the only ways out are for enough voters to return or for a slash fork to remove the absent ones.
 3. **Citing finality is unpaid for miners.** A miner's income is the same whether it cites the newest certificate, an old one or none, so the protocol neither rewards nor penalizes either. TODO: Say what keeps finality advancing on the proof-of-work chain.
 4. **A _Stall_ changes no one's income.** Its cost is delay. The voting roster freezes, withdrawals of bonds whose unbond is not yet final wait, and users who wait for finality wait.
 5. **Halting finality to keep out new deposits does not work.** Rewards follow the chain, and a new bond earns from the block that creates it, so a coalition that halts finality is diluted just the same. [Finality and Incentives](finality-and-incentives.md) states the principle behind this.

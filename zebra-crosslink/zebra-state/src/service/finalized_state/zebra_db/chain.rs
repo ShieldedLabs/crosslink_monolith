@@ -283,16 +283,16 @@ impl DiskWriteBatch {
                 height: Some(finalized.height),
             })?;
 
-        // Crosslink: apply bond rewards to the staking_bonded tally FIRST, before unbonding
+        // Crosslink: apply bond rewards to the staking_delegated tally FIRST, before unbonding
         // moves value between pools, to match the order the non-finalized state uses.
         let total_rewards: u64 = finalized.bond_rewards.iter().map(|(_, amount)| amount).sum();
         if total_rewards > 0 {
-            let current_bonded = new_value_pool.staking_bonded_amount();
-            let new_bonded: Amount<NonNegative> = (current_bonded
+            let current_delegated = new_value_pool.staking_delegated_amount();
+            let new_delegated: Amount<NonNegative> = (current_delegated
                 + Amount::try_from(total_rewards as i64)
                     .expect("bond rewards fit in an Amount"))
-            .expect("staking_bonded pool should not overflow from rewards");
-            new_value_pool.set_staking_bonded_amount(new_bonded);
+            .expect("staking_delegated pool should not overflow from rewards");
+            new_value_pool.set_staking_delegated_amount(new_delegated);
         }
 
         // Crosslink: the finalizer commissions minted alongside those rewards.
@@ -306,23 +306,23 @@ impl DiskWriteBatch {
             new_value_pool.set_finalizer_rewards_amount(new_amount);
         }
 
-        // Crosslink: BeginDelegationUnbonding moves value from staking_bonded to
-        // staking_unbonded. `chain_value_pool_change` only accounts for value entering or
+        // Crosslink: Unbond moves value from staking_delegated to
+        // staking_undelegated. `chain_value_pool_change` only accounts for value entering or
         // leaving the chain, not transfers between pools, so it is applied here using the
         // pre-computed unbonding amounts (which already include rewards).
         for (_bond_key, bond_amount) in &finalized.unbonding_amounts {
             let bond_amount: Amount<NonNegative> =
                 Amount::try_from(*bond_amount as i64).expect("bond amount fits in an Amount");
 
-            let current_bonded = new_value_pool.staking_bonded_amount();
-            let new_bonded: Amount<NonNegative> =
-                (current_bonded - bond_amount).expect("staking_bonded pool should not underflow");
-            new_value_pool.set_staking_bonded_amount(new_bonded);
+            let current_delegated = new_value_pool.staking_delegated_amount();
+            let new_delegated: Amount<NonNegative> =
+                (current_delegated - bond_amount).expect("staking_delegated pool should not underflow");
+            new_value_pool.set_staking_delegated_amount(new_delegated);
 
-            let current_unbonded = new_value_pool.staking_unbonded_amount();
-            let new_unbonded: Amount<NonNegative> =
-                (current_unbonded + bond_amount).expect("staking_unbonded pool should not overflow");
-            new_value_pool.set_staking_unbonded_amount(new_unbonded);
+            let current_undelegated = new_value_pool.staking_undelegated_amount();
+            let new_undelegated: Amount<NonNegative> =
+                (current_undelegated + bond_amount).expect("staking_undelegated pool should not overflow");
+            new_value_pool.set_staking_undelegated_amount(new_undelegated);
         }
 
         // Update value pool metrics for observability (ZIP-209 compliance monitoring)

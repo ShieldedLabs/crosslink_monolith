@@ -10,7 +10,7 @@ use std::{io::Write, sync::Arc};
 pub mod bft;
 pub mod block;
 pub mod chain;
-pub mod delegation;
+pub mod bond;
 pub mod fin;
 pub mod shielded;
 pub mod transparent;
@@ -22,7 +22,7 @@ mod tests;
 mod kat_tests;
 
 pub use block::{TransactionIndex, TransactionLocation, MAX_ON_DISK_HEIGHT};
-pub use delegation::{AggregatedStakes, BondKey, BondStatus, DelegationBond, HotKeyVersion, SnapshotHotKey};
+pub use bond::{AggregatedStakes, BondKey, BondStatus, Bond, HotKeyVersion, SnapshotHotKey};
 pub use transparent::OutputLocation;
 
 #[cfg(any(test, feature = "proptest-impl"))]

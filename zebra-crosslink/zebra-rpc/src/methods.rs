@@ -157,7 +157,7 @@ pub(super) const PARAM_START_INDEX_DESC: &str =
     "The index of the first 2^16-leaf subtree to return.";
 pub(super) const PARAM_LIMIT_DESC: &str = "The maximum number of subtrees to return.";
 pub(super) const PARAM_REQUEST_DESC: &str = "The request object containing the parameters.";
-pub(super) const PARAM_BOND_KEY_DESC: &str = "The 32-byte delegation bond key, hex-encoded.";
+pub(super) const PARAM_BOND_KEY_DESC: &str = "The 32-byte bond key, hex-encoded.";
 pub(super) const PARAM_FINALIZER_DESC: &str =
     "The finalizer's zfinv2 address, or its 32-byte identity in byte-reversed hex.";
 pub(super) const PARAM_HASH_DESC: &str = "The block or transaction hash, hex-encoded.";
@@ -276,7 +276,7 @@ pub trait Rpc {
         address_strings: GetAddressBalanceRequest,
     ) -> Result<GetAddressBalanceResponse>;
 
-    /// Returns information about a delegation bond.
+    /// Returns information about a bond.
     ///
     /// # Parameters
     ///

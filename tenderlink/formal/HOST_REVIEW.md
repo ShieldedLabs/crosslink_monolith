@@ -52,7 +52,7 @@ Line references are to the pinned baseline, not to the other audit's prose.
    writer's current chains and finalized DB, then erases `None` with
    `unwrap_or_default`. Chain lookup requires that hash still be in that chain
    (`ZS/service/non_finalized_state/chain.rs:681–685`); DB lookup is by the exact
-   finalized hash (`ZS/service/finalized_state/zebra_db/delegation.rs:193–197`).
+   finalized hash (`ZS/service/finalized_state/zebra_db/bond.rs:193–197`).
    A side block dropped rather than finalized is not saved by this DB fallback.
 6. **The missing-versus-empty distinction matters.** Admission later takes height
    from `ReadState` and stakes from the writer (`BFT:2974–2987`). Empty stakes

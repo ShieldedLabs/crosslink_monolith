@@ -6,13 +6,13 @@ A finalizer is a participant that votes in Tenderlink. This page explains how a 
 
 A finalizer is identified by an identity derived from its cold key, and it hands out a finalizer address: the hash of its cold key and an intent secret that only its cold seed gives, to which the identity commits. A bond can be delegated only through an address, so nobody can delegate to an existing identity through an address its finalizer did not make. The address's work stamp refuses all but about one in a million corrupted or mistyped addresses, and every address made for another chain.
 
-There is no registry. A key is a finalizer at a block if an active bond targets it or it holds a lockbox balance, and it stops being one when neither is true. The finalizer's voting key is a hot key that its cold identity key puts in force and can rotate (see the [finalizer keys and signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures)).
+There is no registry. A key is a finalizer at a block if an active bond targets it or it holds finalizer rewards, and it stops being one when neither is true. The finalizer's voting key is a hot key that its cold identity key puts in force and can rotate (see the [finalizer keys and signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures)).
 
 Crosslink has no internal web of trust. Which provider or organisation runs a finalizer is something users judge outside the protocol, from attestations that Zcash organisations publish.
 
 ## Stake and voting power
 
-A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus its lockbox balance (see [Rewards](./rewards.md)). Unbonding, withdrawn and burned bonds do not count. Its voting power at a BFT height is its stake at the snapshot that selects the roster for that height. Every percentage of finalizers in the protocol is a percentage of stake, never a head count, so a threshold is always a fraction of the stake the roster holds.
+A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus its finalizer rewards (see [Rewards](./rewards.md)). Unbonding, withdrawn and burned bonds do not count. Its voting power at a BFT height is its stake at the snapshot that selects the roster for that height. Every percentage of finalizers in the protocol is a percentage of stake, never a head count, so a threshold is always a fraction of the stake the roster holds.
 
 ## Two rosters
 
@@ -25,7 +25,7 @@ The size limit exists so that a round of Tenderlink has a bounded number of part
 
 ### An example
 
-Let the roster size be 2 and the stakes at the snapshot be A with 50, B with 30 and C with 28. The roster is A and B. Had a bond of value 5 been retargeted from B to C in the snapshot's own block, the stakes would be 50, 25 and 33, and the roster A and C. Had the retarget landed one block later, the snapshot would not show it and the roster would still be A and B. If B and C both held 30, the one with the larger key would take the second seat.
+Let the roster size be 2 and the stakes at the snapshot be A with 50, B with 30 and C with 28. The roster is A and B. Had a bond of value 5 been redelegated from B to C in the snapshot's own block, the stakes would be 50, 25 and 33, and the roster A and C. Had the redelegate landed one block later, the snapshot would not show it and the roster would still be A and B. If B and C both held 30, the one with the larger key would take the second seat.
 
 ### What follows from reading the roster from a snapshot
 

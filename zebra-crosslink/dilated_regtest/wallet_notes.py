@@ -258,7 +258,7 @@ def read_logs(*names):
 
 
 def stake_cmd(amount, fin):
-    return {"CreateNewDelegationBond": {"amount_zats": amount, "target_finalizer": fin}}
+    return {"Create": {"amount_zats": amount, "target_finalizer": fin}}
 
 
 def main():
@@ -460,7 +460,7 @@ def run(wallet, env):
     check(err is not None and re.search(r"power|bond|amount|invalid", err, re.I) is not None,
           f"a bond of 12345678 zats (not a power of 10) is refused with a bond/amount error ({err})")
     missing = "00" * 31 + "01"
-    _, err = try_rpc("wallet_staking_action", [{"BeginDelegationUnbonding": {"bond_key": missing}}])
+    _, err = try_rpc("wallet_staking_action", [{"Unbond": {"bond_key": missing}}])
     check(err is not None and re.search(r"bond", err, re.I) is not None
           and re.search(r"not find|not have|missing", err, re.I) is not None,
           f"unbonding a bond the wallet does not have is refused with a missing-bond error ({err})")

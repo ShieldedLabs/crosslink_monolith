@@ -67,7 +67,7 @@ pub struct UiData {
 
     /// Every finalizer's unconverted commission (key, zats), copied from the viz state each frame.
     pub finalizer_banks: Vec<(PubKeyID, u64)>,
-    /// Text of the amount box in the Convert Commission modal, in cTAZ.
+    /// Text of the amount box in the Convert Finalizer Reward modal, in cTAZ.
     pub convert_amount: String,
 }
 
@@ -92,7 +92,7 @@ pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) 
 }
 
 /// What still stops a bond unbonded at `unbonded_h` from being withdrawn in a block at `next_h`,
-/// on a chain finalized up to `finalized_h`. Mirrors the chain's rules in `validate_delegation_bonds`:
+/// on a chain finalized up to `finalized_h`. Mirrors the chain's rules in `validate_bonds`:
 /// a staking day, the action delay after the unbonding, and the withdrawal finality rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WithdrawWait {
@@ -644,7 +644,7 @@ pub enum Modal {
     Receive,
     Stake,
     Unstake,
-    Retarget,
+    Redelegate,
     ConvertRewards, // own finalizer commission -> bond
     User, // settings
 }
@@ -1820,7 +1820,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                     if is_real_finalizers{
                         let bank = bank_balance(&data.finalizer_banks, &finalizer.pub_key);
                         let name = finalizer_name_inline(&finalizer.pub_key, finalizer.finalizer_address, network);
-                        set_tooltip_text!(data, "{}  {}  {} cTAZ    {:.2}%    commission bank: {} cTAZ", name, online_str, str_from_ctaz(finalizer.voting_power), 100.0*pct, str_from_ctaz(bank));
+                        set_tooltip_text!(data, "{}  {}  {} cTAZ    {:.2}%    finalizer rewards: {} cTAZ", name, online_str, str_from_ctaz(finalizer.voting_power), 100.0*pct, str_from_ctaz(bank));
                         data.tooltip_font = Mono;
                     } else {
                         set_tooltip_text!(data, "Total: {}  {} cTAZ    {:.2}%", str_from_ctaz(finalizer.voting_power), online_str, 100.0*pct);
@@ -1936,7 +1936,7 @@ pub fn ui_left_pane(ui: &mut Context,
     if *tab_id == tab_id_miner_wallet {
         ui.modal = Modal::None;
     }
-    if ui.modal != Modal::Unstake && ui.modal != Modal::Retarget {
+    if ui.modal != Modal::Unstake && ui.modal != Modal::Redelegate {
         for open_id in data.edit_stake_openables.drain(..) {
             data.openables.remove(&open_id);
         }
@@ -2165,7 +2165,7 @@ pub fn ui_left_pane(ui: &mut Context,
                 button_ex(ui, id, label, enabled)
             };
 
-            // The Stake and Retarget dialogs' finalizer address: the pasted address, short and
+            // The Stake and Redelegate dialogs' finalizer address: the pasted address, short and
             // whole on hover; the button that pastes one; and under the button, where the hand
             // is, why the address cannot be staked to. An address is checked on the node's
             // chain, so until the node names its chain nothing can be pasted, and the reason
@@ -2581,13 +2581,13 @@ pub fn ui_left_pane(ui: &mut Context,
                 }
 
                 Modal::ConvertRewards => {
-                    title_bar(ui, true, "Convert Commission", id("Convert Rewards Title Bar"));
+                    title_bar(ui, true, "Convert Finalizer Reward", id("Convert Rewards Title Bar"));
 
                     let my_pk = viz.my_finalizer_pk;
                     let available = bank_balance(&data.finalizer_banks, &my_pk);
 
                     ui.text(frame_strf!(data, "Available: {} cTAZ", str_from_ctaz(available)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
-                    ui.text("Moves earned commission into a new bond targeting your own finalizer. Allowed at any height.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                    ui.text("Moves finalizer rewards into a new bond targeting your own finalizer. Allowed at any height.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
 
                     // spacer
                     if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(8.0)), ..Default::default() }) {}
@@ -2613,7 +2613,7 @@ pub fn ui_left_pane(ui: &mut Context,
                     if !data.convert_amount.is_empty() && parsed.is_none() {
                         ui.text("Enter a number of cTAZ, e.g. 1.5", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     } else if parsed.map_or(false, |z| z > available) {
-                        ui.text("More than the available commission.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
+                        ui.text("More than the available finalizer rewards.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     } else if waiting {
                         ui.text("A staking transaction is already in flight.", TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
                     }
@@ -2832,23 +2832,23 @@ pub fn ui_left_pane(ui: &mut Context,
                     }
                 }
 
-                Modal::Retarget => {
-                    title_bar(ui, true, "Retarget Delegation Bond", id("Retarget Title Bar"));
+                Modal::Redelegate => {
+                    title_bar(ui, true, "Redelegate Bond", id("Redelegate Title Bar"));
 
-                    let retarget_to = finalizer_address_field(ui, data);
+                    let redelegate_to = finalizer_address_field(ui, data);
 
                     if (balance as u64) < 10_000 {
                         let colour = (0xff, 0xaf, 0x0e, 0xff);
                         ui.text("Insufficient funds. Try the faucet!", TextDecl { h: ui.scale(TEXT_BODY), colour, align: AlignX::Center, ..TextDecl });
                     }
 
-                    let hex_dest = retarget_to;
+                    let hex_dest = redelegate_to;
 
                     let can = hex_dest.is_some();
-                    let label = "Retarget";
+                    let label = "Redelegate";
                     let id = id(label);
                     if button_ex(ui, id, label, can) {
-                        wallet_state.lock().unwrap().retarget_bond(ui.retarget_modal_bond_key, hex_dest.unwrap());
+                        wallet_state.lock().unwrap().redelegate_bond(ui.redelegate_modal_bond_key, hex_dest.unwrap());
                         ui.modal = Modal::None;
                     }
                 }
@@ -3272,7 +3272,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }
                                             // left-right icon
                                             if let _ = elem().decl(Decl {
-                                                id: id_index("Retarget Roster Member Right Icon", index as u32),
+                                                id: id_index("Redelegate Roster Member Right Icon", index as u32),
                                                 height: fit!(),
                                                 width: fixed!(ui.scale(32.0)),
                                                 direction: TopToBottom,
@@ -3280,10 +3280,10 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 ..Decl
                                             }) {
                                                 let (icon, icon_hovered) = (ICON_MOVE, ICON_RESIZE_FULL_ALT);
-                                                let id = id_index("Retarget Button", index as u32);
+                                                let id = id_index("Redelegate Button", index as u32);
                                                 if modal_clickable_icon(ui, child_gap, id, icon, icon_hovered, true) {
-                                                    ui.modal = Modal::Retarget;
-                                                    ui.retarget_modal_bond_key = bond_key;
+                                                    ui.modal = Modal::Redelegate;
+                                                    ui.redelegate_modal_bond_key = bond_key;
                                                 }
                                             }
 
@@ -3715,10 +3715,10 @@ pub fn ui_left_pane(ui: &mut Context,
                                 let all = tx.totals(true);
                                 let all_no_bond = tx.totals(false);
                                 let (show_val, prefix, zats) = match tx.kind() {
-                                    WalletTxKind::BeginUnstake | WalletTxKind::Retarget => (false, "", 0), // fee-only
+                                    WalletTxKind::BeginUnstake | WalletTxKind::Redelegate => (false, "", 0), // fee-only
 
                                     WalletTxKind::Send  => (true, "-", all.sent_zats.into_u64().saturating_sub(all.recv_zats.into_u64())),
-                                    // the bond value: for Convert it came from the bank, not from our notes
+                                    // the bond value: for ConvertFinalizerReward it came from the bank, not from our notes
                                     WalletTxKind::Stake | WalletTxKind::ConvertReward => (true, "",  WalletTxPart::from_staking_action(&tx.staking_action).recv_zats.into_u64()), // aka bond.recv_zats
 
                                     WalletTxKind::SelfSend     => (true, "",  all.recv_zats.into_u64()),
@@ -3767,7 +3767,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                         WalletTxKind::Shield       => ICON_SHIELD,
                                         WalletTxKind::Stake        => ICON_LINK_1,
                                         WalletTxKind::BeginUnstake => ICON_LINK_EXT_ALT,
-                                        WalletTxKind::Retarget     => ICON_MOVE,
+                                        WalletTxKind::Redelegate     => ICON_MOVE,
                                         WalletTxKind::ClaimUnstake => ICON_UNLINK,
                                         WalletTxKind::ConvertReward => ICON_LINK_1,
                                     }
@@ -3802,16 +3802,16 @@ pub fn ui_left_pane(ui: &mut Context,
                                     WalletTxKind::Shield        => if tx_is_in_block { "Shielded"  } else { "Shielding..." },
                                     WalletTxKind::Stake         => if tx_is_in_block { "Staked"    } else { "Staking..."   },
                                     WalletTxKind::BeginUnstake  => if tx_is_in_block { "Unstaked"  } else { "Unstaking..." },
-                                    WalletTxKind::Retarget      => if tx_is_in_block { "Moved Delegation"  } else { "Moving Delegation..." },
+                                    WalletTxKind::Redelegate    => if tx_is_in_block { "Redelegated"  } else { "Redelegating..." },
                                     WalletTxKind::ClaimUnstake  => if tx_is_in_block { "Withdrawn"  } else { "Withdrawing..." },
-                                    WalletTxKind::ConvertReward => if tx_is_in_block { "Converted To Bond" } else { "Converting To Bond..." },
+                                    WalletTxKind::ConvertReward => if tx_is_in_block { "Converted" } else { "Converting..." },
                                 };
 
                                 let label_str = 'get_label: {
                                     if tx_is_in_block {
-                                        // NOTE: this assumes that objects maintain bond keys after retargeting
+                                        // NOTE: this assumes that objects maintain bond keys after redelegating
                                         if let Some(staking_action) = &tx.staking_action {
-                                            let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Retarget || tx_kind == WalletTxKind::ConvertReward);
+                                            let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Redelegate || tx_kind == WalletTxKind::ConvertReward);
                                             // Stake positions come only once the node has named its chain, so with none
                                             // there is no bond to compare the nil identity with.
                                             let target_pk = chain.map_or(PubKeyID([0; 32]), |chain| staking_action.target_finalizer(&chain.id));
@@ -4207,7 +4207,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 }
             }
             if ui.hovered(id("Convert Rewards")) {
-                set_tooltip_text!(data, "Commission bank: {} cTAZ. Convert it into a bond on your own finalizer.", str_from_ctaz(my_bank));
+                set_tooltip_text!(data, "Finalizer rewards: {} cTAZ. Convert them into a bond on your own finalizer.", str_from_ctaz(my_bank));
             }
 
             if filters.show_popup {
@@ -4483,7 +4483,7 @@ pub fn ui_right_pane(ui: &mut Context,
                             set_tooltip_text!(data,
                                               std::concat!("{}:\n",
                                                            "  {:.2}% of stake\n",
-                                                           "  Commission bank: {} cTAZ\n",
+                                                           "  Finalizer rewards: {} cTAZ\n",
                                                            "  No  Votes Across All Rounds In This Height: {}\n",
                                                            "  Yes Votes Across All Rounds In This Height: {}\n",
                                                            "  Highest Round This Finalizer Voted (Untrusted): {}\n",
@@ -4500,7 +4500,7 @@ pub fn ui_right_pane(ui: &mut Context,
                             data.tooltip_font = Mono;
                         } else {
                             let bank = bank_balance(&data.finalizer_banks, &member.pub_key);
-                            set_tooltip_text!(data, "{}:\n  {:.2}% of stake\n  Commission bank: {} cTAZ", name.tooltip, pct, str_from_ctaz(bank));
+                            set_tooltip_text!(data, "{}:\n  {:.2}% of stake\n  Finalizer rewards: {} cTAZ", name.tooltip, pct, str_from_ctaz(bank));
                             data.tooltip_wrap = Wrap::None;
                             data.tooltip_font = Mono;
                         }
@@ -5164,8 +5164,8 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                     if let _ = elem().decl(group_decl) {
                                         ui.text("Pool Balances", hdr_text_decl);
                                         row(ui, data, "Ironwood", &or_na(format!("{}", viz.ironwood_pool_balance)));
-                                        row(ui, data, "Staking Bonded", &or_na(format!("{}", viz.staking_bonded_pool_balance)));
-                                        row(ui, data, "Staking Unbonded", &or_na(format!("{}", viz.staking_unbonded_pool_balance)));
+                                        row(ui, data, "Staking Delegated", &or_na(format!("{}", viz.staking_delegated_pool_balance)));
+                                        row(ui, data, "Staking Undelegated", &or_na(format!("{}", viz.staking_undelegated_pool_balance)));
                                     }
 
                                     if let _ = elem().decl(group_decl) {
@@ -6245,7 +6245,7 @@ pub struct Context {
     pub dummy_2: Id,
 
     pub modal: Modal,
-    pub retarget_modal_bond_key: wallet::bft::BondKey,
+    pub redelegate_modal_bond_key: wallet::bft::BondKey,
 
     pub tx_loading_animation_timer: f32,
 }
@@ -6376,9 +6376,9 @@ mod claim_lookup_tests {
     fn claim_for_bond_matches_the_bond_key() {
         let f = wallet::bft::FinalizerAddress { cold_key_hash: [1; 32], intent_secret: [0; 16] };
         let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
-        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
-        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let stake    = |k, amount_zats, h| tx(StakingAction::Create { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
+        let unstake  = |k, h| tx(StakingAction::Unbond { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::Withdraw { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![

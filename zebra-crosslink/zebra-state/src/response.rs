@@ -693,7 +693,7 @@ pub struct SidechainFork {
     pub fork_height: block::Height,
 }
 
-/// Information about a delegation bond.
+/// Information about a bond.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BondInfoResponse {
     /// The current bond amount in zatoshis.

@@ -505,7 +505,7 @@ async fn mempool_rejects_oversized_staking_amount() {
         sapling_shielded_data: None,
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
-        staking_action: Some(StakingAction::CreateNewDelegationBond {
+        staking_action: Some(StakingAction::Create {
             amount_zats: zebra_chain::amount::MAX_MONEY as u64 + 1,
             unique_pubkey: zcash_primitives::bft::BondKey(finalizer_key_from_node_secret(&[2; 32]).1 .0),
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
@@ -4860,7 +4860,7 @@ mod staking_signature {
         let signing_key = SigningKey::from(seed);
         let unique_pubkey = BondKey(<[u8; 32]>::from(VerificationKeyBytes::from(&signing_key)));
 
-        let action = StakingAction::CreateNewDelegationBond {
+        let action = StakingAction::Create {
             amount_zats: AMOUNT,
             unique_pubkey,
             bond_salt: SALT,
@@ -4937,8 +4937,8 @@ mod staking_signature {
         let unique_pubkey = create.unique_pubkey();
         let actions = [
             create.clone(),
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
-            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
+            StakingAction::Unbond { unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
+            StakingAction::Withdraw { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
         ];
 
         for action in actions {
@@ -4990,26 +4990,26 @@ mod staking_signature {
         let ready = Height(LAST_ACTION + STAKING.action_delay);
         let early = Height(LAST_ACTION + STAKING.action_delay - 1);
         let check = |kind, amount, bond_info, height| check_staking_action_bond_state(kind, KEY, amount, None, 0, bond_info, height, STAKING, None);
-        let retarget = |from, bond_info, height| {
-            check_staking_action_bond_state(RetargetDelegationBond, KEY, 0, from, 0, bond_info, height, STAKING, None)
+        let redelegate = |from, bond_info, height| {
+            check_staking_action_bond_state(Redelegate, KEY, 0, from, 0, bond_info, height, STAKING, None)
         };
         let convert = |amount, bank, bond_info| {
-            check_staking_action_bond_state(ConvertFinalizerRewardToDelegationBond, KEY, amount, None, bank, bond_info, ready, STAKING, None)
+            check_staking_action_bond_state(ConvertFinalizerReward, KEY, amount, None, bank, bond_info, ready, STAKING, None)
         };
 
-        assert!(check(CreateNewDelegationBond, 500, None, ready).is_ok());
-        assert!(check(CreateNewDelegationBond, 500, bond(active), ready).is_err());
+        assert!(check(Create, 500, None, ready).is_ok());
+        assert!(check(Create, 500, bond(active), ready).is_err());
 
-        assert!(check(BeginDelegationUnbonding, 0, None, ready).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(active), ready).is_ok());
-        assert!(check(BeginDelegationUnbonding, 0, bond(active), early).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(unbonding), ready).is_err());
+        assert!(check(Unbond, 0, None, ready).is_err());
+        assert!(check(Unbond, 0, bond(active), ready).is_ok());
+        assert!(check(Unbond, 0, bond(active), early).is_err());
+        assert!(check(Unbond, 0, bond(unbonding), ready).is_err());
 
-        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), ready).is_ok());
-        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), early).is_err());
-        assert!(check(WithdrawDelegationBond, 499, bond(unbonding), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(withdrawn), ready).is_err());
+        assert!(check(Withdraw, 500, bond(unbonding), ready).is_ok());
+        assert!(check(Withdraw, 500, bond(unbonding), early).is_err());
+        assert!(check(Withdraw, 499, bond(unbonding), ready).is_err());
+        assert!(check(Withdraw, 500, bond(active), ready).is_err());
+        assert!(check(Withdraw, 500, bond(withdrawn), ready).is_err());
 
         // Under a withdrawal finality rule a withdrawal also needs the chain to have finalized
         // the height the rule requires, and is held while it finalizes nothing.
@@ -5017,7 +5017,7 @@ mod staking_signature {
         for rule in [PastUnbonding, PeriodsPastUnbonding(1), NextStakingPeriod] {
             let finalized = |finalized_height| {
                 let info = bond(unbonding).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
-                check_staking_action_bond_state(WithdrawDelegationBond, KEY, 500, None, 0, info, ready, STAKING, Some(rule))
+                check_staking_action_bond_state(Withdraw, KEY, 500, None, 0, info, ready, STAKING, Some(rule))
             };
             let required = STAKING.withdrawal_required_finalized(rule, LAST_ACTION);
             assert!(finalized(Some(Height(required))).is_ok(), "{rule:?}");
@@ -5025,11 +5025,11 @@ mod staking_signature {
             assert!(finalized(None).is_err(), "{rule:?}");
         }
 
-        // A retarget must name the bond's current target, as block validation requires.
-        assert!(retarget(Some(TARGET), bond(active), early).is_ok());
-        assert!(retarget(Some(OTHER), bond(active), ready).is_err());
-        assert!(retarget(None, bond(active), ready).is_err());
-        assert!(retarget(Some(TARGET), bond(burned), ready).is_err());
+        // A redelegate must name the bond's current target, as block validation requires.
+        assert!(redelegate(Some(TARGET), bond(active), early).is_ok());
+        assert!(redelegate(Some(OTHER), bond(active), ready).is_err());
+        assert!(redelegate(None, bond(active), ready).is_err());
+        assert!(redelegate(Some(TARGET), bond(burned), ready).is_err());
 
         // A conversion must be covered by the finalizer's reward bank, and create a fresh bond.
         assert!(convert(500, 500, None).is_ok());
@@ -5079,10 +5079,10 @@ mod staking_signature {
 
         for key in [identity, [0u8; 32]] {
             let (action, _) = create_action([0xa1; 32]);
-            let StakingAction::CreateNewDelegationBond {
+            let StakingAction::Create {
                 amount_zats, bond_salt, target_finalizer, signature, ..
             } = action else { unreachable!("create_action builds a create") };
-            let action = StakingAction::CreateNewDelegationBond {
+            let action = StakingAction::Create {
                 amount_zats, unique_pubkey: BondKey(key), bond_salt, target_finalizer, signature,
             };
             let tx = tx_with(Some(action));
@@ -5096,7 +5096,7 @@ mod staking_signature {
     }
 
     /// A finalizer address names an identity only when its work stamp passes on the chain: the
-    /// transaction verifier refuses a bond, or a retarget from or to an address, whose stamp
+    /// transaction verifier refuses a bond, or a redelegate from or to an address, whose stamp
     /// fails, and takes one whose stamp passes.
     #[test]
     fn finalizer_addresses_whose_stamp_fails_are_refused() {
@@ -5112,13 +5112,13 @@ mod staking_signature {
         assert!(passing.stamp_passes(&chain_id) && !failing.stamp_passes(&chain_id));
 
         let (create, _) = create_action([0xa1; 32]);
-        let StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey, bond_salt, signature, .. } = create else {
+        let StakingAction::Create { amount_zats, unique_pubkey, bond_salt, signature, .. } = create else {
             unreachable!("create_action builds a create")
         };
-        let bond_to = |target_finalizer| tx_with(Some(StakingAction::CreateNewDelegationBond {
+        let bond_to = |target_finalizer| tx_with(Some(StakingAction::Create {
             amount_zats, unique_pubkey, bond_salt, signature, target_finalizer,
         }));
-        let retarget = |from_finalizer, to_finalizer| tx_with(Some(StakingAction::RetargetDelegationBond {
+        let redelegate = |from_finalizer, to_finalizer| tx_with(Some(StakingAction::Redelegate {
             unique_pubkey, signature, from_finalizer, to_finalizer, spends: TxId::from_bytes([3; 32]),
         }));
         let refused = |tx: &Transaction, address: FinalizerAddress| matches!(
@@ -5128,9 +5128,9 @@ mod staking_signature {
 
         assert!(crate::transaction::check_staking_target_capability(&bond_to(passing), &network).is_ok());
         assert!(refused(&bond_to(failing), failing));
-        assert!(crate::transaction::check_staking_target_capability(&retarget(passing, passing), &network).is_ok());
-        assert!(refused(&retarget(failing, passing), failing));
-        assert!(refused(&retarget(passing, failing), failing));
+        assert!(crate::transaction::check_staking_target_capability(&redelegate(passing, passing), &network).is_ok());
+        assert!(refused(&redelegate(failing, passing), failing));
+        assert!(refused(&redelegate(passing, failing), failing));
         // The stamp hashes the chain: the same address fails on another chain.
         let other = Network::new_default_testnet();
         assert!(matches!(

@@ -28,8 +28,9 @@ Testnet’. [^protocol-networks]
 The terms "block", "block header", "chain" and "work", and the other proof-of-work terms, are to be
 interpreted as defined in the Zcash protocol specification. [^protocol-blockchain]
 
-The terms "finalizer", "voting roster", "rewards roster", "bond", "lockbox", "staking period" and
-"staking day" are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
+The terms "finalizer", "voting roster", "rewards roster", "bond", "finalizer rewards", "staking
+period" and "staking day" are to be interpreted as defined in Crosslink: Staking
+[^crosslink-staking].
 
 The terms "slash fork" and "vote namespace" are to be interpreted as defined in Crosslink: Slash
 Forks [^crosslink-slash-forks].
@@ -478,11 +479,11 @@ The certificate names the finalizer's identity by its cold key and intent commit
 authorizes itself. It is published as a staking action in a proof-of-work transaction (the publish
 hot key action [^crosslink-staking-publish-hot-key]), and is valid only if its cold signature is
 valid, it names the network's genesis block, its key version is greater than the version of the
-finalizer's hot key in force, if any, and the finalizer is the target of an active bond or has a
-non-zero lockbox balance. Versions may skip. The genesis block hash is signed so that a certificate
-made on one network is not valid on another, and the signature covers every field so that an old
-signed hot key cannot be attached to a new key version. A finalizer with no certificate has no hot
-key in force.
+finalizer's hot key in force, if any, and the finalizer is the target of an active bond or has
+non-zero finalizer rewards. Versions may skip. The genesis block hash is signed so that a
+certificate made on one network is not valid on another, and the signature covers every field so
+that an old signed hot key cannot be attached to a new key version. A finalizer with no certificate
+has no hot key in force.
 
 A key rotation publishes a certificate of a higher key version. The certificate's hot key is in force
 from the block that carries it; the voting roster of a BFT height names, for each member, the hot key
@@ -506,7 +507,7 @@ TODO: Sources: `librustzcash/zcash_primitives/src/bft/identity.rs`; `librustzcas
 
 ### Hot keys
 
-TODO: Sources: `librustzcash/zcash_primitives/src/bft/hot_key.rs`; `librustzcash/zcash_primitives/src/bft/scheme.rs`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `librustzcash/zcash_primitives/src/bft/hot_key.rs`; `librustzcash/zcash_primitives/src/bft/scheme.rs`; `zebra-crosslink/zebra-state/src/service/check/bond.rs`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
 ### Validity of trailing finality certificates
 
@@ -1376,9 +1377,9 @@ need not take effect before the owner's own.
 
 No proof-of-work action registers a finalizer; a bond only names one, and a certificate only gives
 it a hot key. A finalizer with no hot key stays off the roster. Counting it would let stake
-retargeted to a new cold key leave too little stake able to vote, and the BFT chain would stop for
-good. Off the roster, that stake waits for a roster whose snapshot holds the finalizer's certificate,
-like stake outside the top finalizers.
+redelegated to a new cold key leave too little stake able to vote, and the BFT chain would stop for
+good. Off the roster, that stake waits for a roster whose snapshot holds the finalizer's
+certificate, like stake outside the top finalizers.
 
 ## Rationale for genesis from proof-of-work state
 

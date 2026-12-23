@@ -621,7 +621,7 @@ impl TFInstr {
     pub const EXPECT_BOND: TFInstrKind = 15;
     /// The reward bank of the finalizer whose public key is the data holds `val[0]` zatoshis.
     pub const EXPECT_FINALIZER_BANK: TFInstrKind = 16;
-    /// The best chain tip's staking pools: the data is bonded, unbonded and finalizer rewards,
+    /// The best chain tip's staking pools: the data is delegated, undelegated and finalizer rewards,
     /// three little-endian u64 zatoshi amounts, each skipped when `TEST_STAKE_IGNORED`.
     pub const EXPECT_POOL_TOTALS: TFInstrKind = 17;
     /// An STP application packet (the data, type byte first) arriving from synthetic peer
@@ -1283,10 +1283,10 @@ impl TF {
         self.push_instr_ex(TFInstr::EXPECT_FINALIZER_BANK, flags, &pub_key, [amount, 0])
     }
 
-    /// Bonded, unbonded and finalizer-reward pool totals; any may be `TEST_STAKE_IGNORED`.
-    pub fn push_instr_expect_pool_totals(&mut self, bonded: u64, unbonded: u64, finalizer_rewards: u64, flags: u32) {
+    /// Delegated, undelegated and finalizer rewards pool totals; any may be `TEST_STAKE_IGNORED`.
+    pub fn push_instr_expect_pool_totals(&mut self, delegated: u64, undelegated: u64, finalizer_rewards: u64, flags: u32) {
         let mut data = Vec::with_capacity(24);
-        for amount in [bonded, unbonded, finalizer_rewards] {
+        for amount in [delegated, undelegated, finalizer_rewards] {
             data.extend_from_slice(&amount.to_le_bytes());
         }
         self.push_instr_ex(TFInstr::EXPECT_POOL_TOTALS, flags, &data, [0; 2])
@@ -2097,7 +2097,7 @@ pub(crate) enum TestInstr {
     /// (bond key, expected status, expected amount)
     ExpectBond([u8; 32], u64, u64),
     ExpectFinalizerBank([u8; 32], u64),
-    /// [bonded, unbonded, finalizer rewards]
+    /// [delegated, undelegated, finalizer rewards]
     ExpectPoolTotals([u64; 3]),
     /// Raw bytes: the peer serves exactly what the file holds, parseable or not.
     /// With a claim, the peer advertises it instead of what the bytes parse to.
@@ -2860,15 +2860,15 @@ pub(crate) async fn handle_instr(
             let (holds, message) = match answer {
                 Ok(Ok(zebra_state::ReadResponse::TipPoolValues { tip_height, value_balance, .. })) => {
                     let actual = [
-                        u64::from(value_balance.staking_bonded_amount()),
-                        u64::from(value_balance.staking_unbonded_amount()),
+                        u64::from(value_balance.staking_delegated_amount()),
+                        u64::from(value_balance.staking_undelegated_amount()),
                         u64::from(value_balance.finalizer_rewards_amount()),
                     ];
                     let holds = expected.iter().zip(actual).all(|(&e, a)| e == TEST_STAKE_IGNORED || e == a);
                     (
                         holds,
                         format!(
-                            "pool totals at height {} [bonded, unbonded, finalizer rewards]: expected [{}], actually {actual:?}",
+                            "pool totals at height {} [delegated, undelegated, finalizer rewards]: expected [{}], actually {actual:?}",
                             tip_height.0,
                             expected.map(stake_expectation).join(", ")
                         ),
@@ -3118,7 +3118,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
             Ok(None) => {}
             Err(err) => return (false, format!("staking replay: the chain does not replay at height {}: {err:?}", height.0)),
         }
-        for (key, (_bond, status)) in &replay.delegation_bonds {
+        for (key, (_bond, status)) in &replay.bonds {
             if !matches!(status, BondStatusInChain::Burned) {
                 last_live_status.insert(*key, *status);
             }
@@ -3126,7 +3126,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     }
 
     let mut differences = Vec::new();
-    for (key, (bond, status)) in &replay.delegation_bonds {
+    for (key, (bond, status)) in &replay.bonds {
         let replayed_status = zebra_state::BondStatus::from(*status).code();
         let replayed_bond_txid = bond.current_bond_txid(|created_at| {
             TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
@@ -3184,7 +3184,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
     // no bond or bank backs was minted from nothing.
     let (mut bonded, mut unbonded) = (0u64, 0u64);
-    for (key, (bond, status)) in &replay.delegation_bonds {
+    for (key, (bond, status)) in &replay.bonds {
         let status = match status {
             BondStatusInChain::Burned => last_live_status.get(key).unwrap_or(status),
             status => status,
@@ -3205,8 +3205,8 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     let pools_checked = match pools {
         Some(pools) => {
             for (pool, in_pool, backed) in [
-                ("staking_bonded", u64::from(pools.staking_bonded_amount()), bonded),
-                ("staking_unbonded", u64::from(pools.staking_unbonded_amount()), unbonded),
+                ("staking_delegated", u64::from(pools.staking_delegated_amount()), bonded),
+                ("staking_undelegated", u64::from(pools.staking_undelegated_amount()), unbonded),
                 ("finalizer_rewards", u64::from(pools.finalizer_rewards_amount()), banked),
             ] {
                 if in_pool != backed {
@@ -3220,7 +3220,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
 
     let checked = format!(
         "{} bonds, {} banks and {} hot keys over {} blocks, {pools_checked}",
-        replay.delegation_bonds.len(),
+        replay.bonds.len(),
         replayed_banks.len(),
         replay.hot_keys.len(),
         blocks.len()

@@ -203,8 +203,8 @@ pub struct VizState {
     pub bc_ack_height: u64,
 
     pub ironwood_pool_balance: i64,
-    pub staking_bonded_pool_balance: i64,
-    pub staking_unbonded_pool_balance: i64,
+    pub staking_delegated_pool_balance: i64,
+    pub staking_undelegated_pool_balance: i64,
     pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
@@ -549,8 +549,8 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
         bc_ack_height: 0,
 
         ironwood_pool_balance: 0,
-        staking_bonded_pool_balance: 0,
-        staking_unbonded_pool_balance: 0,
+        staking_delegated_pool_balance: 0,
+        staking_undelegated_pool_balance: 0,
         finalizer_banks: Vec::new(),
         peer_strings: Vec::new(),
         pow_peer_count: 0,
@@ -762,8 +762,8 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         viz_state.instr_failed = message.instr_failed;
 
         viz_state.ironwood_pool_balance = message.ironwood_pool_balance;
-        viz_state.staking_bonded_pool_balance = message.staking_bonded_pool_balance;
-        viz_state.staking_unbonded_pool_balance = message.staking_unbonded_pool_balance;
+        viz_state.staking_delegated_pool_balance = message.staking_delegated_pool_balance;
+        viz_state.staking_undelegated_pool_balance = message.staking_undelegated_pool_balance;
         viz_state.finalizer_banks = message.finalizer_banks.clone();
 
         // At each height this message ACTUALLY served a best-chain block for, the

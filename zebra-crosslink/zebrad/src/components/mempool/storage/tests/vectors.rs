@@ -336,7 +336,7 @@ fn staking_transaction(
 }
 
 fn unbonding(bond_key: [u8; 32]) -> zcash_primitives::transaction::StakingAction {
-    zcash_primitives::transaction::StakingAction::BeginDelegationUnbonding {
+    zcash_primitives::transaction::StakingAction::Unbond {
         unique_pubkey: zcash_primitives::bft::BondKey(bond_key),
         signature: zcash_primitives::bft::BondSignature::NIL,
         spends: zcash_primitives::transaction::TxId::from_bytes([0; 32]),
@@ -344,7 +344,7 @@ fn unbonding(bond_key: [u8; 32]) -> zcash_primitives::transaction::StakingAction
 }
 
 fn conversion(bond_key: [u8; 32], finalizer: [u8; 32]) -> zcash_primitives::transaction::StakingAction {
-    zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
+    zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
         unique_pubkey: zcash_primitives::bft::BondKey(bond_key),
         signature: zcash_primitives::bft::BondSignature::NIL,
         bond_salt: zcash_primitives::bft::BondSalt([0; 32]),

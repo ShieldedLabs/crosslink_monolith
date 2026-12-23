@@ -1067,7 +1067,7 @@ cover these agreed requirements."""
 [P-115]
 next = "P-116"
 explanation = """
-The activation burn empties the old lockbox before transactions run. Commission
+The activation burn empties the old finalizer rewards before transactions run. Commission
 credited afterward belongs to the ordinary balance. A terminated finalizer can
 convert it on the same terms as any other finalizer."""
 example = """

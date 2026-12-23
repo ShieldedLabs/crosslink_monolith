@@ -116,7 +116,7 @@ impl Ideal for FastReference {
         self.bonds.insert(bond, (shares, finalizer));
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         let (shares, from) = self.bonds[&bond].clone();
         self.fins.get_mut(&from).expect("a bond's finalizer is listed").bond_shares -= &shares;
         self.fins.entry(to).or_default().bond_shares += &shares;

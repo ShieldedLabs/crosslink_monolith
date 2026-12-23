@@ -244,7 +244,7 @@ Paths below are repository-relative. `BFT` abbreviates
 | Boundary | Enforcement observed / remaining contract |
 |---|---|
 | Positive weights, duplicate keys, valid verification keys, checked total | `tenderlink/src/engine.rs:124-144` rejects zero/duplicate/invalid keys, checks sum and `3*total`. `Config` fields are private (`:71-79`), accessors borrow members (`:214-215`). The constructor does NOT authorize a roster. |
-| Canonical roster order and active subset | `BFT:933-958` sorts descending `(stake,pubkey)`; shared aggregation sums bonds/reward banks by key (`.../finalized_state/zebra_db/delegation.rs:203-223`). `runtime.rs:408-434` takes only the active prefix and builds `Config::crosslink`; exceeding fixed limits fails. |
+| Canonical roster order and active subset | `BFT:933-958` sorts descending `(stake,pubkey)`; shared aggregation sums bonds/reward banks by key (`.../finalized_state/zebra_db/bond.rs:203-223`). `runtime.rs:408-434` takes only the active prefix and builds `Config::crosslink`; exceeding fixed limits fails. |
 | Height-specific namespace | `BFT:827-888` derives namespace from canonical slashfork schedule plus strict-upgrade branch ID, and snapshots the active roster/strict flag. Identical configured network/schedule and deterministic snapshot stake state are HOST obligations. |
 | Signing binding | Native `engine.rs:258-274` binds config hash/domain/height/round/kind/signer/value. Chain PV/PC `engine.rs:281-325`, `engine/chain.rs:17-35` preserves namespace/key/value/height/kind/round but not full config hash/index. Enter/proposal headers remain config-bound. Chain-mode configuration uniqueness is therefore not furnished by the vote signature. |
 | Trusted next configuration | `BFT:1632-1712` applies one admitted decision under the chain lock, derives `next_roster/next_voting` from its snapshot, stores them in `DecidedTip`; `:1718-1723` reuses that tip, not peer-supplied roster bytes. `:1619-1625` explicitly names sole-writer/next-roster assumptions. |
@@ -283,9 +283,9 @@ Evidence AGAINST treating this as a demonstrated ordinary-operation fork:
   (`:681-685`). The outer lookup searches held chains (`non_finalized_state.rs:819-824`).
 * Finalized commit stages the aggregate in the SAME batch as the block and bond
   writes (`.../finalized_state/zebra_db/block.rs:688-701`), specifically to avoid
-  torn block/stake state. Finalized lookup returns an Option (`zebra_db/delegation.rs:193-197`).
+  torn block/stake state. Finalized lookup returns an Option (`zebra_db/bond.rs:193-197`).
 * Both paths call the same aggregation definition, then canonical sorting removes
-  HashMap iteration order (`delegation.rs:210-223`; `BFT:947-951`).
+  HashMap iteration order (`bond.rs:210-223`; `BFT:947-951`).
 
 No reachable missing-cache state under correct ordinary writes was demonstrated.
 No production fork or exploit is claimed. Deployment obligation: establish that

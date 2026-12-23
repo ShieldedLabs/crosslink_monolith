@@ -16,7 +16,7 @@ TAIL = "- - false false 1:1 false false false -"
 WRITER = (f"BftFinality 2 99 3\nBoot | {G} - - false false - false false false -\n"
           f"Commit {A} {G} - 1:1 | {A} {TAIL}\n")
 ROSTER = f"BftRoster 4\nBlock {A} 1 {F}:19 {F}:1\n"
-ACTION = f"Action {A} {G} 1 1 {T} CreateNewDelegationBond {K} - {F} 10 - unread true\n"
+ACTION = f"Action {A} {G} 1 1 {T} Create {K} - {F} 10 - unread true\n"
 TRACE = ("Staking 1\nRules 10 3 4 1 0 1 -\n"
          f"Begin {A} {G} 1 - 1:{T} - - 0:0:0\n" + ACTION
          + f"Actions {A} 20 0 10 {K}:10:{F}:1:1:-:A {F}:0 10:0:0\n"

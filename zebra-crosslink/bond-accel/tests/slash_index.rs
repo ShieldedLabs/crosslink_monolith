@@ -24,9 +24,9 @@ fn slash_index_matches_the_definition() {
                         index.create(bond, finalizer);
                         brute.create(bond, finalizer, h);
                     }
-                    Action::Retarget { bond, to } => {
-                        index.retarget(bond, to, h);
-                        brute.retarget(bond, to, h);
+                    Action::Redelegate { bond, to } => {
+                        index.redelegate(bond, to, h);
+                        brute.redelegate(bond, to, h);
                     }
                     Action::Unbond { bond } | Action::Burn { bond } => {
                         index.remove(bond);

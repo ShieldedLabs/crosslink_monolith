@@ -12,6 +12,6 @@ ObservedBurn ==
               IN BurnStatus(r.calendar, r.height, b.history, b.before, b.after)
        /\ \A k \in DOMAIN r.banks :
               LET f == r.banks[k]
-              IN LockboxBurn(f.targeted, f.before, f.after)
+              IN FinalizerRewardsBurn(f.targeted, f.before, f.after)
        /\ BurnAccounting(r.before, r.after)
 ============================================================================

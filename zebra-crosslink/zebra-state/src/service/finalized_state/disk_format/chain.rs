@@ -183,7 +183,7 @@ impl FromDisk for BlockInfo {
         // forward-compatible with any longer record a later version writes.
         //
         // NOTE: upstream's 52-byte layout (48-byte pool, ironwood at bytes[40..48]) is absent
-        // on purpose -- Crosslink writes `staking_bonded` at that offset, so a 52-byte record
+        // on purpose -- Crosslink writes `staking_delegated` at that offset, so a 52-byte record
         // would be misread. See `ValueBalance::from_bytes`.
         match bytes.as_ref().len() {
             // Crosslink with ironwood and finalizer rewards: 72-byte pool + 4-byte size.

@@ -1098,7 +1098,7 @@ pub mod compact_tx_streamer_client {
                 );
             self.inner.server_streaming(req, path, codec).await
         }
-        /// Return information about a delegation bond
+        /// Return information about a bond
         pub async fn get_bond_info(
             &mut self,
             request: impl tonic::IntoRequest<super::BondInfoRequest>,

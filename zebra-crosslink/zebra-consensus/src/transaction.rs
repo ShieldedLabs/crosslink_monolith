@@ -678,7 +678,7 @@ where
         }
         // A reward conversion is the finalizer releasing its own bank value, so the hot key it
         // last published must have authorized exactly this (bond key, amount) on this chain.
-        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
+        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
             unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
         } = staking_action
         {
@@ -707,7 +707,7 @@ where
             unreachable!("BondInfoForBlock request always responds with BondInfo")
         };
 
-        let finalizer_bank = if staking_action.kind() == StakingActionKind::ConvertFinalizerRewardToDelegationBond {
+        let finalizer_bank = if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
             let zs::Response::FinalizerRewardBalance(balance) = state
                 .oneshot(zs::Request::FinalizerRewardBalance(staking_action.target_finalizer(&network.genesis_hash().0)))
                 .await
@@ -905,7 +905,7 @@ where
 /// `height`: the key is fresh for a new bond, and otherwise the bond has the status the action
 /// needs, the withdrawal amount matches, and the staking action delay has passed.
 ///
-/// Every rule `validate_delegation_bonds` applies to a block must be applied here too, or the
+/// Every rule `validate_bonds` applies to a block must be applied here too, or the
 /// mempool admits an action that spoils every block template carrying it: the mined block is
 /// rejected, and the action stays pending, so the next template carries it again.
 /// `finalizer_bank` is the target finalizer's reward bank at the tip, read only for a conversion.
@@ -928,8 +928,8 @@ fn check_staking_action_bond_state(
 
     match (kind, bond_info) {
         (StakingActionKind::Null | StakingActionKind::PublishHotKey, _) => Ok(()),
-        (StakingActionKind::CreateNewDelegationBond, None) => Ok(()),
-        (StakingActionKind::ConvertFinalizerRewardToDelegationBond, None) => {
+        (StakingActionKind::Create, None) => Ok(()),
+        (StakingActionKind::ConvertFinalizerReward, None) => {
             if amount_zats == 0 {
                 return invalid("the conversion is of zero zats");
             }
@@ -938,17 +938,17 @@ fn check_staking_action_bond_state(
             }
             Ok(())
         }
-        (StakingActionKind::CreateNewDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond, Some(_)) => {
+        (StakingActionKind::Create | StakingActionKind::ConvertFinalizerReward, Some(_)) => {
             invalid("the bond key already exists")
         }
         (_, None) => Err(TransactionError::StakingActionBondNotFound { bond_key }),
-        (StakingActionKind::BeginDelegationUnbonding, Some(info)) => {
+        (StakingActionKind::Unbond, Some(info)) => {
             if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
             check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)
         }
-        (StakingActionKind::WithdrawDelegationBond, Some(info)) => {
+        (StakingActionKind::Withdraw, Some(info)) => {
             if !matches!(info.status, zs::BondStatus::Unbonding { .. }) {
                 return invalid("the bond is not unbonding");
             }
@@ -962,7 +962,7 @@ fn check_staking_action_bond_state(
             }
             Ok(())
         }
-        (StakingActionKind::RetargetDelegationBond, Some(info)) => {
+        (StakingActionKind::Redelegate, Some(info)) => {
             if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
@@ -1012,7 +1012,7 @@ fn check_staking_action_delay(
 
 /// Rejects a withdrawal of a bond unbonded at `unbonded_at` unless `finalized_height`, the
 /// finalized height of the chain the next block extends, has reached `required_height`, as
-/// `validate_delegation_bonds` applies the withdrawal finality rule.
+/// `validate_bonds` applies the withdrawal finality rule.
 fn check_staking_withdrawal_finality(
     bond_key: BondKey,
     unbonded_at: block::Height,
@@ -1036,8 +1036,8 @@ fn check_staking_withdrawal_finality(
 /// runs for mempool and block paths alike.
 fn check_staking_target_capability(tx: &Transaction, network: &Network) -> Result<(), TransactionError> {
     if let Some(staking_action) = tx.staking_action() {
-        // Retarget's claimed current target must pass too; whether it names the bond's actual
-        // target is a contextual check in zebra-state (validate_delegation_bonds).
+        // Redelegate's claimed current target must pass too; whether it names the bond's actual
+        // target is a contextual check in zebra-state (validate_bonds).
         for address in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()].into_iter().flatten() {
             if address.checked_identity(&network.genesis_hash().0).is_none() {
                 return Err(TransactionError::StakingActionInvalidFinalizerAddress { address });
@@ -1068,7 +1068,7 @@ fn check_staking_target_capability(tx: &Transaction, network: &Network) -> Resul
 /// For example, with period 100 and day window 10, staking is allowed on blocks 0-9, 100-109,
 /// 200-209, etc.
 ///
-/// RetargetDelegationBond is exempt from the window rule and can be submitted at any time.
+/// Redelegate is exempt from the window rule and can be submitted at any time.
 ///
 /// Returns `Ok(())` if the transaction has no staking action or is within the staking window.
 fn check_staking_day_window(
@@ -1094,13 +1094,13 @@ fn check_staking_day_window(
 
     let staking = params.staking;
 
-    // Retarget and finalizer reward conversion are exempt from staking day
+    // Redelegate and finalizer reward conversion are exempt from staking day
     // restrictions: neither moves value into or out of the staking pools from
     // outside (conversion only re-labels value already at stake). A hot-key certificate moves
     // no value either, and a finalizer whose hot key leaked must not wait for a window (D6).
     if matches!(
         staking_action.kind(),
-        StakingActionKind::RetargetDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond | StakingActionKind::PublishHotKey
+        StakingActionKind::Redelegate | StakingActionKind::ConvertFinalizerReward | StakingActionKind::PublishHotKey
     ) {
         return Ok(());
     }

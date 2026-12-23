@@ -8,8 +8,8 @@ A bond is how stake is delegated: an amount of ZEC locked and delegated to one f
 graph TD
 
   Shielded_Funds["Shielded funds"] -->|"Create"| Active
-  Lockbox -->|"Convert lockbox balance"| Active
-  Active -->|"Retarget"| Active
+  Finalizer_Rewards["Finalizer rewards"] -->|"Convert finalizer reward"| Active
+  Active -->|"Redelegate"| Active
   Active -->|"Unbond"| Unbonding
   Unbonding -->|"Withdraw, once the unbond is final"| Withdrawn
   Withdrawn -.->|"value paid out"| Shielded_Funds
@@ -19,7 +19,7 @@ graph TD
 
 A bond is active, unbonding, withdrawn or burned. An active bond is delegated to its target finalizer, counts in that finalizer's stake and earns rewards. An unbonding bond is delegated to nobody and earns nothing while it waits to be withdrawn. Withdrawn and burned are final: a slash fork burns the bonds delegated to the finalizers it terminates, and no action acts on a withdrawn or burned bond.
 
-Bonds are atomic. They are never split or merged, and retarget, unbond and withdraw act on the whole bond. The chain keeps a record of every bond for its whole life, in every state.
+Bonds are atomic. They are never split or merged, and redelegate, unbond and withdraw act on the whole bond. The chain keeps a record of every bond for its whole life, in every state.
 
 A transaction carries at most one staking action, and a coinbase transaction carries none. Staking transactions take and pay value only in the Ironwood pool, so that they share one anonymity set and the value a staking action moves is the only link to the rest of the holder's funds.
 
@@ -35,13 +35,13 @@ The bond key is derived by the holder's wallet from a secret held for the accoun
 
 The power-of-ten amount is privacy quantization: a bond cannot be recognised by its size. The value then grows with rewards, which every node computes. What stays public is the total delegated to each finalizer, because voting power is computed from it, and, at withdrawal, the bond's value.
 
-A finalizer that wants to turn its commission into stake does so through its lockbox. A conversion turns lockbox balance into a new active bond targeting that finalizer. The finalizer signs the conversion offline, and the amount need not be a power of ten, since it only relabels value that is already at stake.
+A finalizer that wants to turn its commission into stake converts its finalizer rewards. A conversion turns them into a new active bond targeting that finalizer. The finalizer signs the conversion offline, and the amount need not be a power of ten, since it only relabels value that is already at stake.
 
-## Retargeting
+## Redelegating
 
-A holder can retarget a bond to another finalizer at any time. A retarget moves no value into or out of the staking pools, and stake must be able to leave a finalizer whenever its holder loses faith in it, so it has no calendar condition and does not reset the delay below. The action names both the finalizer the bond leaves and the finalizer it joins, which lets anyone recover the target of every bond at any earlier block by playing retargets backwards. Slash forks rely on this to find the bonds they burn.
+A holder can redelegate a bond to another finalizer at any time. A redelegate moves no value into or out of the staking pools, and stake must be able to leave a finalizer whenever its holder loses faith in it, so it has no calendar condition and does not reset the delay below. The action names both the finalizer the bond leaves and the finalizer it joins, which lets anyone recover the target of every bond at any earlier block by playing redelegates backwards. Slash forks rely on this to find the bonds they burn.
 
-Every action on an existing bond names the bond's current transaction, the one that created it or last acted on it, in the manner of a spent output. Without this, a retarget from one finalizer to another and back would make the first retarget valid again.
+Every action on an existing bond names the bond's current transaction, the one that created it or last acted on it, in the manner of a spent output. Without this, a redelegate from one finalizer to another and back would make the first redelegate valid again.
 
 ## The staking calendar
 
@@ -57,7 +57,7 @@ The calendar exists to keep stake slashable. A slash fork burns the bonds that w
 
 An exit takes two staking actions, each in its own transaction, on two different staking days.
 
-1. **Unbond.** The bond stops being delegated and stops earning, so its value is fixed at what it has accrued when the unbond lands. The chain moves that value from the bonded pool to the unbonded pool. The unbond names no amount, because a bond earns in every block until its unbond lands and its value depends on which block that is.
+1. **Unbond.** The bond stops being delegated and stops earning, so its value is fixed at what it has accrued when the unbond lands. The chain moves that value from the delegated pool to the undelegated pool. The unbond names no amount, because a bond earns in every block until its unbond lands and its value depends on which block that is.
 2. **Withdraw.** On a later staking day, once the delay has passed since the unbond and the chain has finalized a block after the unbond's block, the withdraw pays the bond's value into a shielded pool through ordinary shielded outputs. It names the value the unbond fixed, which the wallet reads from the chain.
 
 The finality condition carries the guarantee of the calendar through finality stalls. A withdraw is judged against the newest TFC on the chain it extends, so a stall holds back every exit begun after finality last advanced, and the stake behind a stalled roster stays slashable while users decide what to do. A withdraw also never rests on an unbond that a rollback could undo. A chain that has finalized nothing holds every withdrawal.
@@ -86,12 +86,12 @@ Only two designs give up a single property: two transactions give up the single 
 
 ## Where a bond's value lives
 
-The chain tracks three staking pools. The bonded pool holds the value of active bonds, the unbonded pool the value of unbonding bonds, and the lockbox pool the lockbox balances. A create moves value from a transaction into the bonded pool, an unbond moves it to the unbonded pool, and a withdraw moves it out of the unbonded pool into the transaction's balance. A burn moves nothing: the burned value stays counted in the pool that held it, and no action can pay it out. [Rewards](./rewards.md) explains how value is added to the pools.
+The chain tracks three staking pools. The delegated pool holds the value of active bonds, the undelegated pool the value of unbonding bonds, and the finalizer rewards pool the finalizer rewards. A create moves value from a transaction into the delegated pool, an unbond moves it to the undelegated pool, and a withdraw moves it out of the undelegated pool into the transaction's balance. A burn moves nothing: the burned value stays counted in the pool that held it, and no action can pay it out. [Rewards](./rewards.md) explains how value is added to the pools.
 
 ## Several actions in one block
 
-Actions are judged in block order against the state the earlier transactions leave. A bond can be created and retargeted in one block, but not created and unbonded, since the delay has not passed. After an unbond or a withdraw, no action in the same block acts on the bond. No staking action is valid before staking begins, at a height that opens a staking day (see [Activation](../trailing-finality/activation.md)). And a reorganization that removes a block removes its actions and restores each bond to the state of the new chain.
+Actions are judged in block order against the state the earlier transactions leave. A bond can be created and redelegated in one block, but not created and unbonded, since the delay has not passed. After an unbond or a withdraw, no action in the same block acts on the bond. No staking action is valid before staking begins, at a height that opens a staking day (see [Activation](../trailing-finality/activation.md)). And a reorganization that removes a block removes its actions and restores each bond to the state of the new chain.
 
 ## What is open
 
-Whether a retarget should be limited by the calendar, since a holder can move a bond between finalizers in every block, and whether consensus should enforce a minimum fee on a staking action, are open (see the Open issues of the ZIP).
+Whether a redelegate should be limited by the calendar, since a holder can move a bond between finalizers in every block, and whether consensus should enforce a minimum fee on a staking action, are open (see the Open issues of the ZIP).

@@ -2,7 +2,7 @@
 //!
 //! A slash of finalizer `f` at height `h` burns every active bond that was delegated to `f` at
 //! any height in `[h - window, h]` (`ASSUME_SLASH_BURNS_WHOLE_BONDS`; the window reaches back
-//! two staking days, OV:509). That is the bonds aimed at `f` now, plus those that retargeted
+//! two staking days, OV:509). That is the bonds aimed at `f` now, plus those that redelegated
 //! away from `f` inside the window. The node finds them with a scan of every bond ever created
 //! plus the window's transactions (`zebra_db/slashing.rs`). The node also empties `f`'s bank
 //! (`burn_finalizer_banks` in zebra-state's `service.rs`), which no model here does yet.
@@ -37,8 +37,8 @@ impl SlashIndex {
         self.target.insert(bond, f);
     }
 
-    pub fn retarget(&mut self, bond: BondId, to: FinId, h: u32) {
-        let from = self.target.insert(bond, to).expect("retargeted bonds are active");
+    pub fn redelegate(&mut self, bond: BondId, to: FinId, h: u32) {
+        let from = self.target.insert(bond, to).expect("redelegated bonds are active");
         if from == to {
             return;
         }
@@ -92,7 +92,7 @@ impl SlashIndex {
 #[derive(Clone, Debug, Default)]
 pub struct BruteSlash {
     window: u32,
-    /// Per bond: `(height from, finalizer)` for every delegation, and whether it is active.
+    /// Per bond: `(height from, finalizer)` for every finalizer it has targeted, and whether it is active.
     history: BTreeMap<BondId, (Vec<(u32, FinId)>, bool)>,
 }
 
@@ -105,8 +105,8 @@ impl BruteSlash {
         self.history.insert(bond, (vec![(h, f)], true));
     }
 
-    pub fn retarget(&mut self, bond: BondId, to: FinId, h: u32) {
-        self.history.get_mut(&bond).expect("retargeted bonds exist").0.push((h, to));
+    pub fn redelegate(&mut self, bond: BondId, to: FinId, h: u32) {
+        self.history.get_mut(&bond).expect("redelegated bonds exist").0.push((h, to));
     }
 
     pub fn remove(&mut self, bond: BondId) {
@@ -116,14 +116,14 @@ impl BruteSlash {
     pub fn burn_set(&self, f: FinId, h: u32) -> BTreeSet<BondId> {
         let oldest = h.saturating_sub(self.window);
         let mut set = BTreeSet::new();
-        for (&bond, (delegations, active)) in &self.history {
+        for (&bond, (targets, active)) in &self.history {
             if !active {
                 continue;
             }
-            // Delegation i covers heights [from_i, from_{i+1}]: a retarget at height t means the
+            // Target i covers heights [from_i, from_{i+1}]: a redelegate at height t means the
             // bond was delegated to the old finalizer at t too, as the index counts it.
-            for (i, &(from, target)) in delegations.iter().enumerate() {
-                let until = delegations.get(i + 1).map_or(u32::MAX, |&(next, _)| next);
+            for (i, &(from, target)) in targets.iter().enumerate() {
+                let until = targets.get(i + 1).map_or(u32::MAX, |&(next, _)| next);
                 if target == f && from <= h && until >= oldest {
                     set.insert(bond);
                 }

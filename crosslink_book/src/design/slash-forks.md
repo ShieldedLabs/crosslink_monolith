@@ -8,7 +8,7 @@ Finality is worth having only if failing at it has a price, and in a Tendermint-
 
 This is the last step of the accountability chain described in [The Five Component Model](../concepts/five-component-model.md). Finalizers prevent rollbacks, and stakers hold finalizers accountable by moving their bonds. Users, collectively, hold stakers accountable: if stakers fail in that duty, users can disempower and punish them with an emergency user-led hard fork. A slash fork is that power used in a structured way, with a tested implementation and few inputs, and not as an ad hoc code change made under time pressure.
 
-The design is a stick held in reserve. If misbehaviour is visible early, delegators retarget their bonds away before the burn window opens, and the finalizer loses its stake to the threat and not to a fork. A delegator who stays on a failed finalizer accepts the risk. This works only if delegators expect users to adopt a fork, so the norm has to be known in advance and adopting a fork has to be cheap.
+The design is a stick held in reserve. If misbehaviour is visible early, delegators redelegate their bonds away before the burn window opens, and the finalizer loses its stake to the threat and not to a fork. A delegator who stays on a failed finalizer accepts the risk. This works only if delegators expect users to adopt a fork, so the norm has to be known in advance and adopting a fork has to be cheap.
 
 ## When a slash fork is legitimate
 
@@ -28,23 +28,23 @@ A slash fork rule has three parts: an activation height on the proof-of-work cha
 A node with no rules in its configuration is not on a slash fork, and every slash fork is a hard fork: nothing in consensus, no finalizer and no miner triggers one. The rules take effect in two places.
 
 - On the BFT chain, from the rule's BFT height, the terminated finalizers leave the voting roster. The finalizers ranked just below the cut take their places, and the quorum is computed on the reduced roster, so the remaining finalizers can reach two thirds again. A terminated finalizer remains a finalizer: if stake delegated to it after the burn ranks high enough, it returns to the roster. See [Excluding terminated finalizers](../zips/draft-shieldedlabs-crosslink-slash-forks.md#excluding-terminated-finalizers).
-- On the proof-of-work chain, at the activation height, the bonds delegated to the terminated finalizers are burned, along with their lockboxes. See [Burning bonds](../zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
+- On the proof-of-work chain, at the activation height, the bonds delegated to the terminated finalizers are burned, along with their finalizer rewards. See [Burning bonds](../zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
 
 The voting roster after a slash is a function of the finalized snapshot of the previous certificate and the rules alone. It cannot depend on staking actions up to the proof-of-work tip, or on the highest certificate the proof-of-work chain points at, because Tenderlink assumes every finalizer has the same roster and different chains may validly disagree about recent proof-of-work. See [Rationale for the voting roster and the vote namespace](../zips/draft-shieldedlabs-crosslink-slash-forks.md#rationale-for-the-voting-roster-and-the-vote-namespace).
 
 ## What burns
 
-Most staking actions already on the chain are unrelated to any terminated finalizer. Reclaiming them would be unjust, would need extra machinery, and in a long stall would look like a very large reorganization. A slash fork therefore respects them, and burns only the bonds delegated to a terminated finalizer in a window of about five days before the activation height on the Crosslink test network, together with the finalizer's own lockbox. Burned value moves to no one, so nobody gains by causing a burn.
+Most staking actions already on the chain are unrelated to any terminated finalizer. Reclaiming them would be unjust, would need extra machinery, and in a long stall would look like a very large reorganization. A slash fork therefore respects them, and burns only the bonds delegated to a terminated finalizer in a window of about five days before the activation height on the Crosslink test network, together with the finalizer's own rewards. Burned value moves to no one, so nobody gains by causing a burn.
 
-The window exists because of how bonds leave. If only the bonds delegated at the activation height burned, a delegator who saw misbehaviour coming could unbond, wait out the staking action delay, withdraw and be gone before the burn. The window is the shortest one in which no bond that was delegated can have withdrawn by the activation height, and every activation height is a multiple of the staking period so that one length serves every rule. A bond that retargets away from the terminated finalizer inside the window still burns, so stake cannot hop to a safe finalizer at the last moment, while a retarget before the window costs nothing and is a delegator's own act of accountability. See [The slash window](../zips/draft-shieldedlabs-crosslink-slash-forks.md#the-slash-window).
+The window exists because of how bonds leave. If only the bonds delegated at the activation height burned, a delegator who saw misbehaviour coming could unbond, wait out the staking action delay, withdraw and be gone before the burn. The window is the shortest one in which no bond that was delegated can have withdrawn by the activation height, and every activation height is a multiple of the staking period so that one length serves every rule. A bond that redelegates away from the terminated finalizer inside the window still burns, so stake cannot hop to a safe finalizer at the last moment, while a redelegate before the window costs nothing and is a delegator's own act of accountability. See [The slash window](../zips/draft-shieldedlabs-crosslink-slash-forks.md#the-slash-window).
 
-The finalizer's lockbox burns too. Otherwise a terminated finalizer could convert its accumulated commission into a fresh bond after the activation height, keep its stake and its way back onto the roster, and only its delegators would be punished. See [Rationale for the burn](../zips/draft-shieldedlabs-crosslink-slash-forks.md#rationale-for-the-burn).
+The finalizer's rewards burn too. Otherwise a terminated finalizer could convert its accumulated commission into a fresh bond after the activation height, keep its stake and its way back onto the roster, and only its delegators would be punished. See [Rationale for the burn](../zips/draft-shieldedlabs-crosslink-slash-forks.md#rationale-for-the-burn).
 
 For example, let finalizer T be terminated at activation height A.
 
 - A bond delegated to T throughout the window burns.
 - A bond unbonded from T inside the window burns, because its earliest withdrawal falls after A.
-- A bond retargeted from T to another finalizer inside the window burns, and so does one retargeted onto T.
+- A bond redelegated from T to another finalizer inside the window burns, and so does one redelegated onto T.
 - A bond that left T before the window opened does not burn, and neither does one created on T at or after A.
 
 The [worked example](../zips/draft-shieldedlabs-crosslink-slash-forks.md#worked-example) in the ZIP follows eight such bonds with block heights.

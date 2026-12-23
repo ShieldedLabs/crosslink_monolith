@@ -6,13 +6,13 @@ The _Ledger State_ is a conceptual and practical data structure which can be com
 
 ## The Roster
 
-Crosslink's addition to Ledger State is embodied in the _PoS roster_, aka the _roster_ for short, which tracks [_delegation bonds_](../design/staking/bonds.md) created by stakers and targeting specific finalizers. A finalizer's voting power is the sum of all bonds targeting it, and the top `N` finalizers by voting power form the _active roster_ (see [Finalizers and Rosters](../design/staking/finalizers-and-rosters.md)).
+Crosslink's addition to Ledger State is embodied in the _PoS roster_, aka the _roster_ for short, which tracks [_bonds_](../design/staking/bonds.md) created by stakers and targeting specific finalizers. A finalizer's voting power is the sum of all bonds targeting it, and the top `N` finalizers by voting power form the _active roster_ (see [Finalizers and Rosters](../design/staking/finalizers-and-rosters.md)).
 
 A finalizer is identified on-chain solely by its key and its published consent capability[^multi-key-finalizers]. People may mean a specific person, organization, entity, computer server, etc... when they say "finalizer", but in this book we use the term _finalizer_ as a shorthand for "whichever entity controls the keys for a given on-chain finalizer identity".
 
 [^multi-key-finalizers]: Any particular entity may produce any number of finalizer identities of course, although for economic or social reasons, we expect many finalizers to be motivated to hang their reputation on one or just a few well-known identities.
 
-Each bond is controlled by its own key, which enables retargeting, unbonding, and withdrawing that bond (a good wallet should manage these keys on behalf of users without their need to directly know or care about them for safe operation). These keys are unique to the bond itself and are not linked on-chain to a user's other bonds or other activity.
+Each bond is controlled by its own key, which enables redelegating, unbonding, and withdrawing that bond (a good wallet should manage these keys on behalf of users without their need to directly know or care about them for safe operation). These keys are unique to the bond itself and are not linked on-chain to a user's other bonds or other activity.
 
 ## Ledger State Invariants
 

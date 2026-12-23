@@ -2,19 +2,19 @@
 //!
 //! To burn the bonds of a finalizer `T` slashed at activation height `A`, we must
 //! find every bond delegated to `T` at the end of any block in the window `[A - W, A)`. This
-//! includes bonds still pointing at `T` (sitting ducks) and bonds that retargeted
+//! includes bonds still pointing at `T` (sitting ducks) and bonds that redelegated
 //! or unbonded away from `T` inside the window (cockroaches/fleers).
 //!
-//! Because a Retarget action names both its `from` and `to` finalizers, the whole
+//! Because a Redelegate action names both its `from` and `to` finalizers, the whole
 //! computation is lazy and local: just before the activation block's staking
 //! actions, combine the current bond state (which names every bond still parked on,
 //! or unbonding from, a terminated finalizer) with a read of the blocks after `A - W`
-//! and below `A` (whose Retarget `from`s name every bond that left one inside the window).
+//! and below `A` (whose Redelegate `from`s name every bond that left one inside the window).
 //! No genesis scan, no persistent index, no background catch-up.
 //!
 //! @Note: Unbond names no `from`, so an unbonding bond is found through its status instead,
 //! which keeps the target and dates the unbond. Adding `from` to Unbond, to find it in the
-//! scan like Retarget, was tried and dropped: it changes the wire format and adds a
+//! scan like Redelegate, was tried and dropped: it changes the wire format and adds a
 //! consensus rule, and the Unbonding status can't go anyway. Issuance and the roster need
 //! to know which bonds are active, and the withdrawal delay needs the unbond height;
 //! finding that height by scanning back for the unbond would cost a node an unbounded scan
@@ -27,7 +27,7 @@ use zcash_primitives::bft::PubKeyID;
 use zebra_chain::block::{Block, Height};
 
 use crate::service::{
-    finalized_state::disk_format::{BondKey, DelegationBond},
+    finalized_state::disk_format::{BondKey, Bond},
     non_finalized_state::BondStatusInChain,
 };
 
@@ -53,16 +53,16 @@ fn slash_window_heights(activation: Height, slash_analysis_window: u32) -> std::
 /// A bond that leaves `T` in block `activation - W` itself is spared: it is no longer
 /// on `T` at the end of that block.
 ///
-/// Every delegation stretch onto a slashed finalizer is caught by exactly one of
+/// Every stretch of a bond on a slashed finalizer is caught by exactly one of
 /// two checks:
 /// - the stretch reaches the present: the bond still targets `T` in `bonds`, either
 ///   Active, or Unbonding with its unbond in one of the [`slash_window`] blocks
 ///   (unbonding keeps the target, and `unbonded_at` dates the stretch's end);
-/// - the stretch ended with a Retarget in one of the [`slash_window`] blocks: that
+/// - the stretch ended with a Redelegate in one of the [`slash_window`] blocks: that
 ///   action's `from` is `T`.
 /// Both read the same heights, so the window has one fencepost.
 /// A stretch that *began* in the window needs no check of its own — it either
-/// still stands (first case) or ended by retarget (second) or by unbonding
+/// still stands (first case) or ended by redelegate (second) or by unbonding
 /// (first, via the kept target).
 ///
 /// Withdrawn bonds are skipped, and none of them escapes: the slash analysis window is
@@ -72,7 +72,7 @@ fn slash_window_heights(activation: Height, slash_analysis_window: u32) -> std::
 /// `activation` at the start of a staking day.
 pub fn slash_burn_set(
     chain_id: &[u8; 32],
-    bonds: &HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
+    bonds: &HashMap<BondKey, (Bond, BondStatusInChain)>,
     window_blocks: impl IntoIterator<Item = Arc<Block>>,
     slashed: &BTreeSet<PubKeyID>,
     activation: Height,
@@ -99,7 +99,7 @@ pub fn slash_burn_set(
 
     for block in window_blocks {
         for tx in block.transactions.iter() {
-            if let Some(StakingAction::RetargetDelegationBond { unique_pubkey, from_finalizer, .. }) =
+            if let Some(StakingAction::Redelegate { unique_pubkey, from_finalizer, .. }) =
                 tx.staking_action()
             {
                 if slashed.contains(&from_finalizer.identity(chain_id)) {
@@ -129,10 +129,10 @@ mod tests {
     use super::slash_burn_set;
     use zcash_primitives::bft::{BondSignature, PubKeyID};
     use crate::service::{
-        burn_delegation_bonds,
-        finalized_state::disk_format::{BondKey, BondStatus, DelegationBond, TransactionLocation},
+        burn_bonds,
+        finalized_state::disk_format::{BondKey, BondStatus, Bond, TransactionLocation},
         non_finalized_state::{BondStatusInChain, Chain},
-        update_chain_tip_with_delegation_bond,
+        update_chain_tip_with_bond,
     };
 
     // Heights on the prototype calendar, so the tests follow it when it changes. The window is
@@ -151,11 +151,11 @@ mod tests {
         TransactionLocation::from_usize(Height(height), 1)
     }
 
-    fn bond(target: PubKeyID, created: u32) -> DelegationBond {
-        DelegationBond::new(Amount::try_from(BOND_ZATS).unwrap(), target, loc(created))
+    fn bond(target: PubKeyID, created: u32) -> Bond {
+        Bond::new(Amount::try_from(BOND_ZATS).unwrap(), target, loc(created))
     }
 
-    fn burn_set(bonds: &HashMap<BondKey, (DelegationBond, BondStatusInChain)>) -> BTreeSet<BondKey> {
+    fn burn_set(bonds: &HashMap<BondKey, (Bond, BondStatusInChain)>) -> BTreeSet<BondKey> {
         slash_burn_set(&[0; 32], bonds, std::iter::empty(), &BTreeSet::from([SLASHED]), Height(ACTIVATION), WINDOW)
     }
 
@@ -171,15 +171,15 @@ mod tests {
         let key = BondKey([1; 32]);
         let mut bonds = HashMap::from([(key, (bond(SLASHED, 100), BondStatusInChain::Active))]);
         let mut pools = ValueBalance::<NonNegative>::zero();
-        pools.set_staking_bonded_amount(Amount::try_from(BOND_ZATS).unwrap());
+        pools.set_staking_delegated_amount(Amount::try_from(BOND_ZATS).unwrap());
 
-        update_chain_tip_with_delegation_bond(
+        update_chain_tip_with_bond(
             &mut pools,
             &mut bonds,
             &mut vec![HashMap::new()],
             &mut HashMap::new(),
             &[0; 32],
-            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
+            &StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
         )
@@ -191,7 +191,7 @@ mod tests {
         let burned = burn_set(&bonds);
         assert_eq!(burned, BTreeSet::from([key]));
 
-        let reverts = burn_delegation_bonds(&mut bonds, &burned);
+        let reverts = burn_bonds(&mut bonds, &burned);
         assert_eq!(bonds[&key].1, BondStatusInChain::Burned);
         assert_eq!(reverts, vec![(key, unbonding)]);
     }
@@ -210,7 +210,7 @@ mod tests {
             std::iter::empty(),
         );
 
-        assert_eq!(burn_set(&chain.delegation_bonds), BTreeSet::from([key]));
+        assert_eq!(burn_set(&chain.bonds), BTreeSet::from([key]));
     }
 
     #[test]

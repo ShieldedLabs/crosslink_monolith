@@ -27,8 +27,8 @@ pub struct ValueBalance<C> {
     orchard: Amount<C>,
     deferred: Amount<C>,
     ironwood: Amount<C>,
-    staking_bonded: Amount<C>,
-    staking_unbonded: Amount<C>,
+    staking_delegated: Amount<C>,
+    staking_undelegated: Amount<C>,
     /// Crosslink: finalizer commissions, one tenth of every bond's block reward, held
     /// per finalizer until converted into a bond (see `finalizer_reward_by_key`).
     finalizer_rewards: Amount<C>,
@@ -78,18 +78,18 @@ where
         }
     }
 
-    /// Creates a [`ValueBalance`] from the given staking_bonded amount.
-    pub fn from_staking_bonded_amount(staking_bonded_amount: Amount<C>) -> Self {
+    /// Creates a [`ValueBalance`] from the given staking_delegated amount.
+    pub fn from_staking_delegated_amount(staking_delegated_amount: Amount<C>) -> Self {
         ValueBalance {
-            staking_bonded: staking_bonded_amount,
+            staking_delegated: staking_delegated_amount,
             ..ValueBalance::zero()
         }
     }
 
-    /// Creates a [`ValueBalance`] from the given staking_unbonded amount.
-    pub fn from_staking_unbonded_amount(staking_unbonded_amount: Amount<C>) -> Self {
+    /// Creates a [`ValueBalance`] from the given staking_undelegated amount.
+    pub fn from_staking_undelegated_amount(staking_undelegated_amount: Amount<C>) -> Self {
         ValueBalance {
-            staking_unbonded: staking_unbonded_amount,
+            staking_undelegated: staking_undelegated_amount,
             ..ValueBalance::zero()
         }
     }
@@ -187,25 +187,25 @@ where
         self
     }
 
-    /// Returns the staking_bonded amount.
-    pub fn staking_bonded_amount(&self) -> Amount<C> {
-        self.staking_bonded
+    /// Returns the staking_delegated amount.
+    pub fn staking_delegated_amount(&self) -> Amount<C> {
+        self.staking_delegated
     }
 
-    /// Sets the staking_bonded amount without affecting other amounts.
-    pub fn set_staking_bonded_amount(&mut self, staking_bonded_amount: Amount<C>) -> &Self {
-        self.staking_bonded = staking_bonded_amount;
+    /// Sets the staking_delegated amount without affecting other amounts.
+    pub fn set_staking_delegated_amount(&mut self, staking_delegated_amount: Amount<C>) -> &Self {
+        self.staking_delegated = staking_delegated_amount;
         self
     }
 
-    /// Returns the staking_unbonded amount.
-    pub fn staking_unbonded_amount(&self) -> Amount<C> {
-        self.staking_unbonded
+    /// Returns the staking_undelegated amount.
+    pub fn staking_undelegated_amount(&self) -> Amount<C> {
+        self.staking_undelegated
     }
 
-    /// Sets the staking_unbonded amount without affecting other amounts.
-    pub fn set_staking_unbonded_amount(&mut self, staking_unbonded_amount: Amount<C>) -> &Self {
-        self.staking_unbonded = staking_unbonded_amount;
+    /// Sets the staking_undelegated amount without affecting other amounts.
+    pub fn set_staking_undelegated_amount(&mut self, staking_undelegated_amount: Amount<C>) -> &Self {
+        self.staking_undelegated = staking_undelegated_amount;
         self
     }
 
@@ -219,8 +219,8 @@ where
             orchard: zero,
             deferred: zero,
             ironwood: zero,
-            staking_bonded: zero,
-            staking_unbonded: zero,
+            staking_delegated: zero,
+            staking_undelegated: zero,
             finalizer_rewards: zero,
         }
     }
@@ -255,8 +255,8 @@ where
             orchard: self.orchard.constrain().map_err(Orchard)?,
             deferred: self.deferred.constrain().map_err(Deferred)?,
             ironwood: self.ironwood.constrain().map_err(Ironwood)?,
-            staking_bonded: self.staking_bonded.constrain().map_err(StakingBonded)?,
-            staking_unbonded: self.staking_unbonded.constrain().map_err(StakingUnbonded)?,
+            staking_delegated: self.staking_delegated.constrain().map_err(StakingDelegated)?,
+            staking_undelegated: self.staking_undelegated.constrain().map_err(StakingUndelegated)?,
             finalizer_rewards: self.finalizer_rewards.constrain().map_err(FinalizerRewards)?,
         })
     }
@@ -289,8 +289,8 @@ impl ValueBalance<NegativeAllowed> {
             + self.sapling
             + self.orchard
             + self.ironwood
-            + self.staking_bonded
-            + self.staking_unbonded
+            + self.staking_delegated
+            + self.staking_undelegated
             + self.finalizer_rewards)?
             .constrain::<NonNegative>()
     }
@@ -443,16 +443,16 @@ impl ValueBalance<NonNegative> {
         // `from_orchard_amount` and then applied them with `set_orchard_value_balance`, so the
         // staking pools were never populated and `orchard` was overwritten three times. Each
         // pool now gets MAX_MONEY / 8, keeping the seven-pool total under MAX_MONEY.
-        let fake_staking_bonded_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
-        let fake_staking_unbonded_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
+        let fake_staking_delegated_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
+        let fake_staking_undelegated_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
 
         fake_value_pool.set_transparent_value_balance(fake_transparent_value_balance);
         fake_value_pool.set_sprout_value_balance(fake_sprout_value_balance);
         fake_value_pool.set_sapling_value_balance(fake_sapling_value_balance);
         fake_value_pool.set_orchard_value_balance(fake_orchard_value_balance);
         fake_value_pool.set_ironwood_value_balance(fake_ironwood_value_balance);
-        fake_value_pool.set_staking_bonded_amount(fake_staking_bonded_amount);
-        fake_value_pool.set_staking_unbonded_amount(fake_staking_unbonded_amount);
+        fake_value_pool.set_staking_delegated_amount(fake_staking_delegated_amount);
+        fake_value_pool.set_staking_undelegated_amount(fake_staking_undelegated_amount);
 
         fake_value_pool
     }
@@ -460,11 +460,11 @@ impl ValueBalance<NonNegative> {
     /// To byte array
     ///
     /// Layout, 8 bytes per pool: transparent, sprout, sapling, orchard, deferred,
-    /// staking_bonded, staking_unbonded, ironwood, finalizer_rewards.
+    /// staking_delegated, staking_undelegated, ironwood, finalizer_rewards.
     ///
     /// `ironwood` is appended *last*, after the two Crosslink staking pools, rather than at
     /// upstream's offset. Upstream writes `ironwood` at bytes[40..48], which is exactly where
-    /// Crosslink already writes `staking_bonded`; adopting upstream's layout would silently
+    /// Crosslink already writes `staking_delegated`; adopting upstream's layout would silently
     /// reinterpret every existing Crosslink record's bonded stake as an Ironwood balance.
     /// Appending instead keeps 32/40/56/64-byte records written by earlier Crosslink versions
     /// parsable by [`Self::from_bytes`].
@@ -475,8 +475,8 @@ impl ValueBalance<NonNegative> {
             self.sapling.to_bytes(),
             self.orchard.to_bytes(),
             self.deferred.to_bytes(),
-            self.staking_bonded.to_bytes(),
-            self.staking_unbonded.to_bytes(),
+            self.staking_delegated.to_bytes(),
+            self.staking_undelegated.to_bytes(),
             self.ironwood.to_bytes(),
             self.finalizer_rewards.to_bytes(),
         ]
@@ -501,7 +501,7 @@ impl ValueBalance<NonNegative> {
         // Return an error early if bytes don't have the right length instead of panicking later.
         match bytes_length {
             // 48 is deliberately NOT accepted: an upstream 48-byte record has `ironwood` at
-            // bytes[40..48], where a Crosslink record has `staking_bonded`, so the two layouts
+            // bytes[40..48], where a Crosslink record has `staking_delegated`, so the two layouts
             // are indistinguishable by length. Crosslink never writes 48-byte records.
             32 | 40 | 56 | 64 | 72 => {}
             _ => return Err(Unparsable),
@@ -546,25 +546,25 @@ impl ValueBalance<NonNegative> {
             _ => return Err(Unparsable),
         };
 
-        let staking_bonded = match bytes_length {
+        let staking_delegated = match bytes_length {
             32 | 40 => Amount::zero(),
             56 | 64 | 72 => Amount::from_bytes(
                 bytes[40..48]
                     .try_into()
-                    .expect("staking_bonded amount should be parsable"),
+                    .expect("staking_delegated amount should be parsable"),
             )
-            .map_err(StakingBonded)?,
+            .map_err(StakingDelegated)?,
             _ => return Err(Unparsable),
         };
 
-        let staking_unbonded = match bytes_length {
+        let staking_undelegated = match bytes_length {
             32 | 40 => Amount::zero(),
             56 | 64 | 72 => Amount::from_bytes(
                 bytes[48..56]
                     .try_into()
-                    .expect("staking_unbonded amount should be parsable"),
+                    .expect("staking_undelegated amount should be parsable"),
             )
-            .map_err(StakingUnbonded)?,
+            .map_err(StakingUndelegated)?,
             _ => return Err(Unparsable),
         };
 
@@ -597,8 +597,8 @@ impl ValueBalance<NonNegative> {
             orchard,
             deferred,
             ironwood,
-            staking_bonded,
-            staking_unbonded,
+            staking_delegated,
+            staking_undelegated,
             finalizer_rewards,
         })
     }
@@ -628,11 +628,11 @@ pub enum ValueBalanceError {
     /// total amount error {0}
     Total(amount::Error),
 
-    /// staking_bonded amount error {0}
-    StakingBonded(amount::Error),
+    /// staking_delegated amount error {0}
+    StakingDelegated(amount::Error),
 
-    /// staking_unbonded amount error {0}
-    StakingUnbonded(amount::Error),
+    /// staking_undelegated amount error {0}
+    StakingUndelegated(amount::Error),
 
     /// finalizer_rewards amount error {0}
     FinalizerRewards(amount::Error),
@@ -651,8 +651,8 @@ impl fmt::Display for ValueBalanceError {
             Deferred(e) => format!("deferred amount err: {e}"),
             Ironwood(e) => format!("ironwood amount err: {e}"),
             Total(e) => format!("total amount err: {e}"),
-            StakingBonded(e) => format!("staking_bonded amount err: {e}"),
-            StakingUnbonded(e) => format!("staking_unbonded amount err: {e}"),
+            StakingDelegated(e) => format!("staking_delegated amount err: {e}"),
+            StakingUndelegated(e) => format!("staking_undelegated amount err: {e}"),
             FinalizerRewards(e) => format!("finalizer_rewards amount err: {e}"),
             Unparsable => "value balance is unparsable".to_string(),
         })
@@ -672,9 +672,9 @@ where
             orchard: (self.orchard + rhs.orchard).map_err(Orchard)?,
             deferred: (self.deferred + rhs.deferred).map_err(Deferred)?,
             ironwood: (self.ironwood + rhs.ironwood).map_err(Ironwood)?,
-            staking_bonded: (self.staking_bonded + rhs.staking_bonded).map_err(StakingBonded)?,
-            staking_unbonded: (self.staking_unbonded + rhs.staking_unbonded)
-                .map_err(StakingUnbonded)?,
+            staking_delegated: (self.staking_delegated + rhs.staking_delegated).map_err(StakingDelegated)?,
+            staking_undelegated: (self.staking_undelegated + rhs.staking_undelegated)
+                .map_err(StakingUndelegated)?,
             finalizer_rewards: (self.finalizer_rewards + rhs.finalizer_rewards)
                 .map_err(FinalizerRewards)?,
         })
@@ -727,9 +727,9 @@ where
             orchard: (self.orchard - rhs.orchard).map_err(Orchard)?,
             deferred: (self.deferred - rhs.deferred).map_err(Deferred)?,
             ironwood: (self.ironwood - rhs.ironwood).map_err(Ironwood)?,
-            staking_bonded: (self.staking_bonded - rhs.staking_bonded).map_err(StakingBonded)?,
-            staking_unbonded: (self.staking_unbonded - rhs.staking_unbonded)
-                .map_err(StakingUnbonded)?,
+            staking_delegated: (self.staking_delegated - rhs.staking_delegated).map_err(StakingDelegated)?,
+            staking_undelegated: (self.staking_undelegated - rhs.staking_undelegated)
+                .map_err(StakingUndelegated)?,
             finalizer_rewards: (self.finalizer_rewards - rhs.finalizer_rewards)
                 .map_err(FinalizerRewards)?,
         })
@@ -802,8 +802,8 @@ where
             orchard: self.orchard.neg(),
             deferred: self.deferred.neg(),
             ironwood: self.ironwood.neg(),
-            staking_bonded: self.staking_bonded.neg(),
-            staking_unbonded: self.staking_unbonded.neg(),
+            staking_delegated: self.staking_delegated.neg(),
+            staking_undelegated: self.staking_undelegated.neg(),
             finalizer_rewards: self.finalizer_rewards.neg(),
         }
     }

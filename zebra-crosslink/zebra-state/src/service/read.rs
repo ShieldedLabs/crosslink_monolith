@@ -16,7 +16,7 @@ use crate::service;
 
 pub mod address;
 pub mod block;
-pub mod delegation;
+pub mod bond;
 pub mod difficulty;
 pub mod find;
 pub mod tree;
@@ -50,8 +50,8 @@ pub use tree::{
     sapling_tree,
 };
 #[allow(unused_imports)] // public re-exports; callers use the finalized-state methods directly
-pub use delegation::{
-    bond_exists, delegation_bond, is_bond_active, is_bond_unbonding, is_bond_withdrawn,
+pub use bond::{
+    bond_exists, bond, is_bond_active, is_bond_unbonding, is_bond_withdrawn,
 };
 
 #[cfg(any(test, feature = "proptest-impl"))]

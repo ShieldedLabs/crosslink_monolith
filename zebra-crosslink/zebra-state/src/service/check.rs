@@ -27,12 +27,12 @@ use super::check;
 use crate::service::non_finalized_state::Chain;
 
 pub(crate) mod anchors;
-pub(crate) mod delegation;
+pub(crate) mod bond;
 pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
-pub use delegation::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
+pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]
@@ -422,7 +422,7 @@ pub(crate) fn difficulty_threshold_and_time_are_valid(
 /// Zcash makes a repeated transaction invalid through its spends: the second copy reuses a
 /// nullifier or an outpoint. A transaction with no spends escapes that, such as a VCrosslink
 /// transaction carrying only a staking action, whose signature does not pin it to a height. A
-/// retarget from A to B, mined again after its bond is moved back to A, passes every staking
+/// redelegate from A to B, mined again after its bond is moved back to A, passes every staking
 /// rule. `Chain::push` asserts that no repeat reaches it, so this check has to come first.
 pub(crate) fn transactions_are_new_to_chain(
     semantically_verified: &SemanticallyVerifiedBlock,

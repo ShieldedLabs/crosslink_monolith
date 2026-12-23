@@ -140,7 +140,7 @@ impl Model for Index {
         self.total += amount as u128;
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         let (p, e, from) = self.bonds[&bond];
         self.bonds.insert(bond, (p, e, to));
         let w = self.weight(p, e);

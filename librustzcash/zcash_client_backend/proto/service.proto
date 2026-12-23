@@ -353,7 +353,7 @@ service CompactTxStreamer {
     rpc GetAddressUtxos(GetAddressUtxosArg) returns (GetAddressUtxosReplyList) {}
     rpc GetAddressUtxosStream(GetAddressUtxosArg) returns (stream GetAddressUtxosReply) {}
 
-    // Return information about a delegation bond
+    // Return information about a bond
     rpc GetBondInfo(BondInfoRequest) returns (BondInfoResponse) {}
 
     // Request the faucet (if attached) donates to the given address

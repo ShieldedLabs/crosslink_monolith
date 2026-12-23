@@ -11,7 +11,7 @@ use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
 use zebra_chain::parameters::testnet::RegtestParameters;
 use zebra_chain::parameters::Network;
-use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
+use zebra_state::{BondKey, BondStatusInChain, Bond, TransactionLocation};
 
 /// Keys order as the ids do: a tag byte (bonds and finalizers never share a key in the node),
 /// then the id big-endian.
@@ -38,7 +38,7 @@ fn network() -> Network {
 fn check(spec: &Spec, policy: Policy, network: &Network) {
     assert_eq!(network.crosslink_parameters().active_roster_max_n, policy.roster_n, "the model ranks the roster the network does");
     let mut model = Eager::new(policy, Dust::ToBiggest);
-    let mut bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)> = HashMap::new();
+    let mut bonds: HashMap<BondKey, (Bond, BondStatusInChain)> = HashMap::new();
     let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
     for (i, block) in spec.generate().iter().enumerate() {
         let height = Height(1 + i as u32);
@@ -46,7 +46,7 @@ fn check(spec: &Spec, policy: Policy, network: &Network) {
             match *a {
                 Action::Create { bond, amount, finalizer } => {
                     model.create(bond, amount, finalizer);
-                    let created = DelegationBond {
+                    let created = Bond {
                         amount: Amount::<NonNegative>::try_from(amount).expect("workload amounts are valid"),
                         target_finalizer: fin_key(finalizer),
                         created_at: TransactionLocation::from_usize(height, 0),
@@ -54,9 +54,9 @@ fn check(spec: &Spec, policy: Policy, network: &Network) {
                     };
                     bonds.insert(bond_key(bond), (created, BondStatusInChain::Active));
                 }
-                Action::Retarget { bond, to } => {
-                    model.retarget(bond, to);
-                    bonds.get_mut(&bond_key(bond)).expect("retargeted bonds exist").0.target_finalizer = fin_key(to);
+                Action::Redelegate { bond, to } => {
+                    model.redelegate(bond, to);
+                    bonds.get_mut(&bond_key(bond)).expect("redelegated bonds exist").0.target_finalizer = fin_key(to);
                 }
                 // A removed bond is not Active, which is all the payout looks at.
                 Action::Unbond { bond } => {
@@ -70,13 +70,13 @@ fn check(spec: &Spec, policy: Policy, network: &Network) {
                 Action::Withdraw { bond } => {
                     model.withdraw(bond);
                 }
-                // As `ConvertFinalizerRewardToDelegationBond` applies it: the bank pays, and a new
+                // As `ConvertFinalizerReward` applies it: the bank pays, and a new
                 // bond aimed at the finalizer is created.
                 Action::Convert { bond, finalizer, amount } => {
                     model.convert(bond, finalizer, amount);
                     let bank = banks.get_mut(&fin_key(finalizer)).expect("a converting finalizer has a bank");
                     *bank -= amount;
-                    let created = DelegationBond {
+                    let created = Bond {
                         amount: Amount::<NonNegative>::try_from(amount).expect("conversions are valid amounts"),
                         target_finalizer: fin_key(finalizer),
                         created_at: TransactionLocation::from_usize(height, 0),

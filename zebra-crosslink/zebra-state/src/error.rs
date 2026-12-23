@@ -469,9 +469,9 @@ pub enum ValidateContextError {
     #[non_exhaustive]
     DroppedUnusedBlock,
 
-    #[error("invalid delegation bond operation: {0}")]
+    #[error("invalid bond operation: {0}")]
     #[non_exhaustive]
-    InvalidDelegationBond(String),
+    InvalidBond(String),
 
     #[error("hot-key certificate for {identity} has version {key_version}, not above version {in_force} in force")]
     #[non_exhaustive]

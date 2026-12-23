@@ -71,7 +71,7 @@ pub(super) fn after_rewards(chain: &Chain, hash: Hash) {
 /// The order of these rows carries the raw, big-endian key order, independently
 /// of the payout sorter. Include targets with an empty bank for the same reason.
 fn balances(chain: &Chain) -> String {
-    let mut bonds = chain.delegation_bonds.iter().collect::<Vec<_>>();
+    let mut bonds = chain.bonds.iter().collect::<Vec<_>>();
     bonds.sort_unstable_by_key(|(key, _)| key.0);
     let mut targets = chain.finalizer_rewards.keys().copied().collect::<Vec<_>>();
     let entries = list(bonds.into_iter().map(|(key, (bond, state))| {
@@ -92,6 +92,6 @@ fn balances(chain: &Chain) -> String {
         format!("{}:{}", blake3::hash(&key.0), chain.finalizer_rewards.get(&key).copied().unwrap_or(0))
     }));
     let pools = &chain.chain_value_pools;
-    format!("{entries} {banks} {}:{}:{}", u64::from(pools.staking_bonded_amount()),
-            u64::from(pools.staking_unbonded_amount()), u64::from(pools.finalizer_rewards_amount()))
+    format!("{entries} {banks} {}:{}:{}", u64::from(pools.staking_delegated_amount()),
+            u64::from(pools.staking_undelegated_amount()), u64::from(pools.finalizer_rewards_amount()))
 }

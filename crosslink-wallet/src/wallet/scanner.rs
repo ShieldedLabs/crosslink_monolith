@@ -186,7 +186,7 @@ pub fn scan_tx_transparent<'a>(
 /// transparent pass of the same tx. Returns whether a bond was recorded.
 pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], contains_my_t_spend: bool, height: u32, ctx: &ScanCtx) -> bool {
     let Some(staking_action) = tx.staking_action() else { return false };
-    // Create and Convert both mint a bond (Convert is funded by the finalizer bank,
+    // Create and ConvertFinalizerReward both mint a bond (the latter is funded by the finalizer bank,
     // but the fee-paying notes are still ours)
     let Some((_target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
     let unique_pubkey = staking_action.unique_pubkey();

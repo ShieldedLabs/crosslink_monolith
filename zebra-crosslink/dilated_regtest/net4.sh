@@ -191,7 +191,7 @@ setup() {
   hook before_staking || return 1
   mine_to "$STAKING_HEIGHT"
   for n in $NODES; do
-    cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{CreateNewDelegationBond:{amount_zats:$a,target_finalizer:$f}}')
+    cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{Create:{amount_zats:$a,target_finalizer:$f}}')
     r=$(wtx 0 wallet_staking_action "[$cmd]"); BOND_TX[$n]=$(txid_of "$r")
     [ -n "${BOND_TX[$n]}" ] || { fail "bond -> node$n: $r"; return 1; }
     say "bond $BOND zats wallet0 -> node$n's finalizer: ${BOND_TX[$n]}"

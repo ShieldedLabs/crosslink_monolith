@@ -2,7 +2,7 @@
 //!
 //! For each (bonds B, finalizers F), B bonds of 10^6..10^11 zats are spread uniformly over F
 //! finalizers; 20 warm-up blocks let banks form; then 200 timed blocks each pay the PoS total
-//! and apply 5 creates, 5 unbonds and 10 retargets.
+//! and apply 5 creates, 5 unbonds and 10 redelegates.
 //!
 //! `cargo run -p bond-accel --profile release-iter --bin scaling -- [--max-bonds N]`
 //!
@@ -90,7 +90,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
         }
         for _ in 0..10 {
             let i = rng.gen_range(0..active.len());
-            model.retarget(active[i], rng.gen_range(0..finalizers));
+            model.redelegate(active[i], rng.gen_range(0..finalizers));
         }
         act += t.elapsed().as_secs_f64();
         actions += 20;

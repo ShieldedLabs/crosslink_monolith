@@ -12,7 +12,7 @@ use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
 use zebra_chain::parameters::testnet::RegtestParameters;
 use zebra_chain::parameters::Network;
-use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
+use zebra_state::{BondKey, BondStatusInChain, Bond, TransactionLocation};
 
 fn key(tag: u8, id: u32) -> [u8; 32] {
     let mut k = [0u8; 32];
@@ -32,9 +32,9 @@ fn node_payout_cost() {
     println!("|---|---|---|");
     for (bonds, finalizers) in [(10_000u32, 1_000u32), (100_000, 1_000), (1_000_000, 1_000), (1_000_000, 100_000)] {
         let mut rng = ChaCha20Rng::seed_from_u64(7);
-        let mut map: HashMap<BondKey, (DelegationBond, BondStatusInChain)> = HashMap::with_capacity(bonds as usize);
+        let mut map: HashMap<BondKey, (Bond, BondStatusInChain)> = HashMap::with_capacity(bonds as usize);
         for b in 0..bonds {
-            let bond = DelegationBond {
+            let bond = Bond {
                 amount: Amount::<NonNegative>::try_from(10u64.pow(rng.gen_range(6..=11))).expect("valid amount"),
                 target_finalizer: PubKeyID(key(2, rng.gen_range(0..finalizers))),
                 created_at: TransactionLocation::from_usize(Height(1), 0),

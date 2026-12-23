@@ -52,10 +52,10 @@ Finalizer address
   finalizer through one.
 
 Stake
-: A finalizer's stake is the sum of the values of the active bonds delegated to it, plus its lockbox
-  balance.
+: A finalizer's stake is the sum of the values of the active bonds delegated to it, plus its
+  finalizer rewards.
 
-Bond (delegation bond)
+Bond
 : An amount of ZEC locked and delegated to one finalizer, earning staking rewards, controlled by a
   bond key.
 
@@ -73,8 +73,8 @@ Bond's current transaction
 : The transaction that created the bond, or the last transaction that acted on it.
 
 Staking action
-: The part of a transaction that creates, retargets, unbonds or withdraws a bond, or converts
-  lockbox balance into a bond.
+: The part of a transaction that creates, redelegates, unbonds or withdraws a bond, or converts
+  finalizer rewards into a bond.
 
 Voting roster
 : The finalizers whose votes count at a BFT height, with their stake.
@@ -97,31 +97,30 @@ Staking subsidy
 Finalizer commission
 : The share of the staking subsidy paid to roster finalizers.
 
-Lockbox
+Finalizer rewards
 : A finalizer's ledger balance of earned commission, which a staking action turns into a bond.
 
 Staking pools
-: The chain value pools that hold the value of active bonds (the bonded pool), of unbonding bonds
-  (the unbonded pool) and of lockboxes (the lockbox pool).
+: The chain value pools that hold the value of active bonds (the delegated pool), of unbonding bonds
+  (the undelegated pool) and of finalizer rewards (the finalizer rewards pool).
 
 
 # Abstract
 
 Crosslink's finalizers vote with the stake that holders delegate to them. This ZIP specifies how
-that delegation works and what it pays. A holder locks an amount of ZEC in a bond, controlled by a
-key of its own, and delegates it to a finalizer that has consented to act as one. Staking actions,
-carried in transactions of the Crosslink transaction version, create a bond, move it to another
-finalizer, unbond it and withdraw it. Creating, unbonding and withdrawing happen only on recurring
-staking days, and an exit takes two of them and waits for finality, so that a slash fork has time to
-burn a bond before its value leaves. From the bonds, every node computes the voting roster, which
-decides who votes at each BFT height, and the rewards roster, which decides who is paid commission.
-Each block's staking subsidy is divided among the bonds and the finalizers by exact integer
-arithmetic, so that every node agrees on every bond's value to the zatoshi, and accounting rules
-keep the ZEC supply whole. The ZIP also specifies how wallets stake and how they recover their bonds
-from a seed. The burning of bonds by slash forks is specified in Crosslink: Slash Forks
-[^crosslink-slash-forks]. Bonds have fixed amounts and unlinked keys, and staking transactions use
-only the Ironwood pool, but the stake delegated to each finalizer and the value of a bond at
-withdrawal are public.
+they delegate it and what it pays. A holder locks an amount of ZEC in a bond, controlled by a key of
+its own, and delegates it to a finalizer that has consented to act as one. Staking actions, carried
+in transactions of the Crosslink transaction version, create a bond, move it to another finalizer,
+unbond it and withdraw it. Creating, unbonding and withdrawing happen only on recurring staking
+days, and an exit takes two of them and waits for finality, so that a slash fork has time to burn a
+bond before its value leaves. From the bonds, every node computes the voting roster, which decides
+who votes at each BFT height, and the rewards roster, which decides who is paid commission. Each
+block's staking subsidy is divided among the bonds and the finalizers by exact integer arithmetic,
+so that every node agrees on every bond's value to the zatoshi, and accounting rules keep the ZEC
+supply whole. The ZIP also specifies how wallets stake and how they recover their bonds from a seed.
+The burning of bonds by slash forks is specified in Crosslink: Slash Forks [^crosslink-slash-forks].
+Bonds have fixed amounts and unlinked keys, and staking transactions use only the Ironwood pool, but
+the stake delegated to each finalizer and the value of a bond at withdrawal are public.
 
 
 # Motivation
@@ -133,8 +132,8 @@ keys signed.
 
 Staking must also work for ordinary holders. A holder delegates without running a node, keeps the
 key to the bond apart from the funds that created it, and can take the stake back. The protocol
-therefore needs a precise life cycle for a delegation: how it begins, how it moves from one
-finalizer to another, how it ends, and what the chain does with its value in between.
+therefore needs a precise life cycle for a bond: how it begins, how it moves from one finalizer to
+another, how it ends, and what the chain does with its value in between.
 
 Rewards must be computable by every node to the zatoshi, because bond values decide voting weight
 and voting weight decides which certificates are valid. Every node has to agree on every bond's
@@ -155,8 +154,8 @@ enough that a slash fork has time to reach the bonds it targets.
 - Bond amounts at creation are powers of ten of a zatoshi, so a bond cannot be recognised by its
   size.
 - A bond is controlled by its own key, not linked on chain to the holder's other bonds or funds. The
-  key is derived with a salt, so identical delegations give unlinked bonds.
-- The total stake delegated to each finalizer, finalizer addresses and lockbox balances are public,
+  key is derived with a salt, so bonds of identical terms are unlinked.
+- The total stake delegated to each finalizer, finalizer addresses and finalizer rewards are public,
   because voting weight and commission are computed from them.
 - Creating, unbonding and withdrawing happen only on staking days, which batches them and removes
   timing information that could link the actions to a person.
@@ -165,10 +164,10 @@ enough that a slash fork has time to reach the bonds it targets.
 - A withdrawal's amount, the bond's value, is public, and the unbond that fixed that value names the
   same bond key, so an observer can pair the two actions.
 - A bond's value grows with rewards, so a bond's value reveals roughly how long it has been active.
-- A retarget publishes the bond key together with the two finalizers, so it links to the bond's
+- A redelegate publishes the bond key together with the two finalizers, so it links to the bond's
   creation, unbond and withdrawal, and shows which finalizer the holder moved stake away from and
   to. It reveals nothing about the holder's other bonds.
-- A conversion publishes a bond key beside the finalizer whose lockbox funds it, so the new bond is
+- A conversion publishes a bond key beside the finalizer whose rewards fund it, so the new bond is
   known to belong to that finalizer's operator.
 
 
@@ -177,12 +176,12 @@ enough that a slash fork has time to reach the bonds it targets.
 - Every node computes the same voting roster, the same rewards roster and the same value for each
   bond at each block.
 - The validity of a staking action depends on the chain it extends alone.
-- Staking actions keep the ZEC supply accounted for: value moves between shielded pools, the staking
-  pools and lockboxes only by the rules below, and every block's issuance is accounted for.
+- Staking actions keep the ZEC supply accounted for: value moves between shielded pools and the
+  staking pools only by the rules below, and every block's issuance is accounted for.
 - No one but the holder of a bond key can create an action on that bond, or alter or replay one.
-- A finalizer cannot receive delegations without having consented.
-- A holder can delegate, move a delegation, and withdraw without revealing which other bonds or
-  funds are theirs.
+- A bond cannot be delegated to a finalizer that has not consented.
+- A holder can create, redelegate and withdraw a bond without revealing which other bonds or funds
+  are theirs.
 - A wallet restored from its seed alone can find its bonds from the chain.
 - The staking calendar keeps stake that a slash fork targets from leaving before the slash fork's
   activation (see the burning of bonds [^crosslink-slash-forks-burning-bonds]).
@@ -233,15 +232,15 @@ A staking action that carries a finalizer address is valid only if the address m
 names the identity that the address names on the chain.
 
 There is no registry of finalizers. A key is a finalizer at a block if it is the target of at least
-one active bond or has a non-zero lockbox balance in the chain state at that block; it stops being
+one active bond or has non-zero finalizer rewards in the chain state at that block; it stops being
 one when neither holds. A finalizer with no stake is nowhere in a roster.
 
 A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus
-its lockbox balance, in the chain state at the end of that block, after the block's staking actions
-and after the block's rewards. Unbonding, withdrawn and burned bonds do not count. A finalizer's
-voting power at a BFT height is its stake at the snapshot that selects the roster for that height.
-Percentages of finalizers are stake-weighted: every threshold in the protocol is a fraction of
-stake.
+its finalizer rewards, in the chain state at the end of that block, after the block's staking
+actions and after the block's rewards. Unbonding, withdrawn and burned bonds do not count. A
+finalizer's voting power at a BFT height is its stake at the snapshot that selects the roster for
+that height. Percentages of finalizers are stake-weighted: every threshold in the protocol is a
+fraction of stake.
 
 No finalizer is rewarded or penalized for individual votes. Every roster finalizer is paid by stake
 on every block (see [Finalizer commission](#finalizer-commission)); the protocol does not read vote
@@ -273,8 +272,8 @@ is the snapshot of the genesis TFC, the block at $h_1$ (see the BFT genesis
   removes.
 - **VR3.** The voting roster of height $n$ is the first
   $\min(\mathsf{ROSTER\_SIZE}, |\mathsf{Q}_n|)$ elements of $\mathsf{Q}_n$ sorted by $\succ_{B_n}$.
-- **VR4.** The roster of height $n$ is fixed by the TFC at $n - 1$: no later bond, retarget, unbond
-  or burn changes it.
+- **VR4.** The roster of height $n$ is fixed by the TFC at $n - 1$: no later bond, redelegate,
+  unbond or burn changes it.
 - **VR5.** If $\mathsf{Q}_n$ is empty, the roster is empty and has no quorum: apart from the genesis
   TFC, no certificate is valid at height $n$ and the height never decides.
 
@@ -315,10 +314,10 @@ Edge cases:
   any number of seats from one BFT height to the next.
 
 For example, let $\mathsf{ROSTER\_SIZE} = 2$ and let the stakes at $B_n$ be $A$: 50, $B$: 30, $C$:
-28. The roster is $(A, B)$. Had a bond of value 5 retargeted from $B$ to $C$ in the block $B_n$, the
-    stakes at $B_n$ would be 50, 25 and 33, and the roster $(A, C)$. Had the retarget landed in the
-    next block, the stakes at $B_n$ would not show it, and the roster would be $(A, B)$. If $B$ and
-    $C$ both held 30, the one with the larger key would take the second seat.
+28. The roster is $(A, B)$. Had a bond of value 5 redelegated from $B$ to $C$ in the block $B_n$,
+    the stakes at $B_n$ would be 50, 25 and 33, and the roster $(A, C)$. Had the redelegate landed
+    in the next block, the stakes at $B_n$ would not show it, and the roster would be $(A, B)$. If
+    $B$ and $C$ both held 30, the one with the larger key would take the second seat.
 
 ### Rewards roster
 
@@ -337,11 +336,11 @@ $\mathsf{ROSTER\_SIZE}$ of the chain state.
 
 ## Bonds
 
-### Delegation bonds
+### Bond records
 
 A bond has a value in zatoshi, is delegated to one finalizer, and is controlled by its bond key.
-Bonds are atomic: retarget, unbond and withdraw act on the whole bond. The total value delegated to
-each finalizer is public, since voting power is computed from it.
+Bonds are atomic: redelegate, unbond and withdraw act on the whole bond. The total value delegated
+to each finalizer is public, since voting power is computed from it.
 
 A bond's value starts as the amount it was created with and grows with the rewards it earns (see
 [Distribution to bonds](#distribution-to-bonds)). The value of every bond is a function of the chain
@@ -361,14 +360,13 @@ The record holds:
 | withdrawal height | The height of the block that withdrew it, once it has. |
 | current transaction | The identifier of the transaction that created the bond or last acted on it. |
 
-Effects of each event on a bond and on the staking pools. "Bonded", "unbonded" and "lockbox" are the
-pools of the same names.
+Effects of each event on a bond and on the staking pools.
 
-| Event | State | Bonded pool | Unbonded pool | Lockbox pool |
+| Event | State | Delegated pool | Undelegated pool | Finalizer rewards pool |
 |---|---|---|---|---|
 | Create | none to active | plus the amount | | |
-| Convert lockbox balance | none to active | plus the amount | | minus the amount |
-| Retarget | stays active | | | |
+| Convert finalizer reward | none to active | plus the amount | | minus the amount |
+| Redelegate | stays active | | | |
 | Unbond | active to unbonding | minus the value | plus the value | |
 | Withdraw | unbonding to withdrawn | | minus the value | |
 | Reward | stays active | plus the share | | plus the commission |
@@ -376,7 +374,7 @@ pools of the same names.
 
 A burned bond's value stays counted in the pool that held it, and no action can pay it out. The
 value of a withdrawn bond is paid out through the withdrawing transaction's balance. A create takes
-its amount from the transaction's balance; a conversion takes it from the lockbox pool.
+its amount from the transaction's balance; a conversion takes it from the finalizer rewards pool.
 
 ### Bond states
 
@@ -389,12 +387,12 @@ A bond is in one of four states.
 - Burned: a slash fork has destroyed it. No action acts on it.
 
 An unbond moves a bond from active to unbonding, and a withdrawal moves it from unbonding to
-withdrawn. A slash fork moves an active or unbonding bond to burned. A retarget leaves an active
+withdrawn. A slash fork moves an active or unbonding bond to burned. A redelegate leaves an active
 bond active.
 
-An active bond's value is in the bonded pool. An unbonding bond's value is in the unbonded pool. A
-withdrawn bond's value has left the staking pools into a shielded pool, and a burned bond's value
-stays in the pool that held it.
+An active bond's value is in the delegated pool. An unbonding bond's value is in the undelegated
+pool. A withdrawn bond's value has left the staking pools into a shielded pool, and a burned bond's
+value stays in the pool that held it.
 
 An unbonding bond keeps its target finalizer for the record, but is not delegated to it and does not
 count in its stake.
@@ -412,14 +410,14 @@ creation: the target finalizer, the amount, and a random 32-byte bond salt that 
 publishes. The derivation makes the key a function of those inputs, so that one account can create
 identical bonds that nobody can link, and a wallet restored from its seed finds its bonds by reading
 the creating actions from the chain, re-deriving the key from each and testing whether it matches
-the published key. A bond created by converting lockbox balance derives its key the same way, with
+the published key. A bond created by converting finalizer rewards derives its key the same way, with
 the finalizer in the role of the target and the converted amount in the role of the amount.
 
 The derivation hashes the account's bond secret, the 32-byte finalizer key, the amount as 8 bytes
 little-endian and the salt, under a fixed context string, and uses the 32-byte result as an Ed25519
 signing key seed. The account's bond secret is derived from the wallet's seed (32 to 252 bytes) and
 the account number (below $2^{31}$). The terms hashed are those of the bond's creating action: after
-a retarget, a wallet still derives the key from the finalizer the creating action named.
+a redelegate, a wallet still derives the key from the finalizer the creating action named.
 
 TODO: Is the account's bond secret derived from the seed and account number by a registered ZIP 32 derivation [^zip-0032] or by a BLAKE3 key derivation, under which ZIP number, and what are the final context strings? The two give different keys, so the choice is fixed before a network carries real bonds.
 
@@ -435,9 +433,9 @@ $\mathsf{bond}(k)$ is the record of bond key $k$, or $\bot$ if none;
 $\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}, \mathsf{Withdrawn}, \mathsf{Burned}\}$;
 $.\mathsf{target}$, $.\mathsf{value}$, $.\mathsf{created}$, $.\mathsf{unbonded}$ and $.\mathsf{tx}$
 are its target finalizer, value, creation height, unbond height and current transaction; $\ell(f)$
-is the lockbox balance of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
-$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff
-the bond signature of $a$ verifies over the signature hash of $T$ (see [Transaction
+is the finalizer rewards of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
+$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff the bond
+signature of $a$ verifies over the signature hash of $T$ (see [Transaction
 digests](#transaction-digests)) under the bond key $k$ of $a$. $\mathsf{MAX\_MONEY}$ is the maximum
 amount of money of Zcash.
 
@@ -448,10 +446,10 @@ General rules, for every staking action $a$ with bond key $k$:
 - **G2.** $T$ is of the Crosslink transaction version and is not a coinbase transaction.
 - **G3.** $k$ is a valid bond key and $\mathsf{SIG}(a)$.
 - **G4.** $\mathsf{FA}(x)$ for every finalizer address $x$ in $a$.
-- **G5.** For a retarget, unbond or withdraw, the transaction named in $a$ is
+- **G5.** For a redelegate, unbond or withdraw, the transaction named in $a$ is
   $\mathsf{bond}(k).\mathsf{tx}$; afterwards $\mathsf{bond}(k).\mathsf{tx} = T$. A transaction is
-  named once, so no action is included twice, and a retarget from one finalizer to another and back
-  cannot replay the first.
+  named once, so no action is included twice, and a redelegate from one finalizer to another and
+  back cannot replay the first.
 - **G6.** The amount in $a$, if any, is at most $\mathsf{MAX\_MONEY}$.
 - **G7.** If an earlier transaction of the block unbonded or withdrew $k$, $a$ does not act on $k$.
 - **G8.** $T$ is exempt from the rule of the Zcash Protocol Specification [^protocol-txnconsensus]
@@ -468,9 +466,9 @@ block order. Where this section says an action "is valid", it means in that stat
 any number of staking actions, within the block size limit.
 
 Value moves through the transaction's value balance, as for any transaction: a create takes its
-amount out of the transaction's inputs and puts it in the bonded pool, and a withdraw adds its
-amount to the transaction's inputs, taken from the unbonded pool, to be paid out by the
-transaction's outputs. An unbond, a retarget and a conversion add or remove nothing from the
+amount out of the transaction's inputs and puts it in the delegated pool, and a withdraw adds its
+amount to the transaction's inputs, taken from the undelegated pool, to be paid out by the
+transaction's outputs. An unbond, a redelegate and a conversion add or remove nothing from the
 transaction's balance.
 
 ### Create
@@ -482,35 +480,35 @@ Rules, in addition to G1 to G4 and G6 to G9:
 - **CR3.** $\mathsf{bond}(k) = \bot$.
 - **CR4.** $\mathsf{FA}$ of the target finalizer address.
 
-Effects: the amount moves from the transaction's inputs into the bonded pool. The new bond is
+Effects: the amount moves from the transaction's inputs into the delegated pool. The new bond is
 active, targets the finalizer named by the action, has the amount as its value, and has this
 transaction as its current transaction. It earns from the same block's rewards (see
 [Rewards](#rewards)).
 
-### Retarget
+### Redelegate
 
 Rules, in addition to G1 to G9:
 
-- **RT1.** $\mathsf{bond}(k).\mathsf{state} = \mathsf{Active}$.
-- **RT2.** The finalizer moved from is $\mathsf{bond}(k).\mathsf{target}$.
-- **RT3.** $\mathsf{FA}$ of both finalizer addresses.
-- **RT4.** There is no staking day or delay condition.
+- **RD1.** $\mathsf{bond}(k).\mathsf{state} = \mathsf{Active}$.
+- **RD2.** The finalizer moved from is $\mathsf{bond}(k).\mathsf{target}$.
+- **RD3.** $\mathsf{FA}$ of both finalizer addresses.
+- **RD4.** There is no staking day or delay condition.
 
 Effects: the bond targets the finalizer it moves to. Its value, state and creation height do not
 change. The stakes of both finalizers change from this block on, and the rewards roster and the
 rewards of this block see the change; a snapshot taken at this block or later sees it.
 
 The finalizer a bond moves to may be one that is outside both rosters, or one that no bond has
-targeted before: RT3 is the only rule on it. The bond earns from the bond pool in either case. It
+targeted before: RD3 is the only rule on it. The bond earns from the bond pool in either case. It
 adds to the stake of that finalizer, and the finalizer enters the voting roster at the first BFT
 height whose snapshot shows it among the top $\mathsf{ROSTER\_SIZE}$.
 
 The action names both finalizers so that the target of every bond at any earlier block can be
-recovered by playing retargets backwards, with no other record. Slash forks rely on this (see the
+recovered by playing redelegates backwards, with no other record. Slash forks rely on this (see the
 burning of bonds [^crosslink-slash-forks-burning-bonds]).
 
-A create or retarget to a finalizer that a slash fork has terminated is valid under these rules; the
-finalizer stays out of the voting roster while terminated (see the exclusion of terminated
+A create or redelegate to a finalizer that a slash fork has terminated is valid under these rules;
+the finalizer stays out of the voting roster while terminated (see the exclusion of terminated
 finalizers [^crosslink-slash-forks-excluding-terminated-finalizers]), and a later slash fork can
 burn the bond.
 
@@ -523,12 +521,12 @@ Rules, in addition to G1 to G9:
 - **UB3.** $\mathsf{day}(n)$.
 
 Effects: the action names no amount. The bond's value at that point of the block, which includes the
-rewards of every earlier block, is fixed; that value moves from the bonded pool to the unbonded
-pool. The bond becomes unbonding, the block's height is recorded as its unbond height, and the bond
-earns nothing from this block's rewards or any later one. It no longer counts in its finalizer's
-stake from this block on.
+rewards of every earlier block, is fixed; that value moves from the delegated pool to the
+undelegated pool. The bond becomes unbonding, the block's height is recorded as its unbond height,
+and the bond earns nothing from this block's rewards or any later one. It no longer counts in its
+finalizer's stake from this block on.
 
-The staking action delay counts from the bond's creation, not from any retarget, so a retarget
+The staking action delay counts from the bond's creation, not from any redelegate, so a redelegate
 followed by an unbond is valid in one block. Since a bond created in the block cannot meet UB2, it
 cannot be unbonded in that block.
 
@@ -546,31 +544,31 @@ Rules, in addition to G1 to G9:
 Because the delay is longer than a staking day, WD2 and WD3 put the withdrawal on a later staking
 day than the unbond.
 
-Effects: the value leaves the unbonded pool and enters the transaction's balance, which the
+Effects: the value leaves the undelegated pool and enters the transaction's balance, which the
 transaction's own outputs and fee then account for, as for any transaction. The bond becomes
 withdrawn and no action acts on it again.
 
-### Convert lockbox balance
+### Convert finalizer reward
 
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
-- **LC1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
-  under the hot key that $f$ last published, as the chain the block extends holds it after the hot-key
-  certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
-- **LC2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
+- **CV1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
+  under the hot key that $f$ last published, as the chain the block extends holds it after the
+  hot-key certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
+- **CV2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
-- **LC3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
+- **CV3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
   replayed into a second bond.
-- **LC4.** There is no staking day condition.
+- **CV4.** There is no staking day condition.
 
 The finalizer signs offline, so the authorization needs no knowledge of the transaction.
 
-Effects: the amount leaves the lockbox and the lockbox pool, and becomes a new active bond targeting
-that finalizer, with the amount as its value, which need not be a power of ten, and this transaction
-as its current transaction. The finalizer's stake does not change: the amount was counted in its
-lockbox and is now counted in a bond.
+Effects: the amount leaves the finalizer's rewards and the finalizer rewards pool, and becomes a new
+active bond targeting that finalizer, with the amount as its value, which need not be a power of
+ten, and this transaction as its current transaction. The finalizer's stake does not change: the
+amount counts in the stake as finalizer rewards before the action and as a bond after it.
 
-A retarget does not reset the staking action delay.
+A redelegate does not reset the staking action delay.
 
 ### Publish hot key
 
@@ -612,7 +610,7 @@ little-endian.
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert lockbox balance. 6: unbond. 7: withdraw. 8: retarget. 9: publish hot key. |
+| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert finalizer reward. 6: unbond. 7: withdraw. 8: redelegate. 9: publish hot key. |
 | varies | action body | | The body of the kind below. |
 
 The kinds 6, 7 and 8 are the kinds that act on an existing bond: each ends with the 32-byte
@@ -628,14 +626,14 @@ Create (kind 1):
 | 48 | target finalizer address | byte[48] | The finalizer's cold key hash $K$, then its intent secret $r$. |
 | 8 | amount | u64 | The amount in zatoshi. |
 
-Convert lockbox balance (kind 5):
+Convert finalizer reward (kind 5):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
-| 32 | finalizer | byte[32] | The identity of the finalizer whose lockbox is converted, and the new bond's target. |
+| 32 | finalizer | byte[32] | The identity of the finalizer whose rewards are converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
 | 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
@@ -662,7 +660,7 @@ Withdraw (kind 7):
 | 8 | amount | u64 | The bond's value as the unbond fixed it, in zatoshi. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
-Retarget (kind 8):
+Redelegate (kind 8):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
@@ -686,7 +684,7 @@ Publish hot key (kind 9), the certificate:
 
 A transaction of any other kind byte, including 2, 3 and 4, is invalid.
 
-TODO: Encoding of finalizer keys and signatures in finalizer addresses, in the conversion and in the retarget under post-quantum finalizer keys.
+TODO: Encoding of finalizer keys and signatures in finalizer addresses, in the conversion and in the redelegate under post-quantum finalizer keys.
 
 ### Transaction digests
 
@@ -767,14 +765,14 @@ $31{,}104 + 3{,}457 = 34{,}561$, which is again outside a staking day, so the fi
 #### Activation boundary
 
 No staking action of any kind is valid below $h_0$, which starts a staking day. From $h_0$ a
-retarget and a conversion are valid at any height, but a conversion needs a lockbox balance, which
-exists only after a block has paid commission.
+redelegate and a conversion are valid at any height, but a conversion needs finalizer rewards, which
+exist only after a block has paid commission.
 
 The first roster is selected by the stake at $h_1$. The issuance split applies from $h_2$, the
 height at which the BFT chain starts: the block at $h_2$ and every later block pays the staking
 subsidy, and the miner subsidy is the remainder. A block below $h_2$ has no staking subsidy, so a
 coinbase transaction there claims the whole remaining subsidy. Bonds created from $h_0$ earn from
-$h_2$. The staking pools, the lockboxes and every bond record are empty before $h_0$.
+$h_2$. The staking pools, the finalizer rewards and every bond record are empty before $h_0$.
 
 #### Sequences within one block
 
@@ -782,14 +780,14 @@ Applied in block order:
 
 | Earlier action | Later action on the same bond | Valid? |
 |---|---|---|
-| create or conversion | retarget | yes, naming the creating transaction |
+| create or conversion | redelegate | yes, naming the creating transaction |
 | create or conversion | unbond | no: the delay is not met |
 | create | create with the same key | no |
-| retarget | retarget | yes, if the second moves from the first's target and names the first's transaction |
-| retarget | unbond | yes, if the delay is met |
+| redelegate | redelegate | yes, if the second moves from the first's target and names the first's transaction |
+| redelegate | unbond | yes, if the delay is met |
 | unbond | any | no |
 | withdraw | any | no |
-| conversion | conversion of the same lockbox | yes, up to the balance left by the earlier ones |
+| conversion | conversion of the same finalizer's rewards | yes, up to the balance left by the earlier ones |
 
 The rewards of the block, paid after all its staking actions, go to a bond created in the block, and
 not to one unbonded or withdrawn in it.
@@ -802,8 +800,8 @@ then the staking actions in block order, then the rewards and commission of the 
 
 A staking action's validity depends only on the chain it extends, so a reorganization that removes a
 block removes its actions: created bonds disappear, unbonded bonds are active again with the value
-they had, retargeted bonds return to the finalizer they were retargeted from, converted lockbox
-balance returns to the lockbox, and the rewards of the block are taken back. The actions of the
+they had, redelegated bonds return to the finalizer they were redelegated from, converted finalizer
+rewards return to the finalizer, and the rewards of the block are taken back. The actions of the
 replacing blocks are then judged afresh. A reorganization across a staking day boundary can
 therefore replace an unbond that fell on one staking day with one on the next, or none; a withdrawal
 on the new branch is valid only if that branch's own newest TFC meets WD5. A node's local finality
@@ -817,7 +815,7 @@ action, added to those of the transaction's other components.
 
 The fee is paid from the transaction's balance, as for any transaction. A withdrawal adds its value
 to the balance and can pay its own fee out of it; a create takes its amount from the balance. An
-unbond, a retarget and a conversion add no value, so the transaction's Ironwood spends carry their
+unbond, a redelegate and a conversion add no value, so the transaction's Ironwood spends carry their
 fee (G9).
 
 ## Rewards
@@ -836,8 +834,7 @@ For a block at height $n$:
 - $R(n) ⦂ \mathbb{N} = S(n) - F(n)$ is the remaining subsidy.
 - $\mathsf{Act}_n$ is the set of active bonds in the state that the staking actions of the block
   leave (see [Order of updates](#order-of-updates)), each bond $b$ with value $v_b$ in zatoshi, and
-  $\ell_f$ is the lockbox balance of finalizer $f$ in the same state. A lockbox with no balance and
-  an absent lockbox are the same.
+  $\ell_f$ is the finalizer rewards of finalizer $f$ in the same state, zero if it has none.
 - $s_f = \sum_{b \in \mathsf{Act}_n,\ \text{target}(b) = f} v_b + \ell_f$ is the stake of finalizer
   $f$ in the same state.
 - $\mathcal{R}_n$ is the rewards roster of the block (see [Rewards roster](#rewards-roster)).
@@ -860,20 +857,20 @@ implementation MUST use arithmetic wide enough that a product of two amounts doe
 The state changes of a block at or above $h_0$ are applied in this order. Every rule of this ZIP
 that speaks of "the state" at a point of a block means the state at that point.
 
-1. **O1.** If the block's height is the activation height of a slash fork, the bonds and lockboxes
-   it burns are burned (the burning of bonds [^crosslink-slash-forks-burning-bonds]).
+1. **O1.** If the block's height is the activation height of a slash fork, the bonds and finalizer
+   rewards it burns are burned (the burning of bonds [^crosslink-slash-forks-burning-bonds]).
 2. **O2.** The staking actions of the block's transactions are applied one by one, in block order,
    each judged in the state the earlier ones leave. A coinbase transaction carries none.
 3. **O3.** From $h_2$, the rewards are computed from the state that O2 leaves, in one step: the
    rewards roster, the pools of Rule I1, every bond pool share and every commission share. No share
    is computed from a state that another share of the block has changed.
-4. **O4.** The shares are credited together: each bond's value and each lockbox balance rises by its
-   shares, and the staking pools rise as the [Accounting](#accounting) invariants say.
+4. **O4.** The shares are credited together: each bond's value and each finalizer's rewards rise by
+   their shares, and the staking pools rise as the [Accounting](#accounting) invariants say.
 5. **O5.** The stakes at the end of the block, after O4, are the stakes that a snapshot at this
    block selects a voting roster from (see [Finalizers](#finalizers)).
 
 The rewards roster and the stakes of the shares are those after O2 and before O4. A bond that O2
-creates takes part in O3; a bond that O2 unbonds, withdraws or retargets takes part as its state
+creates takes part in O3; a bond that O2 unbonds, withdraws or redelegates takes part as its state
 after O2 says.
 
 ### Issuance split
@@ -906,29 +903,29 @@ compare as byte strings, the first byte most significant, as 256-bit big-endian 
 updates](#order-of-updates), before any share of the block is credited.
 
 **Rule D2 (participants).** The bond pool participants are
-$\Pi_n = \mathsf{Act}_n \cup \{\ell_f : f \in \mathcal{R}_n,\ \ell_f > 0\}$, each lockbox counting
-as a bond delegated to its finalizer.
+$\Pi_n = \mathsf{Act}_n \cup \{\ell_f : f \in \mathcal{R}_n,\ \ell_f > 0\}$, each finalizer's
+rewards counting as one bond delegated to it.
 
 **Rule D3 (weights).** The weight $w_i$ of a participant is its value, and
 $\Omega = \sum_{i \in \Pi_n} w_i$.
 
 **Rule D4 (shares).** If $\Omega = 0$ the bond pool is not issued. Otherwise each participant $i$ is credited
 $$g_i = \left\lfloor \frac{w_i \cdot B(n)}{\Omega} \right\rfloor,$$
-a bond's value or a lockbox balance rising by $g_i$.
+a bond's value or a finalizer's rewards rising by $g_i$.
 
 **Rule D5 (remainder).** The remainder $\rho = B(n) - \sum_{i \in \Pi_n} g_i < |\Pi_n|$ is credited,
-in addition, to the participant of greatest weight. Ties go to a bond over a lockbox, then to the
-smaller key (the bond key or the finalizer key).
+in addition, to the participant of greatest weight. Ties go to a bond over finalizer rewards, then
+to the smaller key (the bond key or the finalizer key).
 
 **Rule D6 (who earns).** A bond earns whether or not its finalizer is in a roster. An unbonding,
 withdrawn or burned bond earns nothing. A bond created or converted in the block takes part at its
 creation value, so a bond earns from the block that creates it; a bond unbonded in the block does
-not take part, and keeps the value it had before the block's shares. A lockbox outside the rewards
-roster earns nothing from the bond pool.
+not take part, and keeps the value it had before the block's shares. The rewards of a finalizer
+outside the rewards roster earn nothing from the bond pool.
 
-Every participant has a positive weight: a bond is created with a positive amount, and a lockbox
-takes part only with a positive balance. A lockbox participates as one participant per finalizer,
-whatever the number of bonds that finalizer has.
+Every participant has a positive weight: a bond is created with a positive amount, and finalizer
+rewards take part only when positive. They are one participant per finalizer, whatever the number of
+bonds that finalizer has.
 
 ### Finalizer commission
 
@@ -936,71 +933,74 @@ whatever the number of bonds that finalizer has.
 taken before any share is credited. If $\tau = 0$, which includes an empty rewards roster, the
 finalizer pool is not issued.
 
-**Rule CM2 (shares).** Each $f \in \mathcal{R}_n$ is credited to its lockbox
+**Rule CM2 (shares).** Each $f \in \mathcal{R}_n$ is credited, in its finalizer rewards,
 $$c_f = \left\lfloor \frac{s_f \cdot C(n)}{\tau} \right\rfloor.$$
 
 **Rule CM3 (remainder).** $\rho' = C(n) - \sum_{f \in \mathcal{R}_n} c_f$ is credited, in addition,
 to the first finalizer of $\mathcal{R}_n$, the one with the most stake and, among equal stakes, the
 larger key.
 
-A finalizer in the rewards roster is credited from both pools: its lockbox earns from the bond pool
-as a participant (Rule D2) and receives its share $c_f$ of the finalizer pool. The ties of Rule D5
-and Rule CM3 differ: the bond pool's remainder goes to the smaller key, the finalizer pool's to the
-larger.
+A finalizer in the rewards roster is credited from both pools: its finalizer rewards earn from the
+bond pool as a participant (Rule D2) and receive its share $c_f$ of the finalizer pool. The ties of
+Rule D5 and Rule CM3 differ: the bond pool's remainder goes to the smaller key, the finalizer pool's
+to the larger.
 
 The denominator is the rewards roster's stake and not that of all finalizers, so bonds delegated
 outside the roster do not dilute commission. A finalizer's commission depends on its stake, not on
 how many finalizers share it, so splitting a stake changes nothing.
 
-### Finalizer lockboxes
+### Finalizer rewards
 
-A lockbox is a ledger balance per finalizer, in zatoshi, zero until first credited. It is credited
-as above, spent only by a staking action that converts it into a bond, and burned by a slash fork
-that terminates its finalizer (the burning of bonds [^crosslink-slash-forks-burning-bonds]). A
-lockbox's value is staked: it counts in its finalizer's stake and, while the finalizer is in the
-rewards roster, earns from the bond pool as a bond does. Since the lockbox is not a bond, it has no
-key: the finalizer authorizes each conversion with its own signature.
+Finalizer rewards are a ledger balance per finalizer, in zatoshi, zero until first credited. The
+balance is credited as above, spent only by a staking action that converts it into a bond, and
+burned by a slash fork that terminates its finalizer (the burning of bonds
+[^crosslink-slash-forks-burning-bonds]). The balance is staked: it counts in its finalizer's stake
+and, while the finalizer is in the rewards roster, earns from the bond pool as a bond does. Since
+the balance is not a bond, it has no key: the finalizer authorizes each conversion with its own
+signature.
 
-Nothing but the credits of a block, a conversion and a burn changes a lockbox: no transaction pays
-into it, and none pays out of it except by converting it into a bond. A lockbox's value therefore
-leaves the staking pools only through a bond's withdrawal, or is burned.
+Nothing but the credits of a block, a conversion and a burn changes the balance: no transaction pays
+into it, and none pays out of it except by converting it into a bond. The value therefore leaves the
+staking pools only through a bond's withdrawal, or is burned.
 
 ### Accounting
 
-Every node computes the same value for every bond and lockbox at every block. A bond's value changes
-only by its creation amount, the shares credited to it, and its being paid out or burned. Let
-$g^{\mathrm{bond}}(n)$ be the sum of the shares credited to bonds in block $n$, and
-$g^{\mathrm{box}}(n)$ the sum credited to lockboxes, both the bond pool shares and the commission.
-These invariants hold after every block:
+Every node computes the same value for every bond and every finalizer's rewards at every block. A
+bond's value changes only by its creation amount, the shares credited to it, and its being paid out
+or burned. Let $g^{\mathrm{bond}}(n)$ be the sum of the shares credited to bonds in block $n$, and
+$g^{\mathrm{fin}}(n)$ the sum credited to finalizer rewards, both the bond pool shares and the
+commission. These invariants hold after every block:
 
-1. $g^{\mathrm{bond}}(n) + g^{\mathrm{box}}(n) \le Y(n)$, with equality when both pools have a
-   recipient. Both pools have a recipient unless there is no active bond and no non-empty rewards
-   roster lockbox ($\Omega = 0$, so $B(n)$ is not issued), or the rewards roster has no stake
-   ($\tau = 0$, so $C(n)$ is not issued). The unissued part of $Y(n)$ is not part of the supply.
-2. The bonded pool equals the sum of the values of the active bonds, plus the values that bonds had
-   when burned from the active state. A block raises it by $g^{\mathrm{bond}}(n)$ and by the amounts
-   of its creations and lockbox conversions, and lowers it by the values of its unbonds.
-3. The unbonded pool equals the sum of the values of the unbonding bonds, plus the values that bonds
-   had when burned from the unbonding state. It rises by the values of the block's unbonds and falls
-   by the amounts of its withdrawals.
-4. The lockbox pool equals the sum of the lockbox balances, plus the balances that lockboxes had
-   when burned. A block raises it by $g^{\mathrm{box}}(n)$ and lowers it by the amounts of its
+1. $g^{\mathrm{bond}}(n) + g^{\mathrm{fin}}(n) \le Y(n)$, with equality when both pools have a
+   recipient. Both pools have a recipient unless there is no active bond and no finalizer of the
+   rewards roster has finalizer rewards ($\Omega = 0$, so $B(n)$ is not issued), or the rewards
+   roster has no stake ($\tau = 0$, so $C(n)$ is not issued). The unissued part of $Y(n)$ is not
+   part of the supply.
+2. The delegated pool equals the sum of the values of the active bonds, plus the values that bonds
+   had when burned from the active state. A block raises it by $g^{\mathrm{bond}}(n)$ and by the
+   amounts of its creations and conversions, and lowers it by the values of its unbonds.
+3. The undelegated pool equals the sum of the values of the unbonding bonds, plus the values that
+   bonds had when burned from the unbonding state. It rises by the values of the block's unbonds and
+   falls by the amounts of its withdrawals.
+4. The finalizer rewards pool equals the sum of all finalizer rewards, plus the finalizer rewards
+   that were burned. A block raises it by $g^{\mathrm{fin}}(n)$ and lowers it by the amounts of its
    conversions.
 5. A burn changes no pool: a burned value stays counted in the pool that held it, and no action pays
    it out.
 6. Every other movement of value between a shielded pool and a staking pool is a create (into the
-   bonded pool) or a withdrawal (out of the unbonded pool), by the transaction's value balance.
+   delegated pool) or a withdrawal (out of the undelegated pool), by the transaction's value
+   balance.
 
 The supply issued by block $n$ is therefore $M(n) + F(n)$ as Zcash defines the funding streams, plus
-$g^{\mathrm{bond}}(n) + g^{\mathrm{box}}(n)$, and the miner's fees move value between transactions
+$g^{\mathrm{bond}}(n) + g^{\mathrm{fin}}(n)$, and the miner's fees move value between transactions
 and the coinbase as for any block.
 
 A node MAY compute a bond's value lazily, when it is queried or when the bond is unbonded, if the
 result equals the value that a block-by-block computation gives.
 
-A reorganization restores every bond and lockbox, and every pool, to the values of the new chain at
-each height: no reward, burn or action of a removed block persists across it, and the actions and
-rewards of the replacing blocks are computed afresh.
+A reorganization restores every bond, every finalizer's rewards and every pool to the values of the
+new chain at each height: no reward, burn or action of a removed block persists across it, and the
+actions and rewards of the replacing blocks are computed afresh.
 
 A bond's value at the end of a block is its creation amount plus the sum of its shares over the
 blocks from its creation to the block before its unbond, so two nodes that agree on the chain agree
@@ -1019,24 +1019,24 @@ After the block's staking actions the state is:
 | Bond 2 | $X$ | 10,000,000,000 |
 | Bond 3 | $Y'$ | 1,000,000,000 |
 | Bond 4 | $Z$ | 1,000,000,000 |
-| Lockbox of $X$ | | 300,000,000 |
+| Finalizer rewards of $X$ | | 300,000,000 |
 
 The stakes are $s_X = 20{,}300{,}000{,}000$, $s_{Y'} = s_Z = 1{,}000{,}000{,}000$. $Z$ has the
 larger key, so the rewards roster is $(X, Z)$ and $Y'$ is outside it.
 
 Bond pool, with $\Omega = 22{,}300{,}000{,}000$: bonds 1 and 2 are credited 201,793,721 each, bonds
-3 and 4 are credited 20,179,372 each, and the lockbox of $X$ is credited 6,053,811. These sum to
-449,999,997, so $\rho = 3$. Bonds 1 and 2 tie for greatest weight, bonds precede lockboxes, and bond
-1 has the smaller key: bond 1 is credited 3 more, 201,793,724. Bond 3 earns although $Y'$ is outside
-the roster.
+3 and 4 are credited 20,179,372 each, and the finalizer rewards of $X$ are credited 6,053,811. These
+sum to 449,999,997, so $\rho = 3$. Bonds 1 and 2 tie for greatest weight, bonds precede finalizer
+rewards, and bond 1 has the smaller key: bond 1 is credited 3 more, 201,793,724. Bond 3 earns
+although $Y'$ is outside the roster.
 
 Finalizer pool, with $\tau = 21{,}300{,}000{,}000$: $c_X = 47{,}652{,}582$ and
 $c_Z = 2{,}347{,}417$, which sum to 49,999,999, so $\rho' = 1$ and $X$ is credited 1 more,
 47,652,583.
 
-After the block, the lockbox of $X$ holds
-$300{,}000{,}000 + 6{,}053{,}811 + 47{,}652{,}583 = 353{,}706{,}394$ and the lockbox of $Z$ holds
-2,347,417. The bonded pool rose by 443,946,189 and the lockbox pool by 56,053,811; together
+After the block, the finalizer rewards of $X$ are
+$300{,}000{,}000 + 6{,}053{,}811 + 47{,}652{,}583 = 353{,}706{,}394$ and those of $Z$ are 2,347,417.
+The delegated pool rose by 443,946,189 and the finalizer rewards pool by 56,053,811; together
 500,000,000 $= Y$.
 
 Edge cases, with the same $\mathsf{ROSTER\_SIZE}$:
@@ -1044,11 +1044,12 @@ Edge cases, with the same $\mathsf{ROSTER\_SIZE}$:
 - $R(n) = 3$: $Y = 1$, $M = 2$, $C = 0$, $B = 1$. The finalizer pool is empty and every $c_f$ is 0.
   The one zatoshi of the bond pool goes to the participant of greatest weight, since every other
   share rounds to 0.
-- No active bond and every lockbox empty: $\Omega = 0$, $B(n)$ is not issued, and the finalizer pool
-  is not issued either, since $\tau = 0$. The block's $Y(n)$ is not part of the supply, and the
+- No active bond and no finalizer rewards: $\Omega = 0$, $B(n)$ is not issued, and the finalizer
+  pool is not issued either, since $\tau = 0$. The block's $Y(n)$ is not part of the supply, and the
   miner does not receive it.
-- One active bond and no lockbox: the bond is credited the whole of $B(n)$, however small it is, and
-  its finalizer, alone in the rewards roster, is credited the whole of $C(n)$ to a new lockbox.
+- One active bond and no finalizer rewards: the bond is credited the whole of $B(n)$, however small
+  it is, and its finalizer, alone in the rewards roster, is credited the whole of $C(n)$ as its
+  first finalizer rewards.
 - A bond created in the block with value $10^8$ and a bond unbonded in the block: the first takes
   part with weight $10^8$, the second does not take part.
 
@@ -1067,7 +1068,7 @@ The staking calendar above is built for them: the staking action delay, the stak
 withdrawal finality are what keep a bond slashable for as long as a slash fork might need it.
 
 A burn happens at the start of the block, before its staking actions (step O1 of [Order of
-updates](#order-of-updates)). A burned bond and a burned lockbox balance leave the stakes of the
+updates](#order-of-updates)). A burned bond and burned finalizer rewards leave the stakes of the
 block, the rewards roster and every later snapshot; a burn changes no staking pool (see
 [Accounting](#accounting)).
 
@@ -1089,14 +1090,14 @@ A wallet SHOULD proceed as follows.
 - To create a bond, choose a power-of-ten amount, a target finalizer address, and a fresh random
   salt, derive the bond key, and build a create in a transaction that funds the amount, to be mined
   in a staking day. If the bond key is already in use, pick a new salt.
-- To retarget, name the finalizer the bond currently targets, read from the chain, as the one to
+- To redelegate, name the finalizer the bond currently targets, read from the chain, as the one to
   move from, and the finalizer to move to.
 - To unbond, wait until the bond is at least $\mathsf{STAKING\_ACTION\_DELAY}$ blocks old and a
   staking day is open.
 - To withdraw, read the bond's value, as the unbond fixed it, from the chain, build a withdrawal
   that names exactly that value, and send it once the delay since the unbond has passed and the
   chain has a BFT-final block above the unbond (see [Withdrawal finality](#withdrawal-finality)).
-- To convert lockbox balance, the finalizer's current hot key signs the conversion message for the
+- To convert finalizer rewards, the finalizer's current hot key signs the conversion message for the
   network, the finalizer, a bond key and an amount, and a wallet sends it with the bond key's own
   signature.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
@@ -1114,11 +1115,11 @@ longer valid; it SHOULD read the bond's record from the chain again before it se
 
 A node that serves wallets SHOULD return, for a bond key, the bond's record (state, target
 finalizer, value, creation height, unbond height, withdrawal height and current transaction), for a
-finalizer, its lockbox balance, and for a block, the voting roster and the rewards roster with their
-stakes. A wallet needs nothing else of the staking state, since every other quantity follows from
-the rules above.
+finalizer, its finalizer rewards, and for a block, the voting roster and the rewards roster with
+their stakes. A wallet needs nothing else of the staking state, since every other quantity follows
+from the rules above.
 
-TODO: Names and encodings of the node methods that return a bond's record, a finalizer's lockbox balance and the rosters.
+TODO: Names and encodings of the node methods that return a bond's record, a finalizer's rewards and the rosters.
 
 
 ## Changes to ZIP 244 [^zip-0244]
@@ -1141,8 +1142,8 @@ the two networks are in the tables under Transaction encoding and Staking days.
 
 Bond amounts are powers of ten so that bonds cannot be recognised by size, and the value then grows
 by rewards, which every node computes. A bond is held by its own key so that it can be operated
-anonymously, decoupled from the funds that created it. Deriving the key with a salt means identical
-delegations give distinct, unlinked bonds, and carrying the salt in the action lets a wallet recover
+anonymously, decoupled from the funds that created it. Deriving the key with a salt gives bonds of
+identical terms distinct, unlinked keys, and carrying the salt in the action lets a wallet recover
 its bonds from the chain.
 
 ## Rationale for finalizer addresses
@@ -1158,7 +1159,7 @@ and can be unbonded, but holds no seat, as no cold key hashes to that $K$.
 
 A bond names its current transaction in every action on it, in the manner of a spent output. A
 transaction that spends no input has nothing in the chain to mark it as used, so without this a
-retarget from one finalizer to another and back would make the first retarget valid again. A
+redelegate from one finalizer to another and back would make the first redelegate valid again. A
 sequence number in the bond's record would close it too, but naming the transaction needs no field
 in the record.
 
@@ -1186,9 +1187,9 @@ withdrawal on different staking days, so that a bond delegated when a slash fork
 is still slashable when the slash activates (see the burning of bonds
 [^crosslink-slash-forks-burning-bonds]).
 
-Retarget has no staking day because it moves no value into or out of the staking pools, and a holder
-must be able to move stake away from a finalizer at any time. Conversion is exempt because it only
-relabels value already at stake.
+Redelegate has no staking day because it moves no value into or out of the staking pools, and a
+holder must be able to move stake away from a finalizer at any time. Conversion is exempt because it
+only relabels value already at stake.
 
 ## Rationale for withdrawal finality
 
@@ -1218,12 +1219,11 @@ leaves Zcash's issuance schedule and its funding streams untouched and only divi
 side. The tenth is the price of running a finalizer: it pays for infrastructure and is shared by
 stake, so that a finalizer's income follows the trust delegated to it.
 
-Commission goes to a lockbox on the ledger and not to the finalizer's key, so that finalizers need
-no transaction to be paid and a conversion into a bond can be authorized offline. A lockbox earns
-from the bond pool as a bond does so that commission left in it does not fall behind. Only lockboxes
-of rewards roster finalizers earn, since the bound on the number of earning lockboxes keeps the
-number of participants in the distribution of a block independent of the number of finalizers that
-have ever received commission.
+Commission is credited to a balance on the ledger, so that finalizers need no transaction to be paid
+and a conversion into a bond can be authorized offline. Finalizer rewards earn from the bond pool as
+a bond does so that commission left there does not fall behind. Only those of rewards roster
+finalizers earn, since the bound on their number keeps the number of participants in the
+distribution of a block independent of the number of finalizers that have ever received commission.
 
 The distribution is computed after the block's staking actions, on the state those actions leave,
 because a bond's value is a function of the chain at every block and an action takes effect at the
@@ -1279,7 +1279,7 @@ whichever finalizer it targets, even one outside the rewards roster, so backing 
 costs a holder nothing and large finalizers cannot hold delegators by threatening them with lower
 yield. Choosing well is protected by the slash fork alone: it burns the bonds of a terminated
 finalizer, which is the only way a delegator's principal is at risk. The cost of this design is that
-delegation quality gets no income signal.
+choosing a good finalizer gets no income signal.
 
 **Commission is proportional to stake.** Splitting one stake over many finalizers leaves the sum of
 the commission unchanged, so there is nothing to gain by running more identities to collect more
@@ -1291,9 +1291,9 @@ yield on its bonds. The 10 percent edge this gives a finalizer over a pure deleg
 that pays for operating it.
 
 **The rewards roster is a contest for places.** Finalizers outside the first $\mathsf{ROSTER\_SIZE}$
-by stake earn no commission. A finalizer near the cutoff gains from delegations, and a bond that
-moves from an absent finalizer to a working one raises the working finalizer's rank at no cost to
-the bond.
+by stake earn no commission. A finalizer near the cutoff gains from each bond delegated to it, and a
+bond that moves from an absent finalizer to a working one raises the working finalizer's rank at no
+cost to the bond.
 
 **Halting finality does not prevent dilution.** Rewards are computed from the chain, not from
 finalized state, and bond creation does not wait for finality. A coalition that halts finality to
@@ -1349,9 +1349,9 @@ TODO: A staking action accepts a bare 64-character finalizer key in place of a s
 
 TODO: How does a wallet that is not running withdraw a bond, or send a staking action meant for a staking day, without a person present and without relying on the operating system to wake it?
 
-TODO: Should a retarget be limited by the staking day or the action delay, given that a holder can move a bond between finalizers in every block?
+TODO: Should a redelegate be limited by the staking day or the action delay, given that a holder can move a bond between finalizers in every block?
 
-TODO: Should a staking action have a minimum fee that consensus enforces, given that an unbond, retarget or conversion adds no value and the Ironwood bundle pays its fee (GitHub issue #515)?
+TODO: Should a staking action have a minimum fee that consensus enforces, given that an unbond, redelegate or conversion adds no value and the Ironwood bundle pays its fee (GitHub issue #515)?
 
 
 # References

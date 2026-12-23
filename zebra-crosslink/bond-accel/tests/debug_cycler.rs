@@ -22,9 +22,9 @@ fn cycler_error_trace() {
                     r.create(bond, amount, finalizer);
                     m.create(bond, amount, finalizer);
                 }
-                Action::Retarget { bond, to } => {
-                    r.retarget(bond, to);
-                    m.retarget(bond, to);
+                Action::Redelegate { bond, to } => {
+                    r.redelegate(bond, to);
+                    m.redelegate(bond, to);
                 }
                 Action::Unbond { bond } | Action::Burn { bond } => {
                     r.remove(bond);

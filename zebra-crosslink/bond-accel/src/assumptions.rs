@@ -18,7 +18,7 @@ pub const ASSUME_UNIFORM_RATE_ACROSS_BONDS: () = ();
 pub const ASSUME_RATE_DEPENDS_ONLY_ON_FINALIZER: () = ();
 
 /// Assumption: a bond's stake changes only through rewards and whole-bond actions (create,
-/// retarget, unbond, withdraw, burn): no top-up, split or partial unbond. Lets a bond's share
+/// redelegate, unbond, withdraw, burn): no top-up, split or partial unbond. Lets a bond's share
 /// count stay constant between actions.
 pub const ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS: () = ();
 

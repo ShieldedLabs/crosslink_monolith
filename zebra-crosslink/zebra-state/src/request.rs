@@ -1070,7 +1070,7 @@ pub enum Request {
     /// See `[ReadRequest::CheckBlockProposalValidity]` for details.
     CheckBlockProposalValidity(SemanticallyVerifiedBlock),
 
-    /// Looks up a delegation bond by its key.
+    /// Looks up a bond by its key.
     ///
     /// Returns
     ///
@@ -1078,7 +1078,7 @@ pub enum Request {
     /// * [`Response::BondInfo(None)`](Response::BondInfo) otherwise.
     BondInfo(BondKey),
 
-    /// Looks up a delegation bond as a block at `height` on the best chain would see it. That
+    /// Looks up a bond as a block at `height` on the best chain would see it. That
     /// differs from [`Request::BondInfo`] only at a slashfork's activation height, whose slash
     /// burns land before the block's staking actions.
     ///
@@ -1653,7 +1653,7 @@ pub enum ReadRequest {
     /// or `false` if it is unspent.
     IsTransparentOutputSpent(transparent::OutPoint),
 
-    /// Looks up a delegation bond by its key.
+    /// Looks up a bond by its key.
     ///
     /// Returns
     ///
@@ -1661,7 +1661,7 @@ pub enum ReadRequest {
     /// * [`ReadResponse::BondInfo(None)`](ReadResponse::BondInfo) otherwise.
     BondInfo(BondKey),
 
-    /// Looks up a delegation bond as a block at `height` on the best chain would see it. That
+    /// Looks up a bond as a block at `height` on the best chain would see it. That
     /// differs from [`ReadRequest::BondInfo`] only at a slashfork's activation height, whose slash
     /// burns land before the block's staking actions.
     ///

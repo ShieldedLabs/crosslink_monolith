@@ -1,5 +1,5 @@
 //! Opt-in observations of the stake source used after a BFT decision.
-//! Block rows capture active bonds and lockboxes before aggregation. Decision rows
+//! Block rows capture active bonds and finalizer rewards before aggregation. Decision rows
 //! capture the lookup, VR1 stakes, slash-fork schedule and the ranked and active rosters.
 //! Live rows record Tenderlink's installed members after attachment.
 //! Member identities are one-way digests of public keys, never the keys themselves.

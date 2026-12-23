@@ -1214,7 +1214,7 @@ mod staking_action {
     const SALT: [u8; 32] = [0x5a; 32];
 
     fn create_action(bond_salt: [u8; 32]) -> StakingAction {
-        StakingAction::CreateNewDelegationBond {
+        StakingAction::Create {
             amount_zats: 100_000,
             unique_pubkey: PUBKEY,
             bond_salt: BondSalt(bond_salt),
@@ -1270,7 +1270,7 @@ mod staking_action {
         salt[0] = 0x02;
         let mut signature = [0u8; 64];
         signature[0] = 0x03;
-        let action = StakingAction::CreateNewDelegationBond {
+        let action = StakingAction::Create {
             amount_zats: 100_000,
             unique_pubkey: BondKey(key),
             bond_salt: BondSalt(salt),

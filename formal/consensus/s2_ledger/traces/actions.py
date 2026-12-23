@@ -20,7 +20,7 @@ def current_tx(ledger, path, b, bond):
     if bond.spent != "-":
         return bond.spent
     created = b if bond.created == b.height else ledger.blocks[path[bond.created]]
-    tx, = [a.tx for a in created.actions if a.index == bond.index and a.kind in ("Create", "Convert")]
+    tx, = [a.tx for a in created.actions if a.index == bond.index and a.kind in ("Create", "ConvertFinalizerReward")]
     return tx
 
 
@@ -48,17 +48,17 @@ def observation(ledger, b, a, bond, bank):
 
 def apply(a, bonds, banks, pools):
     """Update the independent copy only after an observed successful check."""
-    if a.kind in ("Create", "Convert"):
+    if a.kind in ("Create", "ConvertFinalizerReward"):
         bonds[a.key] = Bond(a.amount, a.target, a.height, a.index, "-", "A")
         pools[0] += a.amount
-        if a.kind == "Convert":
+        if a.kind == "ConvertFinalizerReward":
             banks[a.target] -= a.amount
             pools[2] -= a.amount
         return
     bond = bonds[a.key]
     if a.spends != "-":
         bond = replace(bond, spent=a.tx)
-    if a.kind == "Retarget":
+    if a.kind == "Redelegate":
         bond = replace(bond, target=a.target)
     elif a.kind == "Unbond":
         bond = replace(bond, status=f"U{a.height}")
@@ -85,7 +85,7 @@ def burn_row(ledger, b, parent, targets):
         for ancestor in ancestors:
             old = ancestor.paid.bonds.get(key)
             delegated = old is not None and old.status == "A" and old.target in targets
-            left = any(a.kind == "Retarget" and a.key == key and a.source in targets
+            left = any(a.kind == "Redelegate" and a.key == key and a.source in targets
                        for a in ancestor.actions)
             if delegated or left:
                 history.append(dict(height=ancestor.height, delegated=delegated, left=left))

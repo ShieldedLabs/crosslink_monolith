@@ -1,4 +1,4 @@
-//! Known-answer tests for the BFT, `fin` and delegation column family encodings. Each constant
+//! Known-answer tests for the BFT, `fin` and bond column family encodings. Each constant
 //! was recorded from the code as it stands: a node reads back what an earlier version wrote, so
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
@@ -16,7 +16,7 @@ use zebra_chain::{
 use super::{
     bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
     fin::{FinKey, FinMarker},
-    AggregatedStakes, BondKey, BondStatus, DelegationBond, FromDisk, IntoDisk, SnapshotHotKey,
+    AggregatedStakes, BondKey, BondStatus, Bond, FromDisk, IntoDisk, SnapshotHotKey,
     TransactionLocation,
 };
 
@@ -130,15 +130,15 @@ fn kat_bond_key() {
 /// A bond: amount u64 BE, target finalizer, creation location; then its txid only once an
 /// action has spent it, so records from before bond txids existed read back unchanged.
 #[test]
-fn kat_delegation_bond() {
-    let bond = DelegationBond {
+fn kat_bond() {
+    let bond = Bond {
         amount: Amount::try_from(0x0102_0304_0506u64).unwrap(),
         target_finalizer: PubKeyID([0x11; 32]),
         created_at: kat_location(),
         bond_txid: None,
     };
     assert_disk_kat(bond, "000001020304050611111111111111111111111111111111111111111111111111111111111111110102030405");
-    assert_disk_kat(DelegationBond { bond_txid: Some(TxId::from_bytes([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
+    assert_disk_kat(Bond { bond_txid: Some(TxId::from_bytes([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
 }
 
 /// Each bond status: tags 0 to 3, and the location for unbonding and withdrawn.

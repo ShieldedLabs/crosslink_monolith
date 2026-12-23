@@ -80,7 +80,7 @@ fn dust_rain(blocks_n: u32) -> Vec<Block> {
     for h in 1..blocks_n {
         let mut a = Vec::new();
         if h % 97 == 0 {
-            a.push(Action::Retarget { bond: h % 40, to: h % 17 });
+            a.push(Action::Redelegate { bond: h % 40, to: h % 17 });
         }
         blocks.push(block(a, 1));
     }
@@ -100,22 +100,22 @@ fn drain_refill(cycles: u32) -> Vec<Block> {
     blocks
 }
 
-/// The ratchet, with resident equal bonds retargeted back and forth so that equal stakes are
+/// The ratchet, with resident equal bonds redelegated back and forth so that equal stakes are
 /// written in different units and the rank index must order and tie them by worth.
-fn ratchet_with_retargets(cycles: u32) -> Vec<Block> {
+fn ratchet_with_redelegates(cycles: u32) -> Vec<Block> {
     let mut blocks = vec![block((0..6).map(|i| Action::Create { bond: 1_000_000 + i, amount: 1000, finalizer: 100 + i }).collect(), BLOCK_POS)];
     for (i, mut b) in ratchet(cycles, BLOCK_POS, 2).into_iter().enumerate() {
         let i = i as u32;
         let bond = 1_000_000 + i % 6;
-        b.actions.push(Action::Retarget { bond, to: 200 });
-        b.actions.push(Action::Retarget { bond, to: 100 + i % 6 });
+        b.actions.push(Action::Redelegate { bond, to: 200 });
+        b.actions.push(Action::Redelegate { bond, to: 100 + i % 6 });
         blocks.push(b);
     }
     blocks
 }
 
 /// Degenerate actions within one block: a bond created and unbonded in the same block, a bond
-/// retargeted twice and to its own finalizer, 2,000 creates in one block, and keys at the top of
+/// redelegated twice and to its own finalizer, 2,000 creates in one block, and keys at the top of
 /// the u32 range, where ties break.
 fn same_block_churn() -> Vec<Block> {
     let top = u32::MAX - 3_000;
@@ -126,11 +126,11 @@ fn same_block_churn() -> Vec<Block> {
         blocks.push(block(
             vec![
                 Action::Create { bond: fresh, amount: 1 + h as u64, finalizer: u32::MAX - h % 5 },
-                Action::Retarget { bond: fresh, to: u32::MAX },
-                Action::Retarget { bond: fresh, to: u32::MAX },
+                Action::Redelegate { bond: fresh, to: u32::MAX },
+                Action::Redelegate { bond: fresh, to: u32::MAX },
                 Action::Unbond { bond: fresh },
-                Action::Retarget { bond: old, to: u32::MAX - 29 + h % 3 },
-                Action::Retarget { bond: old, to: u32::MAX - h % 30 },
+                Action::Redelegate { bond: old, to: u32::MAX - 29 + h % 3 },
+                Action::Redelegate { bond: old, to: u32::MAX - h % 30 },
             ],
             if h % 3 == 0 { 0 } else { BLOCK_POS },
         ));
@@ -164,7 +164,7 @@ fn equal_stakes() -> Vec<Block> {
     blocks
 }
 
-/// The whole bond lifecycle at random: creates, retargets, unbonds, withdrawals after a delay,
+/// The whole bond lifecycle at random: creates, redelegates, unbonds, withdrawals after a delay,
 /// slashes of active and unbonding bonds, and bank-to-bond conversions of up to 90% of a bank
 /// (resolved per policy by `resolve_conversions`), with ordinary rewards and absences. No bond is
 /// acted on twice in one block.
@@ -188,7 +188,7 @@ fn lifecycle(seed: u64, blocks_n: u32) -> Vec<Block> {
                 4 if !live.is_empty() => {
                     let b = live[rng.gen_range(0..live.len())];
                     if touched.insert(b) {
-                        a.push(Action::Retarget { bond: b, to: rng.gen_range(0..16) });
+                        a.push(Action::Redelegate { bond: b, to: rng.gen_range(0..16) });
                     }
                 }
                 5 if !live.is_empty() => {
@@ -243,7 +243,7 @@ fn for_policy(policy: Policy, blocks: &[Block]) -> Vec<Block> {
 }
 
 /// Random adversarial blocks: amounts from one zat to 2^50, rewards from nothing to `lump` (a
-/// thousandth of the money supply, or an ordinary block), retargets, unbonds, slashes and
+/// thousandth of the money supply, or an ordinary block), redelegates, unbonds, slashes and
 /// absences, with principal staked plus issuance kept within 16 × MAX_MONEY.
 fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
@@ -275,7 +275,7 @@ fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
                 }
                 4..=5 if !live.is_empty() => {
                     let i = rng.gen_range(0..live.len());
-                    a.push(Action::Retarget { bond: live[i], to: rng.gen_range(0..24) });
+                    a.push(Action::Redelegate { bond: live[i], to: rng.gen_range(0..24) });
                 }
                 6..=7 if !live.is_empty() => {
                     let b = live.swap_remove(rng.gen_range(0..live.len()));
@@ -288,9 +288,9 @@ fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
                 _ => {}
             }
         }
-        // Retargets of a bond unbonded in the same block would be invalid: drop them.
+        // Redelegates of a bond unbonded in the same block would be invalid: drop them.
         let gone: Vec<u32> = a.iter().filter_map(|x| match x { Action::Unbond { bond } | Action::Burn { bond } => Some(*bond), _ => None }).collect();
-        a.retain(|x| !matches!(x, Action::Retarget { bond, .. } if gone.contains(bond)));
+        a.retain(|x| !matches!(x, Action::Redelegate { bond, .. } if gone.contains(bond)));
         let pos = match rng.gen_range(0..8) {
             0 => 0,
             1 => 1,
@@ -368,7 +368,7 @@ fn scenarios() -> Vec<(&'static str, Vec<Block>)> {
         ("ratchet-spread", ratchet(400, BLOCK_POS, 20)),
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 1)),
         ("ratchet-resident", ratchet_with_resident(400)),
-        ("ratchet-retargets", ratchet_with_retargets(300)),
+        ("ratchet-redelegates", ratchet_with_redelegates(300)),
         ("whole-supply-to-one-zat", whole_supply_to_one_zat()),
         ("magnitude-ceiling", magnitude_ceiling()),
         ("dust-rain", dust_rain(20_000)),
@@ -607,7 +607,7 @@ fn undo_across_rescales_is_exact() {
     let cases = [
         ("ratchet", ratchet(300, BLOCK_POS, 3), never, BankRep::Zats, false, true),
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 2), never, BankRep::Zats, false, true),
-        ("ratchet-retargets", ratchet_with_retargets(200), Policy::NODE, BankRep::RosterShares, true, true),
+        ("ratchet-redelegates", ratchet_with_redelegates(200), Policy::NODE, BankRep::RosterShares, true, true),
         ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::NODE, BankRep::RosterShares, true, true),
         ("random-ordinary-1", random_adversarial(1, 1500, BLOCK_POS), Policy::NODE, BankRep::RosterShares, true, false),
         ("lifecycle-1", for_policy(Policy::NODE, &lifecycle(1, 1500)), Policy::NODE, BankRep::RosterShares, true, false),
@@ -647,7 +647,7 @@ fn history_across_rescales_matches_live_reads() {
     let never = Policy { bank_earns: BankEarns::Never, ..Policy::NODE };
     let cases = [
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 2), never, BankRep::Zats, true),
-        ("ratchet-retargets", ratchet_with_retargets(200), Policy::NODE, BankRep::RosterShares, true),
+        ("ratchet-redelegates", ratchet_with_redelegates(200), Policy::NODE, BankRep::RosterShares, true),
         ("random-ordinary-2", random_adversarial(2, 1500, BLOCK_POS), Policy::NODE, BankRep::RosterShares, false),
         ("lifecycle-1", for_policy(Policy::NODE, &lifecycle(1, 1500)), Policy::NODE, BankRep::RosterShares, false),
     ];
@@ -666,7 +666,7 @@ fn history_across_rescales_matches_live_reads() {
                     Action::Unbond { bond } | Action::Burn { bond } => {
                         active.remove(&bond);
                     }
-                    Action::Retarget { .. } | Action::Withdraw { .. } => {}
+                    Action::Redelegate { .. } | Action::Withdraw { .. } => {}
                     Action::ConvertShare { .. } => unreachable!("resolved before running"),
                 }
             }
@@ -706,7 +706,7 @@ fn torture_roster_debug() {
             apply_action(model.as_mut(), a);
             match *a {
                 Action::Create { bond, amount, finalizer } => Ideal::create(&mut reference, bond, amount, finalizer),
-                Action::Retarget { bond, to } => Ideal::retarget(&mut reference, bond, to),
+                Action::Redelegate { bond, to } => Ideal::redelegate(&mut reference, bond, to),
                 Action::Unbond { bond } => {
                     Ideal::remove(&mut reference, bond);
                 }
@@ -763,7 +763,7 @@ fn whole_bank_conversion_reads_back_exactly() {
                 m.create(999, 100_000_000_000, 0);
                 principal_in += 100_000_000_000;
             } else {
-                m.retarget(999, (h / 40) % 6);
+                m.redelegate(999, (h / 40) % 6);
             }
         }
         m.pay(BLOCK_POS);
@@ -824,7 +824,7 @@ fn node_keys_match_u32_keys() {
                     by_key.create(bk(bond), amount, fk(finalizer));
                     active.insert(bond);
                 }
-                Action::Retarget { bond, to } => by_key.retarget(bk(bond), fk(to)),
+                Action::Redelegate { bond, to } => by_key.redelegate(bk(bond), fk(to)),
                 Action::Unbond { bond } => {
                     by_key.unbond(bk(bond));
                     active.remove(&bond);
@@ -1107,7 +1107,7 @@ fn roster_index_comparison_lab() {
                     for act in &blk.actions {
                         match *act {
                             Action::Create { bond, amount, finalizer } => Ideal::create(x, bond, amount, finalizer),
-                            Action::Retarget { bond, to } => Ideal::retarget(x, bond, to),
+                            Action::Redelegate { bond, to } => Ideal::redelegate(x, bond, to),
                             Action::Unbond { bond } | Action::Burn { bond } => {
                                 Ideal::remove(x, bond);
                             }
@@ -1170,7 +1170,7 @@ fn roster_index_rejoins_and_seats_like_the_rule() {
                 apply_action(&mut m, a);
                 match *a {
                     Action::Create { bond, amount, finalizer } => Ideal::create(&mut r, bond, amount, finalizer),
-                    Action::Retarget { bond, to } => Ideal::retarget(&mut r, bond, to),
+                    Action::Redelegate { bond, to } => Ideal::redelegate(&mut r, bond, to),
                     Action::Unbond { bond } => {
                         Ideal::remove(&mut r, bond);
                         unbonding.insert(bond);

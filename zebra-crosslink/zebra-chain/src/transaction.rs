@@ -1659,17 +1659,17 @@ impl Transaction {
         };
 
         match staking_action.kind() {
-            StakingActionKind::CreateNewDelegationBond => {
-                let amount = amount(ValueBalanceError::StakingBonded)?;
-                Ok(ValueBalance::from_staking_bonded_amount(amount.neg()))
+            StakingActionKind::Create => {
+                let amount = amount(ValueBalanceError::StakingDelegated)?;
+                Ok(ValueBalance::from_staking_delegated_amount(amount.neg()))
             }
-            StakingActionKind::WithdrawDelegationBond => {
-                let amount = amount(ValueBalanceError::StakingUnbonded)?;
-                Ok(ValueBalance::from_staking_unbonded_amount(
+            StakingActionKind::Withdraw => {
+                let amount = amount(ValueBalanceError::StakingUndelegated)?;
+                Ok(ValueBalance::from_staking_undelegated_amount(
                     amount.constrain().expect("a non-negative amount is a valid signed amount"),
                 ))
             }
-            StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
+            StakingActionKind::ConvertFinalizerReward => {
                 // Unlike unbonding, the amount is in the action, so the pool-to-pool
                 // move can be expressed here: the finalizer bank pays out (positive,
                 // like an input) and the new bond takes it in (negative, like an
@@ -1678,10 +1678,10 @@ impl Transaction {
                 let mut vb: ValueBalance<NegativeAllowed> = ValueBalance::from_finalizer_rewards_amount(
                     amount.constrain().expect("a non-negative amount is a valid signed amount"),
                 );
-                vb.set_staking_bonded_amount(amount.neg());
+                vb.set_staking_delegated_amount(amount.neg());
                 Ok(vb)
             }
-            // Note(Sam): I would have liked to have the transfer between bonded and unbonded pools to occur here but I do not think it is possible.
+            // Note(Sam): I would have liked to have the transfer between delegated and undelegated pools to occur here but I do not think it is possible.
             _ => Ok(ValueBalance::zero()),
         }
     }

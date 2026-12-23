@@ -20,7 +20,7 @@ RosterView(marker) ==
 
 \* The bond unbonded at genesis. Its parent is G-A-B, sigma is 1.
 \* The withdrawal gate must use the parent's citation. Also model
-\* a retarget of a bond created at A and a fixed subsidy.
+\* a redelegate of a bond created at A and a fixed subsidy.
 BlockView(marker) ==
     LET cited == IF Fault = "Withdrawal" THEN marker ELSE citation
         ready == IF cited = "-" THEN FALSE ELSE Candidate(<<"G","A","B">>, cited, 1) > 1

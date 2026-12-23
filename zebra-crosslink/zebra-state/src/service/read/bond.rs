@@ -1,4 +1,4 @@
-//! Delegation bond queries that search both finalized and non-finalized state.
+//! Bond queries that search both finalized and non-finalized state.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,32 +9,32 @@ use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAc
 
 use crate::service::{
     finalized_state::{
-        disk_format::{BondKey, BondStatus, DelegationBond},
-        zebra_db::delegation::staking_action_finalizer_addresses,
+        disk_format::{BondKey, BondStatus, Bond},
+        zebra_db::bond::staking_action_finalizer_addresses,
         ZebraDb,
     },
     non_finalized_state::{Chain, NonFinalizedState},
 };
 
-/// Get a delegation bond from the state (finalized + non-finalized).
+/// Get a bond from the state (finalized + non-finalized).
 ///
 /// Searches the non-finalized state first, then falls back to finalized state.
 /// Returns the bond data and its status if found.
-pub fn delegation_bond(
+pub fn bond(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
-) -> Option<(DelegationBond, BondStatus)> {
+) -> Option<(Bond, BondStatus)> {
     // Check non-finalized state first
     if let Some(chain) = non_finalized_state {
 
-        if let Some((bond, status)) = chain.delegation_bonds.get(bond_key) {
+        if let Some((bond, status)) = chain.bonds.get(bond_key) {
             return Some((*bond, BondStatus::from(*status)));
         }
     }
 
     // Fall back to finalized state
-    let bond = finalized_state.delegation_bond(bond_key)?;
+    let bond = finalized_state.bond(bond_key)?;
     let status = finalized_state.bond_status(bond_key)?;
     Some((bond, status))
 }
@@ -52,7 +52,7 @@ pub fn is_bond_active(
     if let Some(chain) = non_finalized_state {
         use crate::service::non_finalized_state::BondStatusInChain;
 
-        if let Some((_, status)) = chain.delegation_bonds.get(bond_key) {
+        if let Some((_, status)) = chain.bonds.get(bond_key) {
             return *status == BondStatusInChain::Active;
         }
     }
@@ -74,7 +74,7 @@ pub fn is_bond_unbonding(
     if let Some(chain) = non_finalized_state {
         use crate::service::non_finalized_state::BondStatusInChain;
 
-        if let Some((_, status)) = chain.delegation_bonds.get(bond_key) {
+        if let Some((_, status)) = chain.bonds.get(bond_key) {
             return matches!(status, BondStatusInChain::Unbonding { .. });
         }
     }
@@ -99,7 +99,7 @@ pub fn is_bond_withdrawn(
     if let Some(chain) = non_finalized_state {
         use crate::service::non_finalized_state::BondStatusInChain;
 
-        if let Some((_, status)) = chain.delegation_bonds.get(bond_key) {
+        if let Some((_, status)) = chain.bonds.get(bond_key) {
             return matches!(status, BondStatusInChain::Withdrawn { .. });
         }
     }
@@ -122,13 +122,13 @@ pub fn bond_exists(
 ) -> bool {
     // Check non-finalized state first
     if let Some(chain) = non_finalized_state {
-        if chain.delegation_bonds.contains_key(bond_key) {
+        if chain.bonds.contains_key(bond_key) {
             return true;
         }
     }
 
     // Fall back to finalized state
-    finalized_state.delegation_bond(bond_key).is_some()
+    finalized_state.bond(bond_key).is_some()
 }
 
 /// Resolve each identity in `keys` to its [`FinalizerAddress`], in order.
@@ -347,8 +347,8 @@ mod finalizer_address_tests {
         failing
     }
 
-    fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
-        StakingAction::RetargetDelegationBond {
+    fn redelegate(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
+        StakingAction::Redelegate {
             unique_pubkey: zcash_primitives::bft::BondKey([1; 32]),
             signature: BondSignature::NIL,
             from_finalizer,
@@ -364,7 +364,7 @@ mod finalizer_address_tests {
 
         let found = first_verified_addresses(
             &chain_id(),
-            &[retarget(c, failing(a)), retarget(a, b)],
+            &[redelegate(c, failing(a)), redelegate(a, b)],
             &mut missing,
         );
 
@@ -387,7 +387,7 @@ mod finalizer_address_tests {
         let (a, b) = (address(1), address(2));
 
         let mut batch = DiskWriteBatch::new();
-        batch.prepare_finalizer_addresses_batch(&state.db, &[retarget(a, a)]);
+        batch.prepare_finalizer_addresses_batch(&state.db, &[redelegate(a, a)]);
         state.db.write_batch(batch).unwrap();
 
         let non_finalized_state = NonFinalizedState::new(&Network::Mainnet, Default::default());
@@ -446,10 +446,10 @@ mod finalizer_address_tests {
 
         // `a` is finalized; `b` only appears in the best chain, `c` only in a side chain.
         let mut batch = DiskWriteBatch::new();
-        batch.prepare_finalizer_addresses_batch(&state.db, &[retarget(a, a)]);
+        batch.prepare_finalizer_addresses_batch(&state.db, &[redelegate(a, a)]);
         state.db.write_batch(batch).unwrap();
-        let best = chain_with_staking_action(retarget(b, b));
-        let side = chain_with_staking_action(retarget(failing(a), c));
+        let best = chain_with_staking_action(redelegate(b, b));
+        let side = chain_with_staking_action(redelegate(failing(a), c));
 
         let resolved = finalizer_addresses_in_chains(
             [&best, &side],

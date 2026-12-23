@@ -106,7 +106,7 @@ fn format_upgrades(
         )),
         Box::new(block_info_and_address_received::Upgrade),
         Box::new(no_migration::NoMigration::new(
-            "add delegation bonds column families",
+            "add bonds column families",
             Version::new(27, 1, 0),
         )),
         // The NU6.3 Ironwood shielded pool adds new column families and widens the chain value pool

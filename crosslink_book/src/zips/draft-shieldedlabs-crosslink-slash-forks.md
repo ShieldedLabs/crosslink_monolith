@@ -35,9 +35,9 @@ from its cold key.
 The terms "Tenderlink", "round", "quorum" and "round entry vote" in this ZIP are to be interpreted
 as defined in Crosslink: BFT Protocol [^crosslink-bft-protocol].
 
-The terms "finalizer", "finalizer address", "bond", "bond state", "lockbox", "staking action",
-"voting roster", "rewards roster", "staking period", "staking day" and "staking action delay" in
-this ZIP are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
+The terms "finalizer", "finalizer address", "bond", "bond state", "finalizer rewards", "staking
+action", "voting roster", "rewards roster", "staking period", "staking day" and "staking action
+delay" in this ZIP are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 
 This ZIP introduces these terms.
 
@@ -113,7 +113,7 @@ predictable. It supplies:
 - a deterministic result, so that all nodes that adopt the same slash fork set compute the same
   voting roster and the same bond states.
 
-The intended outcome is deterrence. If misbehaviour is visible early, delegators retarget their
+The intended outcome is deterrence. If misbehaviour is visible early, delegators redelegate their
 bonds away before the slash window opens, and the threat of the burn moves stake without a fork ever
 being needed.
 
@@ -123,11 +123,11 @@ being needed.
 - A slash fork rule names finalizers by their identities, which are already public. It reveals
   nothing about delegators.
 - The set of burned bonds is public, since every bond's target is part of chain state, and a
-  retarget names the finalizer it leaves. A burn does not link a bond to its holder: a bond is
+  redelegate names the finalizer it leaves. A burn does not link a bond to its holder: a bond is
   controlled by its own key, as specified under bond keys in Crosslink: Staking
   [^crosslink-staking-bond-keys].
-- A bond that retargets away from a terminated finalizer inside the slash window is burned all the
-  same. The retarget is visible on chain either way, so the burn reveals nothing that it did not.
+- A bond that redelegates away from a terminated finalizer inside the slash window is burned all the
+  same. The redelegate is visible on chain either way, so the burn reveals nothing that it did not.
 - A node that follows a slash fork set shows its peers which fork its operator chose, by the votes
   it accepts and the TFCs it serves, and nothing else about the operator.
 
@@ -150,7 +150,7 @@ being needed.
   the burn by acting after the slash fork is known.
 - A slash fork has few degrees of freedom: an activation height, a BFT height, and a set of
   finalizers.
-- Burning is of whole bonds and whole lockbox balances only.
+- Burning is of whole bonds and a finalizer's whole rewards only.
 
 
 # Non-requirements
@@ -365,9 +365,9 @@ Crosslink: Trailing Finality [^crosslink-finality-fat-pointer]). The roster of h
 by the snapshot of the TFC at $h - 1$, so that height cannot be decided later by staking to another
 finalizer.
 
-The burn removes the lockbox balance held at the end of block $A - 1$ from the finalizer's
-stake (BB4). Commission credited from block $A$ onwards counts towards its stake under the
-ordinary lockbox rules [^crosslink-staking-finalizer-lockboxes].
+The burn removes the finalizer rewards held at the end of block $A - 1$ from the finalizer's stake
+(BB4). Commission credited from block $A$ onwards counts towards its stake under the ordinary rules
+of finalizer rewards [^crosslink-staking-finalizer-rewards].
 
 ## Burning bonds
 
@@ -381,12 +381,12 @@ $[A - W, A)$, and its interior is the heights $b$ with $A - W < b < A$ and $b \g
 - **BB2.** Every bond in $S(r)$ becomes burned, with the value it has in $E_{A-1}$, and a bond
   already burned stays burned.
 - **BB3.** The staking actions and rewards of block $A$ see the bonds of $S(r)$ as burned.
-- **BB4.** Before the staking actions of block $A$, the node burns the lockbox balance of every
-  finalizer in $F$, setting it to zero. Commission credited in block $A$ or later is held and
-  converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-lockboxes].
-- **BB6.** A burn moves no value between pools: the value of a burned bond or lockbox balance stays
-  counted in the pool that held it, and nothing pays it out (see the accounting of Crosslink:
-  Staking [^crosslink-staking-accounting]).
+- **BB4.** Before the staking actions of block $A$, the node burns the finalizer rewards of every
+  finalizer in $F$, setting them to zero. Commission credited in block $A$ or later is held and
+  converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-rewards].
+- **BB6.** A burn moves no value between pools: the value of a burned bond or of burned finalizer
+  rewards stays counted in the pool that held it, and nothing pays it out (see the accounting of
+  Crosslink: Staking [^crosslink-staking-accounting]).
 
 Steps to compute $S(r)$:
 
@@ -394,8 +394,8 @@ Steps to compute $S(r)$:
 2. For every bond in $E_{A-1}$ that is active with its target in $F$: add it to $S$.
 3. For every bond in $E_{A-1}$ that is unbonding with its target in $F$, with its unbond in a block
    at height $u$: if $A - W < u < A$, add it to $S$.
-4. For every retarget in a block of the interior whose finalizer to move from is in $F$, add the
-   retargeted bond, whatever its state.
+4. For every redelegate in a block of the interior whose finalizer to move from is in $F$, add the
+   redelegated bond, whatever its state.
 5. Return $S$.
 
 A bond that is withdrawn in $E_{A-1}$ is not added by steps 2 and 3, and no bond of $S(r)$ is
@@ -404,16 +404,16 @@ in canonical order, each at its own activation height, and a bond burned by one 
 next.
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of
-$[A - W, A)$, together with the bonds that a retarget in a block of the interior moved from a
+$[A - W, A)$, together with the bonds that a redelegate in a block of the interior moved from a
 finalizer in $F$. The second set reaches bonds that no block end shows on a finalizer in $F$: a bond
-created on $T \in F$ and retargeted away in one block, or retargeted onto $T$ and away from it in
+created on $T \in F$ and redelegated away in one block, or redelegated onto $T$ and away from it in
 one block, is added by step 4.
 
 A burned bond earns nothing, and no staking action acts on it. Its whole value is burned. The stake
 of every finalizer at a snapshot of height $A$ or more excludes it.
 
-A node MAY cache the delegations of the interior, as long as $S(r)$ is the same. A retarget names
-the finalizer it leaves, so the delegations of the interior are recoverable from the blocks and
+A node MAY cache which finalizer each bond was delegated to in the interior, as long as $S(r)$ is
+the same. A redelegate names the finalizer it leaves, so this is recoverable from the blocks and
 $E_{A-1}$ with no other record.
 
 ### Reorganizations
@@ -434,18 +434,18 @@ at $A$.
 |---|---|---|---|
 | B1 | Active on $T$ since before the window. | Yes | Active on $T$ in $E_{A-1}$. |
 | B2 | On $T$, unbonded at 62,300. | Yes | Unbond in the interior. Its earliest withdrawal is at $62{,}300 + 3{,}457 = 65{,}757$, outside a staking day, so the next chance is block 72,576, after the burn. |
-| B3 | On $T$, retargeted to $U$ at 60,000. | Yes | A retarget from $T$ in the interior. |
-| B4 | On $T$, retargeted to $U$ at 55,296. | No | Block 55,296 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
-| B5 | On $U$, retargeted to $T$ at 70,000. | Yes | Active on $T$ in $E_{A-1}$. |
+| B3 | On $T$, redelegated to $U$ at 60,000. | Yes | A redelegate from $T$ in the interior. |
+| B4 | On $T$, redelegated to $U$ at 55,296. | No | Block 55,296 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
+| B5 | On $U$, redelegated to $T$ at 70,000. | Yes | Active on $T$ in $E_{A-1}$. |
 | B6 | On $T$, unbonded at 55,295. | No | Unbonding at the end of 55,296, so not delegated to $T$ in the window. It withdraws from 62,208, before $A$. |
 | B7 | On $U$ throughout. | No | Never on $T$. |
 | B8 | Created on $T$ in block 72,576. | No | Created after the burn. |
 
 ### Staking actions near the window
 
-- A retarget is valid in any block and does not reset the staking action delay. A delegator who
-  retargets away from $T$ before the window opens is not burned. A retarget away inside the window
-  is burned (B3), and so is a retarget onto $T$ (B5).
+- A redelegate is valid in any block and does not reset the staking action delay. A delegator who
+  redelegates away from $T$ before the window opens is not burned. A redelegate away inside the
+  window is burned (B3), and so is a redelegate onto $T$ (B5).
 - A staking action in block $A$ or later that names a burned bond is invalid, and so is a block that
   contains one.
 - A withdrawal needs a BFT-final block after its unbond (see withdrawal finality in Crosslink:
@@ -543,12 +543,12 @@ funds; a burn pays no one, so nobody gains by causing one.
 The system has five components, each responsible for preventing certain attacks or for holding
 others accountable. Wallets protect a user's funds and privacy. Miners include transactions and
 advance the chain, which gives liveness and censorship resistance. Finalizers prevent rollbacks, and
-a third of the stake is enough to stall them. Stakers hold finalizers accountable by retargeting
+a third of the stake is enough to stall them. Stakers hold finalizers accountable by redelegating
 bonds away from ill-behaved ones. Users, collectively, hold stakers accountable: if stakers fail in
 that duty, users can disempower and punish them with an emergency user-led hard fork. A slash fork
 is that power used in a structured way, with a tested implementation and few inputs, and not as an
 ad hoc code change made under time pressure. The model also shows a limit. Stakers need censorship
-resistance to create, retarget, unbond and withdraw, so a majority of hash power that censors
+resistance to create, redelegate, unbond and withdraw, so a majority of hash power that censors
 staking actions can stop stakers from doing their part, and a slash fork then needs the miners'
 agreement on which chain to extend.
 
@@ -564,18 +564,18 @@ forks. A free-form change to the software offers too large a space to reach agre
 edge cases that corrupt state or let an action on the proof-of-work side make the BFT decisions
 meaningless, and excludes people who do not write code. A rule with an activation height, a BFT
 height and a list of finalizers has few enough choices that users can converge on it. A rule burns
-whole bonds and whole lockbox balances: a fraction is a parameter on which users would disagree, so
-the choice reduces to which finalizers to terminate, and when.
+whole bonds and the whole of a finalizer's rewards: a fraction is a parameter on which users would
+disagree, so the choice reduces to which finalizers to terminate, and when.
 
 ### The threat as the incentive
 
 A burn is the fallback. The intended dynamic is that misbehaviour is obvious early, honest
-delegators retarget before the window opens, and the finalizer loses its stake to the threat and not
-to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator who
-stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that users
-will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This is why
-a rule has few inputs and why a window of about five days at 25-second blocks gives delegators time
-to read a proposal and act.
+delegators redelegate before the window opens, and the finalizer loses its stake to the threat and
+not to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator
+who stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that
+users will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This
+is why a rule has few inputs and why a window of about five days at 25-second blocks gives
+delegators time to read a proposal and act.
 
 The scenarios differ in how clear the failure is. In an outright stall, BFT stops with identifiable
 offline participants and available information stays consistent. In a flaky stall, BFT stalls,
@@ -589,7 +589,7 @@ slash fork then acts as a deadline by which stakers move, more than as a punishm
 Most staking actions that landed on chain are unrelated to any terminated finalizer. Reclaiming them
 would be unjust and would need extra machinery, and in a long stall, ignoring them would look like a
 very large reorganization. So a slash fork respects them, and burns only the bonds delegated to a
-terminated finalizer in the slash window, and its lockbox.
+terminated finalizer in the slash window, and its finalizer rewards.
 
 Without BB4, a terminated finalizer could convert its accumulated commission into a fresh bond
 outside the burn set and keep its stake. Burning the balance at activation makes the finalizer
@@ -598,10 +598,10 @@ lose its own accumulated earnings alongside the bonds of its delegators.
 ### The slash window
 
 If only bonds delegated to a terminated finalizer at block $A$ were burned, a delegator who saw
-misbehaviour coming could unbond, wait out the staking action delay, withdraw and retarget before
+misbehaviour coming could unbond, wait out the staking action delay, withdraw and redelegate before
 $A$ and lose nothing, and the burn would fall on those who did not watch. Burning every bond
-delegated at the end of any block in the window removes that exit. W1 shows that a bond exposed
-in this window cannot be withdrawn before the burn at $A$. Bonds that retargeted away inside the
+delegated at the end of any block in the window removes that exit. W1 shows that a bond exposed in
+this window cannot be withdrawn before the burn at $A$. Bonds that redelegated away inside the
 window are burned, so stake cannot hop to a safe finalizer at the last moment.
 
 SF1 makes every activation height a multiple of $P$. When $D < P$, this puts $A - W$ just after
@@ -726,7 +726,7 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 
 [^crosslink-staking-bond-states]: [Draft ZIP: Crosslink: Staking, section "Bond states"](draft-shieldedlabs-crosslink-staking.md#bond-states)
 
-[^crosslink-staking-finalizer-lockboxes]: [Draft ZIP: Crosslink: Staking, section "Finalizer lockboxes"](draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes)
+[^crosslink-staking-finalizer-rewards]: [Draft ZIP: Crosslink: Staking, section "Finalizer rewards"](draft-shieldedlabs-crosslink-staking.md#finalizer-rewards)
 
 [^crosslink-staking-staking-days]: [Draft ZIP: Crosslink: Staking, section "Staking days"](draft-shieldedlabs-crosslink-staking.md#staking-days)
 

@@ -2316,7 +2316,7 @@ pub trait WalletRead {
     /// available.
     fn get_transaction(&self, txid: TxId) -> Result<Option<Transaction>, Self::Error>;
 
-    /// Returns the create action of the delegation bond identified by `bond_key`, if a
+    /// Returns the create action of the bond identified by `bond_key`, if a
     /// transaction carrying it is known to the wallet with its raw data available.
     ///
     /// A bond's later actions are signed with a key derived from its create action's terms, so

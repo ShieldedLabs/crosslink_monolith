@@ -541,7 +541,7 @@ pub struct StakingParameters {
     /// Blocks between the start of one staking day and the start of the next.
     pub period: u32,
 
-    /// Staking actions other than retarget and conversion are valid only when
+    /// Staking actions other than Redelegate and ConvertFinalizerReward are valid only when
     /// `height % period < day_window`.
     pub day_window: u32,
 
@@ -578,7 +578,7 @@ impl StakingParameters {
     /// The delay rule is what the slash burn relies on: it puts a withdrawal in a later staking
     /// day than its unbond, so a bond still delegated at the start of the slash window cannot
     /// withdraw before the activation block. Without it the burn can meet a withdrawn bond, which
-    /// `burn_delegation_bonds` treats as a broken invariant.
+    /// `burn_bonds` treats as a broken invariant.
     pub const fn is_valid(&self) -> bool {
         self.day_window > 0 && self.day_window <= self.period && self.action_delay > self.day_window
     }
@@ -972,7 +972,7 @@ impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Forma
 pub const CERTIFICATE_SEATS: usize = 128;
 
 /// The context a finalizer's hot key signs a reward conversion under
-/// (`StakingAction::ConvertFinalizerRewardToDelegationBond`).
+/// (`StakingAction::ConvertFinalizerReward`).
 pub const FINALIZER_REWARD_CONVERSION_CONTEXT: &[u8] = b"Crosslink/reward-conversion/v1";
 
 /// The bytes a finalizer's hot key signs, under [`FINALIZER_REWARD_CONVERSION_CONTEXT`], to
@@ -1605,7 +1605,7 @@ pub struct WalletStakingActionReply {
     /// Byte-reversed hex in JSON, as a txid is shown.
     #[serde(with = "serde_as::txid_reversed_hex")]
     pub txid: zcash_protocol::TxId,
-    /// The action's kind by name, such as `CreateNewDelegationBond`. Absent only if the sent
+    /// The action's kind by name, such as `Create`. Absent only if the sent
     /// transaction somehow carries no action; it was still sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<crate::transaction::StakingActionKind>,

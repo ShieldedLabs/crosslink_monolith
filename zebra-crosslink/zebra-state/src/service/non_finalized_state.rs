@@ -550,7 +550,7 @@ impl NonFinalizedState {
         // At a slashfork's PoW activation height A, burn every bond delegated to a slashed
         // finalizer at the end of any block in [A - W, A), and empty the slashed finalizers'
         // reward banks. The burn is part of the state at the end of A - 1, so it comes before
-        // A's own staking actions are validated: none of them may withdraw, unbond or retarget
+        // A's own staking actions are validated: none of them may withdraw, unbond or redelegate
         // a burned bond, or convert a burned bank. This lives here, not in commit_block, so
         // that a block starting a new chain (parent == finalized tip, via commit_new_chain)
         // burns too.
@@ -572,7 +572,7 @@ impl NonFinalizedState {
             _ => Default::default(),
         };
 
-        // A bond this block creates or retargets may stake an identity the chain holds no hot key
+        // A bond this block creates or redelegates may stake an identity the chain holds no hot key
         // for; its snapshot row names the key, so the chain takes it in from the finalized state.
         let chain_id = self.network.genesis_hash().0;
         let targets: Vec<zcash_primitives::bft::PubKeyID> = prepared
@@ -588,9 +588,9 @@ impl NonFinalizedState {
         }
         super::staking_trace::begin(&prepared, &new_chain, &self.slashfork_schedule);
 
-        // Validate delegation bonds
+        // Validate bonds
         // Reads from disk
-        check::delegation::validate_delegation_bonds(
+        check::bond::validate_bonds(
             &prepared,
             &new_chain,
             finalized_state,

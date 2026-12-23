@@ -29,13 +29,13 @@ use zebra_chain::{
 
 use crate::{
     service::{
-        burn_delegation_bonds, burn_finalizer_banks,
+        burn_bonds, burn_finalizer_banks,
         finalized_state::{
-            disk_format::{BondKey, DelegationBond, TransactionLocation},
+            disk_format::{BondKey, Bond, TransactionLocation},
             slashing::slash_burn_set,
         },
         non_finalized_state::BondStatusInChain,
-        pos_block_reward, update_bonds_with_pos_issuance, update_chain_tip_with_delegation_bond,
+        pos_block_reward, update_bonds_with_pos_issuance, update_chain_tip_with_bond,
     },
     ValidateContextError,
 };
@@ -46,7 +46,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct StakingReplay {
     /// Every bond ever created, with its current amount and status.
-    pub delegation_bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
+    pub bonds: HashMap<BondKey, (Bond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
     /// Each identity's hot key in force: what its newest published certificate names.
@@ -84,7 +84,7 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -135,12 +135,12 @@ impl StakingReplay {
         transaction_hash: &transaction::Hash,
         location: TransactionLocation,
     ) -> Result<(), ValidateContextError> {
-        // A replay tracks no value pools. Unbonding debits the bonded pool, so seed it with
+        // A replay tracks no value pools. Unbonding debits the delegated pool, so seed it with
         // enough balance that the debit cannot fail and abort the replay.
         let mut pools: ValueBalance<NonNegative> = ValueBalance::zero();
-        pools.set_staking_bonded_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
-        // Retargets are recorded only so a reorg can revert them, and a replay never reverts.
-        let mut retargets = vec![HashMap::new()];
+        pools.set_staking_delegated_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
+        // Redelegates are recorded only so a reorg can revert them, and a replay never reverts.
+        let mut redelegates = vec![HashMap::new()];
 
         // As the commit paths do: a certificate takes effect only above the version in force.
         if let Some(certificate) = staking_action.hot_key_certificate() {
@@ -150,10 +150,10 @@ impl StakingReplay {
             }
         }
 
-        update_chain_tip_with_delegation_bond(
+        update_chain_tip_with_bond(
             &mut pools,
-            &mut self.delegation_bonds,
-            &mut retargets,
+            &mut self.bonds,
+            &mut redelegates,
             &mut self.finalizer_rewards,
             &self.chain_id,
             staking_action,
@@ -166,7 +166,7 @@ impl StakingReplay {
     /// non-genesis block, after all of its staking actions.
     pub fn apply_block_reward(&mut self, network: &Network, height: Height) {
         let reward = pos_block_reward(height, network);
-        update_bonds_with_pos_issuance(network, reward, &mut self.delegation_bonds, &mut self.finalizer_rewards);
+        update_bonds_with_pos_issuance(network, reward, &mut self.bonds, &mut self.finalizer_rewards);
     }
 
     /// Whether a slashfork slash activates at `height`, so the caller must read its window.
@@ -192,8 +192,8 @@ impl StakingReplay {
         if finalizers.is_empty() {
             return None;
         }
-        let burned = slash_burn_set(&self.chain_id, &self.delegation_bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
-        burn_delegation_bonds(&mut self.delegation_bonds, &burned);
+        let burned = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
+        burn_bonds(&mut self.bonds, &burned);
         let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
         Some(SlashBurns { finalizers, burned, banks })
     }

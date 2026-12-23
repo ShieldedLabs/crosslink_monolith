@@ -3267,7 +3267,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     tf.push_instr_expect_mempool_rejected(&forged, 0);
 
     // before any bond the staking pools and the target's bank are empty; a funded bond makes
-    // the bonded pool non-empty. The amounts after it depend on the issuance rules, which pay a
+    // the delegated pool non-empty. The amounts after it depend on the issuance rules, which pay a
     // new bond in its own block, so this checks only that the pool moved.
     let target = fixture_finalizer(b"staking-target");
     let target_pub_key = target.identity(&test_chain_id()).0;
@@ -3614,7 +3614,7 @@ fn staking_tx_create_bond(
 ) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
-    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::CreateNewDelegationBond {
+    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::Create {
         amount_zats,
         unique_pubkey,
         bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
@@ -3816,7 +3816,7 @@ fn staking_tx_create_bond_funded(
 ) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
-    let create = move |unique_pubkey, signature| StakingAction::CreateNewDelegationBond {
+    let create = move |unique_pubkey, signature| StakingAction::Create {
         amount_zats,
         unique_pubkey,
         bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
@@ -3844,7 +3844,7 @@ fn staking_tx_create_bond_funded(
 fn staking_tx_unbond(upgrade: NetworkUpgrade, bond_seed: &[u8], prior: &Arc<Transaction>) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
-    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::BeginDelegationUnbonding {
+    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::Unbond {
         unique_pubkey,
         signature,
         spends: TxId::from(prior.hash()),
@@ -3861,7 +3861,7 @@ fn staking_tx_withdraw(
 ) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
-    signed_staking_tx(upgrade, bond_seed, expiry_height, |unique_pubkey, signature| StakingAction::WithdrawDelegationBond {
+    signed_staking_tx(upgrade, bond_seed, expiry_height, |unique_pubkey, signature| StakingAction::Withdraw {
         amount_zats,
         unique_pubkey,
         signature,
@@ -3870,7 +3870,7 @@ fn staking_tx_withdraw(
 }
 
 /// See `staking_tx_unbond` for `prior`.
-fn staking_tx_retarget(
+fn staking_tx_redelegate(
     upgrade: NetworkUpgrade,
     bond_seed: &[u8],
     from_finalizer: zcash_primitives::bft::FinalizerAddress,
@@ -3879,7 +3879,7 @@ fn staking_tx_retarget(
 ) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
-    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::RetargetDelegationBond {
+    signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::Redelegate {
         unique_pubkey,
         signature,
         from_finalizer,
@@ -4993,7 +4993,7 @@ fn coinbase_creating_bond(
         sapling_shielded_data: None,
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
-        staking_action: Some(StakingAction::CreateNewDelegationBond {
+        staking_action: Some(StakingAction::Create {
             amount_zats,
             unique_pubkey: zcash_primitives::bft::BondKey(bond_pub_key.0),
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
@@ -5056,7 +5056,7 @@ fn withdrawal_parameters() -> zcash_primitives::bft::ZcashCrosslinkParameters {
 }
 
 /// Takes three bonds through a lifecycle in real blocks, and at each stage offers a block with a
-/// pair of actions that each apply alone but not together: unbond then retarget (STAKING_AUDIT
+/// pair of actions that each apply alone but not together: unbond then redelegate (STAKING_AUDIT
 /// S3), and one bond withdrawn twice. The second action of each pair spends the first, so only the
 /// bond's state can refuse it. Each bad block is built on a copy of the generator, so the good block
 /// at the same height follows it; the node must reject the bad one and still accept the good one.
@@ -5133,12 +5133,12 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     load(&mut tf, gen.next_block_with_txs(&miner, &[unbond_a.clone(), unbond_b.clone()]));
     assert_eq!(height(&gen), unbonded_at);
 
-    // Bond C unbonds, then retargets in the same block. Each is valid on its own here.
+    // Bond C unbonds, then redelegates in the same block. Each is valid on its own here.
     let unbond_c = staking_tx_unbond(upgrade, b"bond-c", &create_c);
-    let retarget_unbonded = staking_tx_retarget(upgrade, b"bond-c", target, other, &unbond_c);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, retarget_unbonded]), REFUSAL);
+    let redelegate_unbonded = staking_tx_redelegate(upgrade, b"bond-c", target, other, &unbond_c);
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, redelegate_unbonded]), REFUSAL);
     tf.push_instr_expect_pow_chain_length(unbonded_at as usize + 1, 0);
-    load(&mut tf, gen.next_block_with_txs(&miner, &[staking_tx_retarget(upgrade, b"bond-c", target, other, &create_c)]));
+    load(&mut tf, gen.next_block_with_txs(&miner, &[staking_tx_redelegate(upgrade, b"bond-c", target, other, &create_c)]));
 
     while height(&gen) + 1 < withdrawn_at - 1 {
         load(&mut tf, gen.next_block(&miner));
@@ -5366,7 +5366,7 @@ fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats
     use zcash_primitives::{bft::{sign_finalizer_reward_conversion, BondSalt}, transaction::StakingAction};
     let this_finalizer = fixture_finalizer(bank).identity(&test_chain_id());
     let key = fixture_hot_secret(bank, 0);
-    signed_staking_tx(upgrade, bond, 0, |unique_pubkey, signature| StakingAction::ConvertFinalizerRewardToDelegationBond {
+    signed_staking_tx(upgrade, bond, 0, |unique_pubkey, signature| StakingAction::ConvertFinalizerReward {
         unique_pubkey,
         signature,
         bond_salt: BondSalt([0; 32]),
@@ -5377,7 +5377,7 @@ fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats
     })
 }
 
-/// S2. Each branch has its own current bond transaction, target, and lockbox.
+/// S2. Each branch has its own current bond transaction, target, and finalizer rewards.
 /// Two draws can exhaust the parent balance. No draw can spend this block's pay.
 #[test]
 fn crosslink_staking_actions_follow_their_branch() {
@@ -5400,12 +5400,12 @@ fn crosslink_staking_actions_follow_their_branch() {
     let finalizer = |seed: &[u8]| fixture_finalizer(seed);
     let (a, b, c) = (finalizer(b"A"), finalizer(b"B"), finalizer(b"C"));
     const BOND: &[u8] = b"fork-bond";
-    let retarget = |from, to, prior: &Arc<Transaction>| staking_tx_retarget(upgrade, BOND, from, to, prior);
+    let redelegate = |from, to, prior: &Arc<Transaction>| staking_tx_redelegate(upgrade, BOND, from, to, prior);
     let unbond = |prior: &Arc<Transaction>| staking_tx_unbond(upgrade, BOND, prior);
     let input = right.mature_coinbase_for(&key).unwrap();
     let create = staking_tx_create_bond_funded(upgrade, BOND, a, 100_000_000, &key, input);
     tf.push_instr_load_pow_rejected(&right.clone().next_block_with_txs(&miner, &[create.clone(), unbond(&create)]), "staking action delay");
-    let first = retarget(a, b, &create);
+    let first = redelegate(a, b, &create);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[create, first.clone()]), 0);
     let bank = pos_issuance(&network, staking.period) / 10;
     tf.push_instr_expect_finalizer_bank(b.identity(&test_chain_id()).0, bank, 0);
@@ -5418,17 +5418,17 @@ fn crosslink_staking_actions_follow_their_branch() {
         tf.push_instr_load_pow_rejected(&g.clone().next_block_with_txs(&miner, txs), why);
     };
     reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6)], "cannot cover conversion");
-    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8)], "duplicate delegation bond");
-    let second = retarget(b, c, &first);
+    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8)], "duplicate bond");
+    let second = redelegate(b, c, &first);
     tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[second.clone(), one, two]), 0);
 
     // The move from B spends a stale transaction here. Even a fresh txid
     // cannot authorize it with the wrong source. On the sibling it works.
-    let sibling = retarget(b, a, &first);
+    let sibling = redelegate(b, a, &first);
     reject(&mut tf, &left, &[sibling.clone()], "current txid");
-    reject(&mut tf, &left, &[retarget(b, a, &second)], "current target");
-    let back = retarget(c, b, &second);
-    let again = retarget(b, c, &back);
+    reject(&mut tf, &left, &[redelegate(b, a, &second)], "current target");
+    let back = redelegate(c, b, &second);
+    let again = redelegate(b, c, &back);
     tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[back, again]), 0);
     while height(&left) % staking.period < staking.day_window {
         tf.push_instr_load_pow(&left.next_block(&miner), 0);
@@ -5438,12 +5438,12 @@ fn crosslink_staking_actions_follow_their_branch() {
     tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
     tf.push_instr_expect_staking_replay_matches(0);
 
-    // Overtaking removes all three conversions. Retargeting a mature bond
+    // Overtaking removes all three conversions. Redelegating a mature bond
     // does not restart the delay, even immediately before unbonding.
     while height(&right) + 1 < 2 * staking.period {
         tf.push_instr_load_pow(&right.next_block(&miner), 0);
     }
-    let moved = retarget(a, c, &sibling);
+    let moved = redelegate(a, c, &sibling);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[moved.clone(), unbond(&moved)]), 0);
     tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
     tf.push_instr_expect_bond(test_finalizer_key(b"first").1.0, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
@@ -5452,7 +5452,7 @@ fn crosslink_staking_actions_follow_their_branch() {
 }
 
 /// The slash window includes the first block's ending state and every
-/// retarget away in its interior, including visits lasting less than a block.
+/// redelegate away in its interior, including visits lasting less than a block.
 #[test]
 fn crosslink_staking_burns_precede_actions() {
     use zebrad::crosslink::test_format::test_finalizer_key;
@@ -5491,9 +5491,9 @@ fn crosslink_staking_burns_precede_actions() {
 
     until(&mut tf, &mut gen, start);
     let [edge, inside, visit, unbond, active] = <[_; 5]>::try_from(bonds).expect("one bond for each seed");
-    let leave = |seed, prior| staking_tx_retarget(upgrade, seed, bad, safe, prior);
+    let leave = |seed, prior| staking_tx_redelegate(upgrade, seed, bad, safe, prior);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"edge", &edge)]), 0);
-    let arrive = staking_tx_retarget(upgrade, b"visit", safe, bad, &visit);
+    let arrive = staking_tx_redelegate(upgrade, b"visit", safe, bad, &visit);
     let depart = leave(b"visit", &arrive);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"inside", &inside), arrive, depart]), 0);
     until(&mut tf, &mut gen, activation - staking.period);
@@ -8339,7 +8339,7 @@ enum HotKeyDefect {
 /// 2, its first (a first certificate may be of any version). A second block publishes another
 /// certificate for the identity, with `defect`, and is refused for it; the control's second
 /// certificate is a sound version 3, and is accepted. For `NoStake` the identity earns commission
-/// into its bank and its bond is then retargeted away, so it has stake by its bank alone and the
+/// into its bank and its bond is then redelegated away, so it has stake by its bank alone and the
 /// control's certificate is taken for that; the refused certificate is for another identity, which
 /// has neither bond nor bank.
 fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: bool) {
@@ -8368,14 +8368,14 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
         for _ in 0..EARNING_BLOCKS {
             tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
         }
-        let retarget = staking_tx_retarget(
+        let redelegate = staking_tx_redelegate(
             gen.next_upgrade(),
             &[b"bond to ", SEED].concat(),
             zebrad::crosslink::test_format::test_finalizer_address(SEED),
             zebrad::crosslink::test_format::test_finalizer_address(b"retargeted hot-key finalizer"),
             &bond,
         );
-        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[retarget]), 0);
+        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[redelegate]), 0);
         length += EARNING_BLOCKS + 1;
         tf.push_instr_expect_pow_chain_length(length, 0);
     }
@@ -8629,7 +8629,7 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
 
     let convert = |gen: &BlockGen, signer: &zcash_primitives::bft::scheme::SecretKey| {
         let action = |unique_pubkey: zcash_primitives::bft::BondKey, signature| {
-            StakingAction::ConvertFinalizerRewardToDelegationBond {
+            StakingAction::ConvertFinalizerReward {
                 unique_pubkey,
                 signature,
                 bond_salt: zcash_primitives::bft::BondSalt([0; 32]),

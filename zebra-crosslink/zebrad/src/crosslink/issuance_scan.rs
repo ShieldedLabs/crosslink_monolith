@@ -165,7 +165,7 @@ pub(crate) async fn total_issuance_from_key(
         let mut bonds_value = 0;
         let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
         for bond in std::mem::take(&mut scan_info.bonds) {
-            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk) else {
+            let Some((bond_state, status)) = staking.bonds.get(&bond.pk) else {
                 return Err(format!("couldn't find bond {:?}", bond));
             };
             let initial_val: u64 = bond.initial_val;

@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   half decodes and is not of small order; a certificate for any other key is refused. A block may
   carry a hot-key certificate only while its identity has stake, after the block's earlier staking
   actions: an active bond targets it or its finalizer reward bank is non-empty. A certificate
-  before the bond that targets its identity, or after a retarget or unbond that leaves it no bond
+  before the bond that targets its identity, or after a redelegate or unbond that leaves it no bond
   and an empty bank, is refused. A roster snapshot keeps the full hot keys of the
   first twice the roster size of finalizers with a usable key, in roster order, and the key
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
@@ -64,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   new key and address; merge only for a new Nightly or Featurenet chain. The
   `crosslink.explicit_bft_key_seed` config option is gone: write the 32 bytes to the file that
   `state.seed_file` names ([#464](https://github.com/ShieldedLabs/crosslink_monolith/issues/464)).
-  The `ConvertFinalizerRewardToDelegationBond` staking request drops `finalizer_key_seed` and
+  The `ConvertFinalizerReward` staking request drops `finalizer_key_seed` and
   converts the node's own finalizer reward.
 - The wallet and finalizer seed is in `crosslink/<chain>/secret.seed` under the local data
   directory. A node makes a new seed there at its first start, so to keep your keys on a new chain,
@@ -209,7 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
   ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
 - RPCs name finalizers by their zfinv2 address (`zfin`, `zfintest` or `zfinregtest`, then
-  bech32m), the form `target_finalizer` takes, so a delegator can stake to or retarget at a
+  bech32m), the form `target_finalizer` takes, so a delegator can stake to or redelegate at a
   finalizer the RPCs list. `get_tfl_roster_zats` fills each member's `finalizer_address` (it was
   always null), as `get_tfl_roster_with_addresses`, now the same RPC kept for existing callers,
   does; it is null only for an identity no staking action on chain has revealed an address for.

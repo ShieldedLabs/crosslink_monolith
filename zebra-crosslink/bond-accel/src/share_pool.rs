@@ -1254,8 +1254,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.change_bonds(finalizer, |x| x.bond_shares += shares);
     }
 
-    pub fn retarget(&mut self, bond: B, to: F) {
-        let Bond { shares, unit, fin: from } = self.bond_now(bond).expect("the workload retargets only active bonds");
+    pub fn redelegate(&mut self, bond: B, to: F) {
+        let Bond { shares, unit, fin: from } = self.bond_now(bond).expect("the workload redelegates only active bonds");
         self.writes += 1;
         self.log_bond(bond);
         self.bonds.insert(bond, Bond { shares, unit, fin: to });
@@ -1319,7 +1319,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.unbondings.get(bond).map(|u| u.value)
     }
 
-    /// `ConvertFinalizerRewardToDelegationBond`: `amount` zats of `finalizer`'s bank become a new
+    /// `ConvertFinalizerReward`: `amount` zats of `finalizer`'s bank become a new
     /// bond aimed at it. The caller has checked `amount <= self.bank(finalizer)`.
     pub fn convert(&mut self, bond: B, finalizer: F, amount: u64) {
         let () = DECISION_CONVERSION_MOVES_CEIL_SHARES;
@@ -1539,8 +1539,8 @@ impl Model for SharePool {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         SharePool::create(self, bond, amount, finalizer)
     }
-    fn retarget(&mut self, bond: BondId, to: FinId) {
-        SharePool::retarget(self, bond, to)
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
+        SharePool::redelegate(self, bond, to)
     }
     fn unbond(&mut self, bond: BondId) -> u64 {
         SharePool::unbond(self, bond)

@@ -325,7 +325,7 @@ impl UnifiedSpendingKey {
         &self.orchard
     }
 
-    /// The bond spending key: the account's authority over its delegation bonds.
+    /// The bond spending key: the account's authority over its bonds.
     pub fn bond(&self) -> &BondSpendingKey {
         &self.bond
     }

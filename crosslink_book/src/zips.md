@@ -19,6 +19,6 @@ ZIPs may change as the drafts develop.
 |---|---|---|
 | [Crosslink: Trailing Finality](zips/draft-shieldedlabs-crosslink-finality.md) | Consensus / RPC | Trailing finality certificates and finalizer signatures, the fat pointer and block format, fork choice, what is final and what wallets see of it, and the upgrade that activates Crosslink. |
 | [Crosslink: BFT Protocol](zips/draft-shieldedlabs-crosslink-bft-protocol.md) | Consensus | Tenderlink, the BFT protocol that finalizers run to decide each trailing finality certificate. |
-| [Crosslink: Staking](zips/draft-shieldedlabs-crosslink-staking.md) | Consensus / Wallet | Finalizers, rosters, delegation bonds and their keys, the staking actions that change them, and rewards. |
+| [Crosslink: Staking](zips/draft-shieldedlabs-crosslink-staking.md) | Consensus / Wallet | Finalizers, rosters, bonds and their keys, the staking actions that change them, and rewards. |
 | [Crosslink: Slash Forks](zips/draft-shieldedlabs-crosslink-slash-forks.md) | Consensus | Slash forks: the hard forks users adopt to terminate finalizers and burn the bonds delegated to them, and how votes and trailing finality certificates carry them. |
 | [Crosslink: Network Protocol](zips/draft-shieldedlabs-crosslink-networking.md) | Network | The Shielded Transport Protocol, and the messages nodes and finalizers exchange over it, BFT messages included. |

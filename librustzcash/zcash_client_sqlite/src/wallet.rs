@@ -3188,7 +3188,7 @@ pub(crate) fn get_transaction<P: Parameters>(
     .transpose()
 }
 
-/// Returns the create action of the delegation bond identified by `bond_key`, from whichever
+/// Returns the create action of the bond identified by `bond_key`, from whichever
 /// stored transaction carries it.
 ///
 /// Every stored transaction with raw data is parsed, so this is linear in wallet history;

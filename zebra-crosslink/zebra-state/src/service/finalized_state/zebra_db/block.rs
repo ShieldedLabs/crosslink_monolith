@@ -746,10 +746,10 @@ impl DiskWriteBatch {
                 address_balances,
             );
 
-            // Commit delegation bonds
-            self.prepare_delegation_bonds_batch(zebra_db, finalized, &finalized.height)
+            // Commit bonds
+            self.prepare_bonds_batch(zebra_db, finalized, &finalized.height)
                 .map_err(|err| {
-                    CommitCheckpointVerifiedError::from(ValidateContextError::InvalidDelegationBond(
+                    CommitCheckpointVerifiedError::from(ValidateContextError::InvalidBond(
                         err.to_string(),
                     ))
                 })?

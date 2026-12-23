@@ -1,7 +1,7 @@
 //! Backfill the `finalizer_address_by_key` index for existing databases.
 //!
 //! Databases written by format 31.3.0 and later index every finalized Create target and
-//! Retarget from/to [`FinalizerAddress`](zcash_primitives::bft::FinalizerAddress) as each block
+//! Redelegate from/to [`FinalizerAddress`](zcash_primitives::bft::FinalizerAddress) as each block
 //! is committed. A database from an earlier format has the column family created empty when it
 //! is opened, so this upgrade rescans the staking actions of every finalized block up to the
 //! initial tip and indexes them in block order, keeping the first address per identity whose

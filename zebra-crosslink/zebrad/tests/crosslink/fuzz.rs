@@ -146,7 +146,7 @@ pub(crate) enum FuzzBondState {
 
 /// A bond and what the generator believes the node holds for it: `state`, entered at `at`
 /// (height and block hash on `main`), and the index of the `fuzz_finalizer` it targets, which
-/// its last retarget, if any, set at `target_at`. A retarget does not move `at`, since the
+/// its last redelegate, if any, set at `target_at`. A redelegate does not move `at`, since the
 /// staking action delay counts from the bond's creation and its unbonding only. `bond_txid` is
 /// the bond txid its next action spends: the txid of the create or
 /// of the last action that spent it, which also moved `at` or `target_at`.
@@ -163,14 +163,14 @@ pub(crate) struct FuzzBond {
 }
 
 /// A staking action on bond `bond_i`, mined on `main` at `height` in the block with hash
-/// `block`. `retarget` holds the finalizers a retarget moves the bond from and to.
+/// `block`. `redelegate` holds the finalizers a redelegate moves the bond from and to.
 #[derive(Clone)]
 pub(crate) struct FuzzMinedStaking {
     pub tx: Arc<Transaction>,
     pub bond_i: usize,
     pub height: u32,
     pub block: BlockHash,
-    pub retarget: Option<(usize, usize)>,
+    pub redelegate: Option<(usize, usize)>,
 }
 
 impl FuzzGen {
@@ -779,26 +779,26 @@ fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
     g.expect_tip();
 }
 
-/// The finalizers bonds are made to: a few, so retargets and shared targets happen.
+/// The finalizers bonds are made to: a few, so redelegates and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
     fixture_finalizer(format!("crosslink fuzz finalizer {i}").as_bytes())
 }
 
-/// Expiry heights of retargets start here. A retarget has no spend to make it unique, so two
-/// retargets between the same finalizers would be one transaction, the second a replay; each
+/// Expiry heights of redelegates start here. A redelegate has no spend to make it unique, so two
+/// redelegates between the same finalizers would be one transaction, the second a replay; each
 /// gets its own expiry height instead, far above any height a run reaches.
-const RETARGET_EXPIRY_FROM: u32 = 1_000_000;
+const REDELEGATE_EXPIRY_FROM: u32 = 1_000_000;
 
-/// A retarget of the bond `bond_seed` names, from `fuzz_finalizer(from)` to `fuzz_finalizer(to)`,
+/// A redelegate of the bond `bond_seed` names, from `fuzz_finalizer(from)` to `fuzz_finalizer(to)`,
 /// spending `spends`, for the next block of `main`. Each call makes a distinct transaction.
-fn fuzz_retarget(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, spends: TxId) -> Arc<Transaction> {
+fn fuzz_redelegate(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, spends: TxId) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
     g.txs_made += 1;
-    let expiry_height = RETARGET_EXPIRY_FROM + g.txs_made as u32;
+    let expiry_height = REDELEGATE_EXPIRY_FROM + g.txs_made as u32;
     let (from_finalizer, to_finalizer) = (fuzz_finalizer(from), fuzz_finalizer(to));
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, expiry_height, |unique_pubkey, signature| {
-        StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends }
+        StakingAction::Redelegate { unique_pubkey, signature, from_finalizer, to_finalizer, spends }
     })
 }
 
@@ -811,7 +811,7 @@ fn mine_staking(
     tx: Arc<Transaction>,
     state: FuzzBondState,
     target: usize,
-    retarget: Option<(usize, usize)>,
+    redelegate: Option<(usize, usize)>,
     coin: Option<FuzzCoin>,
 ) {
     let h = g.height() + 1;
@@ -820,7 +820,7 @@ fn mine_staking(
     let bond = &mut g.bonds[bond_i];
     bond.state = state;
     bond.target = target;
-    if retarget.is_some() {
+    if redelegate.is_some() {
         bond.target_at = at;
     } else {
         bond.at = at;
@@ -828,7 +828,7 @@ fn mine_staking(
     bond.known = known;
     bond.bond_txid = TxId::from(tx.hash());
     g.mined_spends.extend(coin.map(|coin| FuzzMinedSpend { coin, height: at.0, block: at.1 }));
-    g.mined_staking.push(FuzzMinedStaking { tx, bond_i, height: at.0, block: at.1, retarget });
+    g.mined_staking.push(FuzzMinedStaking { tx, bond_i, height: at.0, block: at.1, redelegate });
 }
 
 /// The bond txid an action on `bond` in the next block spends, and whether that is the one the
@@ -867,7 +867,7 @@ fn fuzz_unbond(g: &FuzzGen, bond_seed: &[u8], spends: TxId) -> Arc<Transaction> 
     use zcash_primitives::transaction::StakingAction;
 
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
-        StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends }
+        StakingAction::Unbond { unique_pubkey, signature, spends }
     })
 }
 
@@ -876,7 +876,7 @@ fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: TxId) 
     use zcash_primitives::transaction::StakingAction;
 
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
-        StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends }
+        StakingAction::Withdraw { amount_zats, unique_pubkey, signature, spends }
     })
 }
 
@@ -890,10 +890,10 @@ fn new_fuzz_bond(g: &mut FuzzGen) -> usize {
     g.bonds.len() - 1
 }
 
-/// A bond action in the next block: create, unbond, withdraw or retarget, on a new bond or one
+/// A bond action in the next block: create, unbond, withdraw or redelegate, on a new bond or one
 /// made before, valid or not. Whether it is valid follows from the bond's state and the staking
 /// calendar, the rules the node applies: create, unbond and withdraw only on staking days, each at
-/// least `action_delay` after the bond's last one, and a retarget only from the bond's current
+/// least `action_delay` after the bond's last one, and a redelegate only from the bond's current
 /// target. Every withdrawal is refused: the inputs that stake run no BFT, so their chain finalizes
 /// nothing, and a withdrawal waits for finality (`crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned`
 /// has the ones that are taken). Mostly first mines up to the next height where the action could be
@@ -908,7 +908,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == needs(action)).collect()
     };
     // Advancing a bond that exists is the ordinary choice: staking is one move in nine. An active
-    // bond is retargeted some of the time instead. A withdrawal is always refused here (see below),
+    // bond is redelegated some of the time instead. A withdrawal is always refused here (see below),
     // so it is a rare choice.
     let mut action = if !fitting(g, 2).is_empty() && c.unusual(64) {
         2
@@ -934,7 +934,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     if action == 0 {
         fund(g);
     }
-    // A retarget is exempt from the calendar, so it has nothing to wait for.
+    // A redelegate is exempt from the calendar, so it has nothing to wait for.
     if action != 3 && !c.unusual(96) {
         let earliest = if bond.at.0 == 0 { 0 } else { bond.at.0 + staking.action_delay };
         while g.height() + 1 < earliest || !is_staking_day(g.height() + 1) {
@@ -944,7 +944,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 
     let h = g.height() + 1;
     let (spends, spends_right) = fuzz_spends(c, &bond);
-    let mut retarget = None;
+    let mut redelegate = None;
     let mut coin = None;
     let (tx, valid, after, target) = match action {
         0 => {
@@ -970,9 +970,9 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
             // To another finalizer; sometimes from one the bond does not target, for the refusal.
             let to = (bond.target + 1 + c.below(2)) % 3;
             let from = if c.unusual(32) { (bond.target + 1 + c.below(2)) % 3 } else { bond.target };
-            retarget = Some((from, to));
+            redelegate = Some((from, to));
             (
-                fuzz_retarget(g, &bond.seed, from, to, spends),
+                fuzz_redelegate(g, &bond.seed, from, to, spends),
                 bond.state == FuzzBondState::Active && from == bond.target && spends_right,
                 FuzzBondState::Active,
                 to,
@@ -994,7 +994,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         return;
     }
     if valid {
-        mine_staking(g, c, bond_i, tx, after, target, retarget, coin);
+        mine_staking(g, c, bond_i, tx, after, target, redelegate, coin);
     } else {
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[tx]);
         refuse(g, c, &block);
@@ -1038,7 +1038,7 @@ fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u3
             .expect("the generated chain replays");
     }
     let (mut bonded, mut unbonded) = (0, 0);
-    for (bond, status) in replay.delegation_bonds.values() {
+    for (bond, status) in replay.bonds.values() {
         match status {
             zebra_state::BondStatusInChain::Active => bonded += u64::from(bond.amount),
             zebra_state::BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
@@ -1108,7 +1108,7 @@ fn move_finalize(g: &mut FuzzGen, c: &mut Choices) {
 }
 
 /// A bond's first action, which spends its create's txid. A bond is made if none is active, then
-/// `main` grows, sometimes until the bond is finalized. Sometimes a retarget naming the bond's key
+/// `main` grows, sometimes until the bond is finalized. Sometimes a redelegate naming the bond's key
 /// comes first, which must be refused, and sometimes a heavier branch from below the first spend
 /// undoes it.
 fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
@@ -1140,7 +1140,7 @@ fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
     let active = active_bonds(g);
     if g.tip_known && !active.is_empty() && c.unusual(128) {
         let bond = g.bonds[active[c.below(active.len())]].clone();
-        let wrong = fuzz_retarget(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, TxId::from_bytes(bond.key.0));
+        let wrong = fuzz_redelegate(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, TxId::from_bytes(bond.key.0));
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[wrong]);
         refuse(g, c, &block);
     }
@@ -1159,8 +1159,8 @@ fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
     }
 }
 
-/// A staking action mined on `main`, mined again in the next block. Most often a retarget whose
-/// bond is first moved back to the finalizer the retarget leaves, so only the replay's hash and
+/// A staking action mined on `main`, mined again in the next block. Most often a redelegate whose
+/// bond is first moved back to the finalizer the redelegate leaves, so only the replay's hash and
 /// the bond txid it spends tell it apart. The node must refuse it, whether or not the first copy is
 /// finalized.
 fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
@@ -1176,20 +1176,20 @@ fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
     if recent.is_empty() {
         return move_staking(g, c);
     }
-    let retargets: Vec<usize> = recent
+    let redelegates: Vec<usize> = recent
         .iter()
         .copied()
         .filter(|&i| {
             let bond = &g.bonds[g.mined_staking[i].bond_i];
-            g.mined_staking[i].retarget.is_some() && bond.known && bond.state == FuzzBondState::Active
+            g.mined_staking[i].redelegate.is_some() && bond.known && bond.state == FuzzBondState::Active
         })
         .collect();
-    let i = if !retargets.is_empty() && !c.unusual(64) {
-        let i = retargets[c.below(retargets.len())];
-        let (bond_i, (from, _)) = (g.mined_staking[i].bond_i, g.mined_staking[i].retarget.expect("a retarget"));
+    let i = if !redelegates.is_empty() && !c.unusual(64) {
+        let i = redelegates[c.below(redelegates.len())];
+        let (bond_i, (from, _)) = (g.mined_staking[i].bond_i, g.mined_staking[i].redelegate.expect("a redelegate"));
         let bond = g.bonds[bond_i].clone();
         if g.tip_known && bond.target != from && !c.unusual(32) {
-            let back = fuzz_retarget(g, &bond.seed, bond.target, from, bond.bond_txid);
+            let back = fuzz_redelegate(g, &bond.seed, bond.target, from, bond.bond_txid);
             mine_staking(g, c, bond_i, back, FuzzBondState::Active, from, Some((bond.target, from)), None);
         }
         i
@@ -1205,10 +1205,10 @@ fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
     }
 }
 
-/// Two retargets of one active bond in one block, which single-action moves never make: mostly the second spends the first's txid, so the block is valid and leaves
+/// Two redelegates of one active bond in one block, which single-action moves never make: mostly the second spends the first's txid, so the block is valid and leaves
 /// the bond at the second's version; sometimes it spends the version both started from, so the
 /// node must refuse the block.
-fn move_retarget_twice(g: &mut FuzzGen, c: &mut Choices) {
+fn move_redelegate_twice(g: &mut FuzzGen, c: &mut Choices) {
     refresh_model(g);
     let active: Vec<usize> =
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == FuzzBondState::Active).collect();
@@ -1219,10 +1219,10 @@ fn move_retarget_twice(g: &mut FuzzGen, c: &mut Choices) {
     let bond = g.bonds[bond_i].clone();
     let mid = (bond.target + 1 + c.below(2)) % 3;
     let to = (mid + 1 + c.below(2)) % 3;
-    let first = fuzz_retarget(g, &bond.seed, bond.target, mid, bond.bond_txid);
+    let first = fuzz_redelegate(g, &bond.seed, bond.target, mid, bond.bond_txid);
     let chained = !c.unusual(8);
     let second_spends = if chained { TxId::from(first.hash()) } else { bond.bond_txid };
-    let second = fuzz_retarget(g, &bond.seed, mid, to, second_spends);
+    let second = fuzz_redelegate(g, &bond.seed, mid, to, second_spends);
 
     if !chained {
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[first, second]);
@@ -1233,8 +1233,8 @@ fn move_retarget_twice(g: &mut FuzzGen, c: &mut Choices) {
     let known = mine(g, c, &[first.clone(), second.clone()]);
     let at = (h, g.main[h as usize - 1].tip.hash());
     g.bonds[bond_i] = FuzzBond { target: to, target_at: at, known, bond_txid: TxId::from(second.hash()), ..bond.clone() };
-    g.mined_staking.push(FuzzMinedStaking { tx: first, bond_i, height: h, block: at.1, retarget: Some((bond.target, mid)) });
-    g.mined_staking.push(FuzzMinedStaking { tx: second, bond_i, height: h, block: at.1, retarget: Some((mid, to)) });
+    g.mined_staking.push(FuzzMinedStaking { tx: first, bond_i, height: h, block: at.1, redelegate: Some((bond.target, mid)) });
+    g.mined_staking.push(FuzzMinedStaking { tx: second, bond_i, height: h, block: at.1, redelegate: Some((mid, to)) });
     if known {
         g.tf.push_instr_expect_bond(bond.key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     }
@@ -1469,7 +1469,7 @@ impl EngineFuzz {
         }
         self.replayed_to = snapshot;
         let mut stakes: std::collections::HashMap<[u8; 32], u64> = Default::default();
-        for (bond, status) in self.replay.delegation_bonds.values() {
+        for (bond, status) in self.replay.bonds.values() {
             if matches!(status, zebra_state::BondStatusInChain::Active) {
                 *stakes.entry(bond.target_finalizer.0).or_default() += u64::from(bond.amount);
             }
@@ -2494,7 +2494,7 @@ fn crosslink_fuzz_engine_inputs_offer_children_naming_the_parents_tfc_with_other
 type Move = fn(&mut FuzzGen, &mut Choices);
 
 /// The moves, most ordinary first: choice 0 picks extend.
-const MOVES: &[Move] = &[move_extend, move_fork, move_invalid_block, move_mangled_block, move_spend, move_mine_pending, move_double_spend, move_staking, move_replay, move_retarget_twice, move_malicious_peer];
+const MOVES: &[Move] = &[move_extend, move_fork, move_invalid_block, move_mangled_block, move_spend, move_mine_pending, move_double_spend, move_staking, move_replay, move_redelegate_twice, move_malicious_peer];
 
 /// The test file for `c`. Each input enables a subset of the moves, so rare combinations are not
 /// drowned out by common ones. Some inputs are BFT chains instead (`generate_bft`), and some run
@@ -3517,13 +3517,13 @@ fn crosslink_fuzz_directed_repeated_coinbase_does_not_condemn_the_real_block() {
 
 // # Directed: a mined transaction mined again
 //
-// A retarget has no nullifier or outpoint to stop it being mined twice. Once its bond is moved back
-// to the finalizer it left, only its hash and the bond txid it spends, which the retarget back
-// spent in turn, show it is a replay. Each scenario: a bond to finalizer 0, retargeted to another,
-// `blocks_between` empty blocks and a few more, retargeted back to 0, a few more blocks, and the
-// first retarget mined again.
+// A redelegate has no nullifier or outpoint to stop it being mined twice. Once its bond is moved back
+// to the finalizer it left, only its hash and the bond txid it spends, which the redelegate back
+// spent in turn, show it is a replay. Each scenario: a bond to finalizer 0, redelegated to another,
+// `blocks_between` empty blocks and a few more, redelegated back to 0, a few more blocks, and the
+// first redelegate mined again.
 
-fn replayed_retarget(blocks_between: u32) -> Vec<u8> {
+fn replayed_redelegate(blocks_between: u32) -> Vec<u8> {
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
     let mut c = directed_choices();
     let mut g = FuzzGen::new(&params);
@@ -3538,13 +3538,13 @@ fn replayed_retarget(blocks_between: u32) -> Vec<u8> {
     assert!(mine(&mut g, &mut c, &[create]));
 
     let to = 1 + c.below(2);
-    let away = fuzz_retarget(&mut g, &seed, 0, to, created);
+    let away = fuzz_redelegate(&mut g, &seed, 0, to, created);
     assert!(mine(&mut g, &mut c, &[away.clone()]));
     load_empty_blocks(&mut g, blocks_between + c.below(16) as u32);
     for _ in 0..c.below(8) {
         mine(&mut g, &mut c, &[]);
     }
-    let back = fuzz_retarget(&mut g, &seed, to, 0, TxId::from(away.hash()));
+    let back = fuzz_redelegate(&mut g, &seed, to, 0, TxId::from(away.hash()));
     assert!(mine(&mut g, &mut c, &[back]));
     for _ in 0..c.below(4) {
         mine(&mut g, &mut c, &[]);
@@ -3560,15 +3560,15 @@ fn replayed_retarget(blocks_between: u32) -> Vec<u8> {
 /// Issue #260: the first copy is in the non-finalized chain. The replay is refused, and the node
 /// keeps running.
 #[test]
-fn crosslink_fuzz_directed_replayed_retarget_is_refused() {
+fn crosslink_fuzz_directed_replayed_redelegate_is_refused() {
     set_test_name(function_name!());
-    test_bytes(replayed_retarget(0));
+    test_bytes(replayed_redelegate(0));
 }
 
 #[test]
-fn crosslink_fuzz_directed_replayed_finalized_retarget_is_refused() {
+fn crosslink_fuzz_directed_replayed_finalized_redelegate_is_refused() {
     set_test_name(function_name!());
-    test_bytes(replayed_retarget(FINALIZED_BETWEEN));
+    test_bytes(replayed_redelegate(FINALIZED_BETWEEN));
 }
 
 // # Directed: a bond's first spend
@@ -3576,10 +3576,10 @@ fn crosslink_fuzz_directed_replayed_finalized_retarget_is_refused() {
 // A bond's first version is the txid of the transaction that created it, never its key. The node
 // finds that txid in the non-finalized chain or, once the create is finalized, in the finalized
 // state. Each scenario: a bond made to a random finalizer, a random run of empty blocks that leaves the create in the non-finalized chain or
-// finalizes it, retargets spending the bond's key and sometimes other wrong versions, in random
+// finalizes it, redelegates spending the bond's key and sometimes other wrong versions, in random
 // order, each of which must be refused, then one spending the create's txid, which must be taken.
 // A heavier branch from a random height at or below that block then undoes it, so the bond is
-// back at its first version, and the same retarget or another one spending it is taken again.
+// back at its first version, and the same redelegate or another one spending it is taken again.
 
 fn first_bond_spend(finalized: bool) -> Vec<u8> {
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
@@ -3615,12 +3615,12 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     let other = |c: &mut Choices| (from + 1 + c.below(2)) % 3;
     for spends in wrongs {
         let to = other(&mut c);
-        let wrong = fuzz_retarget(&mut g, &seed, from, to, spends);
+        let wrong = fuzz_redelegate(&mut g, &seed, from, to, spends);
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[wrong]);
         refuse(&mut g, &mut c, &block);
     }
     let to = other(&mut c);
-    let right = fuzz_retarget(&mut g, &seed, from, to, created);
+    let right = fuzz_redelegate(&mut g, &seed, from, to, created);
     assert!(mine(&mut g, &mut c, &[right.clone()]));
     let spent_at = g.height();
     g.tf.push_instr_expect_bond(key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
@@ -3644,7 +3644,7 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     g.main = branch;
     g.expect_tip();
     g.tf.push_instr_expect_staking_replay_matches(0);
-    let again = if c.below(2) == 0 { right } else { fuzz_retarget(&mut g, &seed, from, other(&mut c), created) };
+    let again = if c.below(2) == 0 { right } else { fuzz_redelegate(&mut g, &seed, from, other(&mut c), created) };
     assert!(mine(&mut g, &mut c, &[again]));
     g.tf.push_instr_expect_staking_replay_matches(0);
     for _ in 0..1 + c.below(3) {
@@ -3728,7 +3728,7 @@ fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Bl
 /// What `replay` says the bond `seed` names holds.
 fn bond_holds(replay: &zebra_state::StakingReplay, seed: &[u8]) -> u64 {
     let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(seed).1 .0);
-    u64::from(replay.delegation_bonds[&key].0.amount)
+    u64::from(replay.bonds[&key].0.amount)
 }
 
 #[test]

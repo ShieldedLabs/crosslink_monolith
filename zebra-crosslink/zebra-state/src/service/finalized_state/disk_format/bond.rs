@@ -1,4 +1,4 @@
-//! Delegation bond serialization formats for finalized data.
+//! Bond serialization formats for finalized data.
 //!
 //! # Correctness
 //!
@@ -18,17 +18,17 @@ use proptest::prelude::*;
 #[cfg(any(test, feature = "proptest-impl"))]
 use proptest_derive::Arbitrary;
 
-// Delegation Bond types
+// Bond types
 
 pub use zcash_primitives::bft::BondKey;
 
-/// A delegation bond stored in the state
+/// A bond stored in the state
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     any(test, feature = "proptest-impl"),
     derive(Arbitrary, serde::Serialize, serde::Deserialize)
 )]
-pub struct DelegationBond {
+pub struct Bond {
     /// The amount of the bond in zatoshis
     pub amount: Amount<NonNegative>,
 
@@ -47,8 +47,8 @@ pub struct DelegationBond {
     pub bond_txid: Option<TxId>,
 }
 
-impl DelegationBond {
-    /// Creates a new delegation bond
+impl Bond {
+    /// Creates a new bond
     pub fn new(
         amount: Amount<NonNegative>,
         target_finalizer: PubKeyID,
@@ -84,7 +84,7 @@ impl DelegationBond {
     }
 }
 
-/// Status of a delegation bond
+/// Status of a bond
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     any(test, feature = "proptest-impl"),
@@ -94,12 +94,12 @@ impl DelegationBond {
 pub enum BondStatus {
     /// Bond is active and can be unbonded
     Active,
-    /// Bond is unbonding (BeginDelegationUnbonding called)
+    /// Bond is unbonding (Unbond called)
     Unbonding {
         /// The transaction location where unbonding began
         unbonded_at: TransactionLocation,
     },
-    /// Bond has been withdrawn (WithdrawDelegationBond called)
+    /// Bond has been withdrawn (Withdraw called)
     Withdrawn {
         /// The transaction location where withdrawal occurred
         withdrawn_at: TransactionLocation,
@@ -155,8 +155,8 @@ const AMOUNT_DISK_BYTES: usize = 8;
 /// TransactionLocation is stored as 5 bytes on disk (from block.rs)
 const TRANSACTION_LOCATION_DISK_BYTES: usize = 5;
 
-/// DelegationBond disk size: 8 (amount) + 32 (target_finalizer) + 5 (created_at)
-const DELEGATION_BOND_DISK_BYTES: usize =
+/// Bond disk size: 8 (amount) + 32 (target_finalizer) + 5 (created_at)
+const BOND_DISK_BYTES: usize =
     AMOUNT_DISK_BYTES + TARGET_FINALIZER_DISK_BYTES + TRANSACTION_LOCATION_DISK_BYTES;
 
 /// A spent bond's txid is 32 bytes after the rest of the bond, and absent while no action has
@@ -203,11 +203,11 @@ impl FromDisk for PubKeyID {
     }
 }
 
-impl IntoDisk for DelegationBond {
+impl IntoDisk for Bond {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        let mut bytes = Vec::with_capacity(DELEGATION_BOND_DISK_BYTES);
+        let mut bytes = Vec::with_capacity(BOND_DISK_BYTES);
 
         // Serialize amount (8 bytes, u64 big-endian)
         bytes.extend_from_slice(&self.amount.zatoshis().to_be_bytes());
@@ -226,13 +226,13 @@ impl IntoDisk for DelegationBond {
     }
 }
 
-impl FromDisk for DelegationBond {
+impl FromDisk for Bond {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
         let bytes = bytes.as_ref();
         assert!(
-            bytes.len() >= DELEGATION_BOND_DISK_BYTES,
-            "DelegationBond requires at least {} bytes, got {}",
-            DELEGATION_BOND_DISK_BYTES,
+            bytes.len() >= BOND_DISK_BYTES,
+            "Bond requires at least {} bytes, got {}",
+            BOND_DISK_BYTES,
             bytes.len()
         );
 
@@ -262,7 +262,7 @@ impl FromDisk for DelegationBond {
         let bond_txid = match bytes.len() - offset {
             0 => None,
             BOND_TXID_DISK_BYTES => Some(TxId::from_bytes(bytes[offset..].try_into().expect("length was checked above"))),
-            n => panic!("DelegationBond bond txid must be absent or {BOND_TXID_DISK_BYTES} bytes, got {n}"),
+            n => panic!("Bond bond txid must be absent or {BOND_TXID_DISK_BYTES} bytes, got {n}"),
         };
 
         Self {

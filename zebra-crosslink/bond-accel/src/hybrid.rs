@@ -9,7 +9,7 @@
 //! converts its pool and bank once, rounding in the pool's favour.
 //!
 //! A bond reads through two floors: its share of its finalizer's pool, and (off the roster)
-//! the pool's share of `G`. A retarget settles from one pool and mints into another, so a bond
+//! the pool's share of `G`. A redelegate settles from one pool and mints into another, so a bond
 //! hopping every block pays up to about a zat per hop; rounding never favours the hopper.
 //!
 //! With [`Hybrid::with_rescale`], `G` and every pool keep their share's worth in a band, as the
@@ -443,7 +443,7 @@ impl Model for Hybrid {
         self.bonds.insert(bond, held);
     }
 
-    fn retarget(&mut self, bond: BondId, to: FinId) {
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
         let held = self.bonds[&bond];
         let value = self.settle_from(&held);
         let moved = self.mint_into_scaled(to, value);

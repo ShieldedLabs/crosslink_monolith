@@ -374,13 +374,13 @@ height**, not tenderlink's consensus round or BFT index
 default Testnet schedule activates FNU3 at **189,000** (`:524–528,587–589`);
 configured networks can select another schedule. No live height was inspected.
 
-The normal transaction verifier applies capability checks to target and retarget
+The normal transaction verifier applies capability checks to target and redelegate
 source addresses, and the conversion authorizer (`zebra-consensus/src/transaction.rs:
 1001–1033` under `zebra-crosslink/`). Both its quick path and block-local path
 invoke the check (`:522,1117`). The state contextual check repeats target/from
-verification at the block height (`zebra-state/src/service/check/delegation.rs:
+verification at the block height (`zebra-state/src/service/check/bond.rs:
 186–201`); this avoids relying solely on an earlier mempool admission height.
-Create/retarget/conversion target mapping is explicit in
+Create/redelegate/conversion target mapping is explicit in
 `librustzcash/zcash_primitives/src/transaction/mod.rs:1802–1823,1876–1883`.
 These are real enforced guards, not merely documentary premises.
 
@@ -389,7 +389,7 @@ These are real enforced guards, not merely documentary premises.
 The ordinary next-roster construction is:
 
 1. Active bond amounts and nonzero reward banks are aggregated by **raw key bytes**
-   in `zebra-state/src/service/finalized_state/zebra_db/delegation.rs:210–223`.
+   in `zebra-state/src/service/finalized_state/zebra_db/bond.rs:210–223`.
    Neither this function nor its finalized overlay path (`:406–475`) takes an
    upgrade height or tests key suitability. The nonfinalized path calls the same
    aggregator (`service/non_finalized_state/chain.rs:2247–2256`).

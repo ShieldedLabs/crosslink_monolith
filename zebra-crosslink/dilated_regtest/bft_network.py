@@ -665,7 +665,7 @@ class Network:
         for node in self.nodes:
             before = wallet_rpc("wallet_staking_positions")["active"]
             count = sum(len(v) for v in before.values())
-            command = {"CreateNewDelegationBond": {"amount_zats": BOND,
+            command = {"Create": {"amount_zats": BOND,
                                                     "target_finalizer": node.finalizer}}
             wallet_rpc("wallet_staking_action", [command], timeout=self.args.phase_timeout)
             self.wait(f"node{node.index} bond enters mempool", lambda: self.source.rpc("getrawmempool"))

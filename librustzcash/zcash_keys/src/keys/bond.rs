@@ -1,6 +1,6 @@
 use zcash_protocol::bft::{BondKey, BondSalt};
 
-/// An account's bond authority: the secret every one of its delegation bond keys descends
+/// An account's bond authority: the secret every one of its bond keys descends
 /// from.
 ///
 /// Derived from the seed and account index rather than from a `UnifiedSpendingKey`, whose
@@ -75,7 +75,7 @@ impl BondSpendingKey {
 
     /// A bond's permanent identity, derived once at creation. `target` is the 32 bytes the
     /// original create action names its finalizer by (`StakingAction::bond_terms`: a Create's
-    /// cold-key hash `K`, a Convert's identity), not wherever a later retarget moved the bond.
+    /// cold-key hash `K`, a ConvertFinalizerReward's identity), not wherever a later redelegate moved the bond.
     ///
     /// `bond_salt` separates two bonds identical in every other input, which would otherwise
     /// collide on one key and be rejected as a duplicate. Carrying it on the wire is what lets

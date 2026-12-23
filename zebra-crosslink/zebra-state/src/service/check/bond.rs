@@ -1,4 +1,4 @@
-//! Delegation bond validation for contextual checks.
+//! Bond validation for contextual checks.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,24 +7,24 @@ use zcash_primitives::transaction::TxId;
 
 use crate::{
     service::{
-        finalized_state::{disk_format::DelegationBond, ZebraDb},
+        finalized_state::{disk_format::Bond, ZebraDb},
         non_finalized_state::Chain,
     },
     SemanticallyVerifiedBlock, ValidateContextError,
 };
 
-/// Validate all delegation bond operations in a [`SemanticallyVerifiedBlock`].
+/// Validate all bond operations in a [`SemanticallyVerifiedBlock`].
 /// If any of the operations are invalid, return an error.
 ///
 /// This function:
-/// - Validates that CreateNewDelegationBond doesn't create duplicate bonds
-/// - Validates that BeginDelegationUnbonding references existing active bonds created at least
+/// - Validates that Create doesn't create duplicate bonds
+/// - Validates that Unbond references existing active bonds created at least
 ///   the network's staking action delay earlier
-/// - Validates that WithdrawDelegationBond references existing unbonding bonds unbonded at least
+/// - Validates that Withdraw references existing unbonding bonds unbonded at least
 ///   the network's staking action delay earlier, on a chain that has finalized far enough past
 ///   the unbonding
-/// - Validates that RetargetDelegationBond references existing active bonds
-pub fn validate_delegation_bonds(
+/// - Validates that Redelegate references existing active bonds
+pub fn validate_bonds(
     semantically_verified: &SemanticallyVerifiedBlock,
     non_finalized_chain: &Chain,
     finalized_state: &ZebraDb,
@@ -65,7 +65,7 @@ pub fn validate_delegation_bonds(
 /// left out, so the ones after it are checked as if it were not there.
 ///
 /// This is how a block template keeps only actions its block will accept: the rules are the
-/// ones [`validate_delegation_bonds`] applies, not a second copy that can drift from them.
+/// ones [`validate_bonds`] applies, not a second copy that can drift from them.
 pub fn invalid_staking_actions(
     staking_actions: &[(zcash_primitives::transaction::StakingAction, zebra_chain::transaction::Hash)],
     height: zebra_chain::block::Height,
@@ -94,12 +94,12 @@ pub(crate) fn invalid_staking_actions_when_finalized(
 /// unchanged when the action is rejected.
 #[derive(Default)]
 struct InBlockBonds {
-    new_bonds: HashMap<BondKey, DelegationBond>,
+    new_bonds: HashMap<BondKey, Bond>,
     // bonds that unbonded or withdrew earlier in the block; see `apply`
     unbonded_or_withdrawn: HashSet<BondKey>,
-    // bond_key -> target after in-block retargets, so a second retarget in the
+    // bond_key -> target after in-block redelegates, so a second redelegate in the
     // same block validates its `from` against the first one's `to`
-    retargets: HashMap<BondKey, PubKeyID>,
+    redelegates: HashMap<BondKey, PubKeyID>,
     // finalizer -> bank balance after in-block conversions; the block's own
     // commission is paid after its transactions, so it never funds them
     banks: HashMap<PubKeyID, u64>,
@@ -128,7 +128,7 @@ pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &Ze
 /// The current txid of `bond`, which `chain` holds if it is given and the finalized state
 /// holds otherwise: the txid of the last action that spent it, or of the transaction that
 /// created it.
-pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_state: &ZebraDb) -> TxId {
+pub(crate) fn bond_txid(bond: &Bond, chain: Option<&Chain>, finalized_state: &ZebraDb) -> TxId {
     bond.current_bond_txid(|created_at| {
         TxId::from(
             chain
@@ -154,7 +154,7 @@ pub fn published_hot_key(
 
 /// Refuses a certificate of `key_version` for `identity` unless it supersedes `in_force`, the
 /// version in force ([`zcash_primitives::bft::hot_key::supersedes`], D5). Blocks and templates
-/// apply this through [`validate_delegation_bonds`] and [`invalid_staking_actions`], and the
+/// apply this through [`validate_bonds`] and [`invalid_staking_actions`], and the
 /// mempool at the tip.
 pub fn check_hot_key_version(identity: PubKeyID, key_version: u64, in_force: Option<u64>) -> Result<(), ValidateContextError> {
     match in_force {
@@ -168,7 +168,7 @@ pub fn check_hot_key_version(identity: PubKeyID, key_version: u64, in_force: Opt
 /// Refuses a certificate for `identity` unless it has stake (`staked`) where the certificate's
 /// block extends the chain: an active bond targets it or its reward bank is non-empty. An
 /// identity with no stake has nothing a hot key could seat. Blocks and templates apply this
-/// through [`validate_delegation_bonds`] and [`invalid_staking_actions`], after the block's
+/// through [`validate_bonds`] and [`invalid_staking_actions`], after the block's
 /// earlier actions, and the mempool against the chain the next block extends ([`has_stake`]).
 pub fn check_hot_key_staked(identity: PubKeyID, staked: bool) -> Result<(), ValidateContextError> {
     if staked {
@@ -190,7 +190,7 @@ pub fn has_stake(identity: &PubKeyID, chain: &Chain, finalized_state: &ZebraDb) 
 /// by `published`, the hot key `finalizer` last published as the chain the conversion's block
 /// extends holds it (`None` when it has published none), on the chain whose genesis block hash is
 /// `chain_id`. A hot key it has replaced, or any other key, authorizes nothing. Blocks and
-/// templates apply this through [`validate_delegation_bonds`] and [`invalid_staking_actions`],
+/// templates apply this through [`validate_bonds`] and [`invalid_staking_actions`],
 /// after the block's earlier certificates, and the mempool at the tip.
 pub fn check_reward_conversion_authorized(
     chain_id: &[u8; 32],
@@ -251,7 +251,7 @@ impl InBlockBonds {
 
     /// Whether `identity` has stake after this block's earlier actions: an active bond targets it
     /// or its bank is non-empty, as for `Chain::staked_identities`. A conversion that empties
-    /// the bank makes a bond targeting the identity, which a later retarget or unbond in the
+    /// the bank makes a bond targeting the identity, which a later redelegate or unbond in the
     /// block may take away.
     fn has_stake(&self, identity: &PubKeyID, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> bool {
         self.has_active_bond(identity, non_finalized_chain) || self.bank(identity, non_finalized_chain, finalized_state) != 0
@@ -259,13 +259,13 @@ impl InBlockBonds {
 
     /// Whether an active bond targets `identity`, after this block's earlier actions: one it
     /// created, or one of `non_finalized_chain`'s that it left active, each at its target after
-    /// the block's retargets. The chain carries every bond the finalized state holds.
+    /// the block's redelegates. The chain carries every bond the finalized state holds.
     fn has_active_bond(&self, identity: &PubKeyID, non_finalized_chain: &Chain) -> bool {
         let targets = |bond_key: &BondKey, target: PubKeyID| {
-            !self.unbonded_or_withdrawn.contains(bond_key) && self.retargets.get(bond_key).copied().unwrap_or(target) == *identity
+            !self.unbonded_or_withdrawn.contains(bond_key) && self.redelegates.get(bond_key).copied().unwrap_or(target) == *identity
         };
         self.new_bonds.iter().any(|(bond_key, bond)| targets(bond_key, bond.target_finalizer))
-            || non_finalized_chain.delegation_bonds.iter().any(|(bond_key, (bond, status))| {
+            || non_finalized_chain.bonds.iter().any(|(bond_key, (bond, status))| {
                 matches!(status, crate::service::non_finalized_state::BondStatusInChain::Active) && targets(bond_key, bond.target_finalizer)
             })
     }
@@ -276,11 +276,11 @@ impl InBlockBonds {
         if let Some(bond_txid) = self.bond_txids.get(&bond_key) {
             return Some(*bond_txid);
         }
-        if let Some((bond, _status)) = non_finalized_chain.delegation_bonds.get(&bond_key) {
+        if let Some((bond, _status)) = non_finalized_chain.bonds.get(&bond_key) {
             return Some(bond_txid(bond, Some(non_finalized_chain), finalized_state));
         }
         finalized_state
-            .delegation_bond(&bond_key)
+            .bond(&bond_key)
             .map(|bond| bond_txid(&bond, Some(non_finalized_chain), finalized_state))
     }
 
@@ -325,13 +325,13 @@ impl InBlockBonds {
             match self.current_bond_txid(bond_key, non_finalized_chain, finalized_state) {
                 Some(current_bond_txid) if current_bond_txid == spends => {}
                 Some(current_bond_txid) => {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    return Err(ValidateContextError::InvalidBond(format!(
                         "action spends bond txid {:?}, but the bond's current txid is {:?}: {:?}",
                         spends, current_bond_txid, bond_key
                     )));
                 }
                 None => {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    return Err(ValidateContextError::InvalidBond(format!(
                         "action spends bond txid {:?} of a bond that does not exist: {:?}",
                         spends, bond_key
                     )));
@@ -340,15 +340,15 @@ impl InBlockBonds {
         }
 
         // Once a bond unbonds or withdraws, no later action on it in the same block can be valid:
-        // retarget and unbond need an active bond, withdrawal needs STAKING_ACTION_DELAY blocks
+        // redelegate and unbond need an active bond, withdrawal needs STAKING_ACTION_DELAY blocks
         // after the unbond, and the key already exists for a create. The per-kind checks below
         // read the chain, which doesn't show this block's earlier actions, so this is checked once
-        // for every kind. Without it, retarget after unbond was accepted (STAKING_AUDIT S3), and a
+        // for every kind. Without it, redelegate after unbond was accepted (STAKING_AUDIT S3), and a
         // second withdrawal of the same bond was accepted and then panicked the commit, which
         // expects every withdrawal to find its bond unbonding.
         if self.unbonded_or_withdrawn.contains(&bond_key) {
-            return Err(ValidateContextError::InvalidDelegationBond(format!(
-                "delegation bond already unbonded or withdrawn earlier in this block: {:?}",
+            return Err(ValidateContextError::InvalidBond(format!(
+                "bond already unbonded or withdrawn earlier in this block: {:?}",
                 bond_key
             )));
         }
@@ -356,11 +356,11 @@ impl InBlockBonds {
         // A finalizer address names an identity only when its work stamp passes on this chain:
         // the identity the stake belongs to is derived from `K` and `r`, and `r` comes only from
         // the cold seed, so stake can name an existing identity only through the address its
-        // finalizer published. Retarget's `from_finalizer` must pass too.
+        // finalizer published. Redelegate's `from_finalizer` must pass too.
         let chain_id = non_finalized_chain.network().genesis_hash().0;
         for address in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()].into_iter().flatten() {
             if address.checked_identity(&chain_id).is_none() {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
+                return Err(ValidateContextError::InvalidBond(format!(
                     "finalizer address whose work stamp fails on this chain: {:?}",
                     address
                 )));
@@ -368,16 +368,16 @@ impl InBlockBonds {
         }
 
         if !staking_action.amount_is_valid() {
-            return Err(ValidateContextError::InvalidDelegationBond(format!(
+            return Err(ValidateContextError::InvalidBond(format!(
                 "bond amount {} is not a power of 10 zats: {:?}",
                 staking_action.amount_zats(), bond_key
             )));
         }
 
         match staking_action.kind() {
-            StakingActionKind::CreateNewDelegationBond => {
+            StakingActionKind::Create => {
                 // Check that bond doesn't already exist
-                validate_create_new_bond(
+                validate_create(
                     bond_key,
                     &self.new_bonds,
                     non_finalized_chain,
@@ -388,13 +388,13 @@ impl InBlockBonds {
                 let amount =
                     zebra_chain::amount::Amount::try_from(staking_action.amount_zats())
                         .map_err(|e| {
-                            ValidateContextError::InvalidDelegationBond(format!(
+                            ValidateContextError::InvalidBond(format!(
                                 "invalid bond amount: {:?}",
                                 e
                             ))
                         })?;
                 let target_finalizer = staking_action.target_finalizer(&chain_id);
-                let bond = DelegationBond::new(
+                let bond = Bond::new(
                     amount,
                     target_finalizer,
                     crate::service::finalized_state::disk_format::TransactionLocation::from_usize(
@@ -405,7 +405,7 @@ impl InBlockBonds {
                 self.new_bonds.insert(bond_key, bond);
                 self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
             }
-            StakingActionKind::BeginDelegationUnbonding => {
+            StakingActionKind::Unbond => {
                 // Check that bond exists and is active
                 validate_bond_for_unbonding(
                     bond_key,
@@ -417,7 +417,7 @@ impl InBlockBonds {
 
                 self.unbonded_or_withdrawn.insert(bond_key);
             }
-            StakingActionKind::WithdrawDelegationBond => {
+            StakingActionKind::Withdraw => {
                 // A withdrawal also waits for the chain the block extends to finalize past its
                 // unbonding, so it cannot happen while finality is stalled. The extended chain,
                 // not the block, so the mempool's check at the tip is exactly the next block's.
@@ -440,9 +440,9 @@ impl InBlockBonds {
 
                 self.unbonded_or_withdrawn.insert(bond_key);
             }
-            StakingActionKind::RetargetDelegationBond => {
+            StakingActionKind::Redelegate => {
                 // Check that bond exists and is active
-                validate_bond_for_retarget(
+                validate_bond_for_redelegate(
                     bond_key,
                     &self.new_bonds,
                     non_finalized_chain,
@@ -450,41 +450,41 @@ impl InBlockBonds {
                 )?;
 
                 // `from_finalizer` must name the bond's actual current
-                // target (in-block retargets and creates included). This
+                // target (in-block redelegates and creates included). This
                 // keeps every bond's target derivable by replaying
                 // transactions forward or backward.
                 let from_pk = staking_action
                     .from_finalizer_address()
-                    .expect("retarget carries from_finalizer")
+                    .expect("redelegate carries from_finalizer")
                     .identity(&chain_id);
-                let current_target = self.retargets
+                let current_target = self.redelegates
                     .get(&bond_key)
                     .copied()
                     .or_else(|| self.new_bonds.get(&bond_key).map(|b| b.target_finalizer))
                     .or_else(|| {
                         non_finalized_chain
-                            .delegation_bonds
+                            .bonds
                             .get(&bond_key)
                             .map(|(b, _status)| b.target_finalizer)
                     })
                     .or_else(|| {
                         finalized_state
-                            .delegation_bond(&bond_key)
+                            .bond(&bond_key)
                             .map(|b| b.target_finalizer)
                     })
-                    .expect("bond exists: validate_bond_for_retarget passed");
+                    .expect("bond exists: validate_bond_for_redelegate passed");
                 if from_pk != current_target {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "retarget from_finalizer {} does not match bond's current target {}: {:?}",
+                    return Err(ValidateContextError::InvalidBond(format!(
+                        "redelegate from_finalizer {} does not match bond's current target {}: {:?}",
                         from_pk, current_target, bond_key
                     )));
                 }
-                self.retargets.insert(bond_key, staking_action.target_finalizer(&chain_id));
+                self.redelegates.insert(bond_key, staking_action.target_finalizer(&chain_id));
             }
-            StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
+            StakingActionKind::ConvertFinalizerReward => {
                 // The finalizer's current hot key authorized it, the new bond key is fresh, and
                 // the bank covers it.
-                if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
+                if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
                     this_finalizer, amount_zats, finalizer_signature, ..
                 } = staking_action
                 {
@@ -498,7 +498,7 @@ impl InBlockBonds {
                         published.as_ref(),
                     )?;
                 }
-                validate_create_new_bond(
+                validate_create(
                     bond_key,
                     &self.new_bonds,
                     non_finalized_chain,
@@ -507,7 +507,7 @@ impl InBlockBonds {
 
                 let amount_zats = staking_action.amount_zats();
                 if amount_zats == 0 {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    return Err(ValidateContextError::InvalidBond(format!(
                         "finalizer reward conversion of zero zats: {:?}",
                         bond_key
                     )));
@@ -515,15 +515,15 @@ impl InBlockBonds {
                 let finalizer = staking_action.target_finalizer(&chain_id);
                 let bank = self.bank(&finalizer, non_finalized_chain, finalized_state);
                 if bank < amount_zats {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    return Err(ValidateContextError::InvalidBond(format!(
                         "finalizer {} reward bank {} cannot cover conversion of {}: {:?}",
                         finalizer, bank, amount_zats, bond_key
                     )));
                 }
                 let amount = zebra_chain::amount::Amount::try_from(amount_zats)
-                    .map_err(|e| ValidateContextError::InvalidDelegationBond(format!("invalid bond amount: {:?}", e)))?;
+                    .map_err(|e| ValidateContextError::InvalidBond(format!("invalid bond amount: {:?}", e)))?;
                 self.banks.insert(finalizer, bank - amount_zats);
-                let bond = DelegationBond::new(
+                let bond = Bond::new(
                     amount,
                     finalizer,
                     crate::service::finalized_state::disk_format::TransactionLocation::from_usize(
@@ -546,33 +546,33 @@ impl InBlockBonds {
     }
 }
 
-/// Validates CreateNewDelegationBond: ensures the bond key doesn't already exist.
-fn validate_create_new_bond(
+/// Validates Create: ensures the bond key doesn't already exist.
+fn validate_create(
     bond_key: BondKey,
-    block_new_bonds: &HashMap<BondKey, DelegationBond>,
+    block_new_bonds: &HashMap<BondKey, Bond>,
     non_finalized_chain: &Chain,
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     // Check if bond was already created in this block
     if block_new_bonds.contains_key(&bond_key) {
-        return Err(ValidateContextError::InvalidDelegationBond(format!(
-            "duplicate delegation bond in block: {:?}",
+        return Err(ValidateContextError::InvalidBond(format!(
+            "duplicate bond in block: {:?}",
             bond_key
         )));
     }
 
     // Check if bond exists in non-finalized state (in any status)
-    if non_finalized_chain.delegation_bonds.contains_key(&bond_key) {
-        return Err(ValidateContextError::InvalidDelegationBond(format!(
-            "delegation bond already exists: {:?}",
+    if non_finalized_chain.bonds.contains_key(&bond_key) {
+        return Err(ValidateContextError::InvalidBond(format!(
+            "bond already exists: {:?}",
             bond_key
         )));
     }
 
     // Check if bond exists in finalized state
-    if finalized_state.delegation_bond(&bond_key).is_some() {
-        return Err(ValidateContextError::InvalidDelegationBond(format!(
-            "delegation bond already exists in finalized state: {:?}",
+    if finalized_state.bond(&bond_key).is_some() {
+        return Err(ValidateContextError::InvalidBond(format!(
+            "bond already exists in finalized state: {:?}",
             bond_key
         )));
     }
@@ -591,7 +591,7 @@ fn validate_staking_action_delay(
     let action_delay = non_finalized_chain.network().crosslink_parameters().staking.action_delay;
 
     if height.0 < last_action.0.saturating_add(action_delay) {
-        return Err(ValidateContextError::InvalidDelegationBond(format!(
+        return Err(ValidateContextError::InvalidBond(format!(
             "staking action delay not met: last action at height {}, this one at {}, {} blocks required: {:?}",
             last_action.0, height.0, action_delay, bond_key
         )));
@@ -599,12 +599,12 @@ fn validate_staking_action_delay(
     Ok(())
 }
 
-/// Validates BeginDelegationUnbonding: ensures the bond exists, is active, and was created at least
+/// Validates Unbond: ensures the bond exists, is active, and was created at least
 /// the network's staking action delay before `height`.
 fn validate_bond_for_unbonding(
     bond_key: BondKey,
     height: zebra_chain::block::Height,
-    block_new_bonds: &HashMap<BondKey, DelegationBond>,
+    block_new_bonds: &HashMap<BondKey, Bond>,
     non_finalized_chain: &Chain,
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
@@ -613,7 +613,7 @@ fn validate_bond_for_unbonding(
     }
 
     // Check if bond exists in non-finalized state
-    if let Some((bond, status)) = non_finalized_chain.delegation_bonds.get(&bond_key) {
+    if let Some((bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
         use crate::service::non_finalized_state::BondStatusInChain;
 
         match status {
@@ -621,20 +621,20 @@ fn validate_bond_for_unbonding(
                 return validate_staking_action_delay(bond_key, height, bond.created_at.height, non_finalized_chain);
             }
             BondStatusInChain::Unbonding { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is already unbonding: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond is already unbonding: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is already withdrawn: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond is already withdrawn: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is burned: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond is burned: {:?}",
                     bond_key
                 )));
             }
@@ -642,20 +642,20 @@ fn validate_bond_for_unbonding(
     }
 
     // Check finalized state - bond must exist and be active
-    if let Some(bond) = finalized_state.delegation_bond(&bond_key) {
+    if let Some(bond) = finalized_state.bond(&bond_key) {
         if finalized_state.is_bond_active(&bond_key) {
             return validate_staking_action_delay(bond_key, height, bond.created_at.height, non_finalized_chain);
         } else {
-            return Err(ValidateContextError::InvalidDelegationBond(format!(
-                "delegation bond is not active: {:?}",
+            return Err(ValidateContextError::InvalidBond(format!(
+                "bond is not active: {:?}",
                 bond_key
             )));
         }
     }
 
     // Bond not found anywhere
-    Err(ValidateContextError::InvalidDelegationBond(format!(
-        "delegation bond not found: {:?}",
+    Err(ValidateContextError::InvalidBond(format!(
+        "bond not found: {:?}",
         bond_key
     )))
 }
@@ -682,14 +682,14 @@ fn validate_withdrawal_finality(
 
     match finalized_height {
         Some(finalized_height) if finalized_height >= required => Ok(()),
-        _ => Err(ValidateContextError::InvalidDelegationBond(format!(
+        _ => Err(ValidateContextError::InvalidBond(format!(
             "withdrawal waits for finality: unbonded at height {}, the chain has finalized {:?}, and must finalize {} ({:?}): {:?}",
             unbonded_at.0, finalized_height.map(|height| height.0), required.0, rule, bond_key
         ))),
     }
 }
 
-/// Validates WithdrawDelegationBond: ensures the bond exists, is unbonding, was unbonded at least
+/// Validates Withdraw: ensures the bond exists, is unbonding, was unbonded at least
 /// the network's staking action delay before `height`, and the amount matches. With `finality`
 /// given, the chain must also have finalized far enough past the unbonding; see
 /// [`validate_withdrawal_finality`].
@@ -701,7 +701,7 @@ fn validate_bond_for_withdrawal(
     non_finalized_chain: &Chain,
 ) -> Result<(), ValidateContextError> {
     // Check if bond exists in non-finalized state
-    if let Some((bond, status)) = non_finalized_chain.delegation_bonds.get(&bond_key) {
+    if let Some((bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
         use crate::service::non_finalized_state::BondStatusInChain;
 
         match status {
@@ -709,7 +709,7 @@ fn validate_bond_for_withdrawal(
                 // Validate that withdrawal amount matches bond amount
                 let bond_amount: u64 = bond.amount.into();
                 if withdrawal_amount != bond_amount {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    return Err(ValidateContextError::InvalidBond(format!(
                         "withdrawal amount {} does not match bond amount {}: {:?}",
                         withdrawal_amount, bond_amount, bond_key
                     )));
@@ -721,20 +721,20 @@ fn validate_bond_for_withdrawal(
                 return Ok(());
             }
             BondStatusInChain::Active => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond must be unbonded before withdrawal: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond must be unbonded before withdrawal: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is already withdrawn: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond is already withdrawn: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is burned: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "bond is burned: {:?}",
                     bond_key
                 )));
             }
@@ -742,45 +742,45 @@ fn validate_bond_for_withdrawal(
     }
 
     // Bond not found in non-finalized state
-    Err(ValidateContextError::InvalidDelegationBond(format!(
-        "delegation bond not found: {:?}",
+    Err(ValidateContextError::InvalidBond(format!(
+        "bond not found: {:?}",
         bond_key
     )))
 }
 
-/// Validates RetargetDelegationBond: ensures the bond exists and is active.
-fn validate_bond_for_retarget(
+/// Validates Redelegate: ensures the bond exists and is active.
+fn validate_bond_for_redelegate(
     bond_key: BondKey,
-    block_new_bonds: &HashMap<BondKey, DelegationBond>,
+    block_new_bonds: &HashMap<BondKey, Bond>,
     non_finalized_chain: &Chain,
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
-    // Check if bond was created in this block (allowed to retarget immediately)
+    // Check if bond was created in this block (allowed to redelegate immediately)
     if block_new_bonds.contains_key(&bond_key) {
         return Ok(());
     }
 
     // Check if bond exists in non-finalized state
-    if let Some((_bond, status)) = non_finalized_chain.delegation_bonds.get(&bond_key) {
+    if let Some((_bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
         use crate::service::non_finalized_state::BondStatusInChain;
 
         match status {
             BondStatusInChain::Active => return Ok(()),
             BondStatusInChain::Unbonding { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "cannot retarget unbonding delegation bond: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "cannot redelegate unbonding bond: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "cannot retarget withdrawn delegation bond: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "cannot redelegate withdrawn bond: {:?}",
                     bond_key
                 )));
             }
             BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "cannot retarget burned delegation bond: {:?}",
+                return Err(ValidateContextError::InvalidBond(format!(
+                    "cannot redelegate burned bond: {:?}",
                     bond_key
                 )));
             }
@@ -788,20 +788,20 @@ fn validate_bond_for_retarget(
     }
 
     // Check finalized state - bond must exist and be active
-    if finalized_state.delegation_bond(&bond_key).is_some() {
+    if finalized_state.bond(&bond_key).is_some() {
         if finalized_state.is_bond_active(&bond_key) {
             return Ok(());
         } else {
-            return Err(ValidateContextError::InvalidDelegationBond(format!(
-                "cannot retarget delegation bond that is not active: {:?}",
+            return Err(ValidateContextError::InvalidBond(format!(
+                "cannot redelegate bond that is not active: {:?}",
                 bond_key
             )));
         }
     }
 
     // Bond not found anywhere
-    Err(ValidateContextError::InvalidDelegationBond(format!(
-        "delegation bond not found for retarget: {:?}",
+    Err(ValidateContextError::InvalidBond(format!(
+        "bond not found for redelegate: {:?}",
         bond_key
     )))
 }
@@ -836,8 +836,8 @@ mod tests {
         TransactionLocation::from_usize(Height(height), 1)
     }
 
-    fn bond() -> DelegationBond {
-        DelegationBond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(CREATED))
+    fn bond() -> Bond {
+        Bond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(CREATED))
     }
 
     fn chain_with(status: BondStatus) -> Chain {
@@ -847,7 +847,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, DelegationBond { bond_txid: Some(SPENT), ..bond() }, status)],
+            [(KEY, Bond { bond_txid: Some(SPENT), ..bond() }, status)],
             std::iter::empty(),
             std::iter::empty(),
         )
@@ -892,9 +892,9 @@ mod tests {
         (address, address.identity(&chain_id))
     }
 
-    /// A retarget must spend the bond's current txid: the txid of the
+    /// A redelegate must spend the bond's current txid: the txid of the
     /// transaction that created the bond, then of the last action that spent it, and never the
-    /// bond key. So a retarget can't be mined twice, even after the bond is moved back to where it
+    /// bond key. So a redelegate can't be mined twice, even after the bond is moved back to where it
     /// started.
     #[test]
     fn bond_actions_spend_the_bond_txid() {
@@ -907,9 +907,9 @@ mod tests {
         // Spent once already, so its txid is known without the transaction that created it,
         // which this test's chain doesn't hold.
         let spent = TxId::from(tx_hash(9));
-        let bond = DelegationBond {
+        let bond = Bond {
             bond_txid: Some(spent),
-            ..DelegationBond::new(Amount::try_from(1000u64).unwrap(), a_id, loc(CREATED))
+            ..Bond::new(Amount::try_from(1000u64).unwrap(), a_id, loc(CREATED))
         };
         let mut chain = Chain::new(
             &network,
@@ -923,41 +923,41 @@ mod tests {
         );
         let finalized_state = finalized_state();
         let db = &finalized_state.db;
-        let retarget_of = |key, from: FinalizerAddress, to: FinalizerAddress, spends| StakingAction::RetargetDelegationBond {
+        let redelegate_of = |key, from: FinalizerAddress, to: FinalizerAddress, spends| StakingAction::Redelegate {
             unique_pubkey: key, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends,
         };
-        let retarget = |from, to, spends| retarget_of(KEY, from, to, spends);
+        let redelegate = |from, to, spends| redelegate_of(KEY, from, to, spends);
 
         let at = Height(CREATED + 50);
-        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from_bytes([9; 32]))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from_bytes(KEY.0))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, spent)], at, &chain, db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[retarget_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from_bytes([9; 32]))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from_bytes(KEY.0))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[redelegate(a, b, spent)], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[redelegate_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![0]);
 
         // A bond created earlier in the block starts at the create's txid, not at its key.
-        let create = StakingAction::CreateNewDelegationBond {
+        let create = StakingAction::Create {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
         };
-        assert_eq!(invalid_in_order(&[create.clone(), retarget_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![1]);
-        assert_eq!(invalid_in_order(&[create.clone(), retarget_of(NEW_KEY, a, b, TxId::from(tx_hash(0)))], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[create.clone(), redelegate_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![1]);
+        assert_eq!(invalid_in_order(&[create.clone(), redelegate_of(NEW_KEY, a, b, TxId::from(tx_hash(0)))], at, &chain, db), Vec::<usize>::new());
 
         // In one block: there and back, each spending the last, and then the first one again.
-        let there = retarget(a, b, spent);
-        let back = retarget(b, a, TxId::from(tx_hash(0)));
+        let there = redelegate(a, b, spent);
+        let back = redelegate(b, a, TxId::from(tx_hash(0)));
         assert_eq!(invalid_in_order(&[there.clone(), back, there.clone()], at, &chain, db), vec![2]);
 
-        // Across blocks: once mined, the bond's txid is the retarget's txid, so the same
-        // retarget is refused after the bond is moved back.
+        // Across blocks: once mined, the bond's txid is the redelegate's txid, so the same
+        // redelegate is refused after the bond is moved back.
         let mut mine = |target: PubKeyID, i| {
-            let (bond, _status) = chain.delegation_bonds.get_mut(&KEY).unwrap();
+            let (bond, _status) = chain.bonds.get_mut(&KEY).unwrap();
             bond.target_finalizer = target;
             bond.bond_txid = Some(TxId::from(tx_hash(i)));
         };
         mine(b_id, 0);
         mine(a_id, 1);
-        assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
+        assert_eq!(bond_txid(&chain.bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
         assert_eq!(invalid_in_order(&[there], Height(CREATED + 52), &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from(tx_hash(1)))], Height(CREATED + 52), &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from(tx_hash(1)))], Height(CREATED + 52), &chain, db), Vec::<usize>::new());
     }
 
     /// A bond's txid is stored after the rest of the bond only once an action has spent it,
@@ -969,10 +969,10 @@ mod tests {
 
         let unspent = bond();
         assert_eq!(unspent.as_bytes().len(), 45);
-        assert_eq!(DelegationBond::from_bytes(unspent.as_bytes()), unspent);
+        assert_eq!(Bond::from_bytes(unspent.as_bytes()), unspent);
 
-        let spent = DelegationBond { bond_txid: Some(TxId::from_bytes([5; 32])), ..bond() };
-        assert_eq!(DelegationBond::from_bytes(spent.as_bytes()), spent);
+        let spent = Bond { bond_txid: Some(TxId::from_bytes([5; 32])), ..bond() };
+        assert_eq!(Bond::from_bytes(spent.as_bytes()), spent);
         assert_eq!(spent.current_bond_txid(|_| panic!("a spent bond's txid is stored")), TxId::from_bytes([5; 32]));
         assert_eq!(
             unspent.current_bond_txid(|created_at| {
@@ -1022,11 +1022,11 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain = chain_with(BondStatus::Active);
-        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT };
+        let unbond = |key| StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
         // An unknown bond, then a valid unbond, then the same bond unbonding a second time.
-        let again = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: TxId::from(tx_hash(1)) };
+        let again = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: TxId::from(tx_hash(1)) };
         let actions = [unbond(BondKey([9; 32])), unbond(KEY), again];
         assert_eq!(invalid_in_order(&actions, height, &chain, &finalized_state.db), vec![0, 2]);
 
@@ -1035,33 +1035,33 @@ mod tests {
         assert_eq!(invalid_in_order(&[unbond(KEY)], early, &chain, &finalized_state.db), vec![0]);
     }
 
-    /// STAKING_AUDIT S3: a retarget that is valid on its own is rejected after the same bond
+    /// STAKING_AUDIT S3: a redelegate that is valid on its own is rejected after the same bond
     /// unbonds earlier in the block, because an unbonding bond keeps its target.
     #[test]
-    fn retarget_after_unbonding_in_the_same_block_is_rejected() {
+    fn redelegate_after_unbonding_in_the_same_block_is_rejected() {
         use zcash_primitives::transaction::StakingAction;
 
         let (from, from_id) = address_on(&Network::Mainnet, 1);
         let (to, _) = address_on(&Network::Mainnet, 2);
-        let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), from_id, loc(CREATED));
+        let bond = Bond::new(Amount::try_from(1000u64).unwrap(), from_id, loc(CREATED));
         let chain = Chain::new(
             &Network::Mainnet,
             Height(CREATED),
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, DelegationBond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
+            [(KEY, Bond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
             std::iter::empty(),
             std::iter::empty(),
         );
         let finalized_state = finalized_state();
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
-        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
+        let redelegate = StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
+        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
 
-        assert_eq!(invalid_in_order(&[retarget], height, &chain, &finalized_state.db), Vec::<usize>::new());
-        let after = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: TxId::from(tx_hash(0)) };
+        assert_eq!(invalid_in_order(&[redelegate], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        let after = StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: TxId::from(tx_hash(0)) };
         assert_eq!(invalid_in_order(&[unbond, after], height, &chain, &finalized_state.db), vec![1]);
     }
 
@@ -1087,7 +1087,7 @@ mod tests {
             std::iter::empty(),
         );
         let (target_finalizer, _) = address_on(&network, 1);
-        let create = |amount_zats| StakingAction::CreateNewDelegationBond {
+        let create = |amount_zats| StakingAction::Create {
             amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
         let invalid = |amount_zats| invalid_in_order(&[create(amount_zats)], Height(CREATED + 1), &chain, &finalized_state.db);
@@ -1096,14 +1096,14 @@ mod tests {
         assert_eq!(invalid(1000), Vec::<usize>::new());
 
         // Only a new bond is restricted: a conversion takes whatever the bank holds.
-        let convert = StakingAction::ConvertFinalizerRewardToDelegationBond {
+        let convert = StakingAction::ConvertFinalizerReward {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
             amount_zats: 1500, finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
         };
         assert!(convert.amount_is_valid());
     }
 
-    /// A bond, or a retarget from or to an address, whose finalizer address fails its work stamp
+    /// A bond, or a redelegate from or to an address, whose finalizer address fails its work stamp
     /// on the chain is refused; the same address with its ground `r` passes, and the bond belongs
     /// to the identity the address names.
     #[test]
@@ -1130,7 +1130,7 @@ mod tests {
             std::iter::empty(),
             std::iter::empty(),
         );
-        let create = |target_finalizer| StakingAction::CreateNewDelegationBond {
+        let create = |target_finalizer| StakingAction::Create {
             amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
@@ -1140,18 +1140,18 @@ mod tests {
         assert_eq!(invalid(create(honest)), Vec::<usize>::new());
         assert_eq!(create(honest).target_finalizer(&network.genesis_hash().0), honest_id);
 
-        let mut retarget_chain = chain.clone();
+        let mut redelegate_chain = chain.clone();
         let spent = TxId::from(tx_hash(9));
-        let retargeted = &mut retarget_chain.delegation_bonds.get_mut(&KEY).unwrap().0;
-        retargeted.target_finalizer = honest_id;
-        retargeted.bond_txid = Some(spent);
-        let retarget = |from_finalizer, to_finalizer| StakingAction::RetargetDelegationBond {
+        let redelegated = &mut redelegate_chain.bonds.get_mut(&KEY).unwrap().0;
+        redelegated.target_finalizer = honest_id;
+        redelegated.bond_txid = Some(spent);
+        let redelegate = |from_finalizer, to_finalizer| StakingAction::Redelegate {
             unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: spent,
         };
-        let invalid_retarget = |action| invalid_in_order(&[action], height, &retarget_chain, &finalized_state.db);
-        assert_eq!(invalid_retarget(retarget(honest, failing)), vec![0]);
-        assert_eq!(invalid_retarget(retarget(failing, honest)), vec![0]);
-        assert_eq!(invalid_retarget(retarget(honest, honest)), Vec::<usize>::new());
+        let invalid_redelegate = |action| invalid_in_order(&[action], height, &redelegate_chain, &finalized_state.db);
+        assert_eq!(invalid_redelegate(redelegate(honest, failing)), vec![0]);
+        assert_eq!(invalid_redelegate(redelegate(failing, honest)), vec![0]);
+        assert_eq!(invalid_redelegate(redelegate(honest, honest)), Vec::<usize>::new());
     }
 
     /// A second withdrawal of one bond in a block must be rejected here: the commit expects each
@@ -1165,7 +1165,7 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(unbonded + STAKING_ACTION_DELAY);
 
-        let withdraw = |spends| StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends };
+        let withdraw = |spends| StakingAction::Withdraw { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends };
         let actions = [(withdraw(SPENT), tx_hash(0)), (withdraw(TxId::from(tx_hash(0))), tx_hash(1))];
         let invalid = |finalized| invalid_staking_actions_when_finalized(&actions, height, finalized, &chain, &finalized_state.db);
         assert_eq!(invalid(Some(Height(unbonded + 1))), vec![1]);
@@ -1178,7 +1178,7 @@ mod tests {
     /// funds a conversion under the ordinary balance rules.
     #[test]
     fn slash_activation_empties_the_slashed_finalizers_bank() {
-        use crate::service::finalized_state::zebra_db::delegation::aggregate_stakes;
+        use crate::service::finalized_state::zebra_db::bond::aggregate_stakes;
         use crate::service::non_finalized_state::BondStatusInChain;
         use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{Scheme, SecretKey}, sign_finalizer_reward_conversion};
         use zcash_primitives::transaction::StakingAction;
@@ -1206,7 +1206,7 @@ mod tests {
             chain.hot_keys.insert(finalizer, PublishedHotKey { key_version: 0, hot_key: hot(finalizer).public_key() });
         }
         let chain_id = Network::Mainnet.genesis_hash().0;
-        let convert = |finalizer| StakingAction::ConvertFinalizerRewardToDelegationBond {
+        let convert = |finalizer| StakingAction::ConvertFinalizerReward {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
             finalizer_signature: sign_finalizer_reward_conversion(&hot(finalizer), &chain_id, finalizer, &BondKey([3; 32]), 100).unwrap(),
@@ -1214,7 +1214,7 @@ mod tests {
         let height = Height(CREATED + 1);
         let stakes = |chain: &Chain| {
             let mut stakes = aggregate_stakes(
-                chain.delegation_bonds.values().filter(|(_, status)| matches!(status, BondStatusInChain::Active)).map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
+                chain.bonds.values().filter(|(_, status)| matches!(status, BondStatusInChain::Active)).map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
                 chain.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
             );
             stakes.sort();
@@ -1282,7 +1282,7 @@ mod tests {
                 NoteCommitmentTrees::default(),
                 Default::default(),
                 ValueBalance::zero(),
-                [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED)), status)],
+                [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED)), status)],
                 bank.map(|bank| (identity, bank)),
                 std::iter::empty(),
             )
@@ -1354,7 +1354,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED)), BondStatus::Active)],
+            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED)), BondStatus::Active)],
             std::iter::empty(),
             std::iter::empty(),
         );
@@ -1389,7 +1389,7 @@ mod tests {
         let mut pools = ValueBalance::zero();
         pools.set_finalizer_rewards_amount(Amount::try_from(1000u64).unwrap());
         // A bond targets the finalizer, so it may publish a certificate.
-        let finalizer_bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), finalizer, loc(CREATED));
+        let finalizer_bond = Bond::new(Amount::try_from(1000u64).unwrap(), finalizer, loc(CREATED));
         let mut chain = Chain::new(
             &Network::Mainnet,
             Height(CREATED),
@@ -1401,7 +1401,7 @@ mod tests {
             std::iter::empty(),
         );
         let height = Height(CREATED + 1);
-        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| StakingAction::ConvertFinalizerRewardToDelegationBond {
+        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| StakingAction::ConvertFinalizerReward {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
             finalizer_signature: sign_finalizer_reward_conversion(key, chain_id, finalizer, &BondKey([3; 32]), amount_signed).unwrap(),
@@ -1431,9 +1431,9 @@ mod tests {
 
     /// Within one block, a certificate sees the stake the actions before it leave, and none after
     /// it: refused before the bond that targets its identity, taken after it, and refused after a
-    /// retarget or unbond takes the only one away. A non-empty bank is stake too: taken with the
+    /// redelegate or unbond takes the only one away. A non-empty bank is stake too: taken with the
     /// bank alone, and refused once a conversion earlier in the block empties the bank into a bond
-    /// that a retarget then takes away.
+    /// that a redelegate then takes away.
     #[test]
     fn a_hot_key_certificate_sees_the_stake_of_earlier_actions_in_its_block() {
         use zcash_primitives::bft::{
@@ -1464,14 +1464,14 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain_with_bond = |target: PubKeyID| {
-            let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED));
+            let bond = Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED));
             Chain::new(
                 &network,
                 Height(CREATED),
                 NoteCommitmentTrees::default(),
                 Default::default(),
                 ValueBalance::zero(),
-                [(KEY, DelegationBond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
+                [(KEY, Bond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
                 std::iter::empty(),
                 std::iter::empty(),
             )
@@ -1479,20 +1479,20 @@ mod tests {
         let height = Height(CREATED + STAKING_ACTION_DELAY);
         let invalid = |chain: &Chain, actions: &[StakingAction]| invalid_in_order(actions, height, chain, &finalized_state.db);
 
-        let create = StakingAction::CreateNewDelegationBond {
+        let create = StakingAction::Create {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
         };
         let unbonded = chain_with_bond(other_id);
         assert_eq!(invalid(&unbonded, &[publish.clone(), create.clone()]), vec![0], "the certificate before its bond");
         assert_eq!(invalid(&unbonded, &[create, publish.clone()]), Vec::<usize>::new(), "the bond, then the certificate");
 
-        let retarget = |from, to| StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
-        assert_eq!(invalid(&unbonded, &[retarget(other, address), publish.clone()]), Vec::<usize>::new(), "retargeted to it, then the certificate");
+        let redelegate = |from, to| StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
+        assert_eq!(invalid(&unbonded, &[redelegate(other, address), publish.clone()]), Vec::<usize>::new(), "redelegated to it, then the certificate");
 
         let bonded = chain_with_bond(identity);
         assert_eq!(invalid(&bonded, &[publish.clone()]), Vec::<usize>::new(), "bonded by the chain");
-        assert_eq!(invalid(&bonded, &[retarget(address, other), publish.clone()]), vec![1], "retargeted away, then the certificate");
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
+        assert_eq!(invalid(&bonded, &[redelegate(address, other), publish.clone()]), vec![1], "redelegated away, then the certificate");
+        let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
         assert_eq!(invalid(&bonded, &[unbond, publish]), vec![1], "unbonded, then the certificate");
 
         // The identity's bank alone: no bond targets it. It has published hot key version 0,
@@ -1508,30 +1508,30 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED)), BondStatus::Active)],
+            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED)), BondStatus::Active)],
             [(identity, BANK)],
             std::iter::empty(),
         );
         banked.hot_keys.insert(identity, PublishedHotKey { key_version: 0, hot_key: hot_secret(0).public_key() });
-        let convert = |amount_zats: u64| StakingAction::ConvertFinalizerRewardToDelegationBond {
+        let convert = |amount_zats: u64| StakingAction::ConvertFinalizerReward {
             unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: identity,
             amount_zats,
             finalizer_signature: sign_finalizer_reward_conversion(&hot_secret(0), &chain_id, identity, &CONVERTED_KEY, amount_zats).unwrap(),
         };
-        let retarget_converted = StakingAction::RetargetDelegationBond {
+        let redelegate_converted = StakingAction::Redelegate {
             unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, from_finalizer: address, to_finalizer: other, spends: TxId::from(tx_hash(0)),
         };
         assert_eq!(invalid(&banked, &[publish.clone()]), Vec::<usize>::new(), "a non-empty bank, then the certificate");
         assert_eq!(invalid(&banked, &[convert(BANK), publish.clone()]), Vec::<usize>::new(), "the bank converted to a bond, then the certificate");
         assert_eq!(
-            invalid(&banked, &[convert(BANK / 10), retarget_converted.clone(), publish.clone()]),
+            invalid(&banked, &[convert(BANK / 10), redelegate_converted.clone(), publish.clone()]),
             Vec::<usize>::new(),
-            "part of the bank converted and retargeted away, then the certificate",
+            "part of the bank converted and redelegated away, then the certificate",
         );
         assert_eq!(
-            invalid(&banked, &[convert(BANK), retarget_converted, publish]),
+            invalid(&banked, &[convert(BANK), redelegate_converted, publish]),
             vec![2],
-            "the whole bank converted and retargeted away, then the certificate",
+            "the whole bank converted and redelegated away, then the certificate",
         );
     }
 }

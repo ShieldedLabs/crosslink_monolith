@@ -3993,7 +3993,7 @@ mod tests {
             .with_account_from_sapling_activation(BlockHash([0; 32]))
             .build();
 
-        let create = StakingAction::CreateNewDelegationBond {
+        let create = StakingAction::Create {
             amount_zats: 100_000,
             unique_pubkey: BondKey([0xab; 32]),
             bond_salt: BondSalt([0x5a; 32]),

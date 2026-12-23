@@ -17,15 +17,15 @@ impl Arbitrary for ValueBalance<NegativeAllowed> {
             any::<Amount<NegativeAllowed>>(),
         )
             .prop_map(
-                |(transparent, sprout, sapling, orchard, deferred, ironwood, staking_bonded, staking_unbonded, finalizer_rewards)| Self {
+                |(transparent, sprout, sapling, orchard, deferred, ironwood, staking_delegated, staking_undelegated, finalizer_rewards)| Self {
                     transparent,
                     sprout,
                     sapling,
                     orchard,
                     deferred,
                     ironwood,
-                    staking_bonded,
-                    staking_unbonded,
+                    staking_delegated,
+                    staking_undelegated,
                     finalizer_rewards,
                 },
             )
@@ -51,15 +51,15 @@ impl Arbitrary for ValueBalance<NonNegative> {
             any::<Amount<NonNegative>>(),
         )
             .prop_map(
-                |(transparent, sprout, sapling, orchard, deferred, ironwood, staking_bonded, staking_unbonded, finalizer_rewards)| Self {
+                |(transparent, sprout, sapling, orchard, deferred, ironwood, staking_delegated, staking_undelegated, finalizer_rewards)| Self {
                     transparent,
                     sprout,
                     sapling,
                     orchard,
                     deferred,
                     ironwood,
-                    staking_bonded,
-                    staking_unbonded,
+                    staking_delegated,
+                    staking_undelegated,
                     finalizer_rewards,
                 },
             )

@@ -84,10 +84,10 @@ pub use service::finalized_state::{ReadDisk, TypedColumnFamily, WriteTypedBatch}
 
 pub use service::{
     chain_prefix::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem},
-    finalized_state::{disk_format::{BondKey, BondStatus, DelegationBond}, DiskWriteBatch, FromDisk, IntoDisk, WriteDisk, ZebraDb},
+    finalized_state::{disk_format::{BondKey, BondStatus, Bond}, DiskWriteBatch, FromDisk, IntoDisk, WriteDisk, ZebraDb},
     staking_replay::{slash_window, SlashBurns, StakingReplay},
     update_bonds_with_pos_issuance,
-    update_chain_tip_with_delegation_bond,
+    update_chain_tip_with_bond,
     ReadStateService,
 };
 

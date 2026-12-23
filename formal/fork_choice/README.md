@@ -111,7 +111,7 @@ only arithmetic in reward replay to fit real balances and products into TLC. Pyt
 proposed quotients and residual payments. TLC verifies the division bounds, recipients,
 credits and pool totals.
 The harness supplies a typed slash schedule on a short calendar to exercise burns while
-regtest still pays rewards. The activation block burns the prior lockbox balance before
+regtest still pays rewards. The activation block burns the prior finalizer rewards before
 transactions. The same signed conversion fails in that block and succeeds in the next,
 after a new bond earns commission. The replay checks both balances and the resulting bond.
 
@@ -590,7 +590,7 @@ python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule L1
 python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule R1
 ```
 
-The fixtures create bonds without withdrawals or retargeting. B3 checks creation locations
+The fixtures create bonds without withdrawals or redelegating. B3 checks creation locations
 on the snapshot path and aggregate availability. B4 checks the task handle, stop record,
 decisions and marker at writer boundaries. Neither check establishes network liveness.
 

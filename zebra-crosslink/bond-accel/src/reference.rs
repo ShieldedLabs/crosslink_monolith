@@ -39,7 +39,7 @@ impl Exact {
 /// What the runner needs from an ideal: the same actions as a model, with exact answers.
 pub trait Ideal {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId);
-    fn retarget(&mut self, bond: BondId, to: FinId);
+    fn redelegate(&mut self, bond: BondId, to: FinId);
     /// Removes the bond (unbond or burn) and returns its exact value.
     fn remove(&mut self, bond: BondId) -> Exact;
     /// Moves `amount` zats from `finalizer`'s bank into a new bond aimed at it, exactly.
@@ -96,8 +96,8 @@ impl Reference {
         self.bonds.insert(bond, (fixed(amount), finalizer));
     }
 
-    pub fn retarget(&mut self, bond: BondId, to: FinId) {
-        self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
+    pub fn redelegate(&mut self, bond: BondId, to: FinId) {
+        self.bonds.get_mut(&bond).expect("the workload redelegates only active bonds").1 = to;
     }
 
     pub fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
@@ -301,8 +301,8 @@ impl Ideal for Reference {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         Reference::create(self, bond, amount, finalizer)
     }
-    fn retarget(&mut self, bond: BondId, to: FinId) {
-        Reference::retarget(self, bond, to)
+    fn redelegate(&mut self, bond: BondId, to: FinId) {
+        Reference::redelegate(self, bond, to)
     }
     fn remove(&mut self, bond: BondId) -> Exact {
         Reference::remove(self, bond)

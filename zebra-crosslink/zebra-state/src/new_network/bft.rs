@@ -5191,7 +5191,7 @@ mod tests {
             sapling_shielded_data: None,
             orchard_shielded_data: None,
             ironwood_shielded_data: None,
-            staking_action: Some(StakingAction::CreateNewDelegationBond {
+            staking_action: Some(StakingAction::Create {
                 amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
             }),
         });

@@ -519,8 +519,8 @@ impl VizResponder {
             return None;
         };
         let ironwood_pool_balance = value_balance.ironwood_amount().zatoshis();
-        let staking_bonded_pool_balance = value_balance.staking_bonded_amount().zatoshis();
-        let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
+        let staking_delegated_pool_balance = value_balance.staking_delegated_amount().zatoshis();
+        let staking_undelegated_pool_balance = value_balance.staking_undelegated_amount().zatoshis();
         let finalizer_banks: Vec<(PubKeyID, u64)> =
             if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = call.read_state(StateReadRequest::FinalizerRewardBalances).await {
                 banks
@@ -808,8 +808,8 @@ impl VizResponder {
         response.instr_failed = TEST_FAILED_INSTR_IDXS.lock().unwrap().clone();
 
         response.ironwood_pool_balance = ironwood_pool_balance;
-        response.staking_bonded_pool_balance = staking_bonded_pool_balance;
-        response.staking_unbonded_pool_balance = staking_unbonded_pool_balance;
+        response.staking_delegated_pool_balance = staking_delegated_pool_balance;
+        response.staking_undelegated_pool_balance = staking_undelegated_pool_balance;
         response.finalizer_banks = finalizer_banks.clone();
 
         response.start_bc_height = lo_height.0 as u64; // actual window start, may be below ack

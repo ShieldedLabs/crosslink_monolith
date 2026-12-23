@@ -25,7 +25,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **BFT height.** A trailing finality certificate's position in the BFT chain, counted from 0. Defined in [Trailing Finality § Trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates). Code: `BftHeight`.
 
-**Bond.** An amount locked and delegated to one finalizer, adding to its voting power and earning staking rewards. Also "delegation bond". Defined in [Staking § Delegation bonds](zips/draft-shieldedlabs-crosslink-staking.md#delegation-bonds). Code: `DelegationBond`.
+**Bond.** An amount locked and delegated to one finalizer, adding to its voting power and earning staking rewards. Defined in [Staking § Bond records](zips/draft-shieldedlabs-crosslink-staking.md#bond-records). Code: `Bond`.
 
 **Bond key.** The key whose signature authorizes staking actions on a bond. Defined in [Staking § Bond keys](zips/draft-shieldedlabs-crosslink-staking.md#bond-keys). Code: `BondKey`.
 
@@ -69,6 +69,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer hello.** The BFT-family message by which a node shows a peer that it holds a voting key. Defined in [Network Protocol § Terminology](zips/draft-shieldedlabs-crosslink-networking.md#terminology).
 
+**Finalizer rewards.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer rewards](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-rewards). Code: bank.
+
 **Hello.** The base-family message a node sends once on each connection to tell its protocol version and capabilities. Defined in [Network Protocol § Hello](zips/draft-shieldedlabs-crosslink-networking.md#hello).
 
 **Honest at time $t$.** A node is honest at time $t$ if it has followed the protocol up to and including $t$; a node that an adversary cuts off from the network is not honest. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
@@ -93,8 +95,6 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Lock, valid value.** A lock is a value and a round, held by a finalizer that has precommitted the value in that round; a valid value is held by a finalizer that has seen a prevote certificate for it. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Lockbox.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer lockboxes](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes). Code: bank.
-
 **NewNet.** The peer-to-peer protocol Crosslink nodes run on top of STP, carrying blocks, transactions, TFC sync and BFT messages. Defined in [Network Protocol § NewNet](zips/draft-shieldedlabs-crosslink-networking.md#newnet). Code: `new_network`.
 
 **Nil.** A vote for no value. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
@@ -117,7 +117,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Quorum.** Votes from finalizers holding more than two thirds of the roster's voting power. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Retarget, unbond, withdraw.** The staking actions that move an active bond to another finalizer, start its exit so that it becomes unbonding, and take an unbonding bond's value back into the holder's ordinary funds. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions).
+**Redelegate, unbond, withdraw.** The staking actions that move an active bond to another finalizer, start its exit so that it becomes unbonding, and take an unbonding bond's value back into the holder's ordinary funds. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions).
 
 **Round.** One attempt, at a BFT height, to decide a TFC, in three steps: propose, prevote and precommit. Defined in [BFT Protocol § Rounds and steps](zips/draft-shieldedlabs-crosslink-bft-protocol.md#rounds-and-steps).
 
@@ -145,9 +145,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Sticky fork choice.** A node applies Zcash fork choice only to eligible chains that contain the node's local finality. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
-**Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
+**Staker.** A holder of a bond, who delegates its stake to a finalizer and may redelegate or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 
-**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, turns lockbox balance into a bond, or publishes a hot-key certificate. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
+**Staking action.** The part of a transaction that creates, unbonds, withdraws or redelegates a bond, converts finalizer rewards into a bond, or publishes a hot-key certificate. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
 **Staking action delay.** The blocks that must pass between a bond's creation and its unbond, and between its unbond and its withdrawal: one more than a staking day's length, so the later action falls on a later staking day. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_ACTION_DELAY`.
 
@@ -155,7 +155,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Staking period.** The fixed number of blocks from one staking day to the next. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_PERIOD`.
 
-**Staking pools.** The chain value pools that hold the value of active bonds, of unbonding bonds and of lockboxes. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
+**Staking pools.** The chain value pools that hold the value of active bonds, of unbonding bonds and of finalizer rewards. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 
 **Staking subsidy.** The part of a block's subsidy that is issued to staking. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 

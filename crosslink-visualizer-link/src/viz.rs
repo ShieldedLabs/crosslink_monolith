@@ -218,8 +218,8 @@ pub struct ResponseFromZebra {
     pub start_bc_height: u64,
 
     pub ironwood_pool_balance: i64,
-    pub staking_bonded_pool_balance: i64,
-    pub staking_unbonded_pool_balance: i64,
+    pub staking_delegated_pool_balance: i64,
+    pub staking_undelegated_pool_balance: i64,
     /// Every finalizer's unconverted commission, (finalizer key, zatoshis), sorted by key.
     pub finalizer_banks: Vec<(PubKeyID, u64)>,
 
@@ -272,8 +272,8 @@ impl ResponseFromZebra {
             block_inspection: BlockInspection::None,
             start_bc_height: 0,
             ironwood_pool_balance: 0,
-            staking_bonded_pool_balance: 0,
-            staking_unbonded_pool_balance: 0,
+            staking_delegated_pool_balance: 0,
+            staking_undelegated_pool_balance: 0,
             finalizer_banks: Vec::new(),
             peer_strings: Vec::new(),
             pow_peer_count: 0,

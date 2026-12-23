@@ -125,10 +125,10 @@ Each row compares one choice with its alternative. A positive amount means the p
 | `unbond` rather than `hold` | _Steady_ | Gives up 0.032 `ZEC` per day, and frees 100 `ZEC` on a later staking day | Certain | Direct |
 | `pick-diligent` and `monitor` rather than not | _Steady_ | No difference in income | Certain | None |
 | `pick-diligent` rather than `pick-careless` | Before a _Pending Slash Fork_ | The whole 100 `ZEC` if the chosen finalizer is slashed. Each percentage point of yearly slash risk costs 1 `ZEC` per year on average, or about 8% of the yearly return. | Unknown | Direct for the choice, Social for whether a slash happens |
-| `retarget` to a voting finalizer rather than `stay` | _Thin Quorum_ | No income depends on it. A one-week _Stall_ would lock a withdrawing 100 `ZEC` bond for 7 days. Multiplied by a 0.015% pivot chance, the expected lock avoided is about 0.1 `ZEC` × days. | Strategic | Threshold |
+| `redelegate` to a voting finalizer rather than `stay` | _Thin Quorum_ | No income depends on it. A one-week _Stall_ would lock a withdrawing 100 `ZEC` bond for 7 days. Multiplied by a 0.015% pivot chance, the expected lock avoided is about 0.1 `ZEC` × days. | Strategic | Threshold |
 | No choice available | _Stall_ | 0. Returns continue at 0.032 `ZEC` per day on a 100 `ZEC` bond. | Certain | None |
 | No choice available | _Stall_ | A missed withdrawal locks 100 `ZEC` until the next staking day, three days later on the Crosslink test network | Length unknown | None |
-| `retarget` before the burn window opens rather than `stay` | _Pending Slash Fork_ | +100 `ZEC` if the fork activates and succeeds | Unknown | Direct for the choice, Social for whether a slash happens |
+| `redelegate` before the burn window opens rather than `stay` | _Pending Slash Fork_ | +100 `ZEC` if the fork activates and succeeds | Unknown | Direct for the choice, Social for whether a slash happens |
 
 ### Wallets
 
@@ -153,14 +153,14 @@ The second row is really a coalition of a wallet and a finalizer. It is listed b
 
 As in Participant Behaviors, these are hypotheses to test rather than results.
 
-1. **Production is rewarded directly, and oversight is not.** Publishing blocks and bonding stake pay directly. Citing certificates, voting and retargeting, which keep finality running, pay nothing directly. Voting and retargeting are threshold incentives.
+1. **Production is rewarded directly, and oversight is not.** Publishing blocks and bonding stake pay directly. Citing certificates, voting and redelegating, which keep finality running, pay nothing directly. Voting and redelegating are threshold incentives.
 2. **Threshold incentives grow with the square of size.** Both the amount at stake and the pivot chance grow with the player's stake. Preventing a one-week _Stall_ avoids an expected lock of about 10.5 `ZEC` × days for a withdrawing 1,000 `ZEC` bond (1,000 × 7 × 0.15%), 0.1 for a 100 `ZEC` bond, and 0.001 for a 10 `ZEC` bond. No income is involved.
 3. **A finalizer's reasons to vote lie outside income.** A finalizer never loses income by being absent, so only the stake at risk of a slash fork, the value of finality to its holdings, and its delegators' willingness to leave remain. All are threshold effects, strongest for the largest finalizers, and with a pivot chance near 0 in _Steady_.
 4. **Censorship is almost free in-band.** Leaving out a minimum-fee transaction costs a miner about 1/26,000 of a block's income.
 5. **Citing certificates is unpaid.** A miner's income is the same whatever it cites, so these estimates give no in-band reason for miners to cite the newest certificate. TODO: Say what keeps miners citing the newest certificate.
 6. **A _Stall_ costs no income.** Its cost is delay: withdrawals of bonds whose unbond is not yet final wait, and the frozen roster leaves stakers with no staking action that ends it.
 
-These estimates also suggest one answer to the question in [Incentives Model](./incentives-model.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
+These estimates also suggest one answer to the question in [Incentives Model](./incentives-model.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For redelegating, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
 
 ## Limits of these estimates
 

@@ -17,7 +17,7 @@ Bond == [state |-> state, target |-> "A", tx |-> "T", value |-> 2,
 Action(k) == [kind |-> k, amount |-> amount, powerOfTen |-> amount \in {1,10},
               source |-> IF fromTarget THEN "A" ELSE "B",
               spends |-> IF current THEN "T" ELSE "U"]
-Kinds == {"Create", "Convert", "Retarget", "Unbond", "Withdraw"}
+Kinds == {"Create", "ConvertFinalizerReward", "Redelegate", "Unbond", "Withdraw"}
 Allowed == {k \in Kinds : ValidAction(P, n, Bond, bank, Action(k), clear)}
 
 \* Compute the legal next actions by starting from the bond lifecycle.
@@ -27,10 +27,10 @@ Lifecycle ==
         IF n = 9 THEN {}
         ELSE CASE state = "Missing" ->
                     (IF day /\ amount \in {1,10} THEN {"Create"} ELSE {}) \cup
-                    (IF amount \in {1,2} /\ bank = 2 THEN {"Convert"} ELSE {})
+                    (IF amount \in {1,2} /\ bank = 2 THEN {"ConvertFinalizerReward"} ELSE {})
                [] ~current /\ state # "Missing" -> {}
                [] state = "Active" /\ current ->
-                    (IF fromTarget THEN {"Retarget"} ELSE {}) \cup
+                    (IF fromTarget THEN {"Redelegate"} ELSE {}) \cup
                     (IF day /\ age \in {3,4} THEN {"Unbond"} ELSE {})
                [] state = "Unbonding" /\ current ->
                     IF clear /\ day /\ age \in {3,4} /\ amount = 2 THEN {"Withdraw"} ELSE {}
@@ -38,14 +38,14 @@ Lifecycle ==
 
 \* The same authorized conversion with a fresh key is attempted before
 \* and after the activation block pays two units of commission. Even a
-\* previously empty lockbox can spend that credit. A later burn resets it.
+\* previously empty balance can spend that credit. A later burn resets it.
 ConversionAfterBurn ==
     LET fresh == [Bond EXCEPT !.state = "Missing"]
-        spend(h, b) == ValidAction(P, h, fresh, b, Action("Convert"), clear)
+        spend(h, b) == ValidAction(P, h, fresh, b, Action("ConvertFinalizerReward"), clear)
     IN \A b \in 0..2 :
-        /\ LockboxBurn(TRUE, bank, b) = (b = 0)
-        /\ LockboxBurn(FALSE, bank, b) = (b = bank)
-        /\ LockboxBurn(TRUE, bank, b) =>
+        /\ FinalizerRewardsBurn(TRUE, bank, b) = (b = 0)
+        /\ FinalizerRewardsBurn(FALSE, bank, b) = (b = bank)
+        /\ FinalizerRewardsBurn(TRUE, bank, b) =>
            /\ ~spend(10, b)
            /\ spend(11, b + 2) = (amount \in {1, 2})
            /\ spend(12, b + 2) = spend(11, b + 2)

@@ -230,7 +230,7 @@ impl WriteBlockWorkerTask {
             if let Some(chain) = pow.find_chain(|chain| chain.contains_block_hash(hash)) {
                 held = true;
                 aggregate = chain.aggregated_stakes_at(hash).is_some();
-                bonds.extend(chain.delegation_bonds.values().map(|(bond, _)| {
+                bonds.extend(chain.bonds.values().map(|(bond, _)| {
                     (bond.created_at.height.0, bond.created_at.index.as_usize())
                 }));
             } else if db.height(hash).is_some() {
@@ -678,7 +678,7 @@ impl WriteBlockWorkerTask {
                 &block.fat_pointer_to_tfc,
             );
             let created = block.transactions.iter().enumerate().filter_map(|(index, tx)| {
-                (tx.staking_action()?.kind() == StakingActionKind::CreateNewDelegationBond)
+                (tx.staking_action()?.kind() == StakingActionKind::Create)
                     .then_some((child_height, index))
             }).collect();
             self.trace_finality(Event::Commit(child_hash, parent_hash, cited, created));

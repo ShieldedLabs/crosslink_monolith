@@ -9,7 +9,7 @@ use crate::model::{BondId, FinId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Create { bond: BondId, amount: u64, finalizer: FinId },
-    Retarget { bond: BondId, to: FinId },
+    Redelegate { bond: BondId, to: FinId },
     /// The bond starts unbonding: its value is fixed and it stops earning.
     Unbond { bond: BondId },
     /// An unbonding bond's fixed value is paid out.
@@ -17,7 +17,7 @@ pub enum Action {
     /// One bond, active or unbonding, burned by a slash (a slash of a finalizer is expanded into
     /// its bonds).
     Burn { bond: BondId },
-    /// `ConvertFinalizerRewardToDelegationBond`: `amount` zats of `finalizer`'s bank become bond
+    /// `ConvertFinalizerReward`: `amount` zats of `finalizer`'s bank become bond
     /// `bond`, aimed at `finalizer`.
     Convert { bond: BondId, finalizer: FinId, amount: u64 },
     /// A conversion of `per_million` of the bank as the exact rule has it then. Not runnable:
@@ -31,7 +31,7 @@ impl Action {
     pub fn bond(&self) -> BondId {
         match *self {
             Action::Create { bond, .. }
-            | Action::Retarget { bond, .. }
+            | Action::Redelegate { bond, .. }
             | Action::Unbond { bond }
             | Action::Withdraw { bond }
             | Action::Burn { bond }
@@ -45,7 +45,7 @@ impl Action {
 pub fn apply_action<M: crate::model::Model + ?Sized>(model: &mut M, action: &Action) {
     match *action {
         Action::Create { bond, amount, finalizer } => model.create(bond, amount, finalizer),
-        Action::Retarget { bond, to } => model.retarget(bond, to),
+        Action::Redelegate { bond, to } => model.redelegate(bond, to),
         Action::Unbond { bond } => {
             model.unbond(bond);
         }
@@ -95,7 +95,7 @@ pub fn resolve_conversions_with(mut r: crate::reference::Reference, blocks: &[Bl
             };
             match a {
                 Action::Create { bond, amount, finalizer } => r.create(bond, amount, finalizer),
-                Action::Retarget { bond, to } => r.retarget(bond, to),
+                Action::Redelegate { bond, to } => r.redelegate(bond, to),
                 Action::Unbond { bond } => {
                     r.remove(bond);
                     unbonding.insert(bond);
@@ -144,7 +144,7 @@ pub struct Spec {
     pub denom_exp: (u32, u32),
     pub creates_per_block: f64,
     pub unbonds_per_block: f64,
-    pub retargets_per_block: f64,
+    pub redelegates_per_block: f64,
     /// Every this many blocks, a finalizer (by popularity) is slashed: all its bonds burn.
     pub slash_every: Option<u32>,
     pub pos_total: u64,
@@ -157,9 +157,9 @@ pub struct Spec {
     /// One 1-zat bond alone for this many blocks, then `initial_bonds` and normal activity: the
     /// first-depositor case, where the price per share has run far ahead before others join.
     pub lone_first: Option<u32>,
-    /// The first this-many bonds created retarget to a new finalizer in every block.
+    /// The first this-many bonds created redelegate to a new finalizer in every block.
     pub hoppers: u32,
-    /// One bond of this many zats that retargets to a brand-new finalizer every block: each
+    /// One bond of this many zats that redelegates to a brand-new finalizer every block: each
     /// one it lands on joins the roster for a block, gets commission, and leaves an idle bank.
     pub cycler: Option<u64>,
     /// How the PoS total varies from block to block (independent of any bond).
@@ -200,7 +200,7 @@ impl Spec {
             denom_exp: (6, 11),
             creates_per_block: 0.3,
             unbonds_per_block: 0.2,
-            retargets_per_block: 0.1,
+            redelegates_per_block: 0.1,
             slash_every: None,
             pos_total: ILLUSTRATIVE_POS_TOTAL,
             lump_every: None,
@@ -223,7 +223,7 @@ impl Spec {
             Spec { blocks: len(2_000), denom_exp: (0, 13), ..Spec::base("whale-and-dust") },
             Spec { blocks: len(2_000), lone_first: Some(len(200)), ..Spec::base("lone-dust-first") },
             Spec { blocks: len(2_000), creates_per_block: 3.0, unbonds_per_block: 3.0, ..Spec::base("churn") },
-            Spec { blocks: len(2_000), retargets_per_block: 20.0, ..Spec::base("retarget-storm") },
+            Spec { blocks: len(2_000), redelegates_per_block: 20.0, ..Spec::base("redelegate-storm") },
             Spec { blocks: len(2_000), hoppers: 30, ..Spec::base("hoppers") },
             Spec { blocks: len(2_000), cycler: Some(10_000_000_000_000), ..Spec::base("roster-cycler") },
             Spec { blocks: len(2_000), pos_pattern: PosPattern::Noise, ..Spec::base("pos-noise") },
@@ -250,7 +250,7 @@ impl Spec {
 
     /// Long runs, `blocks` each, with slow activity so the bond count stays modest.
     pub fn long_presets(blocks: u32) -> Vec<Spec> {
-        let slow = Spec { blocks, creates_per_block: 0.002, unbonds_per_block: 0.002, retargets_per_block: 0.01, ..Spec::base("") };
+        let slow = Spec { blocks, creates_per_block: 0.002, unbonds_per_block: 0.002, redelegates_per_block: 0.01, ..Spec::base("") };
         vec![
             // Total stake around 10^15 zats: a per-block rate near 2e-8, as on a busy mainnet.
             Spec { name: "long-mainnet-stake", denom_exp: (10, 13), ..slow.clone() },
@@ -300,20 +300,20 @@ impl Spec {
                 next_bond += 1;
             }
             if h > 0 && !lone {
-                for _ in 0..count(&mut rng, self.retargets_per_block) {
+                for _ in 0..count(&mut rng, self.redelegates_per_block) {
                     if active.is_empty() {
                         break;
                     }
                     let i = rng.gen_range(0..active.len());
                     let to = pick_finalizer(&mut rng);
                     active[i].1 = to;
-                    actions.push(Action::Retarget { bond: active[i].0, to });
+                    actions.push(Action::Redelegate { bond: active[i].0, to });
                 }
                 for i in 0..active.len() {
                     if active[i].0 < self.hoppers {
                         let to = pick_finalizer(&mut rng);
                         active[i].1 = to;
-                        actions.push(Action::Retarget { bond: active[i].0, to });
+                        actions.push(Action::Redelegate { bond: active[i].0, to });
                     }
                 }
                 if let Some(amount) = self.cycler {
@@ -322,7 +322,7 @@ impl Spec {
                     if h == 1 {
                         actions.push(Action::Create { bond: u32::MAX, amount, finalizer: to });
                     } else {
-                        actions.push(Action::Retarget { bond: u32::MAX, to });
+                        actions.push(Action::Redelegate { bond: u32::MAX, to });
                     }
                 }
                 let unbonds = if staking_day { count(&mut rng, self.unbonds_per_block) } else { 0 };

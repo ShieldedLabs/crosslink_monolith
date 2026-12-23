@@ -37,7 +37,7 @@ pub fn trace_with(r: &mut dyn Ideal, blocks: &[Block], check_every: u32) -> Trac
         for a in &block.actions {
             match *a {
                 Action::Create { bond, amount, finalizer } => r.create(bond, amount, finalizer),
-                Action::Retarget { bond, to } => r.retarget(bond, to),
+                Action::Redelegate { bond, to } => r.redelegate(bond, to),
                 Action::Unbond { bond } => {
                     removals.push(r.remove(bond));
                     unbonding.insert(bond);
@@ -171,7 +171,7 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                     principal.insert(bond, amount);
                     principal_in += amount as u128;
                 }
-                Action::Retarget { bond, to } => model.retarget(bond, to),
+                Action::Redelegate { bond, to } => model.redelegate(bond, to),
                 Action::Unbond { bond } => {
                     // Held until withdrawn; recorded now so a burn or withdrawal later in the same
                     // block takes the fixed-value path, as the trace does.

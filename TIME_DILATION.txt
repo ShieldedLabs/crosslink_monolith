@@ -191,7 +191,7 @@ The run, at 50x with PoW off and one node mining, ~0.5 s/block:
     height   300  bond A created, staked to F
     height   320  bond B created, staked to F
     height   330  bond C created, staked to node one's finalizer
-    height 20600  bond B retargeted to node one — inside the window [20497, 20736)
+    height 20600  bond B redelegated to node one — inside the window [20497, 20736)
     height 20736  slashfork activates
 
 Result, logged identically by both nodes:
@@ -201,11 +201,11 @@ Result, logged identically by both nodes:
 
 which are bonds A and B. (That run printed bond keys in stored order; nodes now
 print them byte-reversed, as RPCs show them.) A was a sitting duck; B fled inside the window and was
-caught by its Retarget's `from` field; C never touched F and survived. At roughly
+caught by its Redelegate's `from` field; C never touched F and survived. At roughly
 0.5 seconds per block, the run reaches activation in about three hours rather
 than the six days implied by 25-second blocks.
 
-The one thing to be careful of is that the *retarget* has to land inside the
+The one thing to be careful of is that the *redelegate* has to land inside the
 window. Do it too early and B legitimately does not burn, and you have tested
-nothing. Poll `getblockchaininfo` for the height and fire the retarget when it
+nothing. Poll `getblockchaininfo` for the height and fire the redelegate when it
 is in range, rather than sleeping a wall-clock guess.

@@ -5,7 +5,7 @@ ValidBatch = """
 Consecutive best-tip extensions use fixed sigma while BFT remains active. Extension and
 Linearity keep citations nondecreasing. Null pointers may occur only at the start."""
 LinearDecisions = "Decided TFCs agree and their snapshots form a single ancestry path. The genesis snapshot is the roster block for chain activation."
-BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or retargeting."
+BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or redelegating."
 KnownConflict = "Each confirmed conflict has an observed PoW path. The database preserves a successfully written stop record."
 ValidPaths = "Valid PoW paths start at a common root. Parents precede children."
 ValidCitation = "The selected tip’s cited snapshot, when present, lies on that chain."
@@ -1701,7 +1701,7 @@ claim = """
 S2.3. Follow each block’s own parent and apply slash burns before the first
 action. Verify the ordering of earlier actions, rejections and later rewards."""
 inspect = ["Staking spec", "Action replay", "Slashing spec", "Ledger adapter#ledger_rows",
-           "Ledger checks#actions", "Validation#validate_delegation_bonds"]
+           "Ledger checks#actions", "Validation#validate_bonds"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S019-C06"
@@ -1732,7 +1732,7 @@ inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
 "Ledger checks" = "formal/consensus/s2_ledger/check.py"
 "BFT host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Probe" = "zebra-crosslink/zebra-state/src/service/staking_trace.rs"
-"Validation" = "zebra-crosslink/zebra-state/src/service/check/delegation.rs"
+"Validation" = "zebra-crosslink/zebra-state/src/service/check/bond.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -4679,7 +4679,7 @@ title = "BB1–BB4, BB6 · Slash burns"
 origin = "Slash Forks draft ZIP"
 requirement = """
 Before the activation block's transactions, burn exposed bonds and empty the
-terminated finalizers' lockboxes without changing pool totals. Commission
+terminated finalizers' rewards without changing pool totals. Commission
 credited from that block onwards follows the ordinary conversion rules."""
 source = "formal/consensus/spec/Slashing.tla"
 

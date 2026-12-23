@@ -20,7 +20,7 @@ pub const DECISION_COMPOUND_EVERY_BLOCK: () = ();
 /// `BankRep::RosterShares` with `kinetic_idle`. Alternatives: every bank earns
 /// (`BankRep::Shares`, ranking by shares alone, simplest and cheapest); idle banks do not count
 /// (`Policy::idle_bank_counts = false`, no tournament needed). Chosen as the one that changes no
-/// rule; the tournament costs up to about 1.7× wall time on retarget-heavy runs.
+/// rule; the tournament costs up to about 1.7× wall time on redelegate-heavy runs.
 pub const DECISION_BANK_RULE_TODAYS: () = ();
 
 /// **Pencilled: share scale k = 40 with rescaling Δ = 8.** A share is minted at 2^-40 zats and

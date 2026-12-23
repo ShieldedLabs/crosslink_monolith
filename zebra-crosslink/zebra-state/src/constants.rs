@@ -111,7 +111,7 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 ///   tip, so a restart can tell that state from a decided snapshot that was only lost with the
 ///   non-finalized state. Created empty when the database is opened; no migration.
 /// - 31.3.0: Adds the `finalizer_address_by_key` column family: identity -> the first
-///   `FinalizerAddress` whose stamp passes carried by a finalized Create target or Retarget
+///   `FinalizerAddress` whose stamp passes carried by a finalized Create target or Redelegate
 ///   from/to address. Databases from 31.2.0 and earlier are backfilled by scanning the finalized blocks'
 ///   staking actions (`AddFinalizerAddresses` format upgrade).
 /// - 31.0.0: Crosslink staking action signatures. The txid digest now zeroes a staking
@@ -120,7 +120,7 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 /// - 30.0.0: Crosslink staking actions drop their `challenge` fields: the create action's
 ///   `bond_salt` takes the freed slot and the finalizer kinds lose their second challenge, so
 ///   every staking action's wire layout and txid change. Requires a resync.
-/// - 29.0.0: Crosslink delegation bond keys. `CreateNewDelegationBond` staking actions gain a
+/// - 29.0.0: Crosslink bond keys. `Create` staking actions gain a
 ///   32-byte `bond_salt`, in both their wire encoding and their txid digest, so a stored block
 ///   holding a create-bond transaction written by an earlier format neither deserializes nor
 ///   hashes to its recorded txid. No compatibility code: requires a resync.

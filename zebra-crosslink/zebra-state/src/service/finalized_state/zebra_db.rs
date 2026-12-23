@@ -34,7 +34,7 @@ use super::disk_format::upgrade::restorable_db_versions;
 pub mod bft;
 pub mod block;
 pub mod chain;
-pub mod delegation;
+pub mod bond;
 pub mod fin;
 pub mod flyclient;
 pub mod metrics;

@@ -45,7 +45,7 @@ workspace.
   `bft::verify_finalizer_reward_conversion` takes the hot key as a `bft::scheme::PublicKey`,
   the chain and the finalizer; `bft::finalizer_reward_conversion_msg` is the chain, the
   finalizer, the bond key and the amount, signed under `bft::FINALIZER_REWARD_CONVERSION_CONTEXT`.
-  `transaction::StakingAction::ConvertFinalizerRewardToDelegationBond::finalizer_signature` is a
+  `transaction::StakingAction::ConvertFinalizerReward::finalizer_signature` is a
   `bft::scheme::TaggedSignature`, encoded as its tag and its scheme's bytes.
   `bft::FINALIZER_REWARD_CONVERSION_MSG` and `bft::verify_finalizer_reward_conversion_at` are
   removed.
@@ -73,7 +73,7 @@ workspace.
   `transaction::StakingAction::target_finalizer`, which takes the chain's genesis block hash.
 - `transaction::StakingAction::bond_terms` returns the 32 bytes a bond's key derives from (a
   Create's `K`, a Convert's identity) in place of a `bft::PubKeyID`.
-- `transaction::StakingActionRequest::{CreateNewDelegationBond, RetargetDelegationBond}` carry
+- `transaction::StakingActionRequest::{Create, Redelegate}` carry
   the target as a finalizer address's text form (`String`).
 - `transaction::RosterMember`'s binary encoding carries a member's finalizer address as its 48
   bytes, read back without a check.
