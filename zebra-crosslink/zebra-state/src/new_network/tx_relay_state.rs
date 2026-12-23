@@ -78,7 +78,9 @@ pub(super) const SERVE_BYTES_PER_SEC: u64 = 256 << 10;
 pub(super) const SERVE_REPEAT_SUPPRESS: Duration = Duration::from_secs(10);
 /// Ids remembered as served to one peer at most; past it the oldest are forgotten.
 const MAX_SERVED_REMEMBERED: usize = 4096;
-const STRIKE_BACKOFF_MIN: Duration = Duration::from_secs(1);
+/// How long a peer struck once is not asked for transactions; each further strike doubles it, up
+/// to [`STRIKE_BACKOFF_MAX`]. Public so a test waits it out on the node's clock rather than a copy.
+pub const STRIKE_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const STRIKE_BACKOFF_MAX: Duration = Duration::from_secs(64);
 pub(super) const STRIKES_FORGOTTEN_AFTER: Duration = Duration::from_secs(600);
 /// A peer's count of undelivered asks halves this often.

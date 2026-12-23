@@ -3305,8 +3305,15 @@ fn crosslink_tx_relayed_over_stp_reaches_the_mempool() {
     tf.push_instr_expect_node_alive(0);
 
     // The forger was backed off, not killed: once the backoff ends it is asked again, and an
-    // honest transaction from it is taken.
+    // honest transaction from it is taken. The backoff runs on the node's clock, which is moved
+    // past it here. Otherwise only the harness's steps for a stuck instruction move that clock,
+    // and whether they reached the end of the backoff before the delivery gave up on a peer the
+    // node was not asking (after a few sync passes) was a race.
     let honest = transparent_spend(gen.next_upgrade(), &key, mature(&mut gen, &mut tf));
+    tf.push_instr_advance_time(
+        u64::try_from(zebra_state::new_network::TX_RELAY_STRIKE_BACKOFF_MIN.as_millis()).expect("the backoff fits u64 milliseconds"),
+        0,
+    );
     tf.push_instr_recv_tx_stp(&honest, 1, 0);
     tf.push_instr_expect_mempool_contains(&honest, 0);
 
