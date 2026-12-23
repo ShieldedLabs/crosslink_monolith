@@ -28,10 +28,12 @@ theorem rotation (xs : VectorE) (n : Nat) :
     (rotate xs n).val.map scalar = (point xs).drop n ++ (point xs).take n := by
   simp only [rotate,Slice.from_val,point,List.map_append,List.map_drop,List.map_take]
 
-def initial (b : Basis) (xs : VectorE) (lane : Usize) : Result E :=
-  if lane.val ≤ xs.val.length then b (rotate xs lane.val) else fail .panic
+def initial (b : Basis) (xs : VectorE) (lane : Usize) : Result E := do
+  let zs ← RustCheckedVectors.checked_vectors.rotate xs.deref lane
+  b zs.deref
 
-def full (s : State) (xs : VectorE) : Result VectorE := WhirFlow.collect (s.folds.val ++ xs.val)
+def full (s : State) (xs : VectorE) : Result VectorE :=
+  RustCheckedVectors.checked_vectors.concat s.folds.deref xs.deref
 
 theorem full_ok {n : Nat} {s : State} {p : WhirFlow.Input} {pt : Point}
     {ds : List Pending} (h : Ready p n s pt ds []) (xs : VectorE)
@@ -40,7 +42,10 @@ theorem full_ok {n : Nat} {s : State} {p : WhirFlow.Input} {pt : Point}
   have size : (s.folds.val ++ xs.val).length = n := by
     rw [←h.ready.1] at length
     simpa only [point,List.length_map,List.length_append] using length
-  obtain ⟨out,run,vals⟩ := WhirFlow.collect_ok _ (size.le.trans (small.trans (by scalar_tac)))
+  obtain ⟨out,run,vals⟩ := WhirVectors.concat s.folds.deref xs.deref (by
+    rw [Vec.deref,Vec.deref,Slice.from_val,Slice.from_val,←List.length_append,size]
+    exact small.trans (by scalar_tac))
+  simp only [Vec.deref,Slice.from_val] at vals
   refine ⟨out,run,?_,?_,?_⟩
   · rw [←h.ready.1,point,vals,List.map_append]
     rfl
@@ -54,12 +59,15 @@ theorem initial_ok {b : Basis} {n : Nat} {basis : Weight} (applies : Applies b n
     ∃ y, initial b xs 6#usize = ok y ∧ scalar y = basis ((point xs).drop 6 ++ (point xs).take 6) := by
   have len : xs.val.length = n := by simpa [point] using valid.1
   have fits : (6#usize).val ≤ xs.val.length := by change 6 ≤ _; omega
-  have size : (rotate xs 6).val.length = n := by
-    rw [rotate,Slice.from_val,List.length_append,List.length_drop,List.length_take,len]
+  obtain ⟨out,run,eq⟩ := WhirVectors.rotate xs.deref 6#usize (by simpa [Vec.deref] using fits)
+  have same : out.deref.val = (rotate xs 6).val := by
+    simpa [Vec.deref,rotate] using eq
+  have size : out.deref.val.length = n := by
+    rw [same,rotate,Slice.from_val,List.length_append,List.length_drop,List.length_take,len]
     omega
-  obtain ⟨y,run,answer⟩ := TapeBufferReader.found (applies _ size)
-  rw [rotation] at answer
-  exact ⟨y,by rw [initial,ite_eq_left fits]; exact run,answer⟩
+  obtain ⟨y,call,answer⟩ := TapeBufferReader.found (applies _ size)
+  rw [same,rotation] at answer
+  exact ⟨y,by simp only [initial,run,bind_ok,call],answer⟩
 
 end
 end Compact.Portable.WhirGlue

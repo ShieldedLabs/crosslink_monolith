@@ -4104,7 +4104,9 @@ limits, excluded subtree index overflow, fractional token refills, failure-score
 network-height estimates against an independent spacing schedule. The clock comparison
 covers exact boundaries, fractions and backward estimates across Blossom. Node callers use
 fixed small locator limits. These directed comparisons do not establish all node schedules
-or general arithmetic safety."""
+or general arithmetic safety. A separate isolated-node reproduction confirms an
+operator-configured peer target can overflow during startup; config regressions cover
+integer and channel-capacity limits. This does not establish a peer-controlled trigger."""
 
 [candidate.artifacts]
 "Peer arithmetic regressions" = "zebra-crosslink/zebra-state/src/new_network/tx_relay_state.rs"
@@ -4112,6 +4114,7 @@ or general arithmetic safety."""
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Block locator limit regression" = "zebra-crosslink/zebra-state/src/service/read/find/tests/block_sequence.rs"
 "Network-height clock regressions" = "zebra-crosslink/zebra-chain/src/chain_tip/tests/vectors.rs"
+"Peer-target config regression" = "zebra-crosslink/zebra-network/src/config/tests/vectors.rs"
 
 [[candidate]]
 id = "P-076"
@@ -4371,8 +4374,9 @@ category = "Performance"
 title = "Recovery time"
 origin = "Codex proposal"
 requirement = """
-Measure catch-up time under contention and specify conditional bounds as functions of the
-starting gap, bandwidth, validation cost and competing traffic."""
+Measure each recovery stage from reconnection to safe voting and convergence toward the
+moving tip. Vary outage duration, starting gap, bandwidth, roster and competing load.
+State conditional bounds separately from observed timings."""
 
 [[candidate]]
 id = "P-091"
@@ -4498,6 +4502,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 [candidate.artifacts]
 "Guided delivery service premise" = "tenderlink/D28-PROOF.md"
 "Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
+"Prospective roster cache regression" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 
 [[candidate]]
 id = "P-092"
@@ -4538,9 +4543,13 @@ category = "Performance"
 title = "Finality latency"
 origin = "Codex proposal"
 requirement = """
-Measure time from PoW inclusion to local fin. Report a conditional bound, any
-distributional estimate and benchmark observations separately."""
+Measure primary latency from PoW inclusion to durable local fin, and user latency from
+submission to wallet notification. Measure each intermediate stage. Report distributions,
+observation duration, sample size and outstanding cases; distinguish reorganization and
+safety-halt outcomes. Keep conditional bounds, probabilistic estimates and observed
+timings separate."""
 review_with = ["P-087", "FC-L001"]
+limitation = "Agreed measurement requirements; no latency bound or benchmark result established."
 
 [[candidate]]
 id = "P-096"
@@ -4548,8 +4557,11 @@ category = "Performance"
 title = "Sustainable throughput"
 origin = "Codex proposal"
 requirement = """
-For a specified load, measure the sustained decision and finalization rates and backlog
-growth. Separate proven service conditions from measured saturation."""
+Under specified conditions, steady-state finalization keeps pace with PoW and retains
+spare capacity for catch-up. Measure decision and finalization rates, the saturation
+point, and total and per-stage backlogs in blocks and time. Distinguish expected lag
+from accumulating backlog and proven service conditions from measured capacity."""
+limitation = "Agreed target and measurement scope; capacity and service conditions remain to be checked."
 
 [[candidate]]
 id = "P-097"
@@ -4557,8 +4569,11 @@ category = "Performance"
 title = "Bandwidth scaling"
 origin = "Codex proposal"
 requirement = """
-Track bytes per height as roster size and loss change. Distinguish a conditional traffic
-bound, expected traffic and measured wire bytes including retries."""
+Measure total and per-validator inbound and outbound distributions by message type,
+including retries, transport overhead and recovery. Derive scaling and benchmark realistic
+rosters, payloads, churn and loss before selecting targets. Distinguish conditional
+traffic bounds, distributional estimates and measured wire bytes."""
+limitation = "Agreed measurement scope; numerical traffic targets remain undecided."
 
 [[candidate]]
 id = "P-098"
@@ -4566,9 +4581,11 @@ category = "Performance"
 title = "Verification cost"
 origin = "Codex proposal"
 requirement = """
-Check worst-case work per admitted or rejected frame and aggregate CPU under sustained
-loads, including decoding and signature checks. Label estimates and measurements
-separately."""
+Count worst-case operations, benchmark CPU cost and measure sustained throughput,
+including decoding, rejected and duplicate inputs, signature checks and cache effects.
+Check both individual operations and aggregate load. Label formal bounds, estimates
+and measurements separately."""
+limitation = "Agreed measurement scope; no general CPU or throughput guarantee established."
 
 [[candidate]]
 id = "NET-L001"
@@ -4601,8 +4618,11 @@ category = "Correspondence"
 title = "Deterministic replay"
 origin = "Codex proposal"
 requirement = """
-Given the same initial state and the same ordered inputs, including clock events and
-external replies, the engine reaches identical states and emits identical ordered outputs."""
+Given identical initial state and ordered inputs, including time, external replies,
+persistence outcomes and randomness, reach identical consensus state and emit identical
+ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
+without a live network, private keys or secrets."""
+limitation = "Agreed replay requirement; a complete production replay facility is not established."
 
 [[candidate]]
 id = "P-108"
@@ -4610,8 +4630,10 @@ category = "Correspondence"
 title = "Kernel refinement"
 origin = "Tenderlink"
 requirement = """
-Relate concrete kernel steps to the abstract voting rules, starting with a precommit and
-its associated lock update. Check both effects and successor state."""
+Relate concrete kernel steps to abstract voting rules, starting with a precommit and its
+associated lock update. Multiple Rust steps may refine one abstract step. Check
+intermediate safety, crashes, effects and successor state. Build executable reference
+models incrementally toward a complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 
@@ -4621,9 +4643,10 @@ category = "Correspondence"
 title = "Rust refinement and evidence strength"
 origin = "Tenderlink"
 requirement = """
-For each obligation state how observable Rust steps correspond to the model, which
-transitions are covered and whether the evidence is trace replay, differential execution,
-bounded checking or proof."""
+For each obligation set minimum evidence according to criticality. State how observable
+Rust steps correspond to the model, which transitions are covered and whether evidence
+is trace replay, differential execution, bounded checking, Rust tests or proof. Record
+assumptions and remaining gaps explicitly."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["P-107", "P-108", "P-110", "P-026", "P-072"]
 limitation = """
@@ -4640,10 +4663,15 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = """
-Check independently that required calls emit exactly the intended events with correct
-payloads and order. Record coverage and compare observable behavior with tracing enabled
-and disabled."""
+Independently observe real effects and check probe completeness, payload and ordering
+with negative controls and targeted human review. Require identical behavior for identical
+inputs with tracing enabled and disabled; measure overhead separately. Recording failures
+must not block consensus. Detect missing events and trace boundaries; incomplete evidence
+cannot pass. Distinguish proven violations from inconclusive results. Require collective
+scenario coverage to prevent vacuous success. Mark evidence stale after relevant changes
+to specs, assumptions, code, probes, tests, checker or dependencies."""
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
+limitation = "Agreed evidence requirements; existing checks provide partial coverage, not complete trace fidelity."
 
 [[candidate]]
 id = "P-115"

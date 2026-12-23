@@ -5,10 +5,10 @@
   },
   "model": {
     "RustDispatch/Funs.lean": "35864eaab716173468d0e41652acb2ff49bf2a38b0ea969e934ce3a94a493cf3",
-    "RustDispatch/Types.lean": "b90cb6394ceda76448309eac317a7ab0d1bf1c2f2598036c90535bb4ac983b56"
+    "RustDispatch/Types.lean": "1bf9658ccc480709782e654945d0f6d1c71d9db21cae1cab5602f44205021794"
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "f9cdb18f2ec64d8e401f12f19db07e2ec64341fc6859a38997ca552342236ce9",
+  "projector_sha256": "1ad87f516188b8cf7463999de38fe0e4c02086705b28b911f7b4096914c87c35",
   "run_declaration": {
     "full": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
     "source": "upstream/crates/verifier/src/whir/checked.rs",
@@ -78,24 +78,24 @@
       },
       "whir/checked_host.rs": {
         "basis_annotations": [
-          17
+          12
         ],
-        "full": "a3655ecb3507f96db1507c80a6bd6ae92a4e52798346d807fb53890d4e4bfb01",
+        "full": "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
         "path": "upstream/crates/verifier/src/whir/checked_host.rs",
-        "projection": "4dc571dd209fe51eef5951b51f32d96fc5fb503eb97ce5ae6be773d260b5ea22",
+        "projection": "87b814d32578fd020a0c2d5a6335bfca661c38fc42b8516c6cd32867051ca3c6",
         "retained": [
           [
-            15,
-            20
+            10,
+            15
           ]
         ]
       }
     },
-    "llbc": "80e41cd91357e5c73c38f51ff158a973aba9368abddc880fd672e80855232f6c",
+    "llbc": "88f583d64d67aca1a624ebabe20a8f4eea609102018f7fe017d43e7ab0c40709",
     "raw": {
       "Funs.lean": "35864eaab716173468d0e41652acb2ff49bf2a38b0ea969e934ce3a94a493cf3",
       "FunsExternal_Template.lean": "1cedc403b7a2dff8de52f9a875f943aff17ff788ee23617a34638fd665d6cf38",
-      "Types.lean": "b90cb6394ceda76448309eac317a7ab0d1bf1c2f2598036c90535bb4ac983b56",
+      "Types.lean": "1bf9658ccc480709782e654945d0f6d1c71d9db21cae1cab5602f44205021794",
       "TypesExternal_Template.lean": "9c760e6990e08f34d7919e013cb7b6941856405e50a2a6de0c6909d9086bde7f"
     },
     "rust": [

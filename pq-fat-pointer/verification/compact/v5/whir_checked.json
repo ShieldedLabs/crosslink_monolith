@@ -2,6 +2,8 @@
   "model": {
     "RustChecked/Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
     "RustChecked/Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5",
+    "RustCheckedClaims/Funs.lean": "ae80ddb08fb085d930d94beddc05cc9b419f46281bd0fe2eae60c8faa25d6d77",
+    "RustCheckedClaims/Types.lean": "ece95c63bc19b79297c6e6bdcb271b244c8502b93ae429f957a480bbe4e2f838",
     "RustCheckedDomain/Funs.lean": "674ff71f8afa17b38b217e3277e974b1867b5217a8f63536968887a0652afc2d",
     "RustCheckedDomain/Types.lean": "582f8f7ed3420cb4ed9ca44e7d610e68ea71e1bc4291a69f4569d92bde640382",
     "RustCheckedFold/Funs.lean": "92bfeea128a8e01a9902b87c31b3edf998c5b1554034a730f144c4677c466c5b",
@@ -9,7 +11,9 @@
     "RustCheckedReads/Funs.lean": "72a78dd1526de7e2486f99b90782e60bf58953a31a7cc5592e1ee3e1f56c88f5",
     "RustCheckedReads/Types.lean": "32fdaf4afbb1a432bb8455384fa81b4fb07d3b3ab60eb2386e9bc271ee62621a",
     "RustCheckedRows/Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
-    "RustCheckedRows/Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661"
+    "RustCheckedRows/Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661",
+    "RustCheckedVectors/Funs.lean": "868f658f619ec5e9a86a12ac96c64010afabfb9d7c4fb8cd5dfcd33c3353d165",
+    "RustCheckedVectors/Types.lean": "2de39c8650041e1bd7eee88d2057b92410baccb95e68877f24bacabde76b004e"
   },
   "passes": {
     "RustChecked": {
@@ -46,6 +50,62 @@
         "lib",
         "--crate-name",
         "rust_checked",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedClaims": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedClaims",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_claims",
+        "--opaque",
+        "crate::field",
+        "--opaque",
+        "crate::checked_domain",
+        "--opaque",
+        "crate::checked_vectors"
+      ],
+      "inputs": {
+        "checked_claims.rs": "78b3b9414ae4295e50f97a4a2d013dcede166b004ff28316d01cd884187f1d47",
+        "checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
+        "checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "36a2151820c974bf706fbc5aa1532aab2125153b4524aa82bb63928c5518c0d9"
+      },
+      "llbc": "f2ef9094712a6b2b61bd38a82dcf5966314f30249165b79e407be1a51402a644",
+      "raw": {
+        "Funs.lean": "ae80ddb08fb085d930d94beddc05cc9b419f46281bd0fe2eae60c8faa25d6d77",
+        "FunsExternal_Template.lean": "8dafee91e05a0155e57593c803f01cd6ebd56a6bdcd3041fee1aa7577a9440cc",
+        "Types.lean": "ece95c63bc19b79297c6e6bdcb271b244c8502b93ae429f957a480bbe4e2f838",
+        "TypesExternal_Template.lean": "480fd1327232defca59e82b115cb7454fab1b44972151f4a82a9057494b728cb"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_claims",
         "--edition",
         "2024",
         "--target",
@@ -260,29 +320,85 @@
         "overflow-checks=yes",
         "lib.rs"
       ]
+    },
+    "RustCheckedVectors": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedVectors",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_vectors",
+        "--opaque",
+        "crate::field"
+      ],
+      "inputs": {
+        "checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "c981bbb4da855b461208c4589059eaea16511b1831afe1655dd353a43437473e"
+      },
+      "llbc": "8e8999bc266c4226582e692e5992ab1bffdbc4d8a8218c67aed81eda71b49655",
+      "raw": {
+        "Funs.lean": "868f658f619ec5e9a86a12ac96c64010afabfb9d7c4fb8cd5dfcd33c3353d165",
+        "FunsExternal_Template.lean": "a799380b9f48080bd97c6cb69413e18148687e61c725846a5cd064b104850471",
+        "Types.lean": "2de39c8650041e1bd7eee88d2057b92410baccb95e68877f24bacabde76b004e",
+        "TypesExternal_Template.lean": "4c8e1fc210c5de208cb26a00941e6180d9b348f67503c838442fc900be843f05"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_vectors",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
     }
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "7df535679ea6c6fb7fe6709e1f2e6eb9cdf7a2ac4dc1dbb70d52cbaef83c8ce6",
+  "projector_sha256": "24b533230045067c4d4c64affc1123398c9f831eda34300716d17533138c196a",
   "reviewed_bridges": {
+    "RustCheckedClaims/FunsExternal.lean": "8e320e190b7e66f972659ae05b85225ab70033ef87489e25e69e5b03d0f4904c",
+    "RustCheckedClaims/TypesExternal.lean": "07d2fab71a487f3102f040dadb05a8b654c5826b5fe4231920a8b343b36f79f6",
     "RustCheckedDomain/FunsExternal.lean": "42f2704e5218dcb28a028abada76f3788c076226ab27dc8277e037464d45e4c7",
     "RustCheckedFold/FunsExternal.lean": "9a6001905815744b85ed698a90107c1c73c6efe4e9bfcadcc7351d329fe50bb3",
     "RustCheckedFold/TypesExternal.lean": "fa8411a99ef46875e97859d5d7f1742cac4f496708048fb70c6b8448d1b0843e",
     "RustCheckedReads/FunsExternal.lean": "45ddf097db708dfb4adf500fad7d7f86b9d829a88d9d1fc0b509949e590e13e5",
     "RustCheckedReads/TypesExternal.lean": "43da4d95c7cff5b6b5f9ce01996ba0c5f776f976adae61b1d0907b9770273b87",
     "RustCheckedRows/FunsExternal.lean": "a4d8c5a6738171973e52b38f49712ab4c6a0fe2c345e0674e7ae108470f9c9d3",
-    "RustCheckedRows/TypesExternal.lean": "9693bf3bd55789bfd407348ba9866cf710ffe91d90b3c66d5b3a913677394da8"
+    "RustCheckedRows/TypesExternal.lean": "9693bf3bd55789bfd407348ba9866cf710ffe91d90b3c66d5b3a913677394da8",
+    "RustCheckedVectors/FunsExternal.lean": "0b044b7b7a4e7742e0247f51cab111bb75b489086724a9068c59c6f0ac2a29f0",
+    "RustCheckedVectors/TypesExternal.lean": "ca9f43aecafd712e30ecc165e5b0b2967435589ddfb10ef95e937ffc81242377"
   },
-  "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights and residual checks",
+  "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights, point assembly, typed claims and residual checks",
   "sources": {
     "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
     "transcript.rs": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
     "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
     "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+    "whir/checked_claims.rs": "78b3b9414ae4295e50f97a4a2d013dcede166b004ff28316d01cd884187f1d47",
     "whir/checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
     "whir/checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
-    "whir/checked_host.rs": "a3655ecb3507f96db1507c80a6bd6ae92a4e52798346d807fb53890d4e4bfb01",
+    "whir/checked_host.rs": "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
     "whir/checked_reads.rs": "501de553fead097c39a553e4e2a0f9b41cb897bb3d76e94dc57505bcaddbd41d",
-    "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1"
+    "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
+    "whir/checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0"
   }
 }

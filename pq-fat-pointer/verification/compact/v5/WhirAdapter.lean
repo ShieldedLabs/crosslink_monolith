@@ -2,11 +2,12 @@ module
 public import WhirPolynomialReads
 public import WhirQueryReads
 public import WhirDeliver
+public import WhirVectors
 
 /-! Adapter for the Reader trait in checked_host.rs.
     The state keeps the real RustNonce transcript, the complete vector of
     folds, and a separate record of the delayed weight closures. The
-    trait dispatch, field type conversions and vector concatenation remain
+    trait dispatch and field type conversions remain
     source-review boundaries. The three-coefficient branch and low-first
     query loop call the translated RustCheckedReads helpers directly.
     The checked controller only asks for count three. -/
@@ -48,9 +49,6 @@ def reply {A B : Type} (s : Session X) (f : A → B)
   | .Err err => ok (.Err err,s.update t)
   | .Ok y => ok (.Ok (f y),s.update t)
 
-def collect (xs : List E) : Result VectorE :=
-  if h : xs.length ≤ Usize.max then ok (Vec.from xs h) else fail .panic
-
 def loop (s : Session X) (claim : E) (count n : Usize) :
     Result (core.result.Result (VectorE × E) Error × Session X) := do
   if count = 3#usize then
@@ -62,8 +60,8 @@ def loop (s : Session X) (claim : E) (count n : Usize) :
   else fail .panic
 
 def extend (s : Session X) (xs : VectorE) : Result (Usize × Session X) := do
-  let zs ← collect (s.folds.val ++ xs.val)
-  ok (zs.len,{s with folds := zs})
+  let (n,zs) ← RustCheckedVectors.checked_vectors.extend s.folds xs.deref
+  ok (n,{s with folds := zs})
 
 def read (r : Reader X) : Reader X :=
   { r with

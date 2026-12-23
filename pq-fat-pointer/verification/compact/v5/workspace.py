@@ -29,7 +29,7 @@ def assemble(out):
 
     # Keep only local modules in the import closure. In particular the v4
     # RustCompact suffix and old sample vectors are never built for v5.
-    nested = ("RustWhirLookup", "RustWhirConfig", "RustNonce", "RustChecked", "RustCheckedRows", "RustCheckedFold", "RustWalk", "RustAdapters", "RustInstance", "RustEquations", "RustEntry", "RustExit", "RustDispatch", "RustCheckedReads", "RustCheckedDomain")
+    nested = ("RustWhirLookup", "RustWhirConfig", "RustNonce", "RustChecked", "RustCheckedRows", "RustCheckedFold", "RustWalk", "RustAdapters", "RustInstance", "RustEquations", "RustEntry", "RustExit", "RustDispatch", "RustCheckedReads", "RustCheckedDomain", "RustCheckedVectors", "RustCheckedClaims")
     for name in nested:
         (out / name).mkdir()
         for path in sorted((HERE / name).glob("*.lean")):
@@ -52,7 +52,12 @@ def assemble(out):
     for path in sorted((HERE / "arithmetic/square/RustSquare").glob("*.lean")):
         if path.name != "Audit.lean":
             shutil.copyfile(path, square / path.name)
-    folders = (square, out, out / "Pilot", field, active, *(out / name for name in nested))
+    batch = out / "Batch"
+    batch.mkdir()
+    for path in sorted((HERE / "equations/batch/Batch").glob("*.lean")):
+        if path.name != "Audit.lean":
+            shutil.copyfile(path, batch / path.name)
+    folders = (batch, square, out, out / "Pilot", field, active, *(out / name for name in nested))
     files = {path.relative_to(out).with_suffix("").as_posix().replace("/", "."): path
              for folder in folders for path in folder.glob("*.lean")}
     included, todo = set(), ["WideAudit"]
@@ -83,7 +88,7 @@ def assemble(out):
     for name in nested:
         if f"{name}.Funs" not in included:
             raise SystemExit(f"missing nested extraction {name}")
-    entries = "".join(f'[[lean_lib]]\nname = "{name}"\n\n' for name in sorted([*roots, *nested, "RustField", "RustActive", "RustSquare"]) if "." not in name)
+    entries = "".join(f'[[lean_lib]]\nname = "{name}"\n\n' for name in sorted([*roots, *nested, "RustField", "RustActive", "RustSquare", "Batch"]) if "." not in name)
     (out / "lakefile.toml").write_text(header + settings + "".join(deps) + entries)
 
 
