@@ -2,7 +2,7 @@
 
 Crosslink runs two chains that refer to each other. The proof-of-work chain is Zcash's own, with one
 field added to each block header. The BFT chain is a sequence of trailing finality certificates
-(TFCs), each decided by the finalizers with [bounded Tendermint](../bounded-tendermint.md). This
+(TFCs), each decided by the finalizers with [Tenderlink](../bft-protocol.md). This
 page explains what each chain holds and how the references between them work. The rules that make
 the references valid are on [Chain Rules](chain-rules.md). The ZIP defines the objects in
 [Trailing Finality Certificates](../../zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates)
@@ -41,7 +41,7 @@ vote for exactly what it holds. [Activation](activation.md) describes the genesi
 
 A proof-of-work block cites the newest TFC it knows through its fat pointer, carried outside the
 block header. The fat pointer holds three things: the hash of the TFC, its BFT height and the round
-of bounded Tendermint that decided it, and the signatures of the finalizers whose precommits decided
+of Tenderlink that decided it, and the signatures of the finalizers whose precommits decided
 it. A TFC with a valid fat pointer and a decided parent is decided, and a block that cites it
 commits the work that follows to that decision.
 

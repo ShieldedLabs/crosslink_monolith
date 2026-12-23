@@ -1,4 +1,4 @@
-//! Tenderlink's consensus engine: weighted Tendermint for one height, in bounded memory.
+//! Tenderlink's consensus engine: a variant of Tendermint, weighted by stake, in bounded memory.
 //!
 //! This module is deliberately independent of STP. All
 //! time is **online** time. The caller supplies complete borrowed frames and

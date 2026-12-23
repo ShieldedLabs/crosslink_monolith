@@ -107,7 +107,7 @@ not, since their input did not change. Nothing else was re-run for this change.
 
 ## Host remediation — issue #428
 
-Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/crosslink_monolith/issues/428).
+Tracking: [issue #428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428).
 
 1. **Coherent snapshot/roster adoption** (`e7df7d615`, integrated with the startup
    fix at `9946996e4`). `service/write.rs` publishes chain state after depth/BFT

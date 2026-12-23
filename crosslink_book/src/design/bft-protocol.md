@@ -1,6 +1,6 @@
-# Bounded Tendermint
+# BFT Protocol
 
-Finalizers agree on one trailing finality certificate (TFC) for each BFT height by running Tendermint BFT with votes weighted by stake. This page explains how a height is decided and why the protocol is shaped as it is. The rules themselves are in the [Bounded Tendermint ZIP](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md).
+Finalizers agree on one trailing finality certificate (TFC) for each BFT height by running Tenderlink, a variant of Tendermint with votes weighted by stake. This page explains how a height is decided and why the protocol is shaped as it is. The rules themselves are in the [BFT Protocol ZIP](../zips/draft-shieldedlabs-crosslink-bft-protocol.md).
 
 ## What the finalizers decide
 
@@ -18,11 +18,11 @@ Two thresholds do all the work. A quorum is more than two thirds of the voting p
 
 Each height runs in rounds, and each round has a proposer, then a prevote step, then a precommit step.
 
-1. **Propose.** The round's proposer sends a TFC it has built, or a value it was locked on in an earlier round. Proposers rotate through the roster, so every finalizer proposes once in every full turn of the roster whatever its stake, and an honest proposer always comes up within a bounded number of rounds. Whether to draw proposers in proportion to stake is open (see the TODO in [Proposer selection](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#proposer-selection)).
+1. **Propose.** The round's proposer sends a TFC it has built, or a value it was locked on in an earlier round. Proposers rotate through the roster, so every finalizer proposes once in every full turn of the roster whatever its stake, and an honest proposer always comes up within a bounded number of rounds. Whether to draw proposers in proportion to stake is open (see the TODO in [Proposer selection](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection)).
 2. **Prevote.** Each finalizer votes for the proposal if it is valid and the finalizer is willing to vote for it, and votes nil otherwise. A finalizer votes for at most one value in a round.
 3. **Precommit.** A finalizer that sees a quorum of prevotes for the proposal precommits it, and locks on it. A finalizer that sees a quorum of nil prevotes, or whose prevote timer runs out, precommits nil.
 
-A quorum of precommits for a value in a round decides it. The ZIP's [Rounds and steps](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#rounds-and-steps) section lists every rule.
+A quorum of precommits for a value in a round decides it. The ZIP's [Rounds and steps](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#rounds-and-steps) section lists every rule.
 
 For example, take four finalizers of equal stake, with F0 the proposer. F0 proposes a TFC, F0, F1 and F2 prevote for it, and F3, whose proof-of-work chain lacks a block the TFC needs, prevotes nil. Three of four is a quorum, so F0, F1 and F2 precommit and lock on the value. Their three precommits are a quorum of precommits, and the height is decided, whatever F3 did.
 
@@ -45,7 +45,7 @@ Tendermint was written for a validity test that every correct process answers th
 - **Validity depends on blocks a finalizer may not have yet.** A TFC is valid if the headers it names form a proper snapshot (see [Chain Rules](./trailing-finality/chain-rules.md)), and a finalizer can judge that only when it holds the blocks the question needs. A value is therefore valid, invalid, or not yet determinable. A finding of valid or invalid is final. A value that is not yet determinable is judged again as blocks arrive, and may become valid or invalid, but never changes after that. A finalizer that cannot accept a proposal yet prevotes nil, and may still lock on, adopt or decide the value later if it proves valid.
 - **The voting rule depends on what the finalizer has seen.** Beyond valid, an honest finalizer votes for a TFC only if it fits the finalizer's own best chain (see [Fork Choice and Local Finality](./trailing-finality/fork-choice.md)). This answer is not final and is never recorded. While it is no, the finalizer behaves as if the votes had not arrived yet, and the step's timer casts nil. A decision does not ask it: a quorum has already voted.
 
-The ZIP defines both under [Validity and the voting rule](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#validity-and-the-voting-rule), and Trailing Finality defines the questions themselves: [validity](../zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates) and [voting](../zips/draft-shieldedlabs-crosslink-finality.md#voting-on-trailing-finality-certificates).
+The ZIP defines both under [Validity and the voting rule](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#validity-and-the-voting-rule), and Trailing Finality defines the questions themselves: [validity](../zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates) and [voting](../zips/draft-shieldedlabs-crosslink-finality.md#voting-on-trailing-finality-certificates).
 
 A height can therefore wait for proof of work and for no other cause: a proposer proposes only when its headers satisfy the chain rules, which can wait on one proof-of-work block. Liveness assumes the blocks a proposal needs reach the honest finalizers soon after the proposal does, and that the proof-of-work chain they follow stays stable to the confirmation depth.
 

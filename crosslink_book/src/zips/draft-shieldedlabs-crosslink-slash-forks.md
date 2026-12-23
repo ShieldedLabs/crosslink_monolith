@@ -31,8 +31,8 @@ The terms "trailing finality certificate (TFC)", "BFT height", "snapshot", "fat 
 and "slash fork activation height" in this ZIP are to be interpreted as defined in Crosslink:
 Trailing Finality [^crosslink-finality]. A finalizer key is a cold key.
 
-The terms "round", "quorum" and "round entry vote" in this ZIP are to be interpreted as defined in
-Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint].
+The terms "Tenderlink", "round", "quorum" and "round entry vote" in this ZIP are to be interpreted
+as defined in Crosslink: BFT Protocol [^crosslink-bft-protocol].
 
 The terms "finalizer", "finalizer address", "bond", "bond state", "lockbox", "staking action",
 "voting roster", "rewards roster", "staking period", "staking day" and "staking action delay" in
@@ -263,8 +263,8 @@ proof-of-work-only rule can lie between rules that are in it.
 - **VN3.** The signed bytes of a prevote or a precommit at height $h$ are followed by $\nu(h)$ if
   $\nu(h) \ne 0^{32}$, and are signed alone otherwise.
 - **VN4.** A proposal and a round entry vote at height $h$ hold $\nu(h)$ as a field of the bytes
-  that are hashed and signed, as specified under messages in Crosslink: Bounded Tendermint
-  [^crosslink-bounded-tendermint-messages], and they hold $0^{32}$ when $\nu(h) = 0^{32}$.
+  that are hashed and signed, as specified under messages in Crosslink: BFT Protocol
+  [^crosslink-bft-protocol-messages], and they hold $0^{32}$ when $\nu(h) = 0^{32}$.
 - **VN5.** A signature at height $h$ counts only if it verifies under $\nu(h)$ by VN3 or VN4,
   including the signatures of a fat pointer to a TFC at height $h$.
 
@@ -285,7 +285,7 @@ another only with a collision in BLAKE3. Within one height the three kinds of si
 be mistaken for each other whichever namespace they carry: a vote is 76 bytes, or 108 with a
 namespace, and a proposal and a round entry vote are each signed as a 32-byte digest with a tag of
 their own. The signed bytes under post-quantum hot keys are as specified under votes in Crosslink:
-Bounded Tendermint [^crosslink-bounded-tendermint-votes].
+BFT Protocol [^crosslink-bft-protocol-votes].
 
 ## Slash forks in trailing finality certificates
 
@@ -341,8 +341,8 @@ $$X(h) = \bigcup \{ F_i : \beta_i \le h \text{ and } A_i > s(h) \}.$$
 - **EX1.** The voting roster for $h$ is computed as specified under the voting roster in Crosslink:
   Staking [^crosslink-staking-voting-roster], with the finalizers whose keys are in $X(h)$ removed
   from the stakes before the finalizers are ordered and the first $\mathsf{ROSTER\_SIZE}$ taken.
-- **EX2.** The quorum at $h$ is computed on the roster after EX1, as specified in Crosslink: Bounded
-  Tendermint [^crosslink-bounded-tendermint].
+- **EX2.** The quorum at $h$ is computed on the roster after EX1, as specified in Crosslink: BFT
+  Protocol [^crosslink-bft-protocol].
 - **EX3.** The rewards roster is not changed by $X(h)$.
 - **EX4.** From the first height $h$ with $s(h) \ge A_i$, the finalizers of $F_i$ are ranked like
   any other finalizer, by the stake they hold at the snapshot.
@@ -644,7 +644,7 @@ conditions may delay it further.
 
 ## Rationale for the voting roster and the vote namespace
 
-Bounded Tendermint assumes every finalizer has the same voting roster. Chains may validly disagree
+Tenderlink assumes every finalizer has the same voting roster. Chains may validly disagree
 about recent proof-of-work, so the roster after a slash cannot depend on staking actions up to the
 activation tip, nor on the highest TFC the proof-of-work chain points at, which chains may disagree
 on. The roster is a function of the snapshot of the previous TFC and the slash fork set, which both
@@ -676,7 +676,7 @@ share one BFT height. SF7 is the limit of the one-byte rule count of a TFC.
 
 This ZIP is deployed with the network upgrade that activates Crosslink, which Crosslink: Trailing
 Finality specifies [^crosslink-finality]. It requires that ZIP, Crosslink: Staking
-[^crosslink-staking] and Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint]. A network
+[^crosslink-staking] and Crosslink: BFT Protocol [^crosslink-bft-protocol]. A network
 starts with no slash fork rule in force, and the rules of this ZIP are part of Crosslink from its
 activation. Software may include rules that users have already adopted, so that a node started later
 follows the same chain without restating them. A TFC version that Crosslink: Trailing Finality
@@ -726,11 +726,11 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 
 [^crosslink-finality-validity-of-proof-of-work-blocks]: [Draft ZIP: Crosslink: Trailing Finality, section "Validity of proof-of-work blocks"](draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks)
 
-[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+[^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)
 
-[^crosslink-bounded-tendermint-messages]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Messages"](draft-shieldedlabs-crosslink-bounded-tendermint.md#messages)
+[^crosslink-bft-protocol-messages]: [Draft ZIP: Crosslink: BFT Protocol, section "Messages"](draft-shieldedlabs-crosslink-bft-protocol.md#messages)
 
-[^crosslink-bounded-tendermint-votes]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Votes"](draft-shieldedlabs-crosslink-bounded-tendermint.md#votes)
+[^crosslink-bft-protocol-votes]: [Draft ZIP: Crosslink: BFT Protocol, section "Votes"](draft-shieldedlabs-crosslink-bft-protocol.md#votes)
 
 [^crosslink-staking]: [Draft ZIP: Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md)
 

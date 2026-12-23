@@ -35,8 +35,8 @@ Finality. [^crosslink-finality]
 The terms "slash fork", "terminated finalizer" and "slash window" ($W$) in this ZIP are to be
 interpreted as defined in Crosslink: Slash Forks. [^crosslink-slash-forks]
 
-The protocol in which finalizers vote, bounded Tendermint, is specified in Crosslink: Bounded
-Tendermint. [^crosslink-bounded-tendermint]
+The protocol in which finalizers vote, Tenderlink, is specified in Crosslink: BFT
+Protocol. [^crosslink-bft-protocol]
 
 The staking period $P ⦂ \mathbb{N} = \mathsf{STAKING\_PERIOD}$, the staking day window
 $D ⦂ \mathbb{N} = \mathsf{STAKING\_DAY\_WINDOW}$ and the staking action delay
@@ -44,7 +44,7 @@ $\delta ⦂ \mathbb{N} = \mathsf{STAKING\_ACTION\_DELAY} = D + 1$ are specified 
 days](#staking-days).
 
 Finalizer
-: A participant that votes in bounded Tendermint. Its voting power is the stake delegated to it.
+: A participant that votes in Tenderlink. Its voting power is the stake delegated to it.
 
 Finalizer address
 : A finalizer's public identity together with that finalizer's own signature consenting to act as a
@@ -245,8 +245,8 @@ sets, since peers need not agree on exactly which votes were cast.
 
 ## Rosters
 
-Two rosters are computed from the chain: the voting roster, which decides who votes in bounded
-Tendermint, and the rewards roster, which decides who is paid the finalizer commission. Both order
+Two rosters are computed from the chain: the voting roster, which decides who votes in Tenderlink,
+and the rewards roster, which decides who is paid the finalizer commission. Both order
 finalizers by stake, largest first, with ties going to the larger finalizer key, and both take at
 most $\mathsf{ROSTER\_SIZE}$ finalizers.
 
@@ -1112,7 +1112,7 @@ in the record.
 
 ## Rationale for the rosters
 
-The roster has a fixed cap so that a round of bounded Tendermint has a bounded number of parties.
+The roster has a fixed cap so that a round of Tenderlink has a bounded number of parties.
 The voting roster is chosen from the snapshot of the previous TFC so that it depends only on
 finalized chain state, and the rewards roster from the state of the block so that commission follows
 stake without waiting for a TFC. The two rosters differ because they serve different ends: votes
@@ -1366,4 +1366,4 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 
 [^crosslink-slash-forks-adopting-a-slash-fork]: [Draft ZIP: Crosslink: Slash Forks, section "Adopting a slash fork"](draft-shieldedlabs-crosslink-slash-forks.md#adopting-a-slash-fork)
 
-[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+[^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)

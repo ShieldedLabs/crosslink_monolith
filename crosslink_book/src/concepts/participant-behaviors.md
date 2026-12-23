@@ -18,7 +18,7 @@ For example, a finalizer whose server crashed and a finalizer who refuses to vot
 3. **Players differ only by size.** A miner has a share of hashpower and a finalizer has a share of voting-roster stake. What matters is whether a player or coalition crosses a threshold: 1/2 of hashpower, or 1/3 or 2/3 of voting-roster stake.
 4. **Invalid messages count as silence.** Nodes reject a block or proposal that breaks consensus rules, so producing one is the same as producing nothing.
 5. **Everyone sees the same public data promptly**, except during a network partition, which is part of the _Unfinalized Rollback_ scenario.
-6. **Votes are not provable.** Nodes agree that a certificate was decided, but not on exactly who voted for it (see [Bounded Tendermint](../design/bounded-tendermint.md)). No move can depend on proving that a finalizer did not vote.
+6. **Votes are not provable.** Nodes agree that a certificate was decided, but not on exactly who voted for it (see [BFT Protocol](../design/bft-protocol.md)). No move can depend on proving that a finalizer did not vote.
 7. **No side payments.** Bribes, commission kickbacks, and similar deals are excluded.
 8. **The rules are those of the [Design](../design.md) and the ZIPs.** In particular, a bond can be withdrawn only once its unbond is final ([withdrawal finality](../zips/draft-shieldedlabs-crosslink-staking.md#withdrawal-finality)).
 

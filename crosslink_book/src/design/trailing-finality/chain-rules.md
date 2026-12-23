@@ -11,7 +11,7 @@ whatever its own best chain.
 
 ## When a TFC is valid
 
-A TFC is valid, beside the rules of bounded Tendermint, when
+A TFC is valid, beside the rules of Tenderlink, when
 
 - its BFT height is one more than its parent's, and it names a valid fat pointer for the parent;
 - its version is not below its parent's, and no rotation appears before the version that defines
@@ -33,7 +33,7 @@ whose headers fork from a much earlier block, where the difficulty could have be
 to no chain the validator holds and is dropped.
 
 Linearity is strict. A TFC that repeated its parent's snapshot would finalize nothing, so the next
-snapshot is always beyond the previous one. This costs bounded Tendermint no liveness: its nodes
+snapshot is always beyond the previous one. This costs Tenderlink no liveness: its nodes
 can wait while none of them holds a valid proposal, and proof of work does not stop, so the wait
 ends with the next block on a chain that contains the parent's snapshot. Strict Linearity also
 limits the BFT chain to one TFC per snapshot. The first TFC after the genesis TFC may repeat the
@@ -76,7 +76,7 @@ The rules give safety by two independent routes.
   one BFT chain, Linearity puts their snapshots on one proof-of-work chain, and every local finality
   lies at or below one of those snapshots. Assured Finality then follows with nothing assumed of
   proof of work. This holds while fewer than one third of the voting power is ever cast
-  non-honestly, the bound that bounded Tendermint needs. The bound counts every ballot of the whole
+  non-honestly, the bound that Tenderlink needs. The bound counts every ballot of the whole
   execution, so a finalizer keeps its voting keys secret for good and deletes a key when it retires
   it.
 - **Last Final Snapshot, with the $\sigma$ carried headers.** Together with the way a node
@@ -118,7 +118,7 @@ finalizer's own best chain at least $\sigma$ blocks below the tip (the voting ru
 above the snapshot need not lie on the finalizer's chain, since the chain may fork after the
 snapshot. The finalizer asks the question before every prevote and precommit for the proposal and
 before it adopts the proposal as its valid value. A finalizer for which the answer is no withholds
-its vote, and bounded Tendermint proceeds as if the message had not arrived: the timeout votes nil,
+its vote, and Tenderlink proceeds as if the message had not arrived: the timeout votes nil,
 and a later evaluation that finds the condition true still votes if the step has not ended. The
 question is not asked of a decision. A node accepts a decided TFC on its fat pointer wherever its
 snapshot lies.

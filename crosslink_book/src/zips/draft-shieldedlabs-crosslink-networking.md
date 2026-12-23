@@ -35,7 +35,7 @@ The terms "finalizer" and "voting roster" in this document are to be interpreted
 Crosslink: Staking. [^crosslink-staking]
 
 The terms "round" and "step", of which the prevote and the precommit are two, in this document are
-to be interpreted as defined in Crosslink: Bounded Tendermint. [^crosslink-bounded-tendermint]
+to be interpreted as defined in Crosslink: BFT Protocol. [^crosslink-bft-protocol]
 
 STP
 : The Shielded Transport Protocol: an encrypted, authenticated transport over UDP between nodes that
@@ -275,8 +275,8 @@ roster from its initial peers, from peer address lists and from the connections 
 is known to be a given finalizer only when it has shown, on the connection, that it holds that
 finalizer's voting key ([Peer identity and handshake](#peer-identity-and-handshake)). A finalizer
 SHOULD hold connections to as many members of the voting roster as it can, as the finalizer
-discovery and connections of Crosslink: Bounded Tendermint specify
-[^crosslink-bounded-tendermint-finalizer-discovery-and-connections].
+discovery and connections of Crosslink: BFT Protocol specify
+[^crosslink-bft-protocol-finalizer-discovery-and-connections].
 
 ## NewNet
 
@@ -603,7 +603,7 @@ followed by a version byte, 1. Three tags are used.
 Tags 0xB3 to 0xBF are reserved, and a node ignores them. The byte layout of the status and the
 frame, the records inside them (votes, proposal headers, certificate descriptors), what a node
 answers to a status, and what a finalizer does with a frame are specified by the wire encoding of
-Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint-wire-encoding]. A proposal travels
+Crosslink: BFT Protocol [^crosslink-bft-protocol-wire-encoding]. A proposal travels
 whole, inside a frame, in a single message. Each proposal and vote carries one signature, and a
 proposer signs only its proposal header. A node that holds no voting key need not send or receive
 BFT-family messages. A finalizer sends BFT-family messages once its best chain reaches $h_1$, the
@@ -623,8 +623,8 @@ behind learns decided heights from the base family's chain of TFCs ([Chain of
 TFCs](#chain-of-tfcs)), and a node that is ahead does not need the frame. A finalizer sends each
 vote it signs to every connection that has a BFT identity, in a frame that holds that vote; since
 the transport can lose a message, a finalizer sends its current votes again, as the liveness over a
-lossy network of Crosslink: Bounded Tendermint
-[^crosslink-bounded-tendermint-liveness-over-a-lossy-network] says.
+lossy network of Crosslink: BFT Protocol
+[^crosslink-bft-protocol-liveness-over-a-lossy-network] says.
 
 TODO: The tags, versions and encodings of the BFT-family messages under the post-quantum voting keys.
 
@@ -653,8 +653,8 @@ TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the 
 | $\mathsf{PROOF\_SAMPLES} ⦂ \mathbb{N}$ | 60 | TODO |
 
 $\mathsf{SLACK\_BLOCKS} ⦂ \mathbb{N}$ is the reorganization limit that Zcash nodes enforce.
-$\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: Bounded Tendermint
-[^crosslink-bounded-tendermint].
+$\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: BFT Protocol
+[^crosslink-bft-protocol].
 
 
 # Rationale
@@ -726,8 +726,8 @@ certificate in a frame is checked on its own.
 
 This ZIP is deployed with the network upgrade that activates Crosslink, which Crosslink: Trailing
 Finality specifies [^crosslink-finality]. It requires Crosslink: Trailing Finality
-[^crosslink-finality], Crosslink: Staking [^crosslink-staking] and Crosslink: Bounded Tendermint
-[^crosslink-bounded-tendermint].
+[^crosslink-finality], Crosslink: Staking [^crosslink-staking] and Crosslink: BFT Protocol
+[^crosslink-bft-protocol].
 
 TODO: Name the network upgrade and its ZIP.
 
@@ -787,10 +787,10 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 
 [^crosslink-staking-voting-roster]: [Draft ZIP: Crosslink: Staking, section "Voting roster"](draft-shieldedlabs-crosslink-staking.md#voting-roster)
 
-[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+[^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)
 
-[^crosslink-bounded-tendermint-finalizer-discovery-and-connections]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Finalizer discovery and connections"](draft-shieldedlabs-crosslink-bounded-tendermint.md#finalizer-discovery-and-connections)
+[^crosslink-bft-protocol-finalizer-discovery-and-connections]: [Draft ZIP: Crosslink: BFT Protocol, section "Finalizer discovery and connections"](draft-shieldedlabs-crosslink-bft-protocol.md#finalizer-discovery-and-connections)
 
-[^crosslink-bounded-tendermint-wire-encoding]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Wire encoding"](draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding)
+[^crosslink-bft-protocol-wire-encoding]: [Draft ZIP: Crosslink: BFT Protocol, section "Wire encoding"](draft-shieldedlabs-crosslink-bft-protocol.md#wire-encoding)
 
-[^crosslink-bounded-tendermint-liveness-over-a-lossy-network]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Liveness over a lossy network"](draft-shieldedlabs-crosslink-bounded-tendermint.md#liveness-over-a-lossy-network)
+[^crosslink-bft-protocol-liveness-over-a-lossy-network]: [Draft ZIP: Crosslink: BFT Protocol, section "Liveness over a lossy network"](draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)

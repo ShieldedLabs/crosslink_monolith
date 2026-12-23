@@ -1,4 +1,4 @@
-"""Check one or more Bounded Tendermint rules on engine and Zebra choices."""
+"""Check one or more Tenderlink rules on engine and Zebra choices."""
 
 import argparse
 from collections import defaultdict

@@ -27,7 +27,7 @@ Nodes follow the sticky fork choice: most work still picks the best chain, but o
 
 ## Finalizers and stake
 
-The BFT participants are finalizers, who run [bounded Tendermint](../design/bounded-tendermint.md) to decide each TFC. Anyone can delegate stake to a finalizer by creating a bond from shielded funds. A bond has a fixed denomination and is controlled by a key of its own, so it does not link to the holder's other funds. At each BFT height the voting roster, the largest finalizers by stake, votes, and a quorum is more than two thirds of the voting power. See [Staking](../design/staking.md).
+The BFT participants are finalizers, who run [Tenderlink](../design/bft-protocol.md) to decide each TFC. Anyone can delegate stake to a finalizer by creating a bond from shielded funds. A bond has a fixed denomination and is controlled by a key of its own, so it does not link to the holder's other funds. At each BFT height the voting roster, the largest finalizers by stake, votes, and a quorum is more than two thirds of the voting power. See [Staking](../design/staking.md).
 
 Every block pays a staking subsidy of half the subsidy that remains after the funding streams, whatever the state of finality: a tenth goes to finalizers as commission, and the rest to bonds in proportion to their value. See [Rewards](../design/staking/rewards.md).
 

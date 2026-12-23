@@ -4,7 +4,7 @@
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
 L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
-covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
+covers Rule 11 of the BFT Protocol draft and its vote-counting rules.
 [Choices](consensus/spec/Choices.tla) covers the safety conditions for proposals,
 prevotes, precommits, locks and decisions under Rules 2–4, 7–8 and 12.
 [Timing](consensus/spec/Timing.tla) covers height and round entry, timer starts,

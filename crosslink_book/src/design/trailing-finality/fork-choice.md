@@ -171,7 +171,7 @@ that snapshot whether or not it is the best chain, and holds the bonds along it.
 
 Two different TFCs at one BFT height, each with a valid fat pointer, require that the two quorums
 overlap in more than one third of the stake and that every member of the overlap signed precommits
-for both. Bounded Tendermint assumes that fewer than one third of the stake does so.
+for both. Tenderlink assumes that fewer than one third of the stake does so.
 
 What a node knows when it holds two such TFCs:
 

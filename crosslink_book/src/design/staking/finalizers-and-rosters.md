@@ -1,6 +1,6 @@
 # Finalizers and Rosters
 
-A finalizer is a participant that votes in bounded Tendermint. This page explains how a participant becomes one, what its stake is, and how the chain picks the finalizers who vote and the finalizers who are paid commission. The rules are in the [Finalizers](../../zips/draft-shieldedlabs-crosslink-staking.md#finalizers) and [Rosters](../../zips/draft-shieldedlabs-crosslink-staking.md#rosters) sections of the Staking ZIP.
+A finalizer is a participant that votes in Tenderlink. This page explains how a participant becomes one, what its stake is, and how the chain picks the finalizers who vote and the finalizers who are paid commission. The rules are in the [Finalizers](../../zips/draft-shieldedlabs-crosslink-staking.md#finalizers) and [Rosters](../../zips/draft-shieldedlabs-crosslink-staking.md#rosters) sections of the Staking ZIP.
 
 ## Becoming a finalizer
 
@@ -21,7 +21,7 @@ The protocol keeps two rosters, both the finalizers with the most stake, up to a
 - **The voting roster** decides who votes at a BFT height. It must be fixed before the height begins and must not depend on anything a node has merely seen, so that every node checks a certificate against the same voters. It is read from the stakes at the snapshot of the previous height's TFC, so it is a function of finalized chain state and of the slash fork rules in force, and every node that agrees on the snapshot agrees on the roster. A finalizer whose hot key is not in force, and a finalizer that a slash fork has terminated, is left out.
 - **The rewards roster** decides who is paid finalizer commission in a block. It follows the stake of the block itself, after that block's staking actions, so commission follows stake without waiting for a certificate. It leaves nobody out for keys or slash forks.
 
-The size limit exists so that a round of bounded Tendermint has a bounded number of parties. It is not a reward or a penalty, and a finalizer beyond the limit is simply inactive: it votes nowhere and its signature counts in no certificate. If fewer finalizers than the limit have stake, the roster holds all of them, and every threshold is a fraction of the stake the roster holds.
+The size limit exists so that a round of Tenderlink has a bounded number of parties. It is not a reward or a penalty, and a finalizer beyond the limit is simply inactive: it votes nowhere and its signature counts in no certificate. If fewer finalizers than the limit have stake, the roster holds all of them, and every threshold is a fraction of the stake the roster holds.
 
 ### An example
 
@@ -33,7 +33,7 @@ Because a height's roster is read from the TFC below it, a stall in the BFT chai
 
 ## No scoring of votes
 
-Peers agree on the decision of a height but not on exactly which votes made up its quorum (see [Bounded Tendermint](../bounded-tendermint.md)), so the protocol cannot reward or punish individual votes. Every finalizer in the rewards roster is paid by stake in every block, and nobody is punished automatically. Punishment is a social process, carried out by slash forks (see [Slash Forks](../slash-forks.md)).
+Peers agree on the decision of a height but not on exactly which votes made up its quorum (see [BFT Protocol](../bft-protocol.md)), so the protocol cannot reward or punish individual votes. Every finalizer in the rewards roster is paid by stake in every block, and nobody is punished automatically. Punishment is a social process, carried out by slash forks (see [Slash Forks](../slash-forks.md)).
 
 ## What is open
 

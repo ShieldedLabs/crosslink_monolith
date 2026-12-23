@@ -4,7 +4,7 @@
 </div>
 
     ZIP: Unassigned
-    Title: Crosslink: Bounded Tendermint
+    Title: Crosslink: BFT Protocol
     Owners: Shielded Labs
     Status: Draft
     Category: Consensus
@@ -37,6 +37,10 @@ snapshot that fixes the voting roster of the BFT height.
 
 The term "vote namespace" in this ZIP is to be interpreted as defined in Crosslink: Slash Forks
 [^crosslink-slash-forks].
+
+Tenderlink
+: The BFT protocol that this ZIP specifies. It is a variant of Tendermint [^tendermint], heavily
+  inspired by it.
 
 Round
 : One attempt, at a BFT height, to decide a TFC. Rounds are numbered from 0 and are less than
@@ -92,8 +96,9 @@ Equivocation
 # Abstract
 
 Crosslink finalizers must agree on one trailing finality certificate (TFC) for each BFT height, in a
-way that any node can check from signatures alone. This ZIP specifies how they do it: Tendermint BFT
-[^tendermint] with votes weighted by stake, among the finalizers of the voting roster of the height.
+way that any node can check from signatures alone. This ZIP specifies how they do it: Tenderlink,
+a variant of Tendermint with votes weighted by stake, run by the finalizers of the voting roster of
+the height.
 It specifies the state a finalizer keeps; the rules of the propose, prevote and precommit steps;
 locking, round changes and round synchronisation; proposer selection; the signed bytes and wire
 encodings of proposals and votes; decisions and the fat pointer built from them; equivocation; the
@@ -169,10 +174,10 @@ Nothing in the protocol touches shielded transactions.
 
 ## Overview
 
-The finalizers of the voting roster for a BFT height run Tendermint BFT [^tendermint] to decide one
-TFC for that height. Each BFT height is decided on its own: it starts when the previous height is
-decided, with no delay. The genesis TFC, at BFT height 0, is decided without votes; the first height
-with votes is 1. A height whose voting roster is empty has no quorum and is never decided.
+The finalizers of the voting roster for a BFT height run Tenderlink to decide one TFC for that
+height. Each BFT height is decided on its own: it starts when the previous height is decided, with no
+delay. The genesis TFC, at BFT height 0, is decided without votes; the first height with votes is 1.
+A height whose voting roster is empty has no quorum and is never decided.
 
 The rules are those of Algorithm 1 of [^tendermint], with these differences, each given below:
 
@@ -588,10 +593,10 @@ network](#values-per-network) differ, and those for Mainnet are still to be set.
 
 ## Rationale for the protocol and its weights
 
-One quorum of precommits decides a height and fits in a fat pointer; safety needs no synchrony; the
-specification is short and has a proof [^tendermint]; independent implementations exist. Crosslink
-decides at most one TFC per new proof-of-work snapshot, slow enough that protocols that overlap
-heights or finalize many blocks per message are not needed.
+One quorum of precommits decides a height and fits in a fat pointer; safety needs no synchrony.
+Tendermint's specification is short and has a proof [^tendermint], and independent implementations
+exist. Crosslink decides at most one TFC per new proof-of-work snapshot, slow enough that protocols
+that overlap heights or finalize many blocks per message are not needed.
 
 Counting finalizers would let a party that splits its stake vote once per finalizer, and give a
 finalizer with almost no stake the same say as one with a great deal. Weighting by stake makes the

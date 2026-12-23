@@ -382,6 +382,6 @@ pub const PROPOSAL_MAX_SIZE: usize = 1 << 20;
 
 pub use shielded_transport_pigeon::{stp, native_sockets};
 pub mod transport;
-/// The consensus engine: a weighted Tendermint core that works in bounded memory.
+/// The consensus engine: a variant of Tendermint, weighted by stake, that works in bounded memory.
 pub mod engine;
 pub mod helpers;

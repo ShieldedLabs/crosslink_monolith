@@ -34,8 +34,8 @@ are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 The terms "slash fork" and "vote namespace" are to be interpreted as defined in Crosslink: Slash
 Forks [^crosslink-slash-forks].
 
-The terms "round", "proposer", "quorum" and "equivocation" are to be interpreted as defined in
-Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint], which specifies the protocol by which
+The terms "Tenderlink", "round", "proposer", "quorum" and "equivocation" are to be interpreted as
+defined in Crosslink: BFT Protocol [^crosslink-bft-protocol], which specifies the protocol by which
 the finalizers decide.
 
 This ZIP introduces these terms.
@@ -111,7 +111,7 @@ and then on the BFT chain.
 # Abstract
 
 Crosslink adds a second chain to Zcash, the BFT chain, whose blocks are decided by finalizers
-running bounded Tendermint. Each block of the BFT chain, a trailing finality certificate (TFC),
+running Tenderlink. Each block of the BFT chain, a trailing finality certificate (TFC),
 finalizes one block of the proof-of-work chain, its snapshot, once that block lies under a fixed
 number of proof-of-work blocks. Proof-of-work blocks point at TFCs through a fat pointer outside
 their header, and TFCs carry proof-of-work headers, so each chain refers to the other. From the two chains
@@ -222,8 +222,8 @@ Two chains refer to each other.
 - The BFT chain is a sequence of TFCs, one per BFT height. Each TFC names its parent TFC, carries
   exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them.
 
-The finalizers decide each TFC with bounded Tendermint (Crosslink: Bounded Tendermint
-[^crosslink-bounded-tendermint]). Their stake and identities come from bonds on the proof-of-work
+The finalizers decide each TFC with Tenderlink (Crosslink: BFT Protocol
+[^crosslink-bft-protocol]). Their stake and identities come from bonds on the proof-of-work
 chain (the rosters [^crosslink-staking-rosters]).
 
 A proof-of-work block refers to a TFC by hash, with the signatures that decided it. A TFC cannot
@@ -311,8 +311,8 @@ Crosslink assumes of the BFT subprotocol one of two properties, again according 
 - **Final Agreement.** For all decided TFCs $C$ and $C'$ that nodes have held at times when they were
   honest, $C \parallel C'$. The decided TFCs of an execution lie on one chain.
 
-Bounded Tendermint gives Final Agreement under the one-third bound, and Final Agreement can fail
-from the moment the bound is broken, at any time of the execution. Bounded Tendermint is safe with
+Tenderlink gives Final Agreement under the one-third bound, and Final Agreement can fail
+from the moment the bound is broken, at any time of the execution. Tenderlink is safe with
 no assumption about message delivery, which is why the model assumes none.
 
 ## Security properties
@@ -408,7 +408,7 @@ Bounds a decoder enforces before it allocates: the header count equals $\sigma$ 
 so a decoder can refuse early); the slash fork count is at most 255, by its width; the finalizer
 count of a slash fork is at most $\mathsf{MAX\_TERMINATED}$, a constant of Crosslink: Slash Forks
 [^crosslink-slash-forks-constants]. A TFC is at most $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$
-bytes (Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint]), since it is the proposal's
+bytes (Crosslink: BFT Protocol [^crosslink-bft-protocol]), since it is the proposal's
 value.
 
 TODO: The encoding of rotations in a version 1 TFC, and of finalizer addresses in a slash fork, under the post-quantum scheme.
@@ -459,7 +459,7 @@ one ML-DSA-44. A signature by a hot key consists of a signature under each, and 
 both are valid. A break of one scheme alone therefore forges nothing. No signature scheme that uses
 floating-point arithmetic is used. A finalizer holds one hot key in force at each BFT height. Two
 votes at one height under different hot keys are equivocation, judged by finalizer and not by key
-(equivocation [^crosslink-bounded-tendermint-equivocation]).
+(equivocation [^crosslink-bft-protocol-equivocation]).
 
 | Key or signature | Size in bytes |
 |---|---|
@@ -542,7 +542,7 @@ Notation for a TFC $B$ with parent $P$: $\mathsf{ht}(B)$ is its BFT height, $\ma
 version, $\mathsf{pfp}(B)$ its parent fat pointer, $b_1, \dots, b_\sigma$ its carried headers,
 $\mathsf{snapshot}(B)$ the block that $b_1$ names as its parent, $\mathsf{saf}(B)$ its slash fork
 activation height, and $\mathsf{SF}(B)$ the slash forks it carries. $\mathsf{hash}(B)$ is its hash.
-A TFC $B$ other than the genesis TFC is valid, beside the rules of bounded Tendermint, only if all
+A TFC $B$ other than the genesis TFC is valid, beside the rules of Tenderlink, only if all
 of the following hold. They are objective: every validator checks the same bytes the same way,
 whatever its own best chain.
 
@@ -625,12 +625,12 @@ does not vote for $B$.
 1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$,
    before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time
    anew.
-2. **Withholding.** A finalizer for which the condition is false does none of these. Bounded
-   Tendermint proceeds as if the messages that call for the vote had not arrived: the timeout of the
+2. **Withholding.** A finalizer for which the condition is false does none of these. Tenderlink
+   proceeds as if the messages that call for the vote had not arrived: the timeout of the
    step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step
    has not ended.
 3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits
-   for a valid TFC wherever its snapshot lies (decisions [^crosslink-bounded-tendermint-decisions]).
+   for a valid TFC wherever its snapshot lies (decisions [^crosslink-bft-protocol-decisions]).
 
 #### Honest proposal
 
@@ -639,7 +639,7 @@ chain, $T\lceil^{\sigma}$ being the snapshot, and SHOULD make no proposal while 
 Linearity, until its best chain changes. It MAY propose a window of $\mathit{best}$ that ends below
 its tip. Validators do not check any of this.
 
-TODO: A liveness argument for strict Linearity. A proposer whose best chain offers no fresh headers beyond the previous snapshot waits for the next proof-of-work block, and bounded Tendermint's timeouts carry the wait.
+TODO: A liveness argument for strict Linearity. A proposer whose best chain offers no fresh headers beyond the previous snapshot waits for the next proof-of-work block, and Tenderlink's timeouts carry the wait.
 
 ## Block format
 
@@ -649,11 +649,11 @@ A fat pointer names a TFC and proves that it was decided. It consists of
 
 - the hash of the TFC,
 - its BFT height,
-- the round of bounded Tendermint in which it was decided, and
+- the round of Tenderlink in which it was decided, and
 - the signatures of the finalizers whose precommits decided it, each naming its signer.
 
 The signatures are over the precommit vote for the TFC, followed by the vote namespace of its BFT
-height unless that is all zero (votes [^crosslink-bounded-tendermint-votes], the vote namespace
+height unless that is all zero (votes [^crosslink-bft-protocol-votes], the vote namespace
 [^crosslink-slash-forks-vote-namespace]). Let $V$ be the voting roster of the BFT height $H$ of the
 TFC (the voting roster [^crosslink-staking-voting-roster]) and $S$ the sum of the stakes of its
 members, as the roster fixes them at that height. A fat pointer for a TFC at height $H$ is valid
@@ -946,13 +946,13 @@ fork point under L1, provided the node can still follow the BFT chain under B4.
 
 Two different TFCs at one BFT height, each with a valid fat pointer, require that the two quorums,
 each more than two thirds of the stake, overlap in more than one third of it, and every member of
-the overlap signed precommits for both. Bounded Tendermint assumes that fewer than one third of the
+the overlap signed precommits for both. Tenderlink assumes that fewer than one third of the
 stake does so, and Crosslink assumes it.
 
 What a node knows when it holds two such TFCs:
 
 - Signing two precommits for different values at one BFT height and round is equivocation
-  [^crosslink-bounded-tendermint-equivocation]. A node checks it from the two fat pointers and the
+  [^crosslink-bft-protocol-equivocation]. A node checks it from the two fat pointers and the
   roster. Blocks do not carry it, and no rule punishes it automatically; whether to terminate the
   finalizers involved is a judgement for a slash fork (Crosslink: Slash Forks
   [^crosslink-slash-forks]).
@@ -1237,9 +1237,9 @@ chain.
 
 Prefix Consistency rules out a network partition that lasts more than a short time next to
 $\sigma$ block intervals: with nodes $i$ and $j$ on two sides of a full partition, the best chain of $i$ pruned by
-$\sigma$ would hold blocks that $j$ cannot learn. Bounded Tendermint is safe through a partition,
+$\sigma$ would hold blocks that $j$ cannot learn. Tenderlink is safe through a partition,
 and the model assumes neither synchrony nor reliable delivery so that the construction is no weaker
-for safety than bounded Tendermint alone. The assumption is not too strong for that, because a node
+for safety than Tenderlink alone. The assumption is not too strong for that, because a node
 that is badly connected is not honest: an adversary can censor an arbitrary part of what it sends and
 receives, so it is treated as under the adversary's control, which costs the other nodes nothing.
 
@@ -1249,7 +1249,7 @@ can sign a ballot for a height that ended long before.
 ## Rationale for the chain rules
 
 A TFC that repeated its parent's snapshot would finalize nothing, so the next snapshot is strictly
-beyond the previous. Bounded Tendermint can wait with no proposal, and proof of work does not stop,
+beyond the previous. Tenderlink can wait with no proposal, and proof of work does not stop,
 so the wait ends with the next block. Strict Linearity also limits the BFT chain to one TFC per
 snapshot, and makes the snapshots of decided TFCs a strictly increasing sequence on one chain.
 
@@ -1424,7 +1424,7 @@ Crosslink has these security goals.
   local finalities.
 - **Liveness.** Proof-of-work blocks, rewards and transactions continue whatever the state of the BFT
   chain. The BFT chain decides a new TFC at a height when more than two thirds of the stake is honest
-  and the timing assumptions of bounded Tendermint hold. $\mathsf{fin}$ advances when a block of the
+  and the timing assumptions of Tenderlink hold. $\mathsf{fin}$ advances when a block of the
   best chain cites a decided TFC.
 
 The assumptions are these. The proof-of-work subprotocol has Prefix Consistency and Prefix
@@ -1470,7 +1470,7 @@ Liveness, in outline. The outline is not a proof.
   node's $\mathsf{fin}$. While these properties hold, F2 excludes no such chain. A stall of the
   BFT chain freezes $\mathsf{fin}$ and leaves Zcash fork choice above it unchanged.
 - **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive
-  within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for:
+  within Tenderlink's timeouts, and a proposal exists that honest finalizers will vote for:
   one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous
   snapshot. Proof of work supplies a new such proposal with every block unless best chains disagree
   about the snapshot, so a reorganization deeper than the proposal's lead delays the next TFC by
@@ -1493,8 +1493,8 @@ TODO: A security argument for Crosslink, in this book: safety and liveness under
 
 Crosslink is activated by a network upgrade, which also activates the transaction version that
 carries staking actions (Crosslink: Staking [^crosslink-staking]) and the block that carries a fat
-pointer. This ZIP requires Crosslink: Staking, Crosslink: Bounded Tendermint
-[^crosslink-bounded-tendermint] and Crosslink: Slash Forks [^crosslink-slash-forks], deployed with
+pointer. This ZIP requires Crosslink: Staking, Crosslink: BFT Protocol
+[^crosslink-bft-protocol] and Crosslink: Slash Forks [^crosslink-slash-forks], deployed with
 it. Before activation, a node follows the consensus rules of Zcash unchanged. At and after
 activation, a node applies this ZIP from the heights given under [Activation
 stages](#activation-stages).
@@ -1568,13 +1568,13 @@ Zcash Trailing Finality Layer book [^tfl-book].
 
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 
-[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+[^crosslink-bft-protocol]: [Draft ZIP: Crosslink: BFT Protocol](draft-shieldedlabs-crosslink-bft-protocol.md)
 
-[^crosslink-bounded-tendermint-decisions]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Decisions"](draft-shieldedlabs-crosslink-bounded-tendermint.md#decisions)
+[^crosslink-bft-protocol-decisions]: [Draft ZIP: Crosslink: BFT Protocol, section "Decisions"](draft-shieldedlabs-crosslink-bft-protocol.md#decisions)
 
-[^crosslink-bounded-tendermint-equivocation]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Equivocation"](draft-shieldedlabs-crosslink-bounded-tendermint.md#equivocation)
+[^crosslink-bft-protocol-equivocation]: [Draft ZIP: Crosslink: BFT Protocol, section "Equivocation"](draft-shieldedlabs-crosslink-bft-protocol.md#equivocation)
 
-[^crosslink-bounded-tendermint-votes]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Votes"](draft-shieldedlabs-crosslink-bounded-tendermint.md#votes)
+[^crosslink-bft-protocol-votes]: [Draft ZIP: Crosslink: BFT Protocol, section "Votes"](draft-shieldedlabs-crosslink-bft-protocol.md#votes)
 
 [^crosslink-networking-proofs-of-chain-work]: [Draft ZIP: Crosslink: Network Protocol, section "Proofs of chain work"](draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work)
 

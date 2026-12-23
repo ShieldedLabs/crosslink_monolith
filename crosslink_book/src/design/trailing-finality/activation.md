@@ -28,7 +28,7 @@ bring the chain into being:
 The gap from $h_1$ to $h_2$ is longer than the reorganization limit that Zcash nodes enforce. By
 the time any node reaches $h_2$, the block at $h_1$ is below the limit and so is the same on every
 chain the node can follow. Every node computes the same roster from it and the same genesis TFC,
-and bounded Tendermint's requirement that all finalizers share one view of the roster holds from
+and Tenderlink's requirement that all finalizers share one view of the roster holds from
 the first round without coordination. This is the bootstrap case of the general rule that the
 roster is a function of objective proof-of-work state ([Finality and Ledger
 State](finality-and-ledger-state.md#ledger-state)). The Mainnet values of the heights are open; the

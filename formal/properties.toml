@@ -1739,7 +1739,7 @@ inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
 id = "TL-S002"
 title = "Proposal choice"
 category = "Proposals"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 2. Only the designated proposer may propose. It must use its latest valid value and its
@@ -1767,7 +1767,7 @@ definitions = ["Proposer"]
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL2.cfg"]
 
@@ -1797,7 +1797,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Zebra#bft_after_nil_precommit"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -1812,7 +1812,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S003"
 title = "Prevote on a fresh proposal"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 3. Prevote nil if the proposal is invalid, cannot yet be accepted or conflicts with a
@@ -1841,7 +1841,7 @@ definitions = ["Conflict", "VoteChoice"]
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL3.cfg"]
 
@@ -1871,7 +1871,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Zebra#crosslink_bft_node_locked_on_a_value_does_not_prevote_a_fresh_one"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -1886,7 +1886,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S004"
 title = "Prevote on a re-proposal"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 4. A re-proposed value needs a prevote certificate for its advertised earlier round.
@@ -1917,7 +1917,7 @@ definitions = ["Certificate", "VoteChoice", "Conflict"]
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL4.cfg"]
 
@@ -1947,7 +1947,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Zebra#bft_after_nil_precommit"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -1962,7 +1962,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S007"
 title = "Precommit and lock on a prevote quorum"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 7. A valid proposal with a prevote quorum and the host’s approval becomes the valid value.
@@ -1993,7 +1993,7 @@ definitions = ["Certificate"]
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL7.cfg"]
 
@@ -2024,7 +2024,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Lean transitions"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -2040,7 +2040,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S008"
 title = "Nil precommit"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 8. A node in the prevote step may precommit nil on a quorum of nil prevotes or
@@ -2068,7 +2068,7 @@ definitions = []
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL8.cfg"]
 
@@ -2098,7 +2098,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Zebra#bft_after_nil_precommit"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -2113,7 +2113,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S012"
 title = "Decision on a precommit certificate"
 category = "Decisions"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
 Rule 12. Decide a non-nil value only with a valid proposal and a quorum of distinct
@@ -2143,7 +2143,7 @@ definitions = ["Certificate", "Proposer"]
 
 [property.correspondence.model]
 title = "Bounded choices"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ChoiceCases.tla"
 configs = ["TL12.cfg"]
 
@@ -2175,7 +2175,7 @@ inspect = ["Replay#project", "Checks#faults",
            "Zebra#crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
@@ -2190,7 +2190,7 @@ inspect = ["Replay#project", "Checks#faults",
 id = "TL-S011"
 title = "Round synchronisation"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/voting"
 requirement = """
 Rule 11. For each ordinary frame, jump to the greatest later round supported by more
@@ -2223,7 +2223,7 @@ definitions = ["Witness", "Power", "Signers", "Ballots", "Support"]
 
 [property.correspondence.model]
 title = "One frame and a weighted roster"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "JumpCases.tla"
 configs = ["JumpCases.cfg"]
 
@@ -2259,7 +2259,7 @@ claim = "Compare the round and retained certificate with the votes admitted from
 inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Configuration" = "tenderlink/src/engine.rs"
 "Core" = "tenderlink/src/engine/core.rs"
 "Probe" = "tenderlink/src/engine/observe.rs"
@@ -2274,7 +2274,7 @@ id = "TL-V001"
 aliases = ["P-048", "P-049", "P-050"]
 title = "Vote counting and equivocation"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/voting"
 requirement = """
 For each ordinary frame, count only prevotes and precommits for the resulting round.
@@ -2309,7 +2309,7 @@ definitions = ["Power", "Signers", "Ballots", "Column", "Supported", "ExpectedCo
 
 [property.correspondence.model]
 title = "Conflicting votes"
-origin = "Bounded Tendermint draft ZIP · Equivocation"
+origin = "BFT Protocol draft ZIP · Equivocation"
 model = "TableCases.tla"
 configs = ["TableCases.cfg"]
 
@@ -2360,7 +2360,7 @@ inspect = ["Engine#attach", "Core#receive_inner", "Probe#table", "Probe#observe_
            "Probe#finish_tally", "Replay#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Voting predicates" = "formal/consensus/spec/Voting.tla"
 "Engine" = "tenderlink/src/engine.rs"
 "Core" = "tenderlink/src/engine/core.rs"
@@ -2448,7 +2448,7 @@ inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_reques
            "Runtime tests#guided_round_catchup_via_predecessor_requires_precommit_timeout"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Service argument" = "tenderlink/PROOF.md"
 "Vote spec" = "formal/consensus/spec/Voting.tla"
 "Frame replay" = "formal/consensus/voting/TallyReplay.tla"
@@ -2594,7 +2594,7 @@ inspect = ["Probe#observe_signed", "Probe#observe_decision", "Choices#project",
 id = "TL-S000"
 title = "Starting a BFT height"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 0. After learning the previous height’s decision and its resulting roster, a node starts
@@ -2624,7 +2624,7 @@ definitions = []
 
 [property.correspondence.model]
 title = "Bounded heights"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL0.cfg"]
 
@@ -2655,7 +2655,7 @@ inspect = ["Probe#observe_height",
            "Observations#project"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
@@ -2669,7 +2669,7 @@ id = "TL-S001"
 aliases = ["P-035"]
 title = "Entering a round"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 1. Start round zero or move to a later round in the propose step. When advancing rounds,
@@ -2699,7 +2699,7 @@ definitions = ["Duration"]
 
 [property.correspondence.model]
 title = "Bounded rounds and timers"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL1.cfg"]
 
@@ -2732,7 +2732,7 @@ inspect = ["Probe#observe_entry",
            "Checks#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
@@ -2745,7 +2745,7 @@ inspect = ["Probe#observe_entry",
 id = "TL-S005"
 title = "Starting the prevote timer"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 5. A quorum of any prevotes starts the prevote timer once in the propose step and
@@ -2773,7 +2773,7 @@ definitions = ["AnyQuorum", "Duration", "TimerRequired"]
 
 [property.correspondence.model]
 title = "Bounded rounds and timers"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL5.cfg"]
 
@@ -2805,7 +2805,7 @@ inspect = ["Probe#observe_timers",
            "Checks#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
@@ -2819,7 +2819,7 @@ inspect = ["Probe#observe_timers",
 id = "TL-S006"
 title = "Nil prevote at expiry"
 category = "Voting"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 6. While proposing, prevote nil if either the propose timer or the prevote timer expires."""
@@ -2846,7 +2846,7 @@ definitions = ["Expired"]
 
 [property.correspondence.model]
 title = "Bounded rounds and timers"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL6.cfg"]
 
@@ -2881,7 +2881,7 @@ inspect = ["Probe#observe_signed",
            "Checks#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
@@ -2895,7 +2895,7 @@ inspect = ["Probe#observe_signed",
 id = "TL-S009"
 title = "Starting the precommit timer"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 9. A quorum of any precommits starts the precommit timer once, in any active step."""
@@ -2922,7 +2922,7 @@ definitions = ["AnyQuorum", "Duration", "TimerRequired"]
 
 [property.correspondence.model]
 title = "Bounded rounds and timers"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL9.cfg"]
 
@@ -2955,7 +2955,7 @@ inspect = ["Probe#observe_timers",
            "Checks#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
@@ -2970,7 +2970,7 @@ inspect = ["Probe#observe_timers",
 id = "TL-S010"
 title = "Advancing on timeout"
 category = "Rounds"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
 Rule 10. When the precommit timer expires and a quorum of precommits is counted, advance
@@ -2999,7 +2999,7 @@ definitions = ["AnyQuorum", "Expired", "MayAdvance"]
 
 [property.correspondence.model]
 title = "Bounded rounds and timers"
-origin = "Bounded Tendermint draft ZIP"
+origin = "BFT Protocol draft ZIP"
 model = "ClockCases.tla"
 configs = ["TL10.cfg"]
 
@@ -3032,7 +3032,7 @@ inspect = ["Probe#observe_entry",
            "Checks#faults"]
 
 [property.artifacts]
-"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
