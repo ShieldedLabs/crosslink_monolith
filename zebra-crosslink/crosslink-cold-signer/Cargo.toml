@@ -6,9 +6,13 @@ publish = false
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# For a network whose nodes are built with zebrad's feature of the same name.
+expensive-signatures = ["zcash_primitives/expensive-signatures"]
+
 [dependencies]
 hex = { workspace = true }
-zcash_primitives = { workspace = true, features = ["cold-signing"] }
+zcash_primitives = { workspace = true, features = ["blincs-signing"] }
 zcash_protocol = { workspace = true }
 
 [dev-dependencies]

@@ -709,7 +709,7 @@ fn crosslink_block_hashes_are_pinned() {
 ///
 /// Every input is fixed: BlockGen's timestamps and regtest solutions, the test keys' seeds, and
 /// deterministic signatures (RFC 6979 ECDSA for the transparent input, ed25519 for the bond,
-/// deterministic hybrid Ed25519 and ML-DSA-44 for the votes). The node
+/// the hot keys' for the votes). The node
 /// then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_staked_scene() {
@@ -785,8 +785,8 @@ fn crosslink_kat_signed_staked_scene() {
     assert_eq!(hex(&namespace_2.0), "UNRECORDED"); // @Todo: Record.
     // The fat pointers: the vote template (hash, height, round with the commit bit), then the
     // certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
-    // signature, whose scheme tag (3, the hybrid) is the last byte shown. A hybrid signature is
-    // 2,485 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
+    // signature, whose scheme tag (4, BLINCS) is the last byte shown. A BLINCS signature is
+    // 6,657 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
     let recorded_fat_pointers = [("UNRECORDED", "UNRECORDED"); 3]; // @Todo: Record.
     assert_eq!(
         [&bft0, &bft1, &bft2].map(|bft| {
@@ -4096,7 +4096,7 @@ fn vote_signature_over(template: [u8; 44], seed: &[u8], vote_namespace: &VoteNam
     signed.extend_from_slice(&vote_namespace.0);
     let signature = zebrad::crosslink::test_format::test_finalizer_hot_key(seed)
         .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
-        .expect("a hybrid key signs");
+        .expect("a hot key signs");
     (&signature).into()
 }
 
@@ -5374,7 +5374,7 @@ fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats
         this_finalizer,
         amount_zats,
         finalizer_signature: sign_finalizer_reward_conversion(&key, &test_chain_id(), this_finalizer, &unique_pubkey, amount_zats)
-            .expect("a hybrid hot key signs"),
+            .expect("a hot key signs"),
     })
 }
 
@@ -8615,7 +8615,7 @@ fn crosslink_hot_key_certificate_signed_for_another_cold_sign_request_is_refused
 fn fixture_hot_secret(seed: &[u8], key_version: u32) -> zcash_primitives::bft::scheme::SecretKey {
     let hot_seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&zebrad::crosslink::test_format::test_finalizer_secret(seed));
     zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &hot_seed, key_version)
-        .expect("a hybrid key derives from any seed")
+        .expect("a hot key derives from any seed")
 }
 
 /// A reward conversion is authorized by the hot key its finalizer last published. A fixture
@@ -8663,7 +8663,7 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
                     &unique_pubkey,
                     AMOUNT,
                 )
-                .expect("a hybrid hot key signs"),
+                .expect("a hot key signs"),
             }
         };
         let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
@@ -8709,12 +8709,12 @@ fn crosslink_reward_conversion_by_a_replaced_or_other_hot_key_is_refused_control
 const HOT_KEY_ROTATION_HEIGHT: u32 = 50;
 
 /// A fat pointer for `block` at `height`, round 0, signed by the scene's three synthetic finalizers
-/// at their roster positions, `rotated` signing with its version-1 hybrid hot key and the others
+/// at their roster positions, `rotated` signing with its version-1 hot key and the others
 /// with their version-0 hot keys.
 fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u64, rotated: u16, hot: &zcash_primitives::bft::scheme::SecretKey) -> FatPointerToTFC {
     let roster = scene.roster();
     // The others' version-0 keys; the rotated finalizer's is `hot`.
-    let keys: Vec<(usize, [u8; 32], Option<zcash_primitives::bft::scheme::SecretKey>)> = scene
+    let keys: Vec<(usize, [u8; 32], Option<&zcash_primitives::bft::scheme::SecretKey>)> = scene
         .finalizers
         .iter()
         .map(|&k| {
@@ -8725,12 +8725,12 @@ fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u
         })
         .collect();
     let signers: Vec<(usize, [u8; 32], &zcash_primitives::bft::scheme::SecretKey)> =
-        keys.iter().map(|(position, identity, key)| (*position, *identity, key.as_ref().unwrap_or(hot))).collect();
+        keys.iter().map(|(position, identity, key)| (*position, *identity, key.unwrap_or(hot))).collect();
     certificate_signed_by(block, height, &signers)
 }
 
 /// Validity per (identity, height): the PoW block at `HOT_KEY_ROTATION_HEIGHT` publishes a
-/// synthetic finalizer's certificate for a hybrid hot key of version 1. Height h decides the block
+/// synthetic finalizer's certificate for a hot key of version 1. Height h decides the block
 /// at 20 + h, so the roster for height 30 comes from block 49, before the certificate, and names
 /// the finalizer's version-0 hot key; the roster for height 31 comes from block 50 and names the new
 /// key. Height 30's certificate is refused with the new key and taken with the old; height 31's is
@@ -8740,11 +8740,11 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
     let hot = zcash_primitives::bft::scheme::SecretKey::derive(
-        zcash_primitives::bft::scheme::Scheme::MlDsa44Ed25519,
+        zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
         &[0x52; 32],
         1,
     )
-    .expect("a hybrid key derives from any seed");
+    .expect("a hot key derives from any seed");
     let hot_public = hot.public_key();
     let certificate_tx = |height: u32, upgrade: NetworkUpgrade, finalizers: &[u16; 3]| {
         if height != HOT_KEY_ROTATION_HEIGHT {
@@ -9227,8 +9227,9 @@ fn certificate_signed_by(block: &TFC, height: u64, signers: &[(usize, [u8; 32], 
 /// a quorum, so the node does not take the height.
 fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     use zcash_primitives::bft::{
+        hot_key::NODE_HOT_KEY_SCHEME,
         identity::ColdIdentity,
-        scheme::{ColdSecretKey, Scheme, SecretKey},
+        scheme::{ColdSecretKey, SecretKey},
     };
     set_test_name(name);
     const STAKE: u64 = 10_000_000;
@@ -9242,7 +9243,7 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let colds: Vec<ColdSecretKey> = (0..4u8).map(|i| ColdSecretKey::from_cold_seed(&[0x80 + i; 32])).collect();
-    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
+    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x90 + i; 32], 0).unwrap()).collect();
     let cold_identities: Vec<ColdIdentity> =
         colds.iter().zip(0..4u8).map(|(cold, i)| ColdIdentity::derive(&[0x80 + i; 32], &chain_id, &cold.public_key())).collect();
     let identities: Vec<[u8; 32]> = cold_identities.iter().map(|identity| identity.identity).collect();

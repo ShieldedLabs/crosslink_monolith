@@ -579,8 +579,8 @@ the network's genesis block hash, the hash of its cold key and its intent commit
 
 Rules, in addition to G1, G2, G8 and G9:
 
-- **PK1.** The certificate names the network's genesis block, the Ed25519 part of its hot key is a
-  valid point not of small order, and its cold signature verifies under its cold key.
+- **PK1.** The certificate names the network's genesis block, its hot key is a BLINCS key, and its
+  cold signature verifies under its cold key.
 - **PK2.** Its key version is greater than that of the hot key in force for its identity in
   $\Sigma$, if there is one.
 - **PK3.** There is no staking day condition.

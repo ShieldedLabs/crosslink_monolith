@@ -138,7 +138,7 @@ fn blocking_work_on_a_runtime_worker_lets_the_worker_s_other_tasks_run() {
 }
 
 /// A vote or header carries its signatures by length, not in buffers as long as the longest
-/// signature (2,485 bytes, the hybrid's): an Ed25519 one inline, a longer one shared.
+/// signature (6,657 bytes, BLINCS's): an Ed25519 one inline, a longer one shared.
 #[test]
 fn a_vote_and_a_header_are_small_whatever_the_build_can_verify() {
     assert!(std::mem::size_of::<Vote>() <= 256, "{}", std::mem::size_of::<Vote>());

@@ -4,7 +4,7 @@ use std::{eprintln, format, vec};
 use super::*;
 
 const SEED: [u8; 32] = [7; 32];
-const SCHEMES: [Scheme; 2] = [Scheme::Ed25519, Scheme::MlDsa44Ed25519];
+const SCHEMES: [Scheme; 3] = [Scheme::Ed25519, Scheme::MlDsa44Ed25519, Scheme::Blincs];
 
 fn hex_of(bytes: &[u8]) -> String {
     hex::encode(bytes)
@@ -70,7 +70,76 @@ fn keys_and_signatures_read_back_from_their_tagged_bytes_and_nothing_else_does()
 fn hybrid_sizes_are_the_drafts() {
     assert_eq!((ML_DSA_44_PUBLIC_KEY_BYTES, ML_DSA_44_SIGNATURE_BYTES), (1312, 2420));
     assert_eq!((HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES), (1344, 2484));
-    assert_eq!((MAX_TAGGED_PUBLIC_KEY_BYTES, MAX_TAGGED_SIGNATURE_BYTES), (1345, 2485));
+    // The longest key is the hybrid's and the longest signature BLINCS's.
+    assert_eq!((MAX_TAGGED_PUBLIC_KEY_BYTES, MAX_TAGGED_SIGNATURE_BYTES), (1345, 6657));
+}
+
+/// What a BLINCS hot key signs for a vote is what `pq-fat-pointer` proves. `prover_message` is
+/// `Vote::message` of `pq-fat-pointer/statement/src/lib.rs`, written out here with the reference
+/// `blake3` crate because the two workspaces share no crate. Votes, namespaces and keys are
+/// random; a signature of a random vote verifies over the prover's 32 bytes alone, and refuses a
+/// change to anything but the signer's identity, which the message leaves out.
+#[test]
+fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
+    use crate::bft::{BftHeight64, PubKeyID, TFCHash, Vote, VoteNamespace, VOTE_SIGNATURE_CONTEXT};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let seed: u64 = rand::random();
+    eprintln!("seed {seed}");
+    let mut rng = StdRng::seed_from_u64(seed);
+
+    let prover_message = |key: &[u8; BLINCS_PUBLIC_KEY_BYTES], vote: &Vote, namespace: &[u8; 32]| {
+        let round = vote.round as u32 | if vote.typ { 1 << 31 } else { 0 };
+        let mut h = blake3::Hasher::new_derive_key("crosslink_zkp_epoch 2026-12-18 identity v1");
+        h.update(namespace).update(&vote.value.0).update(&vote.height.0.to_le_bytes()).update(&round.to_le_bytes());
+        *blake3::keyed_hash(h.finalize().as_bytes(), key).as_bytes()
+    };
+    let random_vote = |rng: &mut StdRng| Vote {
+        validator_address: PubKeyID(rng.gen()),
+        value: TFCHash(rng.gen()),
+        height: BftHeight64(rng.gen::<u64>() >> rng.gen_range(0..64)),
+        typ: rng.gen(),
+        round: (rng.gen::<u32>() >> rng.gen_range(1..32)) as i32,
+    };
+
+    for _ in 0..100_000 {
+        let mut key = [0; BLINCS_PUBLIC_KEY_BYTES];
+        rng.fill(&mut key[..]);
+        let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.gen()));
+        assert_eq!(
+            blincs_vote_message(&key, &namespace.signed_vote_bytes(&vote.to_bytes())),
+            prover_message(&key, &vote, &namespace.0),
+            "{vote:?} {}",
+            hex_of(&namespace.0)
+        );
+    }
+
+    let mut refused = [0u32; 5];
+    while refused.iter().any(|&count| count < 8) {
+        let key = SecretKey::derive(Scheme::Blincs, &rng.gen(), rng.gen()).unwrap();
+        let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
+        for _ in 0..4 {
+            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.gen()));
+            let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
+            let Signature::Blincs(body) = &signature else { unreachable!() };
+            let id = blincs_verify::SignetId::from_bytes(&public);
+            assert!(id.verify(&prover_message(&public, &vote, &namespace.0), body).is_ok());
+            vote.validator_address = PubKeyID(rng.gen());
+            let verifies = |vote: &Vote, namespace: &VoteNamespace| {
+                key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
+            };
+            assert!(verifies(&vote, &namespace));
+            let changed = rng.gen_range(0..refused.len());
+            match changed {
+                0 => vote.value.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
+                1 => vote.height.0 ^= 1 << rng.gen_range(0..64),
+                2 => vote.round ^= 1 << rng.gen_range(0..31),
+                3 => vote.typ = !vote.typ,
+                _ => namespace.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
+            }
+            assert!(!verifies(&vote, &namespace), "field {changed}");
+            refused[changed] += 1;
+        }
+    }
 }
 
 /// Neither half of a hybrid signature can be taken off and used alone: each verifies only as
@@ -119,7 +188,7 @@ fn a_hybrid_key_with_a_bad_ed25519_half_verifies_nothing() {
     let sig = key.sign(b"c", b"m").unwrap();
     let mut bytes = *match key.public_key() {
         PublicKey::MlDsa44Ed25519(public) => public,
-        PublicKey::Ed25519(_) => unreachable!(),
+        PublicKey::Ed25519(_) | PublicKey::Blincs(_) => unreachable!(),
     }
     .as_bytes();
     // y = 2 has no x on the curve.
@@ -460,10 +529,9 @@ fn a_cold_key_given_its_public_key_signs_as_the_seed_does() {
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrong.sign_with_randomness(&[1; 32], b"cert", b"m"))).is_err());
 }
 
-/// BLINCS has its own tag, 4, which the hot-key parsers refuse and the cold-key parsers take;
-/// hot-key tags are the other way about.
+/// BLINCS's tag is 4, for hot and cold keys alike, and the cold-key parsers take no other.
 #[test]
-fn cold_keys_have_their_own_tag_and_never_parse_as_hot_keys() {
+fn cold_keys_are_blincs_alone() {
     let cold = ColdSecretKey::from_cold_seed(&SEED);
     let public = cold.public_key();
     let sig = cold.sign(test_salt(), b"c", b"m").unwrap();
@@ -471,26 +539,24 @@ fn cold_keys_have_their_own_tag_and_never_parse_as_hot_keys() {
     assert_eq!((public_bytes[0], public_bytes.len()), (4, 49));
     assert_eq!((sig_bytes[0], sig_bytes.len()), (4, 6657));
     assert_eq!(Scheme::from_tag(4), Some(Scheme::Blincs));
-    assert!(!Scheme::Blincs.is_hot() && Scheme::Ed25519.is_hot() && Scheme::MlDsa44Ed25519.is_hot());
     assert_eq!(ColdPublicKey::from_bytes(&public_bytes), Some(public));
     assert_eq!(ColdSignature::from_bytes(&sig_bytes), Some(sig.clone()));
     assert_eq!(ColdSignature::from_bytes(&sig_bytes[..sig_bytes.len() - 1]), None, "short");
     assert_eq!(ColdPublicKey::tagged_len(4), Some(49));
     assert_eq!(ColdSignature::tagged_len(4), Some(6657));
-    assert_eq!(PublicKey::from_bytes(&public_bytes), None);
-    assert_eq!(Signature::from_bytes(&sig_bytes), None);
-    assert_eq!(TaggedSignature::from_bytes(&sig_bytes), None);
-    assert_eq!((Scheme::tagged_public_key_len(4), Scheme::tagged_signature_len(4)), (None, None));
-    assert!(matches!(SecretKey::derive(Scheme::Blincs, &SEED, 0), Err(Error::NotHot)));
-    for scheme in SCHEMES {
+    assert_eq!((Scheme::tagged_public_key_len(4), Scheme::tagged_signature_len(4)), (Some(49), Some(6657)));
+    for scheme in [Scheme::Ed25519, Scheme::MlDsa44Ed25519] {
         let hot = SecretKey::derive(scheme, &SEED, 0).unwrap();
         assert_eq!(ColdPublicKey::from_bytes(&hot.public_key().to_bytes()), None, "{scheme:?}");
         assert_eq!(ColdSignature::from_bytes(&hot.sign(b"c", b"m").unwrap().to_bytes()), None, "{scheme:?}");
         assert_eq!((ColdPublicKey::tagged_len(scheme as u8), ColdSignature::tagged_len(scheme as u8)), (None, None));
     }
-    // A hot key never verifies a cold signature's bytes.
-    let hot = SecretKey::derive(Scheme::Ed25519, &SEED, 0).unwrap().public_key();
-    assert!(!hot.verify_tagged(b"c", b"m", &sig_bytes));
+    // One seed gives unrelated hot and cold keys, and neither verifies the other's signature.
+    let hot = SecretKey::derive(Scheme::Blincs, &SEED, 0).unwrap();
+    assert_ne!(hot.public_key().to_bytes(), public_bytes);
+    assert!(!hot.public_key().verify_tagged(b"c", b"m", &sig_bytes));
+    let hot_sig = ColdSignature::from_bytes(&hot.sign(b"c", b"m").unwrap().to_bytes()).unwrap();
+    assert!(!public.verify(b"c", b"m", &hot_sig));
 }
 
 #[test]
@@ -502,7 +568,7 @@ fn a_signature_of_one_scheme_never_verifies_under_another() {
     assert!(!hybrid.public_key().verify(b"c", b"m", &ed_sig));
     assert!(!ed.public_key().verify(b"c", b"m", &hybrid_sig));
     // Nor under the Ed25519 key that is the hybrid's own Ed25519 half.
-    assert!(!PublicKey::Ed25519(hybrid.public_key().ed25519_part()).verify(b"c", b"m", &hybrid_sig));
+    assert!(!PublicKey::Ed25519(hybrid.public_key().ed25519_part().unwrap()).verify(b"c", b"m", &hybrid_sig));
 }
 
 /// The derivation is pinned: a wallet recovers its keys from the seed alone, so a change to it
@@ -521,7 +587,13 @@ fn derived_keys_are_pinned() {
     let (ml_dsa_half, _) = ml_dsa_44::KG::keygen_from_seed(&blake3::derive_key(HYBRID_ML_DSA_CONTEXT, &input));
     assert_eq!(&ml_dsa_half.into_bytes()[..], &hybrid.public.as_bytes()[..ML_DSA_44_PUBLIC_KEY_BYTES]);
     let ed_half = SecretKey::Ed25519(ed25519_zebra::SigningKey::from(blake3::derive_key(HYBRID_ED25519_CONTEXT, &input)));
-    assert_eq!(ed_half.public_key().ed25519_part(), hybrid.public.ed25519());
+    assert_eq!(ed_half.public_key().ed25519_part(), Some(hybrid.public.ed25519()));
+    // A BLINCS key's 64-byte keypair seed, likewise.
+    let mut keypair_seed = [0u8; blincs::SEED_LEN];
+    let input = derivation_input(Scheme::Blincs, &SEED, 0);
+    blake3::Hasher::new_derive_key("Crosslink hot key v1 BLINCS seed").update(&input).finalize_xof().fill(&mut keypair_seed);
+    let blincs_key = SecretKey::derive(Scheme::Blincs, &SEED, 0).unwrap().public_key();
+    assert_eq!(blincs_key, PublicKey::Blincs(*blincs::Signet::from_seed(&keypair_seed).id().as_bytes()));
 }
 
 /// Times making a key, signing and verifying for each scheme. Run with
@@ -554,8 +626,8 @@ fn bench_signature_schemes() {
             scheme.signature_len(),
         );
     }
-    // BLINCS, with the salt state re-initialised before each signature as a cold key signs, and
-    // a hot-key certificate's message (about 1,450 bytes with a hybrid hot key).
+    // A BLINCS cold key, with the salt state re-initialised before each signature, and the
+    // longest hot-key certificate's message (about 1,450 bytes, with a hybrid hot key).
     let started = Instant::now();
     let cold = ColdSecretKey::from_cold_seed(&SEED);
     let keygen = started.elapsed();
@@ -571,7 +643,7 @@ fn bench_signature_schemes() {
     }
     let verify = started.elapsed() / N;
     eprintln!(
-        "Blincs: key {keygen:?}, sign {sign:?} (salt re-initialised each time), verify {verify:?}, public key {} B, signature {} B",
+        "Blincs, cold: key {keygen:?}, sign {sign:?} (salt re-initialised each time), verify {verify:?}, public key {} B, signature {} B",
         Scheme::Blincs.public_key_len(),
         Scheme::Blincs.signature_len(),
     );

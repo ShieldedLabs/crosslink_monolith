@@ -16,7 +16,7 @@ use super::identity::{cold_key_hash, identity_of};
 use super::scheme::{self, ColdPublicKey, ColdSignature, PublicKey, Scheme};
 use super::{PubKeyID, PubKeyIDExt};
 
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 use super::scheme::ColdSecretKey;
 
 /// The context the cold key signs a certificate under.
@@ -71,8 +71,8 @@ pub enum CertificateError {
     WrongChain,
     /// The cold key did not sign it.
     BadColdSignature,
-    /// Its hot key is no hybrid key, or no signature can verify under it, or anyone can make
-    /// one that does.
+    /// Its hot key is not of [`NODE_HOT_KEY_SCHEME`], or no signature can verify under it, or
+    /// anyone can make one that does.
     UnusableHotKey,
 }
 
@@ -161,7 +161,7 @@ impl HotKeyCertificate {
 
     /// The certificate `cold` signs for its identity's `hot_key` of `key_version`, with its salt
     /// state in the file `salt` (`ColdSecretKey::sign`).
-    #[cfg(any(test, feature = "cold-signing"))]
+    #[cfg(any(test, feature = "blincs-signing"))]
     pub fn sign(
         chain_id: [u8; 32],
         key_version: u64,
@@ -257,17 +257,20 @@ pub fn supersedes(key_version: u64, in_force: Option<u64>) -> bool {
     in_force.is_none_or(|in_force| key_version > in_force)
 }
 
-/// Whether a roster may name `key`: it must be a hybrid of Ed25519 and ML-DSA-44
-/// ([`NODE_HOT_KEY_SCHEME`]), and its Ed25519 half must decode and must not be small order, or no
-/// vote could verify under it, or anyone could make that half's signature. Any bytes are an
-/// ML-DSA-44 key. A key of any other scheme, Ed25519 alone included, is refused: it gives no
-/// post-quantum security.
+/// Whether a roster may name `key`: it must be of [`NODE_HOT_KEY_SCHEME`]. Any 48 bytes are a
+/// BLINCS key. A hybrid key's Ed25519 half must decode and must not be small order, or no vote
+/// could verify under it, or anyone could make that half's signature; any bytes are an ML-DSA-44
+/// key. Ed25519 alone is refused in every build: it gives no post-quantum security.
 pub fn hot_key_is_usable(key: &PublicKey) -> bool {
-    let PublicKey::MlDsa44Ed25519(key) = key else {
-        return false;
-    };
-    let ed25519 = key.ed25519();
-    ed25519_zebra::VerificationKey::try_from(ed25519).is_ok() && !PubKeyID(ed25519).is_small_order()
+    key.scheme() == NODE_HOT_KEY_SCHEME
+        && match key {
+            PublicKey::Ed25519(_) => false,
+            PublicKey::Blincs(_) => true,
+            PublicKey::MlDsa44Ed25519(key) => {
+                let ed25519 = key.ed25519();
+                ed25519_zebra::VerificationKey::try_from(ed25519).is_ok() && !PubKeyID(ed25519).is_small_order()
+            }
+        }
 }
 
 impl PartialOrd for HotKeyCertificate {
@@ -334,7 +337,7 @@ impl PublishedHotKey {
 
 /// The seed a node's hot keys derive from: version `v` is
 /// `SecretKey::derive(NODE_HOT_KEY_SCHEME, &seed, v)` (PoC shortcut S5: the node holds its keys).
-/// One seed gives both halves of every version's hybrid key (`SecretKey::derive`).
+/// One seed gives every version's key, both halves of a hybrid one (`SecretKey::derive`).
 pub fn node_hot_key_seed(node_secret: &[u8; 32]) -> [u8; 32] {
     let mut seed = [0; 32];
     scheme::derive(HOT_SEED_CONTEXT, node_secret, &mut seed);
@@ -346,9 +349,12 @@ pub const HOT_SEED_CONTEXT: &str = "Crosslink hot seed v1";
 /// The BLAKE3 key-derivation context of [`node_cold_seed`].
 pub const COLD_SEED_CONTEXT: &str = "Crosslink cold seed v1";
 
-/// The scheme of a node's hot keys: the hybrid of Ed25519 and ML-DSA-44, the only scheme a
-/// certificate may name ([`hot_key_is_usable`]).
-pub const NODE_HOT_KEY_SCHEME: Scheme = Scheme::MlDsa44Ed25519;
+/// The scheme of a node's hot keys, the only one a certificate may name ([`hot_key_is_usable`]):
+/// BLINCS, whose signatures `pq-fat-pointer` can prove, or with the feature
+/// `expensive-signatures` the hybrid of Ed25519 and ML-DSA-44, which it cannot. Every node of a
+/// network is built with the same one: each refuses the other's certificates, and so its blocks.
+pub const NODE_HOT_KEY_SCHEME: Scheme =
+    if cfg!(feature = "expensive-signatures") { Scheme::MlDsa44Ed25519 } else { Scheme::Blincs };
 
 /// A node's cold seed, from its secret (PoC shortcut S5: the cold key lives on the node, not
 /// air-gapped). The BLINCS cold key and the intent secret derive from it.
@@ -359,7 +365,7 @@ pub fn node_cold_seed(node_secret: &[u8; 32]) -> [u8; 32] {
 }
 
 /// A node's BLINCS cold key, from its secret's cold seed ([`node_cold_seed`]).
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 pub fn node_cold_key(node_secret: &[u8; 32]) -> ColdSecretKey {
     ColdSecretKey::from_cold_seed(&node_cold_seed(node_secret))
 }

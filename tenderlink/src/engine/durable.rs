@@ -76,15 +76,16 @@ impl Metrics {
     }
 }
 
-// Slots are sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's).
-const MAGIC: &[u8; 8] = b"BFTIMG04";
-const VERSION: u32 = 4;
+// Slots are sized for the longest tagged key (the hybrid's) and signature (BLINCS's) of any build
+// (`MAX_TAGGED_*`).
+const MAGIC: &[u8; 8] = b"BFTIMG05";
+const VERSION: u32 = 5;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
 // The four headers (three slots and the own header) and the three own votes are counted
-// apart, at their longest: with hybrid signatures each is about 5 KB co-signed, past the 4 KB.
+// apart, at their longest: with BLINCS signatures each is about 13 KB co-signed, past the 4 KB.
 const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
 // Identity, tagged hot key, key version and weight.
 const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
@@ -1538,10 +1539,14 @@ mod tests {
         let longest = || Sig::from_tagged(zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes()).unwrap();
         let cosig = || Some(CoSig { key_version: u64::MAX, signature: longest() });
         let mut m = populated(limits);
+        // The longest key is the hybrid's and the longest signature BLINCS's: every member has a
+        // hybrid key but the headers' signers.
+        let signers: Vec<usize> = m.headers.iter().chain([&*m.own_header]).flatten().map(|h| h.content.signer as usize).collect();
         for config in m.configs.iter_mut().flatten() {
             let mut members = config.members.clone();
-            for member in members.iter_mut() {
-                member.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap().public_key();
+            for (i, member) in members.iter_mut().enumerate() {
+                let scheme = if signers.contains(&i) { Scheme::Blincs } else { Scheme::MlDsa44Ed25519 };
+                member.hot_key = SecretKey::derive(scheme, &member.identity, 0).unwrap().public_key();
                 member.key_version = u64::MAX;
             }
             *config = if config.crosslink {
@@ -1564,13 +1569,12 @@ mod tests {
             *region = vec![vote(VoteKind::Precommit); limits.max_members];
         }
         // Opening a store checks each slot header against its body and signer, so each is
-        // signed again under the hybrid keys, whose signature is the longest a scheme makes; the
-        // co-signature is not checked there.
+        // signed again under its signer's BLINCS key; the co-signature is not checked there.
         let c = m.configs[0].clone().unwrap();
         for header in m.headers.iter_mut().chain([&mut *m.own_header]) {
             let h = header.as_mut().unwrap();
             let member = &c.members[h.content.signer as usize];
-            let secret = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap();
+            let secret = SecretKey::derive(Scheme::Blincs, &member.identity, 0).unwrap();
             let keys = HotKeys::with_key(member.identity, member.key_version, secret);
             h.signature = keys.sign(member.key_version, context::PROPOSAL, &Header::message(&c, h.content)).unwrap();
             assert_eq!(h.signature.len(), longest().len());

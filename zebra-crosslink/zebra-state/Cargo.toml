@@ -81,9 +81,9 @@ tracing = { workspace = true }
 
 sapling-crypto = { workspace = true }
 zcash_history = { workspace = true }
-# `cold-signing`: the node signs its hot-key certificates with its own BLINCS cold key (the
-# proof of concept's test signer); verification needs no feature.
-zcash_primitives = { workspace = true, features = ["cold-signing"] }
+# `blincs-signing`: the node signs BFT messages with a BLINCS hot key, and its hot-key certificates
+# with its own BLINCS cold key (the proof of concept's test signer); verification needs no feature.
+zcash_primitives = { workspace = true, features = ["blincs-signing"] }
 zcash_protocol = { workspace = true }
 
 # elasticsearch specific dependencies.

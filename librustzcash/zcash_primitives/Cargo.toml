@@ -32,9 +32,9 @@ blake3 = "1.8.2"
 # BLAKE3 for the post-quantum design's hashes (`bft::scheme::derive`): the fork BLINCS depends on.
 # Pinned exactly, as BLINCS pins it.
 blake3-servil-core = "=0.20.0"
-# BLINCS (SLINCS-128[BLAKE3], revision 2026-12-10-r2) for cold keys in `bft::scheme`:
-# `blincs-verify` (no_std) verifies; `blincs` signs, only behind `cold-signing` (a node's test
-# signer and tools, never a verifier). Unreleased, so pinned to a git revision; both pin
+# BLINCS (SLINCS-128[BLAKE3], revision 2026-12-10-r2) for hot and cold keys in `bft::scheme`:
+# `blincs-verify` (no_std) verifies; `blincs` signs, only behind `blincs-signing` (nodes and
+# signing tools, never a verifier). Unreleased, so pinned to a git revision; both pin
 # `blake3-servil-core` =0.20.0, as above.
 blincs-verify = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
 blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865", optional = true }
@@ -118,7 +118,7 @@ zcash_protocol = { workspace = true, features = ["local-consensus", "test-depend
 zip32.workspace = true
 # A second ML-DSA implementation, to cross-check the hybrid's ML-DSA half against.
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa44"] }
-# BLINCS signing for the cold-key tests, as `cold-signing` enables it.
+# BLINCS signing for the tests, as `blincs-signing` enables it.
 blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
 
 [target.'cfg(unix)'.dev-dependencies]
@@ -161,9 +161,14 @@ test-dependencies = [
     "zcash_protocol/test-dependencies",
 ]
 
-## Signing with BLINCS cold keys (`bft::scheme::ColdSecretKey`): for a node's test signer and
-## offline tools. Verification never needs it.
-cold-signing = ["dep:blincs"]
+## Signing with BLINCS hot and cold keys (`bft::scheme::{SecretKey::Blincs, ColdSecretKey}`): for
+## nodes and offline signing tools. Verification never needs it.
+blincs-signing = ["dep:blincs"]
+
+## Hot keys are the hybrid of Ed25519 and ML-DSA-44, in place of BLINCS
+## (`bft::hot_key::NODE_HOT_KEY_SCHEME`). A network's nodes and wallets are all built with it or
+## all without it.
+expensive-signatures = []
 
 ## A feature used to isolate tests that are expensive to run. Test-only.
 expensive-tests = []

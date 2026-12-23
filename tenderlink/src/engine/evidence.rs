@@ -7,8 +7,8 @@
 //! what, and which vote carried a co-signature by the identity's newest hot key.
 //!
 //! Duplicates and conflicts are judged by identity and signed message, never by signature bytes:
-//! a hybrid hot key signs with randomness, so the same vote signed twice is two byte strings for
-//! one message, and that is no equivocation.
+//! a finalizer may sign with fresh randomness, so the same vote signed twice can be two byte
+//! strings for one message, and that is no equivocation.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -21,9 +21,9 @@ const HEIGHTS_KEPT: u64 = 2;
 
 /// The most first votes kept for one identity at one height, across rounds and steps: an honest
 /// member signs two a round, so this covers several rounds. A member can sign valid votes for
-/// many rounds (only `check_round` bounds them), each up to two signatures long (about 5 KB with
-/// hybrid signatures), so without this a flood would hold hundreds of MB; past it, that member's further
-/// rounds at the height are not noted.
+/// many rounds (only `check_round` bounds them), each up to two signatures long (about 13 KB with
+/// BLINCS signatures), so without this a flood would hold hundreds of MB; past it, that member's
+/// further rounds at the height are not noted.
 const FIRST_VOTES_PER_IDENTITY: usize = 8;
 
 /// The most first votes kept, whatever their heights (100 members, two heights and

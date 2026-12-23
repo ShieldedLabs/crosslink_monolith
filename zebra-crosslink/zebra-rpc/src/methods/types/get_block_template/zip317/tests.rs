@@ -135,29 +135,35 @@ fn includes_tx_with_selected_dependencies() {
     );
 }
 
-/// A block with a hybrid certificate signed by a full roster of 100 fits with room for
-/// transactions. The template reserves the certificate, and the block parses whole.
+/// A block with a certificate signed by a full roster of 100 fits with room for transactions,
+/// whichever scheme the hot keys are of. The template reserves the certificate, and the block
+/// parses whole.
 #[test]
-fn hundred_signer_hybrid_certificate_block_fits() {
+fn hundred_signer_certificate_block_fits() {
+    use zcash_primitives::bft::scheme::Scheme;
+    hundred_signer_block_fits(Scheme::Blincs, 6_657, 667_250);
+    hundred_signer_block_fits(Scheme::MlDsa44Ed25519, 2_485, 250_050);
+}
+
+fn hundred_signer_block_fits(scheme: zcash_primitives::bft::scheme::Scheme, signature_bytes: usize, expected_reserved: usize) {
     use zebra_chain::{
         block::Block,
         serialization::{ZcashDeserializeInto, ZcashSerialize},
     };
-    use zcash_primitives::bft::scheme::{Scheme, TaggedSignature};
+    use zcash_primitives::bft::scheme::TaggedSignature;
 
     const SIGNERS: usize = 100;
-    let mut hybrid = vec![0; 1 + Scheme::MlDsa44Ed25519.signature_len()];
-    hybrid[0] = Scheme::MlDsa44Ed25519 as u8;
-    let hybrid = TaggedSignature::from_bytes(&hybrid).expect("a hybrid-length tagged signature");
-    assert_eq!(hybrid.as_bytes().len(), 2_485);
+    let mut signature = vec![0; signature_bytes];
+    signature[0] = scheme as u8;
+    let signature = TaggedSignature::from_bytes(&signature).expect("a tagged signature of the scheme's length");
     let mut pointer = FatPointerToTFC::null();
     pointer.vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    pointer.certificate = Certificate::from_signers((0..SIGNERS).map(|i| (i, hybrid.clone()))).unwrap();
-    assert_eq!(pointer.certificate.serialized_size(), 16 + SIGNERS * 2_485);
+    pointer.certificate = Certificate::from_signers((0..SIGNERS).map(|i| (i, signature.clone()))).unwrap();
+    assert_eq!(pointer.certificate.serialized_size(), 16 + SIGNERS * signature_bytes);
 
     let reserved = non_transaction_block_bytes(&pointer);
-    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + SIGNERS * 2_485);
-    assert_eq!(reserved, 250_050);
+    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + SIGNERS * signature_bytes);
+    assert_eq!(reserved, expected_reserved);
     assert!(
         reserved as u64 + 1_000_000 < MAX_BLOCK_BYTES,
         "a {reserved}-byte certificate leaves at least 1,000,000 bytes for transactions"

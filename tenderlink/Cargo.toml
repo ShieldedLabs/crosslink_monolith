@@ -27,6 +27,16 @@ lto = false
 [profile.dev.package.fips204]
 opt-level = 3
 
+# BLINCS, the other post-quantum hot key: unoptimized, making a key takes seconds.
+[profile.dev.package.blincs]
+opt-level = 3
+
+[profile.dev.package.blincs-verify]
+opt-level = 3
+
+[profile.dev.package.blake3-servil-core]
+opt-level = 3
+
 [profile.dev.package.keccak]
 opt-level = 3
 
@@ -46,7 +56,7 @@ libc = "0.2.182"
 rand = "0.9.2"
 rand_chacha = "0.9.0"
 tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "net", "sync", "time"] }
-zcash_primitives = { path = "../librustzcash/zcash_primitives" } # version = "2.0"
+zcash_primitives = { path = "../librustzcash/zcash_primitives", features = ["blincs-signing"] } # version = "2.0"
 zebra-debug-time = { path = "../zebra-crosslink/zebra-debug-time", features = ["timers"] }
 
 [dev-dependencies]

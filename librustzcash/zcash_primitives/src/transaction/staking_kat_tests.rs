@@ -24,7 +24,7 @@ fn finalizer(seed: u8) -> FinalizerAddress {
 /// One action per wire tag, in tag order.
 fn actions() -> [StakingAction; 5] {
     let a = finalizer(7);
-    // A hybrid hot key, the only scheme a hot key may be; it signs deterministically.
+    // A hybrid hot key in every build: the encodings pinned here read the scheme from the tag.
     let hot_a = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
     let b = finalizer(8);
     let unbond = StakingAction::Unbond { unique_pubkey: BOND_KEY, signature: BOND_SIG, spends: SPENDS };

@@ -121,7 +121,7 @@ fn kat_namespace_below_certificate_height() {
 fn kat_tenderlink_roster_order() {
     // The order follows from stakes and identities alone, so every member names one hot key.
     let hot_key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
-        .expect("hybrid keys derive from any seed")
+        .expect("a hot key derives from any seed")
         .public_key();
     let member = |key: u8, stake: u64| RosterMember {
         pub_key: PubKeyID([key; 32]),

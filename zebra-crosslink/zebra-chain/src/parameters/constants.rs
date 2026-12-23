@@ -40,9 +40,18 @@ pub mod magics {
     /// The regtest, see <https://github.com/zcash/zcash/blob/master/src/chainparams.cpp#L716-L719>
     pub const REGTEST: Magic = Magic([0xaa, 0xe8, 0x3f, 0x5f]);
     /// The Crosslink featurenet ("ClT2"), a configured testnet (zebrad's default config).
-    pub const CROSSLINK_FEATURENET: Magic = Magic(*b"ClT2");
+    pub const CROSSLINK_FEATURENET: Magic = crosslink(*b"ClT2");
     /// The Crosslink nightly network ("CNi2"), a configured testnet (zebrad's default config on nightly builds).
-    pub const CROSSLINK_NIGHTLYNET: Magic = Magic(*b"CNi2");
+    pub const CROSSLINK_NIGHTLYNET: Magic = crosslink(*b"CNi2");
+
+    /// The magic `name`, with its top bit set in a build whose hot keys are hybrid
+    /// (zcash_primitives's `expensive-signatures`): such a build and one without it refuse each
+    /// other's blocks, so they stay off each other's networks.
+    const fn crosslink(name: [u8; 4]) -> Magic {
+        use zcash_primitives::bft::{hot_key::NODE_HOT_KEY_SCHEME, scheme::Scheme};
+        let [a, b, c, d] = name;
+        Magic(if matches!(NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519) { [a, b, c, d | 0x80] } else { name })
+    }
 }
 
 /// The block heights at which network upgrades activate.
