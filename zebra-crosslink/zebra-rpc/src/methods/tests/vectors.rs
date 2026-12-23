@@ -6766,7 +6766,7 @@ async fn send_raw_transaction_rejects_trailing_bytes() {
 
         let expected_request = mempool::Request::Queue(vec![UnminedTx::from(tx.clone()).into()]);
         let (rsp_tx, rsp_rx) = tokio::sync::oneshot::channel();
-        let _ = rsp_tx.send(Ok(()));
+        let _ = rsp_tx.send(mempool::Verdict::Accepted);
         mempool
             .expect_request(expected_request)
             .await
