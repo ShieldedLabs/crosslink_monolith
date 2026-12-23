@@ -1062,15 +1062,6 @@ fn check_staking_day_window(
 
     let block_height = height.0;
 
-    // These heights are on the prototype calendar's chain. On a shrunk calendar they fall at
-    // arbitrary positions in the cycle, so they must not exempt anything there.
-    let excepted_heights = [ 1120, 2320, 2620, 2621, 3224 ];
-    if staking == zcash_primitives::bft::PROTOTYPE_STAKING && excepted_heights.contains(&block_height) {
-        // TODO: @Prod @Season2 remove this temporary cruft
-        return Ok(());
-    }
-
-
     let position_in_period = block_height % staking.period;
 
     if position_in_period >= staking.day_window {

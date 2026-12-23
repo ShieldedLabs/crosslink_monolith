@@ -104,7 +104,7 @@ Whether a staking action is valid depends on its bond's state at the tip, so on 
 
 **Fix.** Remove the list. If existing chain history needs it, key it on the specific network.
 
-**Status.** Narrowed: the exemption applies only on the prototype staking calendar (`PROTOTYPE_STAKING`). The list is still there.
+**Status.** Fixed: the list is gone, and the window holds at every height.
 
 ## S8. ZIP-317 fees for VCrosslink transactions ignore everything but the staking action
 
