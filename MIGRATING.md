@@ -1,0 +1,902 @@
+# Migrating Crosslink tooling from `main` to `dev`
+
+- **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `1edafe41982bb2968721c165e3533df54d7bdd3b`.
+- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 1edafe419:<path>` the new one, and `git diff 21782f00f 1edafe419 -- <path>` the change.
+
+Conventions:
+
+- Every path is relative to the repository root. A path marked "(main)" exists only in the old commit.
+- `‖` means "followed by": the byte strings are concatenated with no separator.
+- LE = little-endian. "Byte-reversed hex" = the bytes are reversed, then written as hex, as Zcash shows block hashes and transaction IDs.
+- PoW = the proof-of-work chain. BFT = the finality protocol that finalizers vote in.
+- Trailing Finality Certificate (TFC) = one block of the BFT chain. It finalizes a PoW block.
+- Finalizer = a node that votes on TFCs. Roster = the finalizers that hold stake, largest first.
+- Bond = an amount of cTAZ locked by a staking action and delegated to a finalizer.
+- Fat pointer = the bytes in a PoW block that name a TFC and carry the finalizers' signatures over it.
+- 1 cTAZ (the test coin) = 100,000,000 zats.
+
+## Contents
+
+1. [Do this first](#do-this-first)
+2. [Networks, chain identity and activation heights](#networks-chain-identity-and-activation-heights)
+3. [Node configuration](#node-configuration)
+4. [Commands, files on disk and logs](#commands-files-on-disk-and-logs)
+5. [JSON-RPC](#json-rpc)
+6. [gRPC (light wallet server)](#grpc-light-wallet-server)
+7. [Wallet app and visualizer feed](#wallet-app-and-visualizer-feed)
+8. [Peer network and transport](#peer-network-and-transport)
+9. [Block format](#block-format)
+10. [Fat pointer and TFC formats](#fat-pointer-and-tfc-formats)
+11. [Finalizer identity, address and keys](#finalizer-identity-address-and-keys)
+12. [Staking actions and transactions](#staking-actions-and-transactions)
+13. [Renamed names](#renamed-names)
+14. [How to verify](#how-to-verify)
+15. [Where the ZIP drafts and the code disagree](#where-the-zip-drafts-and-the-code-disagree)
+16. [Planned next: Zebra 8.0.1](#planned-next-zebra-801)
+17. [Unknown or unverified](#unknown-or-unverified)
+
+## Do this first
+
+Find the kind of tooling you maintain and do its list in order. Most tooling matches more than one list.
+
+### Node operator
+
+1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
+2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
+3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
+4. Delete `FeaturenetUpgrade1` to `FeaturenetUpgrade5` from `[network.testnet_parameters.activation_heights]`, and delete `minimum_difficulty_start_height` from `[network.testnet_parameters]`. Either one stops the node from starting.
+5. If the config sets `network_magic`, set the new value: `[67, 78, 105, 50]` (`CNi2`) or `[67, 108, 84, 50]` (`ClT2`).
+6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
+7. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
+8. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
+9. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
+
+### Finalizer operator
+
+1. Do the node operator list.
+2. Treat your finalizer as new. Its identity, address and signing keys all differ from the ones on `main`, even with the same `secret.seed`. Publish the new `zfintest1…` address to your delegators.
+3. Set the same `state.bft_payload_mode` as every other finalizer of the network. The default is `"inline"`.
+4. Connect a wallet app that is allowed to control the node: put the wallet's STP address or public key in `[stp] control_keys`.
+5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)).
+6. Publish a hot key: send the staking action `PublishHotKey` with `key_version` 1. A finalizer with no published hot key is left off the voting roster, whatever its stake.
+7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1` (970 on the default build).
+8. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
+
+### Block explorer or indexer
+
+1. Replace the block parser: the fat pointer sits outside the header, and the block hash covers the Zcash header alone. See [Block format](#block-format).
+2. Replace the fat pointer parser. See [Fat pointer](#fat-pointer).
+3. Replace the staking action parser: the address field is 48 bytes, tag 9 is new, and tags 2, 3 and 4 are refused. See [Action bodies](#action-bodies).
+4. Show every action kind: Create, Redelegate, Unbond, Withdraw, ConvertFinalizerReward and PublishHotKey.
+5. Remove any limit of 12 finalizers. The voting roster holds up to 100. Draw all of them, and design tables, charts and signer lists for 100 rows. The roster RPCs return every finalizer with stake, past 100 as well.
+6. Read `finalizer_address` as an optional `zfin…` string. Key your finalizer table by identity (`pub_key`).
+7. Use one consensus branch ID, `0x37a5165b`, for every transaction from height 1.
+8. Raise your block size limit from 100,000 to 2,000,000 bytes.
+9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
+10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
+
+### Wallet or exchange integration
+
+1. Send all `wallet_*` calls and `requestfaucetdonation` to the wallet app. `zebrad` answers them with "method not found". See [Methods moved to the wallet app](#methods-moved-to-the-wallet-app).
+2. Rename the staking request variants and the reply's `kind` values. See [Staking requests](#staking-requests).
+3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
+4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
+5. Sign with consensus branch ID `0x37a5165b`. Transaction version 7 and version group `0xFFFFFFFE` are the same on both branches.
+6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
+7. Treat every balance, address history and transaction ID from the old chain as gone.
+
+### Deploy scripts, monitoring and faucet
+
+1. Write `state.seed_file` and `state.bft_public_address`. Stop writing `[crosslink]`.
+2. Replace the magic, the chain directory name and any hard-coded data path.
+3. Replace log matches on `bft.*` event names. See [Log events](#log-events).
+4. Prometheus metric names are the same on both branches (150 names, compared by text search). Dashboards built on them need no change.
+5. Drop calls to `zebrad migrate-seed` and `zebrad fixup-db-stake`.
+6. For a faucet, run the wallet app with `[rpc] faucet = true` and send `requestfaucetdonation` to it.
+7. If you use Deploylink (`https://github.com/ShieldedLabs/deploylink`), update to its commit `b9d87fe` or later. It offers the magics `CNi2` and `ClT2`, defaults to `CNi2`, and gives each node its own `seed_file`. A config that sets `explicit_bft_key_seed` is left as it is by its `vps-file-templates/init.sh`; move that one by hand.
+
+## Networks, chain identity and activation heights
+
+### Which network a build joins
+
+The source holds two sets of constants on adjacent lines marked `// @Nightly` and `// @Featurenet`. One is active and the other is commented out. `main` has the Featurenet lines active. `dev` has the Nightly lines active. To build a Featurenet node from `dev`, someone has to switch those lines; find them with `git grep -n -E '@(Nightly|Featurenet)'`.
+
+| Item | Old (`main`, Featurenet active) | New (`dev`, Nightly active) | Commented Featurenet line on `dev` | Where in the repo |
+|---|---|---|---|---|
+| Network magic in the default build | `ClT1` | `CNi2` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Nightly magic | `CNi1` | `CNi2` | | same file, `CROSSLINK_NIGHTLYNET` |
+| Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261222` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | `crosslink_nightly_20261222` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
+
+What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
+
+### Values that stay the same
+
+| Item | Value on both branches | Where in the repo |
+|---|---|---|
+| Genesis block hash | `05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38` | `zebra-crosslink/zebra-chain/src/parameters/network/testnet.rs` |
+| Transaction version for staking | 7 | `VCROSSLINK_TX_VERSION` |
+| Version group ID | `0xFFFFFFFE` | `VCROSSLINK_VERSION_GROUP_ID` |
+| Confirmation depth σ (headers a TFC carries) | 4 | `librustzcash/zcash_primitives/src/bft.rs` |
+| `FINALITY_LIVENESS_ALLOWANCE` | 3 | `librustzcash/zcash_primitives/src/bft.rs` |
+
+The old and new chains share a genesis hash. Tell them apart by the network magic, or by the hash of a later block. Never use the genesis hash for that.
+
+### Network upgrades and branch IDs
+
+| Item | Old | New | What to do |
+|---|---|---|---|
+| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, Nu6_3 at 1 | Delete every height test for these upgrades. The rules hold from the first block. |
+| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x37a5165b` (Nu6_3) at every height from 1 | Delete the five IDs. Use `0x37a5165b`. |
+
+Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
+
+### Activation heights and staking calendar
+
+| Constant | Meaning | Old (Featurenet) | New (Nightly, default build) | Commented Featurenet line on `dev` |
+|---|---|---|---|---|
+| `staking_height` (h0) | First block that may carry a staking action | 20,736 | 300 | 2 × period |
+| `roster_height` (h1) | The stake at this block picks the first voting roster | 34,560 | 970 | 3 × period + window |
+| `activation_height` (h2) | The BFT chain and the staking subsidy start. Blocks at or below it carry a null fat pointer. | 36,288 | 1,100 | 7 × period / 2 |
+| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 10,368 |
+| `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
+| `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
+| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 17,280 |
+| `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | |
+
+Where: `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+
+What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`.
+
+### Other consensus limits
+
+| Item | Old | New | Where in the repo | What to do |
+|---|---|---|---|---|
+| Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
+| Largest relayed transaction (`MAX_TX_BYTES`) | equals `MAX_BLOCK_BYTES` | equals `MAX_BLOCK_BYTES` | `zebra-crosslink/zebra-state/src/new_network/tx_relay.rs` | Same as above. |
+| Transaction message budget (`TX_MESSAGE_BUDGET`) | 1,048,576 bytes | `MAX_TX_BYTES + 3 + 4` | same file | Only a custom peer needs this. |
+| Largest TFC proposal (`PROPOSAL_MAX_SIZE`) | 1,048,576 bytes | 1,048,576 bytes | `tenderlink/src/lib.rs` | Nothing. |
+| Block time limit: at most 90 minutes past the median time of earlier blocks | from height 653,606 on every test network | from height 2 on configured test networks (Nightly and Featurenet); from 653,606 on the public testnet and Regtest | `is_max_block_time_enforced` in `zebra-crosslink/zebra-chain/src/parameters/network.rs` | A miner that sets block times itself must obey it. |
+| Minimum-difficulty blocks | allowed from `minimum_difficulty_start_height` | none | `zebra-crosslink/zebra-chain/src/parameters/` | Delete special handling of minimum-difficulty blocks. |
+| Quorum of a certificate | strict rule from `FeaturenetUpgrade2` | always `3 × signed stake > 2 × roster stake` | `zebra-crosslink/zebra-state/src/new_network/bft.rs` | Use the strict test at every height. |
+
+### End of support
+
+A node warns, then stops, when the chain passes a height computed from its release height. One day is counted as 3,456 blocks. The check is off on Regtest.
+
+| Item | Old | New |
+|---|---|---|
+| `ESTIMATED_RELEASE_HEIGHT` | 269,800 | 0 |
+| `EOS_WARN_AFTER` | 14 days | 7 days |
+| `EOS_PANIC_AFTER` | 21 days | 14 days |
+| First height at which it warns | above 318,184 | above 24,192 |
+| First height at which it stops | above 342,376 | above 48,384 |
+
+Where: `zebra-crosslink/zebrad/src/components/sync/end_of_support.rs`. What to do: alert on the log text `Your Zebra release is too old and it will stop running`. The stop message starts with `Zebra refuses to run`. A supervisor that restarts the node will loop until you install a newer release.
+
+## Node configuration
+
+`zebrad` refuses a config file that has a section or key it does not know. These sections exist on `dev`: `consensus`, `metrics`, `network`, `state`, `tracing`, `sync`, `mempool`, `notify`, `rpc`, `mining`, `health`, `zcashd_compat`, `lightwalletd`, `stp`, `debug_time_dilation`. Where: `zebra-crosslink/zebrad/src/config.rs`.
+
+Environment variables use the form `ZEBRA_SECTION__KEY`, with two underscores. A variable whose name ends in `password`, `secret`, `token`, `cookie` or `private_key` is refused.
+
+### Moved and deleted keys
+
+Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `config`. New definitions: `zebra-crosslink/zebra-state/src/config.rs` and `zebra-crosslink/zebrad/src/lightwalletd.rs`.
+
+| Old key | New key | What to do |
+|---|---|---|
+| `[crosslink]` (whole table) | deleted | Delete the table header too. |
+| `crosslink.public_address` | `state.bft_public_address` | Move the value. |
+| `crosslink.seed_file` | `state.seed_file` | Move the value. |
+| `crosslink.explicit_bft_key_seed` | deleted | Put the node's 32-byte secret in the file that `state.seed_file` names. The finalizer identity differs from the old one in every case. |
+| `crosslink.bft_peers` | deleted | List peers in `state.network_initial_peers`. |
+| `crosslink.disable_the_headless_wallet` | deleted | Delete it. `zebrad` has no wallet. |
+| `crosslink.public_lightwallet_server` | `lightwalletd.public` | Move the value. |
+| `crosslink.lightwallet_server_listen_addr` | `lightwalletd.listen_addr` | Move the value. |
+| `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
+| `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Rename the table array to `[[state.slashforks]]`. |
+| `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
+| `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. |
+| `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. |
+| `state.network_checkpoint`, default height 125,202 and hash `000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120` | default none, written as `height = 0`, `hash = ""` | Delete a copied old value. It names a block of the old chain. |
+
+`CHANGELOG.md` names some new keys as `crosslink.lightwallet_server_*` and `crosslink.stp_*`. The code has no such keys. Use the names in this file.
+
+### New keys
+
+| Key | Meaning | Default |
+|---|---|---|
+| `state.seed_file` | Absolute path of the node's 32-byte secret. Must be outside `state.cache_dir`. Required when `state.cache_dir` is set. | `<local data dir>/crosslink/<chain directory>/secret.seed` |
+| `state.bft_public_address` | The address other nodes reach this finalizer at | none |
+| `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
+| `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
+| `state.slashforks` | Array of slash forks. See below. | empty |
+| `lightwalletd.public` | Serve light wallets that are not on this machine | off |
+| `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
+| `lightwalletd.ready_port` | Readiness port | P2P port + 10000 |
+| `lightwalletd.plaintext` | Serve without TLS. Allowed only on a loopback `listen_addr`. | off |
+| `lightwalletd.tls_cert_file`, `lightwalletd.tls_key_file` | Your own certificate and key | self-signed certificate |
+| `lightwalletd.tls_server_name` | Name that clients check | see [gRPC](#grpc-light-wallet-server) |
+| `lightwalletd.advertised_port` | Port told to wallet apps when it differs from the listening port | none |
+| `stp.listen_addr` | Endpoint for wallet apps and visualizers (STP is the encrypted UDP transport) | P2P port + 10002 |
+| `stp.seed` | Text from which the endpoint's key is derived | random, kept in `crosslink_stp_seed.txt` in the state directory |
+| `stp.control_keys` | Clients allowed to control the node: STP address, base64 key or 64 hex characters | empty |
+
+Where: `zebra-crosslink/zebra-state/src/config.rs`, `zebra-crosslink/zebrad/src/lightwalletd.rs`, `zebra-crosslink/zebrad/src/crosslink/stp_service.rs`.
+
+### Slash fork entries
+
+A slash fork terminates finalizers by operator decision and burns bonds delegated to them. Every node of a network must have the same list.
+
+| Field | Old | New |
+|---|---|---|
+| Table | `[[crosslink.slashforks]]` | `[[state.slashforks]]` |
+| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD` | same rule; `STAKING_PERIOD` is 150 on the default build |
+| `bft_certificate_height` | BFT height from which it takes effect | same |
+| `terminated_finalizers` | 64 hex characters (key, byte-reversed) or a 134-character `zfinv1` address | 64 hex characters (identity, byte-reversed). At least 1, at most 4,096, no repeats. |
+
+Encoding of one slash fork, used in a TFC and in the vote namespace: `pow_activation_height` u64 LE ‖ `bft_certificate_height` u64 LE ‖ count u32 LE ‖ 32 bytes per finalizer. Where: `librustzcash/zcash_primitives/src/bft.rs`, `zebra-crosslink/zebra-state/src/config.rs`.
+
+### Ports
+
+| Service | Default port | Protocol |
+|---|---|---|
+| Peers | set in the config; `Network::default_port` gives 18233 for test networks | STP over UDP |
+| Light wallet readiness | peer port + 10000 | TCP |
+| Light wallet server | peer port + 10001 | gRPC over TLS (old: plaintext HTTP/2) |
+| Wallet and visualizer endpoint | peer port + 10002 | STP over UDP (new) |
+| Wallet app JSON-RPC | `127.0.0.1:18237` | HTTP (new, served by the wallet app) |
+
+### Minimal example
+
+```toml
+[state]
+cache_dir = "/var/lib/crosslink/state"
+seed_file = "/var/lib/crosslink/keys/secret.seed"
+
+[lightwalletd]
+public = false
+```
+
+## Commands, files on disk and logs
+
+### `zebrad` command line
+
+| Old | New | What to do |
+|---|---|---|
+| `zebrad migrate-seed` | deleted | Set `state.seed_file` to the seed's path. |
+| `zebrad fixup-db-stake`, flag `--fixup-db-stake` | deleted | Delete the call. |
+| flag `--headless` | deleted; the parser refuses it | Delete the flag. `zebrad` always runs without a window. `CHANGELOG.md` says it is accepted; the code has no such flag. |
+| Window, built-in wallet, faucet in `zebrad` | separate program `crosslink-wallet` | Run `crosslink-wallet` beside the node. |
+| `export-chain` prints counts of TFCs decided after round 0 | those lines are deleted | Stop parsing them. |
+
+These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chain`, `start`, `tip-height`. `import-chain --keep-identity` keeps the configured node's seed and signing image. Where: `zebra-crosslink/zebrad/src/commands.rs`, `CHAIN_PREFIX.md`.
+
+### Database
+
+| Item | Old | New | Where in the repo |
+|---|---|---|---|
+| Format, major version | 32 | 36 (`36.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version` | same directory |
+
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory and names.
+
+### Files beside the seed
+
+| Old | New | What to do |
+|---|---|---|
+| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. |
+
+These two files (the signing image) record what the finalizer's key signed. Never delete them to make a stuck node sign: that can make the key sign one height twice, which a slash fork can punish. A node whose seed is missing refuses to create a new seed while either file is there. Where: `FINALIZER_RECOVERY.md`, `tenderlink/src/engine/durable.rs`.
+
+### Chain prefix files (`.zeccltf`)
+
+| Item | Old | New |
+|---|---|---|
+| Data of a `LOAD_POS` instruction | TFC, fat pointer, then the proposer's chunk signatures and their valid round | TFC, fat pointer. Signatures in an older file are skipped. |
+| Reader and writer source | `zebra-crosslink/zebra-crosslink/src/test_format.rs` (main) | `zebra-crosslink/zebrad/src/crosslink/test_format.rs` |
+
+The blocks and TFCs inside an old file are in the old formats and belong to the old chain. Export new files.
+
+### Log events
+
+Structured log events carry a name such as `bft.vote`. These names were found by a search for single-line log calls, so a name split over several lines can be missing here.
+
+- Added on `dev`: `bft.cosignatures_verified`, `bft.equivocation`, `bft.hot_key_newest`, `bft.hot_key_not_derived`, `bft.pq_stats`, `finalizer.cold_sign_request`, `finalizer.hot_key_certificate`, `finalizer.intent_counter`, `network.evicted`.
+- Removed from `main`: `bft.` followed by each of `attestation_expired`, `attestation_invalid`, `block_needed`, `certified_proposal_adopted`, `chunk_conflict`, `chunk_out_of_bounds`, `chunks_requested`, `condition`, `decided`, `decision_pending`, `decision_roster`, `empty_roster`, `gossip_batch`, `gossip_send`, `handshake_invalid`, `hole_punch`, `identity`, `inactive_validator`, `invalid_packet`, `listening`, `network_rate`, `own_key_missing`, `packet_tag`, `peer_disconnected`, `peer_protocol_error`, `peer_reconnected`, `peer_status`, `proposal`, `proposal_chunks`, `proposal_equivocation`, `proposal_hash_mismatch`, `proposal_restarted`, `proposal_signature_invalid`, `receive_loop`, `roster`, `roster_capacity_exceeded`, `round_state`, `signature_mismatch`, `signature_valid`, `signed`, `signing_floor`, `timeout`, `unexpected_packet`, `vote`, `vote_counts`, `vote_counts_mismatch`, `vote_equivocation`, `vote_repeated`, `vote_withheld`, `wal_unreadable`, `wal_write_failed`, `zero_stake`.
+
+| Purpose | Old text | New text |
+|---|---|---|
+| Finality engine started | `starting tenderlink at BFT height {h} with {n} finalizer(s)` | `starting tenderlink at BFT height {h} (durable image {size} bytes, {mode} payloads)` |
+| Wallet endpoint address | | `Crosslink STP address: [ip]:port:<base64>:<base64>` |
+
+What to do: read finality progress from the RPC `get_tfl_recency_status` (field `my_height`) and `get_tfl_final_block_height_and_hash`, in place of removed log events.
+
+`TENDERLINK_*` environment variables in the source are read by tests and benchmarks alone. A node needs none of them.
+
+## JSON-RPC
+
+Where: `zebra-crosslink/zebra-rpc/src/methods.rs`. A method that no table here names is present on both branches under the same name.
+
+### Methods moved to the wallet app
+
+| Method | Old server | New server |
+|---|---|---|
+| `get_wallet_ufvk` | `zebrad` | `crosslink-wallet` |
+| `wallet_basic_send` | `zebrad` | `crosslink-wallet` |
+| `wallet_merge_notes` | `zebrad` | `crosslink-wallet` |
+| `wallet_spendable_funds` | `zebrad` | `crosslink-wallet` |
+| `wallet_staking_action` | `zebrad` | `crosslink-wallet` |
+| `wallet_staking_positions` | `zebrad` | `crosslink-wallet` |
+| `requestfaucetdonation` | `zebrad` | `crosslink-wallet`, when `[rpc] faucet = true` |
+
+Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST with JSON-RPC 1.0 or 2.0 and a body of at most 1 MiB. Its default address is `127.0.0.1:18237` when it runs headless. With a window, it listens when `[rpc] listen` is set. The code shows no authentication, so keep it on loopback.
+
+| Error code | Meaning |
+|---|---|
+| `-25` | The wallet action failed; the message says why |
+| `-28` | The wallet is starting |
+| `-32602` | Bad parameters |
+| `-32601` | Unknown method; also `requestfaucetdonation` with the faucet off |
+| `-32700` | The body is not JSON |
+
+### Added method
+
+| Method | Parameters | Result |
+|---|---|---|
+| `export_bft_evidence` | none | Writes the double votes this node has seen since it started into `bft_evidence` under the state cache directory. Returns the path and the number of bundles. |
+
+### Changed methods
+
+| Method | Old | New | What to do |
+|---|---|---|---|
+| `getfinalizerrewardbalance` | parameter: `zfinv1…` address or key | parameter: a `zfin…` address of this network, or the identity as 64 characters of byte-reversed hex | Send the new forms. A bad address gives `invalid finalizer address for {param}: {error}`. |
+| `get_tfl_roster_zats`, `get_tfl_roster_with_addresses` | `finalizer_address` is `zfinv1…` or `null`; `pub_key` is an Ed25519 key | `finalizer_address` is `zfin…` text or `null`; `pub_key` is the finalizer identity | Treat `pub_key` as an opaque ID. It cannot verify a signature. |
+| `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
+| `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
+| `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
+| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count | Mining software that assembles blocks: see [Block format](#block-format). |
+| `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout | Submit the new layout. |
+| `getbondinfo` | `amount`, `status`, `last_action_height` | same | Nothing. `status`: 0 active, 1 unbonding, 2 withdrawn, 3 burned. |
+
+A roster member as JSON:
+
+```json
+{
+  "pub_key": "<64 hex characters, identity, byte-reversed>",
+  "voting_power": 1000000,
+  "txids": [{"txid": "<64 hex characters, byte-reversed>", "zats": 1000000}],
+  "finalizer_address": "zfintest1..."
+}
+```
+
+The roster RPCs return every finalizer with stake at the newest TFC's snapshot, sorted largest first. The voting roster is the first 100 of those that have a usable published hot key and that no slash fork terminated. The JSON does not say which members have a hot key.
+
+A fat pointer as JSON:
+
+```json
+{
+  "vote_for_block_without_finalizer_public_key": [0, 0, "... 44 numbers"],
+  "certificate": {
+    "signers": "<32 hex characters: the 16-byte bitmap>",
+    "signatures": [[3, "... 2485 numbers"], "... one array per signer"]
+  }
+}
+```
+
+### Staking requests
+
+`wallet_staking_action` takes one of these objects. Where: `StakingActionRequest` in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+
+| Old request | New request |
+|---|---|
+| `{"CreateNewDelegationBond": {"amount_zats", "target_finalizer"}}` | `{"Create": {"amount_zats", "target_finalizer"}}` |
+| `{"RetargetDelegationBond": {"bond_key", "target_finalizer"}}` | `{"Redelegate": {"bond_key", "target_finalizer"}}` |
+| `{"BeginDelegationUnbonding": {"bond_key"}}` | `{"Unbond": {"bond_key"}}` |
+| `{"WithdrawDelegationBond": {"bond_key"}}` | `{"Withdraw": {"bond_key"}}` |
+| `{"ConvertFinalizerRewardToDelegationBond": {"amount_zats", "finalizer_key_seed"}}` | `{"ConvertFinalizerReward": {"amount_zats"}}` |
+| | `{"PublishHotKey": {"key_version"}}` |
+| | `{"PublishHotKeyCertificate": {"certificate"}}` (hex) |
+
+The reply is `{"txid", "kind", "bond_key"}` on both branches.
+
+| Old `kind` | New `kind` |
+|---|---|
+| `CreateNewDelegationBond` | `Create` |
+| `RetargetDelegationBond` | `Redelegate` |
+| `BeginDelegationUnbonding` | `Unbond` |
+| `WithdrawDelegationBond` | `Withdraw` |
+| `ConvertFinalizerRewardToDelegationBond` | `ConvertFinalizerReward` |
+| | `PublishHotKey` |
+
+`ConvertFinalizerReward` and `PublishHotKey` need the finalizer node to sign, so the wallet must be connected to it over STP and listed in its `[stp] control_keys`.
+
+`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
+
+## gRPC (light wallet server)
+
+Service: `cash.z.wallet.sdk.rpc.CompactTxStreamer`. The `.proto` messages and field numbers are the same on both branches. Where: `librustzcash/zcash_client_backend/lightwallet-protocol/walletrpc/service.proto`; server in `zebra-crosslink/zebrad/src/lightwalletd.rs`.
+
+| Item | Old | New | What to do |
+|---|---|---|---|
+| Transport | plaintext HTTP/2 | TLS, with a self-signed certificate in `lightwallet_server_tls/cert.pem` in the state directory | Trust or pin that certificate, or set `lightwalletd.tls_cert_file` and `tls_key_file`. On one machine you may set `lightwalletd.plaintext = true`. |
+| Names in the self-signed certificate | | include `crosslink-node`, `localhost`, `127.0.0.1`, `::1` | Set your client's expected server name to `crosslink-node`. |
+| `RequestFaucetDonation` | served | status 12 (`UNIMPLEMENTED`) | Use the wallet app's `requestfaucetdonation`. |
+| `GetLightdInfo` on Regtest | chain name `test` | chain name `regtest` | Accept `regtest`. |
+| `GetRoster` | records with a 64-byte address signature | records with a 48-byte address | Change the parser, as below. |
+| `GetBondInfo` | `version` meaningful from `FeaturenetUpgrade3` | `version` always meaningful | Put its 32 bytes in the `spends` field of the next action on the bond. |
+
+`GetRoster` returns records back to back in `Bytes.data`. One record (`RosterMember::write_to_vec` in `librustzcash/zcash_primitives/src/transaction/mod.rs`):
+
+| Bytes | Old | New |
+|---|---|---|
+| 32 | finalizer public key | finalizer identity (stored order) |
+| 8 | voting power, u64 LE | same |
+| 8 | number of entries, u64 LE | same |
+| 40 per entry | txid (32) ‖ zats u64 LE | same |
+| 1 | 0 = no address, 1 = address follows | same |
+| if 1 | 64-byte Ed25519 signature | 48-byte address: K (32) ‖ r (16) |
+
+Limits are the same on both branches: 256 remote connections, 16 per address prefix, 256 addresses per request, 10,000 UTXOs, 10,000 blocks per range, 4 MiB per request.
+
+Deleted protocol files: `zebra-crosslink/zebra-crosslink/proto/consensus.proto`, `liveness.proto` and `sync.proto` (all main). The indexer's `indexer.proto` is the same on both branches.
+
+## Wallet app and visualizer feed
+
+| Item | Old | New |
+|---|---|---|
+| Program | window and wallet inside `zebrad`; sources in `zebra-gui/` and `wallet/` (main) | `crosslink-wallet`, sources in `crosslink-wallet/` |
+| Config | part of `zebrad.toml` | `wallet.toml` in `<local data dir>/crosslink-wallet` |
+| Link to the node | in process | gRPC for chain data; STP endpoint for the visualizer and node control |
+
+`wallet.toml` keys: `seed_file`; `[server] stp`, `grpc`, `ca_cert`, `tls_server_name`; `[visualizer] enabled`; `[rpc] listen`, `faucet`. An unknown key is refused. A plaintext `http` server is accepted only on loopback. Where: `crosslink-wallet/src/wallet/config.rs`.
+
+The STP endpoint's protocol is defined in `crosslink-visualizer-link/src/lib.rs`: MessagePack, structs written as arrays, `PROTOCOL_VERSION` 2, application protocol `0x6c6e_6b31_c2a7_5d93`. A client sends `Hello` first and drops a peer that answers with another version. Because structs are arrays, field order matters and names do not travel.
+
+Renamed visualizer fields (`crosslink-visualizer-link/src/viz.rs`):
+
+| Old | New | Meaning |
+|---|---|---|
+| `staking_bonded_pool_balance` | `staking_delegated_pool_balance` | Zats in active bonds |
+| `staking_unbonded_pool_balance` | `staking_undelegated_pool_balance` | Zats in bonds that are unbonding |
+
+## Peer network and transport
+
+An ordinary node operator changes only the config. This section is for crawlers, custom peers and relays.
+
+| Item | Old | New | Where in the repo |
+|---|---|---|---|
+| STP application ID | one value for every network, `MAGIC2_APP_CROSSLINK` | `MAGIC2_APP_CROSSLINK ^ (network magic as u32 LE, widened to u64)` | `application_id()` in `tenderlink/src/transport.rs` |
+| Peer address suffix | `-fCmrBqp` | same | |
+| `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
+| Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
+| `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,170 | `zebra-crosslink/zebra-network/src/constants.rs` |
+| Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
+
+Limits that a crawler or a cluster behind one address can meet (`tenderlink/src/transport.rs`):
+
+| Limit | Value |
+|---|---|
+| Inbound connections | 64 |
+| Outbound connections | 32 |
+| Peers in one IPv4 /16 or IPv6 /32 | one eighth of the limit, rounded up |
+| Slots kept for finalizers | half |
+| Largest message | 4 MiB |
+| Exempt addresses | loopback, private, link-local |
+| Finality connections (`max_connections`) | `active_roster_max_n + 16` = 116 (`tenderlink/src/engine/runtime.rs`) |
+
+What to do: put finalizers you run in different address groups, or connect them over private addresses.
+
+## Block format
+
+| Part | Old | New |
+|---|---|---|
+| Header | version, previous hash, Merkle root, commitments, time, difficulty, nonce, Equihash solution, **fat pointer** | version, previous hash, Merkle root, commitments, time, difficulty, nonce, Equihash solution |
+| After the header | transaction count, transactions | fat pointer (when the logical version is 5 or more), transaction count, transactions |
+| Block hash | SHA-256d over the header with the fat pointer | SHA-256d over the header, ending at the Equihash solution |
+| Rust field | `Header.fat_pointer_to_tfc` | `Block.fat_pointer_to_tfc` |
+
+Where: `zebra-crosslink/zebra-chain/src/block/serialize.rs`, `zebra-crosslink/zebra-chain/src/block/header.rs`. The logical version is the header's version field, with its bits reversed first when its upper 16 bits are not zero (see `logical_version()`). Templates use version 6.
+
+`hashBlockCommitments` is BLAKE2b-256 with personalization `ZcashBlockCommit` over: chain history root (32) ‖ authorizing data root (32) ‖ terminator (32).
+
+| Item | Old | New |
+|---|---|---|
+| Terminator | depends on the upgrade at the height | Crosslink digest: BLAKE2b-256 with personalization `ZcashCLHistoryV1` over certificate history root (32) ‖ 32 zero bytes |
+
+The certificate history is a Merkle tree of depth 32 over the fat pointers of the PoW branch. Where: `zebra-crosslink/zebra-chain/src/block/fat_pointer_history.rs`.
+
+| Item | Bytes |
+|---|---|
+| Leaf input (108 bytes) | first 44 bytes of the fat pointer ‖ 16-byte signer bitmap ‖ 16 zero bytes ‖ S |
+| S | BLAKE2b-256, personalization `ZcashCLFatPtrSig`, over all tagged signatures in order |
+| Leaf | BLAKE2b-256, personalization `ZcashCLFPLeafV01`, over the leaf input |
+| Node, PoW history | BLAKE2b-256, personalization `ZcashCLPoWFPNode`, over left ‖ right |
+| Node, BFT history | BLAKE2b-256, personalization `ZcashCLBFTFPNode`, over left ‖ right |
+| Empty leaf | 32 zero bytes |
+
+A null fat pointer adds no leaf. A block that cites the same TFC as its parent carries its parent's fat pointer byte for byte and adds no leaf.
+
+## Fat pointer and TFC formats
+
+### Fat pointer
+
+| Bytes | Old | New |
+|---|---|---|
+| 32 | TFC hash | same |
+| 8 | BFT height, u64 LE | same |
+| 4 | round, u32 LE, top bit 1 = precommit | same |
+| then | signature count, u16 LE | signer bitmap, 16 bytes |
+| then | per signer: Ed25519 key (32) ‖ signature (64) | per set bit, lowest position first: scheme tag (1) ‖ signature |
+
+- Bit `i % 8` of bitmap byte `i / 8`, counted from the least significant bit, is roster position `i`.
+- The roster is sorted by stake, largest first; equal stakes by identity, largest first.
+- The null fat pointer is 60 zero bytes.
+- A signature on this network has tag 3 and 2,485 bytes with its tag. So a fat pointer has `60 + 2485 × signers` bytes, and up to 248,560 bytes with 100 signers.
+- A bit at position 100 or above is refused. `CERTIFICATE_SEATS` is 128.
+
+Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src/bft.rs`.
+
+### TFC
+
+| Order | Field | Old | New |
+|---|---|---|---|
+| 1 | version, u32 LE | by upgrade | 0 (`TFC_VERSION`) |
+| 2 | height, u32 LE | height + 1 below version 2, height from version 2 | height, counted from 0 |
+| 3 | fat pointer to the previous TFC | old format | new format |
+| 4 | reserved, u32 LE | 0 | 0 |
+| 5 | header count, u32 LE | 4 | 4 |
+| 6 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
+| 7 | slash fork count, u8, then slash forks | from version 2 | always |
+| 8 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
+| 9 | `fat_pointer_history_root`, 32 bytes | | always |
+
+- TFC hash = BLAKE3 in keyed mode over all of these bytes. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- The finalized PoW block (the snapshot) is the block that the first header names as its previous block.
+- The genesis TFC has height 0, round 0 and no signatures. Every node derives it from its own PoW chain.
+- A TFC's snapshot is strictly above its parent's snapshot, except in a child of the genesis TFC, which may repeat it.
+
+Where: `TFC` in `librustzcash/zcash_primitives/src/bft.rs`; `TFC_VERSION` and validation in `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
+No JSON-RPC method returns a TFC's bytes. Get them from a chain prefix file (`export_chain_prefix` or `zebrad export-chain`), which holds each TFC and the fat pointer that decided it.
+
+### Signature schemes
+
+A key or signature starts with a one-byte scheme tag. Where: `librustzcash/zcash_primitives/src/bft/scheme.rs`.
+
+| Tag | Scheme | Public key bytes, without tag | Signature bytes, without tag | Use |
+|---|---|---|---|---|
+| 1 | Ed25519 (ZIP 215 rules) | 32 | 64 | engine tests; refused as a hot key on the chain |
+| 2 | unused | | | |
+| 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys: votes, proposals, reward conversion |
+| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | cold keys: hot-key certificates |
+
+In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
+
+## Finalizer identity, address and keys
+
+| Item | Old | New |
+|---|---|---|
+| Finalizer ID | its Ed25519 public key, 32 bytes | its identity, a 32-byte hash |
+| Voting key | the same Ed25519 key | a hot key (tag 3), published on chain, replaceable |
+| Long-lived key | the same Ed25519 key | a cold key (tag 4) |
+| Address text | `zfinv1` + 128 base64url characters, 134 in all | Bech32m: `zfin1…` (Mainnet, 90 characters), `zfintest1…` (test networks, 94), `zfinregtest1…` (Regtest, 97) |
+| Address bytes | key (32) ‖ Ed25519 signature (64) over `Zcash Crosslink Finalizer Address v1` | K (32) ‖ r (16) |
+
+### Derivation of the identity
+
+All of these are BLAKE3 in key derivation mode: `derive_key(context, input)`, 32-byte output. Where: `librustzcash/zcash_primitives/src/bft/identity.rs`.
+
+| Name | Context string | Input |
+|---|---|---|
+| K (cold key hash) | `Crosslink cold key v1` | tag 4 ‖ cold public key (49 bytes) |
+| c (intent commitment) | `Crosslink intent v1` | r (16 bytes) |
+| identity | `Crosslink identity v1` | chain ID (32) ‖ K (32) ‖ c (32) |
+| stamp | `Crosslink zfin v2` | chain ID (32) ‖ K (32) ‖ r (16) |
+
+- Chain ID = the genesis block hash in internal byte order, which is the reverse of the hex shown in this file.
+- r = the intent secret, 16 bytes. The node searches for one whose stamp starts with 20 zero bits.
+- Show an identity as byte-reversed hex, as the RPCs do.
+
+### Reading an address
+
+1. Decode the text as Bech32m. The human-readable part must be `zfintest` on Nightly and Featurenet.
+2. The payload must be 49 bytes, and its first byte must be `0x02`.
+3. K = payload bytes 1 to 32. r = payload bytes 33 to 48.
+4. Compute the stamp. Its first 20 bits must be zero.
+5. Compute c, then the identity. Compare it with the `pub_key` of a roster member.
+
+Bech32 libraries that enforce a 90-character limit refuse `zfintest` addresses; turn that limit off. Where: `FinalizerAddress::decode` in `librustzcash/zcash_primitives/src/bft/address.rs`. Test data: `librustzcash/zcash_primitives/src/bft/testdata/zfin_address_kat.py`. Example program: `zebra-crosslink/zebrad/examples/finalizer_address.rs`.
+
+### Keys that a node derives from `secret.seed`
+
+Where: `librustzcash/zcash_primitives/src/bft/hot_key.rs`, `scheme.rs`. All use BLAKE3 key derivation.
+
+| Secret | Context string | Input |
+|---|---|---|
+| hot seed | `Crosslink hot seed v1` | the 32-byte node secret |
+| cold seed | `Crosslink cold seed v1` | the 32-byte node secret |
+| BLINCS seed (64 bytes) | `Crosslink cold key v1 BLINCS seed` | cold seed |
+| Ed25519 half of hot key version v | `Crosslink hot key v1 Ed25519` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+| ML-DSA-44 half of hot key version v | `Crosslink hot key v1 ML-DSA-44` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+
+To keep the cold key off the node, use the program `crosslink-cold-signer` (`zebra-crosslink/crosslink-cold-signer/src/main.rs`):
+
+```text
+crosslink-cold-signer show    REQUEST
+crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE --request FILE --response FILE [--yes]
+crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX --network mainnet|testnet|regtest
+```
+
+### Hot-key certificate
+
+The body of a PublishHotKey staking action, 8,124 bytes with these schemes:
+
+| Bytes | Field |
+|---|---|
+| 1 | format, 1 |
+| 32 | chain ID |
+| 8 | key version, u64 LE |
+| 1 + 1,344 | hot key with its tag, 3 |
+| 1 + 48 | cold key with its tag, 4 |
+| 32 | c, the intent commitment |
+| 1 + 6,656 | cold signature with its tag, 4, over every byte before it |
+
+- The chain accepts a certificate whose version is higher than the finalizer's hot key in force. Versions may skip.
+- The finalizer needs an active bond delegated to it, or unconverted rewards.
+- The action is valid at any height from h0, inside or outside a staking day.
+- A hot key counts for a BFT height when it is in force at that height's roster snapshot.
+
+## Staking actions and transactions
+
+### Action tags
+
+Where: `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+
+| Tag | Old name | New name | On `dev` | Staking day required |
+|---|---|---|---|---|
+| 0 | `Null` | `Null` | no action | |
+| 1 | `CreateNewDelegationBond` | `Create` | valid | yes |
+| 2, 3, 4 | earlier encodings of unbond, withdraw and retarget | | refused | |
+| 5 | `ConvertFinalizerRewardToDelegationBond` | `ConvertFinalizerReward` | valid | no |
+| 6 | `BeginDelegationUnbonding` | `Unbond` | valid | yes |
+| 7 | `WithdrawDelegationBond` | `Withdraw` | valid | yes |
+| 8 | `RetargetDelegationBond` | `Redelegate` | valid | no |
+| 9 | | `PublishHotKey` | valid | no |
+
+### Action bodies
+
+The action follows the Ironwood bundle at the end of a version 7 transaction: one tag byte, then the body. Fields in order:
+
+| Action | Body on `dev` | Change from `main` |
+|---|---|---|
+| Create | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ target address 48 ‖ amount u64 LE | the address was 96 bytes |
+| Unbond | bond key 32 ‖ bond signature 64 ‖ spends 32 | none |
+| Withdraw | bond key 32 ‖ bond signature 64 ‖ amount u64 LE ‖ spends 32 | none |
+| Redelegate | bond key 32 ‖ bond signature 64 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes |
+| ConvertFinalizerReward | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485) | the finalizer field was a key; the signature was 64 bytes with no tag |
+| PublishHotKey | the hot-key certificate | new |
+
+- `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
+- A Create amount is a power of 10, in zats.
+- A PublishHotKey has no bond key, no bond signature and no amount. Do not index it as a bond event.
+- An address in an action is K ‖ r. Compute the identity from it to link the bond to a finalizer. In JSON it is 96 hex characters.
+
+### Transaction digests
+
+Each is as in ZIP 244 for a version 6 transaction, with one more leaf at the end. Where: `librustzcash/zcash_primitives/src/transaction/txid.rs` and `sighash_vcrosslink.rs`.
+
+| Item | Value |
+|---|---|
+| Staking leaf | BLAKE2b-256, personalization `ZTxCrosslinkHash`, over tag ‖ body |
+| Leaf in the transaction ID and signature hash | the 64 bytes of the bond signature are replaced by zero bytes; with no action the leaf is 32 zero bytes |
+| Leaf in the authorizing data digest | the bond signature as carried; with no action, the hash of empty input |
+| Root personalization of the transaction ID | `ZcashTxHash_` ‖ consensus branch ID, u32 LE |
+
+Known answers: `librustzcash/zcash_primitives/src/transaction/staking_kat_tests.rs`.
+
+### Bond keys
+
+Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `librustzcash/zcash_keys/src/keys/bond.rs`.
+
+| Step | Old context string | New context string | Input, same on both |
+|---|---|---|---|
+| root = `derive_key` | `Crosslink delegation bond root v1` | `Crosslink bond root v1` | wallet seed ‖ account u32 LE |
+| signing seed = `derive_key` | `Crosslink delegation bond key v1` | `Crosslink bond key v1` | root ‖ target 32 ‖ amount u64 LE ‖ salt 32 |
+
+`target`: on `main` the finalizer's public key. On `dev`, K of the target address for Create, and the finalizer identity for ConvertFinalizerReward. Use the values of the action that created the bond, even after a Redelegate.
+
+### Fees
+
+The wallet pays 15,000 zats for an ordinary staking transaction. Relay and mining policy sets the fee; consensus does not check it. Where: `zebra-crosslink/zebra-chain/src/transaction/unmined/zip317.rs`, `crosslink-wallet/src/wallet/mod.rs`.
+
+### Rejections
+
+| Old name | New name |
+|---|---|
+| `InvalidDelegationBond` | `InvalidBond` (`invalid bond operation: …`) |
+| `StakingActionFinalizerAuthorizationInvalid` | `UnauthorizedRewardConversion` |
+| | `StakingActionHotKeyCertificateInvalid` |
+| | `StaleHotKeyCertificate` |
+| | `UnstakedHotKeyCertificate` |
+| | `SupersededHotKeyCertificate` |
+
+These names are the same on both branches: `StakingActionBondKeyInvalid`, `StakingActionSignatureInvalid`, `StakingActionAmountInvalid`, `StakingActionAmountNotPowerOf10`, `BondActionConflict`. A target address whose stamp fails gives `staking action names a finalizer address whose work stamp fails on this chain: …`.
+
+## Renamed names
+
+Search your code for the Old column.
+
+| Old | New | Kind |
+|---|---|---|
+| delegation bond | bond | word in text, types and errors |
+| retarget, `bond_retargets` | redelegate, `bond_redelegates` | word, field |
+| `staking_bonded` | `staking_delegated` | pool field |
+| `staking_unbonded` | `staking_undelegated` | pool field |
+| lockbox (of a finalizer) | finalizer rewards | word |
+| `zebra-crosslink/zebra-crosslink/` (main) | `zebra-crosslink/zebrad/src/crosslink/` | crate deleted, code moved |
+| `zebra-gui/`, `wallet/` (main) | `crosslink-wallet/` | directory |
+| peer packet code in `zebra-crosslink/zebra-state/src/new_network.rs` | `zebra-crosslink/peer-networking/` | new crate |
+
+Bond states (`Unbonding`) and the field `unbonded_at` keep their names. So does the `getblocktemplate` key `fat_pointer_to_bft_block`. The Rust types `TFC`, `TFCHash` and `FatPointerToTFC` have those names on both branches, and both keep the aliases `BftBlock`, `BftBlockHash`, `Blake3Hash` and `FatPointerToBftBlock`. `BftHeight64` is a Rust type around a `u64`; the bytes on the wire, on disk and in JSON are those of the plain integer.
+
+## How to verify
+
+You need: BLAKE3, Ed25519 with ZIP 215 rules, ML-DSA-44 (FIPS 204) with a context string, and BLINCS for cold signatures. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
+
+### A. A signature by a hot key (tag 3)
+
+Inputs: the hot key (1,344 bytes after its tag), a context string, a message, a signature (2,484 bytes after its tag).
+
+1. Check that the key's tag and the signature's tag are both 3, and check both lengths.
+2. digest = BLAKE3(message), plain mode, 32 bytes.
+3. M = `CompositeAlgorithmSignatures2025` (32 bytes) ‖ `Crosslink hot key v1` (20 bytes) ‖ context length (1 byte) ‖ context ‖ digest.
+4. Split the key: bytes 0 to 1311 are ML-DSA-44, the last 32 bytes are Ed25519.
+5. Split the signature: bytes 0 to 2419 are ML-DSA-44, the last 64 bytes are Ed25519.
+6. Verify the Ed25519 signature over M.
+7. Verify the ML-DSA-44 signature over M, with `Crosslink hot key v1` as ML-DSA's own context string.
+8. Accept only if both verify.
+
+Context strings for hot keys:
+
+| Context string | Signs |
+|---|---|
+| `Crosslink/BFT/vote/v1` | prevotes and precommits |
+| `Crosslink/BFT/proposal/v1` | proposals |
+| `Crosslink/BFT/enter/v1` | round entry votes |
+| `Crosslink/BFT/hello/v1` | the proof of identity on a connection |
+| `Crosslink/reward-conversion/v1` | reward conversions |
+
+The first three also exist with `/cosign` appended, for a co-signature by the finalizer's newer hot key. Where: `tenderlink/src/engine/keys.rs`.
+
+### B. A signature by a cold key (tag 4), and a hot-key certificate
+
+1. Parse the certificate as in [Hot-key certificate](#hot-key-certificate).
+2. Check that format is 1 and that the chain ID is your network's genesis hash in internal byte order.
+3. message = every certificate byte before the cold signature's tag.
+4. Signed bytes = `0x00` ‖ context length (1 byte, value 25) ‖ `Crosslink/hot-key-cert/v1` ‖ message.
+5. Verify the BLINCS signature over the signed bytes with the cold key.
+6. K = derive_key(`Crosslink cold key v1`, tagged cold key). identity = derive_key(`Crosslink identity v1`, chain ID ‖ K ‖ c).
+7. Record: from this block on, `identity` signs with this hot key, if the version is higher than the recorded one.
+
+BLINCS test vectors: `librustzcash/zcash_primitives/src/bft/testdata/blincs_v2_kat.json`.
+
+### C. One finalizer's vote in a fat pointer
+
+1. Take the fat pointer's first 44 bytes, called `info`. The top bit of its last byte must be 1, which marks a precommit.
+2. Read the BFT height from `info` bytes 32 to 39.
+3. Get the voting roster of that height (list D).
+4. Position `i` is the position of a set bit. Its signature is the n-th in the list when `n` set bits are below it.
+5. message (108 bytes) = identity of roster member `i` (32, stored order) ‖ `info` (44) ‖ vote namespace (32).
+6. Verify the signature with list A, context `Crosslink/BFT/vote/v1`, and the hot key of member `i`.
+
+Vote namespace of a BFT height: 32 zero bytes when no slash fork has `bft_certificate_height` at or below the height. Otherwise it is plain BLAKE3 over the encodings of those slash forks, concatenated in schedule order. Where: `namespace_for_bft_height` in `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
+On `main` a vote was a plain Ed25519 signature over 76 bytes (key 32 ‖ `info` 44), with the namespace appended only when it was not zero.
+
+### D. The voting roster of BFT height h
+
+1. Take the TFC at height h − 1. Its snapshot is the PoW block that its first header names as previous block.
+2. At the end of that PoW block, compute each finalizer's stake: the value of active bonds delegated to it, plus its unconverted rewards.
+3. If no finalizer has stake there, use the stakes of height h − 1.
+4. Sort by stake, largest first. For equal stakes, the larger identity comes first.
+5. Take each finalizer's newest hot key published at or before that PoW block.
+6. Remove finalizers with no usable hot key and those that a slash fork in force terminates.
+7. Keep the first 100. Position 0 is the largest.
+
+The rule also has a cut at twice the roster size, which matters only when slash forks terminate many finalizers. Where: `VotingRoster` in `zebra-crosslink/zebra-state/src/new_network/bft.rs`; `snapshot_hot_keys` in `zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bond.rs`.
+
+### E. A whole TFC and its certificate
+
+1. Parse the TFC. Serialize it again; the bytes must be equal.
+2. Compute the TFC hash (see [TFC](#tfc)). It must equal the first 32 bytes of the fat pointer.
+3. The fat pointer's height must equal the TFC's height, and its precommit bit must be set.
+4. Every set bit must be below the roster's length.
+5. Verify each signature with list C. One bad signature makes the certificate invalid.
+6. Add up the stake of the signers. Require `3 × signed > 2 × total`, where total is the stake of the voting roster (at most 100 members).
+7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and verify that one the same way.
+8. Check the four headers: each names the one before it, each has valid proof of work.
+9. Check `fat_pointer_history_root` against the BFT certificate history through the previous TFC.
+10. Stop at the genesis TFC (height 0). It has no signatures. Derive it yourself: its headers are the PoW headers at heights h1 + 1 to h1 + 4.
+
+### F. That a PoW block commits to its fat pointer
+
+1. Compute the certificate history root of the block's branch, with this block's fat pointer included when it differs from its parent's.
+2. Compute the Crosslink digest, then `hashBlockCommitments`, as in [Block format](#block-format).
+3. Compare it with the header's commitments field.
+
+### G. A bond signature
+
+Applies to Create, Unbond, Withdraw, Redelegate and ConvertFinalizerReward. PublishHotKey has none; use list B for it.
+
+1. Take the bond key and the bond signature from the action.
+2. Compute the transaction's signature hash with signature type `ALL` and no input: the version 6 digests, with the staking leaf at the end, the bond signature zeroed in that leaf, and the consensus branch ID `0x37a5165b` in the personalization.
+3. Refuse a bond key under which an all-zero signature verifies.
+4. Verify the Ed25519 signature with ZIP 215 rules over the 32-byte signature hash. There is no context string.
+5. For Unbond, Withdraw and Redelegate, check that `spends` is the bond's last transaction.
+
+Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transaction/check.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_vcrosslink.rs`.
+
+### H. The finalizer's signature in ConvertFinalizerReward
+
+| Item | Old | New |
+|---|---|---|
+| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE (104 bytes) |
+| Key | the finalizer's Ed25519 key | the hot key the finalizer last published |
+| Verification | plain Ed25519 | list A, context `Crosslink/reward-conversion/v1` |
+
+Verify the bond signature with list G as well.
+
+## Where the ZIP drafts and the code disagree
+
+The drafts are in `crosslink_book/src/zips/`. Follow the code.
+
+| Subject | Draft says | Code does |
+|---|---|---|
+| Staking period, staking day | `…-staking.md`, `…-finality.md`: 10,368 and 3,456 on the test network | 150 and 70 in the default (Nightly) build. The draft's values are the commented Featurenet lines. |
+| h0, h1, h2 | `…-finality.md`: 2P, 3P + D, 7P/2 = 20,736, 34,560, 36,288 | 300, 970, 1,100. With P = 150 and D = 70 the formulas give 300, 520 and 525. |
+| Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
+| Slash window | `…-slash-forks.md`: 17,280 | 230 in the default build, by the same formula, 2P − D |
+| Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
+
+Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
+
+One code comment is out of date: the comment on `VoteNamespace` in `librustzcash/zcash_primitives/src/bft.rs` says that a zero namespace appends nothing to a vote. The function below it, `signed_vote_bytes`, always appends 32 bytes.
+
+## Planned next: Zebra 8.0.1
+
+**Every line of this section is planned. None of it is in the code at the commit above, and any of it can change.** Do not build for it yet. Use it to avoid hard-coding values that are expected to move.
+
+- Planned: merge Zebra `v8.0.1` and librustzcash `zcash_primitives-0.32.0`.
+- Planned: a new chain again. Databases, heights and transaction IDs start over.
+- Planned: transaction version 7 with group `0xFFFFFFFE` is replaced by the NU8 version 7 format with group `0x8787A320`, which holds typed bundles (ZIP 248).
+- Planned: one bundle type for each staking pool. The delegated pool's bundle carries Create and Redelegate. The undelegated pool's carries the start of an exit and Withdraw. The finalizer rewards pool's carries conversions. Type 7 is meant for the first; the other two numbers and all names are provisional.
+- Planned: the bond signature moves to the transaction's authorizing data. The bond key signs ZIP 248's digest for variant 0.
+- Planned: NU7 and NU8 rules active from block 1, with branch IDs `0x77190ad9` (NU7) and `0x42e13092` (NU8).
+- Planned: peer protocol version 170,210 or higher.
+- Planned: ZIP 218 (block subsidy divided by 3, 2.08333333 cTAZ per block), ZIP 235 (60% of fees removed from circulation), ZIP 237, ZIP 1018 (a second lockbox), ZIP 233 (voluntary removal of funds), ZIP 219, and explicit fees by ZIP 2002.
+- Planned: a fee of 1,000 zats × max(2, transparent actions + Ironwood actions + 1 per staking action), which is 3,000 zats for an ordinary staking transaction. Relay and mining policy only.
+- Planned: transaction fees go to the miner. The rest of the subsidy, after the two funding streams, is split in half between miner and staking. The staking half is split 90% to bonds and 10% to finalizers.
+- Planned: the coinbase transaction states the staking share as an explicit entry. Its ID, 2, is provisional.
+- Planned: the value of burned bonds is credited to the balance of removed funds.
+- Planned, later: post-quantum bond keys.
+
+## Unknown or unverified
+
+Nothing in this file was tested by running a node. It was read from the source.
+
+1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
+2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
+3. **Staking in verbose JSON.** `getblock`, `getrawtransaction` and the value pool lists appear to leave out staking actions and staking pools on both branches. The search was not exhaustive. Decode the raw transaction.
+4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
+5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
+6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
+7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
+8. **Test hash.** `kat_staking_json` in `librustzcash/zcash_primitives/src/transaction/staking_kat_tests.rs` has the placeholder `UNRECORDED` for the JSON of a reward conversion, so that JSON has no recorded known answer.
+9. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
+10. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
