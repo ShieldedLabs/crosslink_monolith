@@ -8,13 +8,19 @@
 //! - `BFT_DECISIONS`: consecutive decided heights from the requested start, each its block and
 //!   its certificate, as the database stores them.
 //!
+//! Two more go to peers that announce certificate proofs, and carry the same with every certificate
+//! without its signatures: `BFT_REQ_WITHOUT_SIGNATURES` and `BFT_DECISIONS_WITHOUT_SIGNATURES`.
+//!
 //! A decision fetched this way is data, not a vote: the receiver checks it exactly as a
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
 use zcash_primitives::bft::{TFC, BftHeight64, FatPointerToTFC};
 
-use super::{PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_STATUS};
+use super::{
+    PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES,
+    PACKET_TYPE_BFT_STATUS,
+};
 
 /// Most decided heights one request may ask for, and one response may carry.
 pub const MAX_DECISIONS_PER_MESSAGE: u16 = 64;
@@ -32,6 +38,13 @@ pub struct WireDecision {
     pub fat_pointer: FatPointerToTFC,
 }
 
+impl WireDecision {
+    /// Whether both certificates, its own and its parent's, have their signatures.
+    pub fn holds_signatures(&self) -> bool {
+        self.fat_pointer.certificate.holds_signatures() && self.block.previous_block_fat_ptr.certificate.holds_signatures()
+    }
+}
+
 pub fn bft_status_packet(decided_len: u64) -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_BFT_STATUS];
     out.extend_from_slice(&decided_len.to_le_bytes());
@@ -45,11 +58,40 @@ pub fn bft_req_packet(from: u64, count: u16) -> Vec<u8> {
     out
 }
 
+/// [`bft_req_packet`] for decisions without signatures. [`read_bft_req`] reads its body.
+pub fn bft_req_without_signatures_packet(from: u64, count: u16) -> Vec<u8> {
+    let mut out = bft_req_packet(from, count);
+    out[0] = PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES;
+    out
+}
+
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
 /// first is always included, so a large decision still travels alone). Each is its height
-/// (u64 LE), then its block and its fat pointer, each as a u32 LE length and the bytes.
+/// (u64 LE), then its block and its fat pointer, each as a u32 LE length and the bytes. Every
+/// certificate must have its signatures.
 pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
-    let mut out = vec![PACKET_TYPE_BFT_DECISIONS, 0, 0];
+    decisions_packet(PACKET_TYPE_BFT_DECISIONS, decisions, |block, fat_pointer| {
+        let block = block.zcash_serialize_to_vec().expect("the caller's certificates have their signatures");
+        [block, fat_pointer.to_bytes()]
+    })
+}
+
+/// [`bft_decisions_packet`] with each certificate as its signers and the digest of its signatures,
+/// whether or not the signatures are here.
+pub fn bft_decisions_without_signatures_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
+    decisions_packet(PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, decisions, |block, fat_pointer| {
+        let mut block_bytes = Vec::new();
+        block.write_without_signatures(&mut block_bytes).expect("writing to a Vec does not fail");
+        [block_bytes, fat_pointer.to_bytes_without_signatures().to_vec()]
+    })
+}
+
+fn decisions_packet<'a>(
+    packet_type: u8,
+    decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>,
+    encode: impl Fn(&TFC, &FatPointerToTFC) -> [Vec<u8>; 2],
+) -> Vec<u8> {
+    let mut out = vec![packet_type, 0, 0];
     let mut n: u16 = 0;
     for (height, block, fat_pointer) in decisions {
         if n == MAX_DECISIONS_PER_MESSAGE {
@@ -57,14 +99,11 @@ pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64
         }
         let mut item = Vec::new();
         item.extend_from_slice(&height.0.to_le_bytes());
-        let block_bytes = block.zcash_serialize_to_vec().expect("a decided TFC serializes");
-        let mut fp_bytes = Vec::new();
-        fat_pointer.zcash_serialize(&mut fp_bytes).expect("writing a fat pointer to a Vec cannot fail");
-        for bytes in [&block_bytes, &fp_bytes] {
+        for bytes in encode(block, fat_pointer) {
             // Both are bounded far below u32::MAX: a TFC by tenderlink's 1 MiB proposal
             // limit, a fat pointer by its 128 seats.
             item.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            item.extend_from_slice(bytes);
+            item.extend_from_slice(&bytes);
         }
         if n > 0 && out.len() + item.len() > DECISIONS_MESSAGE_BUDGET {
             break;
@@ -115,7 +154,7 @@ pub fn read_bft_req(body: &[u8]) -> Option<(u64, u16)> {
 }
 
 /// Assumption, established at ingest: every TFC a peer gives us has at least one header.
-/// `read_bft_decisions` refuses one with none, and nothing else turns peer bytes into a block.
+/// `read_decisions` refuses one with none, and nothing else turns peer bytes into a block.
 /// Code that relies on it (a block's snapshot is `headers[0]`'s parent) names this, so removing
 /// the check here means revisiting every such site.
 pub(crate) const ASSUME_TFC_HAS_HEADERS: () = ();
@@ -125,6 +164,22 @@ pub(crate) const ASSUME_TFC_HAS_HEADERS: () = ();
 /// proposals (`tfc_from_canonical_bytes`): a decision is remembered by its hash, which leaves that
 /// certificate out.
 pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
+    read_decisions(body, super::bft::tfc_from_canonical_bytes, FatPointerToTFC::try_from_bytes)
+}
+
+/// [`read_bft_decisions`] for a `BFT_DECISIONS_WITHOUT_SIGNATURES` body. Every certificate somebody
+/// signed comes out without its signatures.
+pub fn read_bft_decisions_without_signatures(body: &[u8]) -> Option<Vec<WireDecision>> {
+    read_decisions(body, TFC::from_canonical_bytes_without_signatures, |bytes| {
+        FatPointerToTFC::from_bytes_without_signatures(bytes.try_into().ok()?)
+    })
+}
+
+fn read_decisions(
+    body: &[u8],
+    read_block: impl Fn(&[u8]) -> Option<TFC>,
+    read_pointer: impl Fn(&[u8]) -> Option<FatPointerToTFC>,
+) -> Option<Vec<WireDecision>> {
     let mut r = Reader(body);
     let n = r.u16()?;
     if n > MAX_DECISIONS_PER_MESSAGE {
@@ -138,18 +193,14 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
         if block_len > tenderlink::PROPOSAL_MAX_SIZE {
             return None;
         }
-        let block = super::bft::tfc_from_canonical_bytes(r.take(block_len)?)?;
+        let block = read_block(r.take(block_len)?)?;
         // ASSUME_TFC_HAS_HEADERS: a block's snapshot is its first header's parent, so a
         // block with none is no block.
         if block.headers.is_empty() {
             return None;
         }
         let fp_len = r.u32()? as usize;
-        let mut fp_bytes = r.take(fp_len)?;
-        let fat_pointer = FatPointerToTFC::zcash_deserialize(&mut fp_bytes).ok()?;
-        if !fp_bytes.is_empty() {
-            return None;
-        }
+        let fat_pointer = read_pointer(r.take(fp_len)?)?;
         if let Some(prev) = decisions.last().map(|d: &WireDecision| d.height) {
             // Both heights are the peer's: nothing follows u64::MAX.
             if prev.checked_next() != Some(height) {

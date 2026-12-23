@@ -159,7 +159,11 @@ fn format_upgrades(
             "add pow_certificate_history column family",
             Version::new(35, 1, 0),
         )),
-    ] as [Box<dyn DiskFormatUpgrade>; 16])
+        Box::new(no_migration::NoMigration::new(
+            "add column families of TFCs and certificates without signatures",
+            Version::new(37, 1, 0),
+        )),
+    ] as [Box<dyn DiskFormatUpgrade>; 17])
         .into_iter()
         .filter(move |upgrade| {
             upgrade.version().cmp_precedence(&min_version()) == Ordering::Greater

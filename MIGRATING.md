@@ -290,9 +290,9 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 37 | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 37 (`37.1.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height` | same directory |
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory and names.
 
@@ -387,7 +387,7 @@ A roster member as JSON:
 
 The roster RPCs return every finalizer with stake at the newest TFC's snapshot, sorted largest first. The voting roster is the first 100 of those that have a usable published hot key and that no slash fork terminated. The JSON does not say which members have a hot key.
 
-A fat pointer as JSON:
+A fat pointer as JSON. A node that took the certificate on a proof has no signatures: `signatures` is then empty, and `signatures_digest` holds 64 hex characters.
 
 ```json
 {
@@ -485,8 +485,11 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Peer address suffix | `-fCmrBqp` | same | |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
-| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads message 0x47 | same file |
+| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49 and 0x4B | same file |
 | Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
+| Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each certificate as its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
+| Messages `0x4B` and `0x4C` | | a request for signatures by BFT height and digest, and the certificates with them. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
+| Message `0x42` | | same bytes. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 

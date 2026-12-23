@@ -19,7 +19,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
 /// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
 pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
-/// Reads requests for proofs of certificates (0x47), and answers those it has a proof for.
+/// Reads requests for proofs of certificates (0x47), for decided TFCs without signatures (0x49)
+/// and for signatures by digest (0x4B), and answers those it can.
 pub const CAPABILITY_CERTIFICATE_PROOFS: u64 = 1 << 3;
 const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT | CAPABILITY_CERTIFICATE_PROOFS;
 

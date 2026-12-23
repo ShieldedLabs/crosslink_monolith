@@ -69,6 +69,11 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 37.1.0: Adds the `bft_block_without_signatures_by_height` and
+///   `bft_fat_pointer_without_signatures_by_height` column families: the decided TFCs and
+///   certificates this node took on proofs, holding a digest where the signatures were. Created
+///   empty when the database is opened; no migration. An older version reads a height held there as
+///   not stored.
 /// - 37.0.0: every network upgrade through NU8, and staking actions carried as ZIP 248 bundles in
 ///   version 7 transactions. `ValueBalance` records are 88 bytes and `BlockInfo` records 92: they
 ///   gain the Network Sustainability Mechanism balance and the Future Dev and Legal Defense Fund
@@ -142,7 +147,7 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 0;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

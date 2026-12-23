@@ -257,8 +257,13 @@ impl crate::ReadStateService {
                 .ok_or_else(|| format!("no block at height {h}, below the best tip"))?;
             blocks.push(block);
         }
-        let decisions = self.db.bft_chain().into_iter().map(BftDecision::from).collect();
-        ChainPrefix::new(blocks, decisions)
+        let decisions = self.db.bft_chain();
+        if let Some(height) = decisions.iter().position(|decision| !decision.holds_signatures()) {
+            return Err(format!(
+                "this node took the certificate of BFT height {height} or the one before on a proof and has no signatures for it, so it cannot export them"
+            ));
+        }
+        ChainPrefix::new(blocks, decisions.into_iter().map(BftDecision::from).collect())
     }
 }
 

@@ -147,6 +147,8 @@ pub enum TMStatusReason {
     ValidatorUnreachable,
     /// This node cannot derive the bootstrap genesis from its own chain yet.
     GenesisNotDerivable,
+    /// The parent's certificate is here without its signatures, and no proof of it is held yet.
+    CertificateUnproven,
 }
 impl TMStatusReason {
     /// Whether a `Fail` with this reason may become `Pass` for the same proposal later on this node.
