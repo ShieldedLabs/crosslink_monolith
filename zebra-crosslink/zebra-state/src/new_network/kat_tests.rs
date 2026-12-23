@@ -17,8 +17,8 @@ use super::bft_sync::{
     read_bft_status, WireDecision,
 };
 
-/// A slashfork activating at PoW height 20736 (twice the featurenet staking period, written out
-/// so a change to the period does not move this KAT) and BFT height 5, terminating `[3; 32]`.
+/// A slashfork activating at PoW height 20736 (written out, so a change to the staking period does
+/// not move this KAT) and BFT height 5, terminating `[3; 32]`.
 fn kat_slashfork() -> SlashForkConfig {
     SlashForkConfig {
         pow_activation_height: BlockHeight64(20_736),

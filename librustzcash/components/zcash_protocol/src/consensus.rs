@@ -513,7 +513,7 @@ impl Parameters for MainNetwork {
 // A build uses either every @Nightly line or every @Featurenet line. The featurenet height is two
 // of its staking periods.
 pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 150; // @Nightly
-// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 20_736; // @Featurenet
+// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 48_384; // @Featurenet
 
 /// Marker struct for the test network.
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]

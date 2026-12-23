@@ -1549,15 +1549,16 @@ mod roster_codec_tests {
 // shrinks the calendar is checked against these values.
 
 /// The number of blocks between the start of one staking day and the start of the next.
-/// A new staking day starts every N blocks. At 25 seconds per block, this is three days.
+/// A new staking day starts every N blocks.
+// @Nightly: This is a test calendar; the design's is a period of 24,192 blocks, seven days at 25
+// seconds a block, with a staking day of 3,456 blocks, one day.
 // Nightly builds shrink the staking calendar so that staking and BFT start within hours: a build
 // uses either every @Nightly line or every @Featurenet line.
 pub const STAKING_PERIOD: u32 = 150; // @Nightly
-// pub const STAKING_PERIOD: u32 = 10_368; // @Featurenet
+// pub const STAKING_PERIOD: u32 = 24_192; // @Featurenet
 
 /// The window size within each staking day period where staking actions are allowed.
 /// Staking actions are only valid when `block_height % STAKING_PERIOD < STAKING_DAY_WINDOW`.
-/// At 25 seconds per block, this is 24 hours.
 pub const STAKING_DAY_WINDOW: u32 = 70; // @Nightly
 // pub const STAKING_DAY_WINDOW: u32 = 3_456; // @Featurenet
 

@@ -152,9 +152,10 @@ finalizer at any point in the 240-block window before activation. Testing that
 means reaching an activation height with bonds of several shapes in place.
 
 Setup: both nodes carry a short test calendar, rather than the real-network
-three-day calendar, and the same slashfork rule. The slashfork height remains a
-multiple of the real-network period because `SlashForkConfig` validates it while
-deserializing, before the node's shortened calendar is available:
+seven-day calendar, and the same slashfork rule. The slashfork height has to be a
+multiple of the build's own `STAKING_PERIOD`, which was 10,368 in this run, because
+`SlashForkConfig` validates it while deserializing, before the node's shortened
+calendar is available:
 
     [network.testnet_parameters.crosslink]
     bootstrap_activation_height = 288

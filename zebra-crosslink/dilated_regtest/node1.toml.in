@@ -23,7 +23,7 @@ max_connections_per_ip = 1
 network = "Regtest"
 peerset_initial_target_size = 25
 
-# Keep this system test short while the real-network calendar uses three-day periods.
+# Keep this system test short while the real-network calendar uses seven-day periods.
 [network.testnet_parameters.crosslink]
 bootstrap_activation_height = 150
 bootstrap_roster_offset = 150

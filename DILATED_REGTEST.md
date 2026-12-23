@@ -5,7 +5,7 @@ funds a wallet, bonds stake to both finalizers, bootstraps BFT from the chain an
 BFT keeps deciding while PoW runs. It exercises the node, the in-node wallet, the light-wallet
 server, tenderlink and the finality rules together, which no unit test does. Its node templates
 pin a short 150-block staking period and an activation height of 150, with the first roster at 300 and BFT starting at 1301, rather than using the
-real-network three-day calendar, and disable the shipped slashfork schedule so the system test
+real-network seven-day calendar, and disable the shipped slashfork schedule so the system test
 remains practical.
 
     zebra-crosslink/dilated_regtest/run.sh [TARGET]

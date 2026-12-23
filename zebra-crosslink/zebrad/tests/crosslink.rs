@@ -5465,7 +5465,7 @@ fn crosslink_staking_burns_precede_actions() {
 
     set_test_name(function_name!());
     // Regtest subsidy reaches zero before TOML's first allowed activation
-    // (10,368). Supply the rule directly for this short staking calendar.
+    // on the seven-day calendar (24,192). Supply the rule directly for this short staking calendar.
     let staking = zcash_primitives::bft::StakingParameters { period: 14, day_window: 3, action_delay: 4 };
     let activation = 3 * staking.period;
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking, ..HARNESS_PARAMETERS };

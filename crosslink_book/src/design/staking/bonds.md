@@ -56,11 +56,11 @@ Every action on an existing bond names the bond's current transaction, the one t
 
 ## The staking calendar
 
-Time is divided into staking periods, and the first window of each period is a staking day. On the test network a staking day is 24 hours and a period is three days. Creating, unbonding and withdrawing are valid only in a staking day. This batches them with all other staking activity, so the timing of an action says less about who made it.
+Time is divided into staking periods, and the first window of each period is a staking day. A period is seven days and its staking day is one day, counted in blocks. Creating, unbonding and withdrawing are valid only in a staking day. This batches them with all other staking activity, so the timing of an action says less about who made it.
 
 The staking action delay is one block longer than a staking day. A bond cannot be unbonded until the delay has passed since its creation, and cannot be withdrawn until the delay has passed since its unbond. Because the delay is longer than a staking day, the earliest unbond of a bond created in a staking day is the next staking day, and the earliest withdrawal of an unbond is the staking day after that.
 
-For example, on the test network a staking period is 10,368 blocks and a staking day its first 3,456. A bond created at height 20,740, in the staking day that began at height 20,736, can be unbonded from height 31,104, the start of the next staking day, and withdrawn from height 41,472.
+For example, a staking period is 24,192 blocks and a staking day its first 3,456. A bond created at height 48,388, in the staking day that began at height 48,384, can be unbonded from height 72,576, the start of the next staking day, and withdrawn from height 96,768.
 
 The calendar exists to keep stake slashable. A slash fork burns the bonds that were delegated to the terminated finalizers at any time in a window of blocks before its activation (see [Slash Forks](../slash-forks.md)). The delay guarantees that a bond still delegated when that window opens cannot be unbonded and withdrawn before the activation block.
 

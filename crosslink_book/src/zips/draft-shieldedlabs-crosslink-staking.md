@@ -717,8 +717,8 @@ height modulo $P$ is less than $D$. The staking action delay is $\delta = D + 1$
 
 | Constant | Value |
 |---|---|
-| $P = \mathsf{STAKING\_PERIOD}$ | Mainnet: TODO. Crosslink test network: 10,368 blocks (three days at 25-second blocks). |
-| $D = \mathsf{STAKING\_DAY\_WINDOW}$ | Mainnet: TODO. Crosslink test network: 3,456 blocks (24 hours at 25-second blocks). |
+| $P = \mathsf{STAKING\_PERIOD}$ | 24,192 blocks (seven days at 25-second blocks). |
+| $D = \mathsf{STAKING\_DAY\_WINDOW}$ | 3,456 blocks (one day at 25-second blocks). |
 | $\delta = \mathsf{STAKING\_ACTION\_DELAY}$ | $D + 1$ |
 | $\mathsf{ROSTER\_SIZE} ⦂ \mathbb{N}$ | Mainnet: TODO. Crosslink test network: 12. |
 
@@ -750,17 +750,17 @@ in finality holds back every exit begun after finality last advanced.
 The last block of a staking day has height $kP + D - 1$ and the first block after it $kP + D$, which
 is not in a staking day. A create at the last block of a day is valid; an unbond of that bond is
 valid at the first height at least $kP + D - 1 + \delta = kP + 2D$ that is in a staking day. When
-$P \ge 2D$, as on the test network, that height is $(k+1)P$, the start of the next staking day,
+$P \ge 2D$, as here, that height is $(k+1)P$, the start of the next staking day,
 whenever the create was anywhere in day $k$: the earliest unbond of every bond created in a staking
 day is the next staking day, and likewise the earliest withdrawal of every bond unbonded in a
 staking day.
 
-For example, on the test network, with $P = 10{,}368$, $D = 3{,}456$ and $\delta = 3{,}457$, a bond
-is created at height 20,740 (staking day 2, which starts at $h_0 = 20{,}736$). Its earliest unbond
-is at $20{,}740 + 3{,}457 = 24{,}197$, which is outside a staking day, so the first valid height is
-31,104, the start of day 3. Unbonded at 31,104, its earliest withdrawal is
-$31{,}104 + 3{,}457 = 34{,}561$, which is again outside a staking day, so the first valid height is
-41,472, provided the chain it extends meets WD5.
+For example, on the test network, with $P = 24{,}192$, $D = 3{,}456$ and $\delta = 3{,}457$, a bond
+is created at height 48,388 (staking day 2, which starts at $h_0 = 48{,}384$). Its earliest unbond
+is at $48{,}388 + 3{,}457 = 51{,}845$, which is outside a staking day, so the first valid height is
+72,576, the start of day 3. Unbonded at 72,576, its earliest withdrawal is
+$72{,}576 + 3{,}457 = 76{,}033$, which is again outside a staking day, so the first valid height is
+96,768, provided the chain it extends meets WD5.
 
 #### Activation boundary
 
@@ -1330,7 +1330,7 @@ Finality [^crosslink-finality] and Crosslink: Slash Forks [^crosslink-slash-fork
 
 TODO: Name the network upgrade and its ZIP.
 
-TODO: Which values of the staking period, staking day window and roster size does Mainnet take?
+TODO: Which value of the roster size does Mainnet take?
 
 
 # Reference implementation

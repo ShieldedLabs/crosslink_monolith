@@ -147,10 +147,10 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 | `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 150 | 2 × period |
 | `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 150, so h1 is 300 | period + window |
 | `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 1,151, so h2 is 1,301 | 3 × period / 2 |
-| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 10,368 |
+| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 24,192 |
 | `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
 | `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
-| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 17,280 |
+| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 44,928 |
 | `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | |
 
 Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
@@ -879,10 +879,10 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 
 | Subject | Draft says | Code does |
 |---|---|---|
-| Staking period, staking day | `…-staking.md`, `…-finality.md`: 10,368 and 3,456 on the test network | 150 and 70 in the default (Nightly) build. The draft's values are the commented Featurenet lines. |
-| h0, h1, h2 | `…-finality.md`: 20,736, then h0 + P + D = 34,560 and h0 + 3P/2 = 36,288 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, too close together for the reorganization limit. |
+| Staking period, staking day | `…-staking.md`, `…-finality.md`: 24,192 and 3,456, which are seven days and one day | 150 and 70 in the default (Nightly) build, a short calendar for testing. The draft's values are the commented Featurenet lines. |
+| h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, too close together for the reorganization limit. |
 | Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
-| Slash window | `…-slash-forks.md`: 17,280 | 230 in the default build, by the same formula, 2P − D |
+| Slash window | `…-slash-forks.md`: 44,928 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 
 Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
