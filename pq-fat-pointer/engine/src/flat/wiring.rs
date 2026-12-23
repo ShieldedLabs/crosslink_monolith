@@ -509,6 +509,7 @@ fn evaluate_signature(
     Ok((dot(&b.sink.fixed.map(|v| v.reduce())), w))
 }
 
+#[cfg(test)]
 pub fn evaluate(
     paths: &[Path],
     random: &[F],
