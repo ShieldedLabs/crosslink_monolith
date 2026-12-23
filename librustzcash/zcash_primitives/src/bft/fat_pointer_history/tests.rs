@@ -151,7 +151,7 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
     for parent_height in 0..height {
         let (round, certificate) = match parent_height {
             0 => (0, Certificate::EMPTY),
-            _ => (rng.gen::<u32>() >> 1, random_certificate(rng)),
+            _ => (rng.r#gen::<u32>() >> 1, random_certificate(rng)),
         };
         parent = FatPointerToTFC::from_parts(
             TFCHash(random_bytes(rng)), BftHeight64(parent_height.into()), round, certificate,
@@ -164,16 +164,16 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
             prev_block: crate::block::BlockHash(random_bytes(rng)),
             merkle_root: random_bytes(rng),
             final_sapling_root: random_bytes(rng),
-            time: rng.gen(),
-            bits: rng.gen(),
+            time: rng.r#gen(),
+            bits: rng.r#gen(),
             nonce: random_bytes(rng),
             solution: random_bytes::<16>(rng).to_vec(),
         })
         .collect();
     let slashforks = (0..rng.gen_range(0..3))
         .map(|_| SlashForkConfig {
-            pow_activation_height: BlockHeight64(rng.gen()),
-            bft_certificate_height: BftHeight64(rng.gen()),
+            pow_activation_height: BlockHeight64(rng.r#gen()),
+            bft_certificate_height: BftHeight64(rng.r#gen()),
             terminated_finalizers: vec![PubKeyID(random_bytes(rng))],
         })
         .collect();
@@ -185,7 +185,7 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
         fat_pointer_history_path: Vec::new(),
         headers,
         slashforks,
-        do_not_include_until_bc_height: BlockHeight64(rng.gen()),
+        do_not_include_until_bc_height: BlockHeight64(rng.r#gen()),
     };
     tfc.set_parent_history(&history);
     tfc
@@ -233,7 +233,7 @@ fn fuzz_one_body_for_each_tfc_hash() {
                     cut += 1;
                 }
                 4 => {
-                    changed.extend((0..rng.gen_range(1..100)).map(|_| rng.gen::<u8>()));
+                    changed.extend((0..rng.gen_range(1..100)).map(|_| rng.r#gen::<u8>()));
                     extended += 1;
                 }
                 _ => {
