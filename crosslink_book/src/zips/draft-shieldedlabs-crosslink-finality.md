@@ -1113,6 +1113,10 @@ server.
 
 TODO: What commitment, in a TFC or a header, lets a light client check the roster and the hot keys in force at a BFT height without trusting the server?
 
+### Proof of both chains
+
+TODO: Specify the bundle of a non-interactive FlyClient proof and a recursive zero-knowledge proof that shows, in little data, that a majority of hash power and a majority of stake approve of a proof-of-work chain and its chain of TFCs, for slim nodes and fully validating nodes (GitHub issue ShieldedLabs/crosslink_book#207). Code: the samples a node asks for interactively are in `zebra-crosslink/zebra-state/src/new_network/flyclient.rs`.
+
 ## Activation stages
 
 The BFT chain begins from proof-of-work state alone. Three heights define how. With $P$ the staking
