@@ -333,15 +333,19 @@ impl ZebradConfig {
                     .with_funding_streams(vec![testnet::ConfiguredFundingStreams {
                         height_range: Some(Height(1)..Height(99_999_999)),
                         recipients: Some(vec![
+                            // The shares are those of Mainnet's two lockboxes. Here each goes to a
+                            // Shielded Labs test address, so that developers can spend it. The
+                            // receiver only selects a stream that pays an address: the
+                            // organisation it names has no part in this network.
                             testnet::ConfiguredFundingStreamRecipient {
-                                receiver: FundingStreamReceiver::Deferred,
+                                receiver: FundingStreamReceiver::Ecc,
                                 numerator: 12,
-                                addresses: None,
+                                addresses: Some(vec!["tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy".to_string()]),
                             },
                             testnet::ConfiguredFundingStreamRecipient {
-                                receiver: FundingStreamReceiver::FutureDevAndLegalDefenseFund,
+                                receiver: FundingStreamReceiver::MajorGrants,
                                 numerator: 8,
-                                addresses: None,
+                                addresses: Some(vec!["tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq".to_string()]),
                             },
                         ]),
                     }])
