@@ -266,8 +266,10 @@ impl Network {
     /// Returns true if the maximum block time rule is active for `network` and `height`.
     ///
     /// Always returns true if `network` is the Mainnet.
-    /// If `network` is the Testnet, the `height` should be at least
+    /// If `network` is the public Testnet or Regtest, the `height` should be at least
     /// TESTNET_MAX_TIME_START_HEIGHT to return true.
+    /// On a configured testnet, the `height` should be at least 2, as the specification has it for
+    /// Mainnet: block 1 may be any time after a genesis block that is years old.
     /// Returns false otherwise.
     ///
     /// Part of the consensus rules at <https://zips.z.cash/protocol/protocol.pdf#blockheader>
@@ -275,7 +277,12 @@ impl Network {
         match self {
             Network::Mainnet => true,
             // TODO: Move `TESTNET_MAX_TIME_START_HEIGHT` to a field on testnet::Parameters (#8364)
-            Network::Testnet(_params) => height >= super::TESTNET_MAX_TIME_START_HEIGHT,
+            Network::Testnet(params) if params.is_default_testnet() || params.is_regtest() => {
+                height >= super::TESTNET_MAX_TIME_START_HEIGHT
+            }
+            // @Todo: Upstream Zebra starts the rule at TESTNET_MAX_TIME_START_HEIGHT here too. Delete
+            // this arm when Crosslink goes to Zebra or activates on the public testnet or mainnet.
+            Network::Testnet(_params) => height >= Height(2),
         }
     }
 
