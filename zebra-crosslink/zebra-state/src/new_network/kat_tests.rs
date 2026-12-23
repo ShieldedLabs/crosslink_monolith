@@ -11,7 +11,7 @@ use zcash_primitives::bft::{
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
 
-use super::bft::{namespace_for_bft_height, tenderlink_roster_for};
+use super::bft::{namespace_for_bft_height, tenderlink_roster_for, with_parent_certificate};
 use super::bft_sync::{
     bft_decisions_packet, bft_req_packet, bft_status_packet, read_bft_decisions, read_bft_req,
     read_bft_status, WireDecision,
@@ -46,11 +46,12 @@ fn kat_fat_pointer() -> FatPointerToTFC {
 /// A version 0 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
 /// [`kat_slashfork`].
 fn kat_block() -> TFC {
-    TFC {
+    with_parent_certificate(TFC {
         version: 0,
         height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
-        fat_pointer_history_root: [0x77; 32],
+        fat_pointer_history_root: [0; 32],
+        fat_pointer_history_path: vec![[0x88; 32], [0x99; 32]],
         headers: vec![BcBlockHeader {
             version: 4,
             prev_block: BlockHash([0x01; 32]),
@@ -63,7 +64,7 @@ fn kat_block() -> TFC {
         }],
         slashforks: vec![kat_slashfork()],
         do_not_include_until_bc_height: BlockHeight64(1234),
-    }
+    })
 }
 
 /// The slashfork bytes the namespace hashes: a change here moves every namespace after a
@@ -175,18 +176,33 @@ fn kat_bft_decisions_packet_empty() {
 }
 
 /// BFT_DECISIONS with one decision: height u64 LE, then block and fat pointer each u32 LE
-/// length-prefixed. This is also the order the block's own bytes hash in, so the block and
-/// pointer serializations are pinned with it.
+/// length-prefixed. The block and pointer serializations are pinned with it.
 ///
-/// The block is 443 bytes (`bb010000`) and the pointer 60 (`3c000000`), ending in an all-zero
-/// signer bitmap. The block's keyed BLAKE3 hash was computed outside this code.
+/// The block is 504 bytes (`f8010000`): what its hash covers, then the rest of its parent's
+/// pointer and the history path. The pointer is 60 (`3c000000`), ending in an all-zero signer
+/// bitmap.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
     let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, Certificate::EMPTY);
     let packet = bft_decisions_packet([(BftHeight64(10), &block, &fat_pointer)]);
-    assert_eq!(hex::encode(&packet), "4201000a00000000000000bb010000000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d20400000000000077777777777777777777777777777777777777777777777777777777777777773c0000006129987b53063305ca5e7d90b50a772a0f4a6a21e627e390a74dc4875c6efc7c0a000000000000000000008000000000000000000000000000000000");
-    assert_eq!(hex::encode(block.blake3_hash().0), "6129987b53063305ca5e7d90b50a772a0f4a6a21e627e390a74dc4875c6efc7c");
+    let root = hex::encode(block.fat_pointer_history_root);
+    let hash = hex::encode(block.blake3_hash().0);
+    let expected = [
+        "4201000a00000000000000f8010000",
+        "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        &root,
+        "010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000",
+        "09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04",
+        &format!("02{}{}", "88".repeat(32), "99".repeat(32)),
+        "3c000000",
+        &hash,
+        "0a000000000000000000008000000000000000000000000000000000",
+    ]
+    .concat();
+    assert_eq!(hex::encode(&packet), expected);
+    assert_eq!(root, "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hash, "UNRECORDED"); // @Todo: Record.
     assert_eq!(
         read_bft_decisions(&packet[1..]),
         Some(vec![WireDecision { height: BftHeight64(10), block, fat_pointer }])

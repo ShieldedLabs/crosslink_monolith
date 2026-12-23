@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
   pointer, without the proposal-signature count, the valid round or the signatures, and the
   `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix files no longer carry
-  proposal signatures; older files still load, their signatures ignored. An imported prefix TFC
+  proposal signatures, and a file from an older release does not load. An imported prefix TFC
   above the genesis is admitted on its certificate's quorum. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
   `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,

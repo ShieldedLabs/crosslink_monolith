@@ -310,6 +310,7 @@ fn body(headers: usize) -> Vec<u8> {
         height: zcash_primitives::bft::BftHeight(1),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         fat_pointer_history_root: [0; 32],
+        fat_pointer_history_path: vec![],
         headers: vec![h; headers.min(1500)],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),

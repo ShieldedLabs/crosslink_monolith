@@ -1594,6 +1594,7 @@ fn pos_from_headers(
         height: BftHeight(bft_height),
         previous_block_fat_ptr: parent_fat_ptr,
         fat_pointer_history_root: [0; 32],
+        fat_pointer_history_path: Vec::new(),
         headers: pow_blocks
             .iter()
             .map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref()))
@@ -3959,7 +3960,7 @@ fn record_history(block: &TFC) {
 
 /// `block`, committing to the certificates below it.
 fn with_history(mut block: TFC) -> TFC {
-    block.fat_pointer_history_root = history_on(&block.previous_block_fat_ptr).root();
+    block.set_parent_history(&history_on(&block.previous_block_fat_ptr));
     record_history(&block);
     block
 }
@@ -7608,6 +7609,14 @@ fn crosslink_pointer_histories_across_reorg_and_restart() {
         tf.push_instr_expect_pos_chain_length(2, 0);
     }
     let cert = signed_fat_pointer(&second, 2, 0, &scene.roster(), &keys[..9], &namespace(2));
+    // B's certificate in A's place leaves the hash, and so the votes, as they are. Refusing it
+    // must not count against the TFC with that hash.
+    let swapped = TFC { previous_block_fat_ptr: b.clone(), ..second.clone() };
+    assert_eq!(swapped.blake3_hash(), second.blake3_hash());
+    push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+        block: swapped, fat_ptr: cert.clone(),
+    }), SHOULD_FAIL);
+    tf.push_instr_expect_pos_chain_length(2, 0);
     push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
         block: second, fat_ptr: cert.clone(),
     }), 0);

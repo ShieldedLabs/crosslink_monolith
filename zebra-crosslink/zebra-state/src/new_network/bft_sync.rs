@@ -121,7 +121,9 @@ pub fn read_bft_req(body: &[u8]) -> Option<(u64, u16)> {
 pub(crate) const ASSUME_TFC_HAS_HEADERS: () = ();
 
 /// The decisions in a `BFT_DECISIONS` body, which must be consecutive heights. Blocks must be
-/// canonically encoded, as tenderlink requires of proposals (`tfc_from_canonical_bytes`).
+/// canonically encoded and commit to the parent certificate they carry, as validation requires of
+/// proposals (`tfc_from_canonical_bytes`): a decision is remembered by its hash, which leaves that
+/// certificate out.
 pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
     let mut r = Reader(body);
     let n = r.u16()?;
@@ -162,6 +164,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::bft::with_parent_certificate;
     use zcash_primitives::bft::{BftHeight, BlockHeight64};
     use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 
@@ -176,16 +179,17 @@ mod tests {
             nonce: [6; 32],
             solution: vec![7; 1344],
         };
-        let block = TFC {
+        let block = with_parent_certificate(TFC {
             version: 0,
             // Heights fit u32 in these tests.
             height: BftHeight(height as u32),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: Vec::new(),
             headers: vec![header; 4],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
-        };
+        });
         WireDecision { height: BftHeight64(height), block, fat_pointer: FatPointerToTFC::null() }
     }
 
@@ -316,16 +320,17 @@ mod tests {
     /// A block with 1..`max_headers` headers.
     fn any_block(max_headers: usize) -> impl Strategy<Value = TFC> {
         (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers),
-         proptest::collection::vec(any_slashfork(), 0..3), any::<u64>(), bytes::<32>()).prop_map(
-            |(height, previous_block_fat_ptr, headers, slashforks, bound, fat_pointer_history_root)| TFC {
+         proptest::collection::vec(any_slashfork(), 0..3), any::<u64>(), proptest::collection::vec(bytes::<32>(), 32)).prop_map(
+            |(height, previous_block_fat_ptr, headers, slashforks, bound, fat_pointer_history_path)| with_parent_certificate(TFC {
                 version: 0,
                 height: BftHeight(height),
                 previous_block_fat_ptr,
-                fat_pointer_history_root,
+                fat_pointer_history_root: [0; 32],
+                fat_pointer_history_path,
                 headers,
                 slashforks,
                 do_not_include_until_bc_height: BlockHeight64(bound),
-            },
+            }),
         )
     }
 

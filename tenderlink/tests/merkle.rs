@@ -9,7 +9,9 @@ use merkle::{
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use tenderlink::engine::{Member, Sig};
-use zcash_primitives::bft::{BftBlock, BftHeight64, FatPointerToBftBlock, HashKeys};
+use zcash_primitives::bft::{
+    fat_pointer_history::{History, Layer}, tfc_body_id, BftBlock, BftHeight64, FatPointerToBftBlock,
+};
 
 const MAX_BODY: usize = 10 * 1024 * 1024;
 
@@ -850,15 +852,16 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
 fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
     let block = BftBlock {
         version: 0,
-        height: zcash_primitives::bft::BftHeight(9),
+        height: zcash_primitives::bft::BftHeight(0),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
-        fat_pointer_history_root: [0; 32],
+        fat_pointer_history_root: History::new(Layer::Bft).root(),
+        fat_pointer_history_path: vec![],
         headers: vec![],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     };
     let body = block.zcash_serialize_to_vec().unwrap();
-    let original_chain_id = HashKeys::default().value_id.hash(&body);
+    let original_chain_id = tfc_body_id(&body).0;
     assert_eq!(original_chain_id, block.blake3_hash().0);
     let tree = Tree::new(&body, DEFAULT_LEAF_BYTES, MAX_BODY).unwrap();
     let manifest = tree.manifest(original_chain_id, [23; 32]);
@@ -886,6 +889,6 @@ fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
         .unwrap()
         .verify(&context, &wrong_id, &public, MAX_BODY)
         .unwrap();
-    assert_ne!(wrong_id.body_id, HashKeys::default().value_id.hash(&body));
-    assert_eq!(manifest.body_id, HashKeys::default().value_id.hash(&body));
+    assert_ne!(wrong_id.body_id, tfc_body_id(&body).0);
+    assert_eq!(manifest.body_id, tfc_body_id(&body).0);
 }

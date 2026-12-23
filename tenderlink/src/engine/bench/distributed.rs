@@ -293,6 +293,7 @@ fn body(
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: vec![],
             headers: lengths.into_iter().enumerate()
                 .map(|(i, bytes)| padded_header(height, i, bytes))
                 .collect(),
@@ -658,7 +659,7 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
             let (tx, rx) = oneshot::channel();
             let mut c = pushed.lock().unwrap();
             let height = c.committed + 1;
-            let id = ValueId(HashKeys::default().value_id.hash(&body.0));
+            let id = ValueId::from(tfc_body_id(&body.0));
             let payload = checked_body_payload(&body, height, c.id, &c.config, &c.members);
             if c.pending.is_some()
                 || payload.is_none()
@@ -1206,7 +1207,7 @@ mod tests {
             let c = byte_config(target);
             c.validate().unwrap();
             let first = body(1, FatPointerToBftBlock::null(), &c).unwrap();
-            let id = ValueId(HashKeys::default().value_id.hash(&first.0));
+            let id = ValueId::from(tfc_body_id(&first.0));
             for (height, parent) in [
                 (1, FatPointerToBftBlock::null()),
                 (2, pointer(7, &[0, 1, 2, 3, 4], 1, id)),
@@ -1221,9 +1222,9 @@ mod tests {
                 assert!(bytes.is_empty());
                 assert_eq!(decoded.zcash_serialize_to_vec().unwrap(), value.0);
                 assert!(valid_body(&value, height.into(), id, &c, &members));
-                assert_eq!(payload_bytes(&decoded).unwrap() as usize, target - 71 - 96 * signatures);
+                assert_eq!(payload_bytes(&decoded).unwrap() as usize, target - 114 - 65 * signatures);
                 assert_eq!(checked_body_payload(&value, height.into(), id, &c, &members),
-                    Some((target - 71 - 96 * signatures) as u64));
+                    Some((target - 114 - 65 * signatures) as u64));
                 if target == BENCH_MAX_BODY {
                     assert!(decoded.headers.iter().all(|h| h.solution.len() > 1344));
                 }
@@ -1251,7 +1252,7 @@ mod tests {
         assert!(solution_lengths(&null, &c).is_err());
         assert!(body(1, null.clone(), &c).is_err());
         // Exact unchanged Vector limit accepted, next byte rejected arithmetically.
-        c.body_bytes = 71 + 185 + 4 + 32 * 1024 * 1024;
+        c.body_bytes = 114 + 185 + 4 + 32 * 1024 * 1024;
         c.validate().unwrap();
         assert_eq!(solution_lengths(&null, &c).unwrap(), vec![32 * 1024 * 1024]);
         c.body_bytes += 1;
@@ -1295,7 +1296,7 @@ mod tests {
         let c = byte_config(8192);
         let members = roster(7);
         let first = body(1, FatPointerToBftBlock::null(), &c).unwrap();
-        let id = ValueId(HashKeys::default().value_id.hash(&first.0));
+        let id = ValueId::from(tfc_body_id(&first.0));
         let parent = pointer(7, &[0, 1, 2, 3, 4], 1, id);
         let value = body(2, parent.clone(), &c).unwrap();
         let mut decoded = BftBlock::zcash_deserialize(value.0.as_slice()).unwrap();
@@ -1317,7 +1318,7 @@ mod tests {
         assert!(!valid_body(&trailing, 2, id, &c, &members));
         // Valid at full-roster height2 but not representable at height1: reject
         // before launch rather than returning no proposal later.
-        let mut gap = byte_config(71 + 185 + 65538);
+        let mut gap = byte_config(114 + 185 + 65538);
         gap.headers = 1;
         assert!(gap.validate().is_err());
     }

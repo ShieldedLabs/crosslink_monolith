@@ -191,12 +191,11 @@ impl Config {
     pub fn is_crosslink(&self) -> bool {
         self.crosslink
     }
-    /// Hash canonical block bytes in chain mode, or opaque native bytes.
+    /// The TFC's hash in chain mode ([`zcash_primitives::bft::tfc_body_id`]), or the hash of
+    /// opaque native bytes.
     pub fn body_id(&self, body: &[u8]) -> Id {
         if self.crosslink {
-            zcash_primitives::bft::HashKeys::default()
-                .value_id
-                .hash(body)
+            zcash_primitives::bft::tfc_body_id(body).0
         } else {
             body_id(body)
         }

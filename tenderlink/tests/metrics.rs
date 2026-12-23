@@ -141,6 +141,7 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                                     height: zcash_primitives::bft::BftHeight(1),
                                     previous_block_fat_ptr: FatPointerToBftBlock::null(),
                                     fat_pointer_history_root: [0; 32],
+                                    fat_pointer_history_path: vec![],
                                     headers: vec![],
                                     slashforks: vec![],
                                     do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),

@@ -129,9 +129,8 @@ impl ZebraDb {
 
     fn stored_tfc(&self, height: BftHeight) -> Option<(TFC, usize)> {
         let bytes = self.decision_bytes(BFT_BLOCK_BY_HEIGHT).zs_get(&height)?;
-        let block = TFC::zcash_deserialize(bytes.raw_bytes().as_slice()).ok()?;
-        (block.height == height && !block.headers.is_empty()
-            && &block.zcash_serialize_to_vec().ok()? == bytes.raw_bytes()).then_some((block, bytes.raw_bytes().len()))
+        let block = TFC::from_canonical_bytes(bytes.raw_bytes())?;
+        (block.height == height && !block.headers.is_empty()).then_some((block, bytes.raw_bytes().len()))
     }
 
     fn stored_pointer(&self, height: BftHeight) -> Option<(FatPointerToTFC, usize)> {

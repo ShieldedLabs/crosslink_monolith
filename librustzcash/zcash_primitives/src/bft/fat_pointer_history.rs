@@ -5,8 +5,9 @@
 //! latest certificate available for checking repeated citations after restart.
 
 use std::sync::LazyLock;
+use std::vec::Vec;
 
-use super::{commitment::SIGNER_BITMAP_LEN, fat_pointer_signatures_digest, FatPointerToTFC};
+use super::{Certificate, FatPointerToTFC, SIGNER_BITMAP_LEN};
 
 #[cfg(test)]
 mod tests;
@@ -82,7 +83,7 @@ impl Leaf {
         let mut bytes = [0; 108];
         bytes[..44].copy_from_slice(&pointer.vote_for_block_without_finalizer_public_key);
         bytes[44..76].copy_from_slice(&bitmap);
-        bytes[76..].copy_from_slice(&fat_pointer_signatures_digest(pointer));
+        bytes[76..].copy_from_slice(&pointer.certificate.signatures_digest());
         Self::from_bytes(bytes)
     }
 
@@ -105,7 +106,7 @@ impl Leaf {
         if unsigned != (leaf.height() == 0)
             || (unsigned
                 && (word != 1 << 31
-                    || bytes[76..] != fat_pointer_signatures_digest(&FatPointerToTFC::null())))
+                    || bytes[76..] != Certificate::EMPTY.signatures_digest()))
         {
             return None;
         }
@@ -214,6 +215,13 @@ impl History {
         node
     }
 
+    /// The occupied left siblings of the newest leaf, lowest first: what [`root_from_path`] needs
+    /// beside that leaf to rebuild [`Self::root`]. Empty before the first leaf.
+    pub fn path(&self) -> Vec<Digest> {
+        let index = self.count.saturating_sub(1);
+        (0..DEPTH).filter(|&level| (index >> level) & 1 == 1).map(|level| self.left[level]).collect()
+    }
+
     /// Compact local checkpoint. The count determines exactly which siblings
     /// follow the last leaf. No wire or consensus rule depends on this encoding.
     pub fn checkpoint(&self) -> Vec<u8> {
@@ -255,6 +263,25 @@ impl History {
         }
         (bytes.is_empty() && tree.root() == expected).then_some(tree)
     }
+}
+
+/// The root of the history whose newest leaf is `leaf` at `index`, with `path` its occupied left
+/// siblings ([`History::path`]). `None` unless `path` has exactly the siblings `index` has. For one
+/// root and index, no second leaf or path can be found that gives the same root.
+pub fn root_from_path(layer: Layer, index: u32, leaf: &Leaf, path: &[Digest]) -> Option<Digest> {
+    if path.len() != index.count_ones() as usize {
+        return None;
+    }
+    let mut siblings = path.iter();
+    let mut node = leaf.digest();
+    for (level, empty) in layer.empty_roots()[..DEPTH].iter().enumerate() {
+        node = if index & (1 << level) == 0 {
+            layer.node(&node, empty)
+        } else {
+            layer.node(siblings.next()?, &node)
+        };
+    }
+    Some(node)
 }
 
 /// A repeated citation changed, the history went backwards or a BFT link skipped a height.

@@ -283,7 +283,7 @@ BFT Protocol [^crosslink-bft-protocol-votes].
 
 Let $S_h$ be the rules of the slash fork set with $\beta_i = h$, in canonical order. For a TFC $B$
 let $\mathrm{sfah}(B)$ be its slash fork activation height, and for the genesis TFC let
-$\mathrm{sfah}$ of its parent be $0$. The encoding of the TFC's tail, a one-byte rule count, the
+$\mathrm{sfah}$ of its parent be $0$. The encoding of a TFC's slash forks, a one-byte rule count, the
 rules, then the slash fork activation height as 8 bytes little-endian, is specified under the
 encoding of a trailing finality certificate in Crosslink: Trailing Finality
 [^crosslink-finality-encoding-of-a-trailing-finality-certificate]. The rules of $S_0$ are carried by

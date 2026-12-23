@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 use zcash_primitives::{
-    bft::{BftBlock, FatPointerToBftBlock, HashKeys, PubKeyID},
+    bft::{tfc_body_id, BftBlock, FatPointerToBftBlock, PubKeyID},
     block::{BlockHash, BlockHeader, BlockHeaderData},
 };
 
@@ -456,6 +456,7 @@ fn mock_body(height: u32, parent: FatPointerToBftBlock, headers: usize) -> io::R
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: vec![],
             headers: (0..headers).map(|i| header(height, i)).collect(),
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
@@ -1042,7 +1043,7 @@ impl Cohort {
         }
         let check_start = self.now();
         let height = self.committed + 1;
-        let id = ValueId(HashKeys::default().value_id.hash(&value.0));
+        let id = ValueId::from(tfc_body_id(&value.0));
         if !validate_body(&value, height, self.committed_id, &self.config, &self.members)
             || !verify_pointer(&pointer, &self.members, height, id, &self.config.namespace())
         {
@@ -2073,7 +2074,7 @@ mod tests {
         };
         c.open_height(0.0);
         let body = mock_body(1, FatPointerToBftBlock::null(), 0).unwrap();
-        let id = ValueId(HashKeys::default().value_id.hash(&body.0));
+        let id = ValueId::from(tfc_body_id(&body.0));
         for i in 0..3 {
             c.decision(i, body.clone(), pointer(4, &[0, 1, 2], 1, id), i as f64 + 1.);
             assert_eq!(c.tip().height, zcash_primitives::bft::BftHeight64(0));

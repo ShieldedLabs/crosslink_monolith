@@ -218,8 +218,8 @@ impl SlashForkConfig {
 ///
 /// ## Versioning
 ///
-/// The serialized form is consensus-critical (it is blake3-hashed, and that hash
-/// is the value finalizers sign — see [TFCHash] and [Vote]), so a new field takes a
+/// The bytes of [`TFC::write_ledger_bytes`] are consensus-critical (they are blake3-hashed, and
+/// that hash is the value finalizers sign, see [TFCHash] and [Vote]), so a new field takes a
 /// new [version].
 ///
 /// [version]: TFC::version
@@ -242,11 +242,15 @@ pub struct TFC {
     /// The Height of this BFT Payload
     // @Zooko: possibly not unique, may be bug-prone, maybe remove...
     pub height: BftHeight,
-    /// Hash of the previous TFC.
+    /// The certificate of the previous TFC. This TFC's hash covers the previous TFC's hash and
+    /// leaves the round, signers and signatures to `fat_pointer_history_root`.
     pub previous_block_fat_ptr: FatPointerToTFC,
     /// The root of the BFT certificate history through the predecessor's certificate: the empty
     /// tree's at genesis.
     pub fat_pointer_history_root: [u8; 32],
+    /// The left siblings that tie `previous_block_fat_ptr` to `fat_pointer_history_root`
+    /// ([`History::path`]). The hash leaves them out.
+    pub fat_pointer_history_path: Vec<[u8; 32]>,
     /// The PoW Headers
     ///
     /// Exactly σ headers, deepest first: the confirmations built on top of the snapshot
@@ -270,13 +274,14 @@ pub type BftBlock = TFC;
 
 impl TFC {
 // impl ZcashSerialize for TFC {
+    /// What this TFC's hash covers, so what finalizers vote for. It names the parent by its hash
+    /// and the parent's certificate by the history root, so it holds no signatures.
     #[allow(clippy::unwrap_in_result)]
-    pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+    pub fn write_ledger_bytes<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u32::<LittleEndian>(self.version)?;
         writer.write_u32::<LittleEndian>(self.height.0)?;
-        self.previous_block_fat_ptr.zcash_serialize(&mut writer)?;
-        // Reserved.
-        writer.write_u32::<LittleEndian>(0)?;
+        writer.write_all(&self.previous_block_hash().0)?;
+        writer.write_all(&self.fat_pointer_history_root)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
             BcBlockHeaderWrap::write_data(header, &mut writer)?;
@@ -285,8 +290,19 @@ impl TFC {
         for slashfork in &self.slashforks {
             slashfork.zcash_serialize(&mut writer)?;
         }
-        writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height.0)?;
-        writer.write_all(&self.fat_pointer_history_root)?;
+        writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height.0)
+    }
+
+    /// The TFC as proposals, peers and the database carry it: [`Self::write_ledger_bytes`], then
+    /// the rest of the parent's fat pointer and the path that ties it to the history root.
+    pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        self.write_ledger_bytes(&mut writer)?;
+        writer.write_all(&self.previous_block_fat_ptr.vote_for_block_without_finalizer_public_key[32..])?;
+        self.previous_block_fat_ptr.certificate.write(&mut writer)?;
+        writer.write_u8(u8::try_from(self.fat_pointer_history_path.len()).expect("at most 32 siblings"))?;
+        for sibling in &self.fat_pointer_history_path {
+            writer.write_all(sibling)?;
+        }
         Ok(())
     }
 // }
@@ -295,9 +311,10 @@ impl TFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
         let height = BftHeight(reader.read_u32::<LittleEndian>()?);
-        let previous_block_fat_ptr = FatPointerToTFC::zcash_deserialize(&mut reader)?;
-        // Reserved.
-        let _ = reader.read_u32::<LittleEndian>()?;
+        let mut bft_info = [0; BFT_INFO_SIZE];
+        reader.read_exact(&mut bft_info[..32])?;
+        let mut fat_pointer_history_root = [0; 32];
+        reader.read_exact(&mut fat_pointer_history_root)?;
         let header_count = reader.read_u32::<LittleEndian>()?;
         if header_count > 2048 {
             // Fail on unreasonably large number.
@@ -320,13 +337,22 @@ impl TFC {
         }
         let do_not_include_until_bc_height = BlockHeight64(reader.read_u64::<LittleEndian>()?);
 
-        let mut fat_pointer_history_root = [0; 32];
-        reader.read_exact(&mut fat_pointer_history_root)?;
+        reader.read_exact(&mut bft_info[32..])?;
+        let previous_block_fat_ptr = BftInfo(bft_info).with_certificate(Certificate::read(&mut reader)?);
+        let siblings = reader.read_u8()?;
+        if usize::from(siblings) > fat_pointer_history::DEPTH {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the history path is longer than the tree is deep"));
+        }
+        let mut fat_pointer_history_path = vec![[0; 32]; siblings.into()];
+        for sibling in &mut fat_pointer_history_path {
+            reader.read_exact(sibling)?;
+        }
         Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
             fat_pointer_history_root,
+            fat_pointer_history_path,
             headers: array,
             slashforks,
             do_not_include_until_bc_height,
@@ -340,6 +366,37 @@ impl TFC {
         Ok(data)
     }
 
+    /// The TFC `bytes` are, if they are its one encoding and its history root commits to the fat
+    /// pointer it carries. Two different byte strings that pass here have different hashes.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Option<Self> {
+        let block = Self::zcash_deserialize(bytes).ok()?;
+        let canonical = block.zcash_serialize_to_vec().ok()?;
+        (canonical == bytes && block.history_root_holds_parent_pointer()).then_some(block)
+    }
+
+    /// Whether the history root commits to the parent's fat pointer this TFC carries, signatures
+    /// included. The hash covers the root and leaves the pointer out, so a TFC that fails this
+    /// carries a pointer other than the one finalizers voted for, under the same hash. It says
+    /// nothing about whether the older certificates in the history are the chain's.
+    pub fn history_root_holds_parent_pointer(&self) -> bool {
+        let pointer = &self.previous_block_fat_ptr;
+        let Some(parent_height) = self.height.0.checked_sub(1) else {
+            return *pointer == FatPointerToTFC::null()
+                && self.fat_pointer_history_path.is_empty()
+                && self.fat_pointer_history_root == History::new(Layer::Bft).root();
+        };
+        Leaf::from_pointer(pointer).is_some_and(|leaf| {
+            leaf.height() == parent_height
+                && root_from_path(Layer::Bft, parent_height, &leaf, &self.fat_pointer_history_path)
+                    == Some(self.fat_pointer_history_root)
+        })
+    }
+
+    /// Commit to `history`: the BFT chain's certificates through the parent's.
+    pub fn set_parent_history(&mut self, history: &History) {
+        self.fat_pointer_history_root = history.root();
+        self.fat_pointer_history_path = history.path();
+    }
 
     /// The `snapshot`: the PoW block this TFC finalizes.
     ///
@@ -364,7 +421,7 @@ impl TFC {
     /// Builds a [TFC], checking only that it carries exactly
     /// [bc_confirmation_depth_sigma](ZcashCrosslinkParameters::bc_confirmation_depth_sigma) headers.
     ///
-    /// `fat_pointer_history_root` is left zero for the caller to set.
+    /// The caller sets the history with [`Self::set_parent_history`]; until then the root is zero.
     ///
     /// The header order is not checked here, and deserialization checks nothing either: code that
     /// reads `headers[0]` as the deepest header is sound only for a block that the BFT validation
@@ -392,6 +449,7 @@ impl TFC {
             height,
             previous_block_fat_ptr,
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: Vec::new(),
             headers,
             slashforks,
             do_not_include_until_bc_height,
@@ -415,9 +473,19 @@ impl<'a> From<&'a TFC> for TFCHash {
     fn from(block: &'a TFC) -> Self {
         let mut hasher = HashKeys::default().value_id.hasher();
         block
-            .zcash_serialize(&mut hasher)
+            .write_ledger_bytes(&mut hasher)
             .expect("a BLAKE3 hasher accepts every write, so serializing into it cannot fail");
         Self(hasher.finalize().into())
+    }
+}
+
+/// The value id Tenderlink gives a proposal body: the TFC's hash when the body is
+/// [`TFC::from_canonical_bytes`]. Any other body gets an id no TFC has, since taking the hash of a
+/// TFC that carries the wrong fat pointer would let one bad body stand for the good one.
+pub fn tfc_body_id(body: &[u8]) -> TFCHash {
+    match TFC::from_canonical_bytes(body) {
+        Some(block) => block.blake3_hash(),
+        None => TFCHash(blake3::derive_key("Crosslink BFT malformed proposal body v1", body)),
     }
 }
 
@@ -697,8 +765,8 @@ const _: () = assert!(
 /// minting resumes only once certificates are both fresh and arriving.
 pub const FINALITY_LIVENESS_ALLOWANCE: u64 = 3;
 
-/// A TFC's hash: keyed BLAKE3 under [HashKeys]' `value_id` key over the block's
-/// serialization, the value finalizers vote for. Tenderlink calls the same bytes a `ValueId`, and
+/// A TFC's hash: keyed BLAKE3 under [HashKeys]' `value_id` key over
+/// [`TFC::write_ledger_bytes`], the value finalizers vote for. Tenderlink calls the same bytes a `ValueId`, and
 /// converts with `From` both ways. Its JSON is the hex string its Display prints, in stored order;
 /// the 32-number array it was serialized as before still parses.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Copy, Hash)]
@@ -888,8 +956,10 @@ pub mod identity;
 pub mod address;
 pub mod hot_key;
 pub mod cold_sign;
+pub mod fat_pointer_history;
 
 pub use address::{AddressError, FinalizerAddress};
+use fat_pointer_history::{root_from_path, History, Layer, Leaf};
 
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
@@ -1236,6 +1306,16 @@ impl Certificate {
     /// Whether nobody signed.
     pub fn is_empty(&self) -> bool {
         self.signatures.is_empty()
+    }
+
+    /// BLAKE2b-256 of the tagged signatures alone, in roster order. The bitmap fixes their count,
+    /// and each signature's tag fixes its length.
+    pub fn signatures_digest(&self) -> [u8; 32] {
+        let mut state = blake2b_simd::Params::new().hash_length(32).personal(b"ZcashCLFatPtrSig").to_state();
+        for signature in &self.signatures {
+            state.update(signature.as_bytes());
+        }
+        state.finalize().as_bytes().try_into().expect("hash_length is 32")
     }
 
     /// The roster positions that signed, lowest first.

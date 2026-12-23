@@ -143,6 +143,9 @@ impl BftChain {
         if block.version != TFC_VERSION || block.fat_pointer_history_root != next.root() {
             return Err("wrong TFC version or predecessor history root");
         }
+        if block.fat_pointer_history_path != next.path() {
+            return Err("wrong predecessor history path");
+        }
         Ok(next)
     }
 
@@ -822,15 +825,42 @@ pub async fn validate_tfc(block: TFC) -> Result<(TMStatus, TMStatusReason), Stri
     rx.await.map_err(|_| "new_network dropped the validate reply".to_string())
 }
 
-/// The TFC `bytes` encode, if they are that block's one canonical encoding.
-///
-/// Tenderlink certifies a hash of a proposal's raw bytes, but `store_decision` checks the hash of the
-/// block re-serialized. A proposal that parses but is not canonical (trailing bytes, for one)
-/// would be certified and then abort every node that reaches `store_decision`, so validation refuses it.
+/// [`TFC::from_canonical_bytes`]: the only bodies whose tenderlink id is the TFC's hash. Any other
+/// that was certified would abort every node that reaches `store_decision`, which checks the
+/// block's hash, so validation refuses it.
 pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
-    let block = TFC::zcash_deserialize(bytes).ok()?;
-    let canonical = block.zcash_serialize_to_vec().ok()?;
-    (canonical == bytes).then_some(block)
+    TFC::from_canonical_bytes(bytes)
+}
+
+/// `block` made one that [`TFC::from_canonical_bytes`] takes: its parent pointer becomes a
+/// certificate for the height below, keeping the hash, round and signers it can, and the root is
+/// computed over it and `block`'s history path, cut or filled to the length the height has.
+#[cfg(test)]
+pub(super) fn with_parent_certificate(mut block: TFC) -> TFC {
+    use zcash_primitives::bft::{fat_pointer_history::root_from_path, scheme::TaggedSignature};
+    let Some(parent) = block.height.0.checked_sub(1) else {
+        block.previous_block_fat_ptr = FatPointerToTFC::null();
+        block.set_parent_history(&History::new(Layer::Bft));
+        return block;
+    };
+    let pointer = &block.previous_block_fat_ptr;
+    let hash = match pointer.points_at_block_hash() {
+        TFCHash([0, ..]) => TFCHash([0x5a; 32]),
+        hash => hash,
+    };
+    let (round, certificate) = if parent == 0 {
+        (0, Certificate::EMPTY)
+    } else if pointer.certificate.is_empty() {
+        (0, Certificate::from_signers([(0, TaggedSignature::ed25519([3; 64]))]).unwrap())
+    } else {
+        (pointer.get_vote_template().round as u32 & (u32::MAX >> 1), pointer.certificate.clone())
+    };
+    let pointer = FatPointerToTFC::from_parts(hash, BftHeight64(parent.into()), round, certificate);
+    let leaf = Leaf::from_pointer(&pointer).unwrap();
+    block.previous_block_fat_ptr = pointer;
+    block.fat_pointer_history_path.resize(parent.count_ones() as usize, [1; 32]);
+    block.fat_pointer_history_root = root_from_path(Layer::Bft, parent, &leaf, &block.fat_pointer_history_path).unwrap();
+    block
 }
 
 /// Everything BFT needs from outside the state: the node's finalizer identity, where it listens,
@@ -1893,8 +1923,11 @@ impl BftRules {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
-        // catches up behind decisions the sync loop fetched from peers.
-        if chain.hash_to_height.get(&new_block_hash) == Some(&BftHeight64::from(new_block.height)) {
+        // catches up behind decisions the sync loop fetched from peers. The hash leaves the parent's
+        // signatures out, so a block carrying others falls through to the checks that refuse it.
+        if chain.hash_to_height.get(&new_block_hash) == Some(&BftHeight64::from(new_block.height))
+            && new_block.history_root_holds_parent_pointer()
+        {
             return (TMStatus::Pass, TMStatusReason::None);
         }
 
@@ -2166,13 +2199,14 @@ impl BftRules {
             .cloned()
             .collect();
         let do_not_include = scheduled_slashforks.last().map_or(BlockHeight64(0), |last| last.pow_activation_height);
-        let block = match TFC::new(params, TFC_VERSION, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
-            Ok(block) => TFC { fat_pointer_history_root: History::new(Layer::Bft).root(), ..block },
+        let mut block = match TFC::new(params, TFC_VERSION, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
+            Ok(block) => block,
             Err(e) => {
                 tracing::error!("Unable to build the bootstrap genesis TFC: {:?}", e);
                 return None;
             }
         };
+        block.set_parent_history(&History::new(Layer::Bft));
         let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
         Some((block, fat_pointer))
     }
@@ -3198,7 +3232,10 @@ impl BftRunner {
             return None;
         };
         match TFC::new(params, TFC_VERSION, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
-            Ok(block) => Some(TFC { fat_pointer_history_root: history.root(), ..block }),
+            Ok(mut block) => {
+                block.set_parent_history(&history);
+                Some(block)
+            }
             Err(e) => {
                 tracing::warn!("Unable to create TFC to propose, Error={:?}", e);
                 None
@@ -4313,8 +4350,7 @@ mod tests {
         let _init = zebra_test::init();
         let temp = tempfile::tempdir().unwrap();
         let config = crate::Config { cache_dir: temp.path().to_owned(), ..crate::Config::default() };
-        let mut block = test_block(0);
-        block.height = BftHeight(7);
+        let block = with_parent_certificate(TFC { height: BftHeight(7), ..test_block(0) });
         let id = block.blake3_hash();
         let open = || crate::service::finalized_state::FinalizedState::new(
             &config,
@@ -4336,8 +4372,7 @@ mod tests {
             let parked = db.bft_pending_decision().unwrap();
             assert_eq!(parked.block, block);
             assert_eq!(parked.fat_pointer.points_at_block_hash(), id);
-            let mut other = test_block(1);
-            other.height = BftHeight(7);
+            let other = with_parent_certificate(TFC { height: BftHeight(7), ..test_block(1) });
             let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_decision(BftHeight(7), &other, &other_pointer).unwrap();
             assert_eq!(db.bft_pending(), Some((BftHeight(7), id)), "another TFC cannot clear the warning");
@@ -4637,10 +4672,12 @@ mod tests {
             let sigma = u32::try_from(self.runner.rules.params.bc_confirmation_depth_sigma).unwrap();
             let chain = BFT_CHAIN.read().unwrap();
             let parent = chain.fat_pointer_to_tip();
-            let fat_pointer_history_root = chain.next_history(&parent).unwrap().root();
-            TFC { fat_pointer_history_root, ..TFC::new(&self.runner.rules.params, TFC_VERSION, BftHeight(height), parent,
+            let history = chain.next_history(&parent).unwrap();
+            let mut block = TFC::new(&self.runner.rules.params, TFC_VERSION, BftHeight(height), parent,
                 (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
-                Vec::new(), BlockHeight64(0)).unwrap() }
+                Vec::new(), BlockHeight64(0)).unwrap();
+            block.set_parent_history(&history);
+            block
         }
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
@@ -5275,15 +5312,16 @@ mod tests {
             nonce: [6; 32],
             solution: vec![7; 1344],
         };
-        TFC {
+        with_parent_certificate(TFC {
             version,
             height: BftHeight(9),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: Vec::new(),
             headers: vec![header; 3],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(11),
-        }
+        })
     }
 
     #[test]
@@ -5450,6 +5488,12 @@ mod tests {
             assert_eq!(tfc_from_canonical_bytes(&trailing), None);
 
             assert_eq!(tfc_from_canonical_bytes(&bytes[..bytes.len() - 1]), None);
+
+            // The parent's certificate at another round: the same hash, other bytes.
+            let mut swapped = block.clone();
+            swapped.previous_block_fat_ptr.vote_for_block_without_finalizer_public_key[40] ^= 1;
+            assert_eq!(swapped.blake3_hash(), block.blake3_hash());
+            assert_eq!(tfc_from_canonical_bytes(&swapped.zcash_serialize_to_vec().unwrap()), None);
         }
     }
 

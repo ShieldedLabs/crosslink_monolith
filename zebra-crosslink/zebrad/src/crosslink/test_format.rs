@@ -421,7 +421,7 @@ pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::
 
 /// The id tenderlink gives a proposal of `value`.
 pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
-    HashKeys::default().value_id.hash(value)
+    zcash_primitives::bft::tfc_body_id(value).0
 }
 
 /// The active roster `members` (finalizer key, stake) make, by the node's own roster ordering:
@@ -2374,7 +2374,8 @@ pub(crate) async fn handle_instr(
                             Ok(mut block) => {
                                 let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
                                 block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
-                                block.fat_pointer_history_root = chain.next_history(&block.previous_block_fat_ptr).expect("the tip's own certificate extends its history").root();
+                                let history = chain.next_history(&block.previous_block_fat_ptr).expect("the tip's own certificate extends its history");
+                                block.set_parent_history(&history);
                                 block.zcash_serialize_to_vec().expect("a TFC serializes")
                             }
                             Err(_) => value,
@@ -4730,6 +4731,7 @@ mod tests {
             height: BftHeight(1),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: Vec::new(),
             headers: Vec::new(),
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),

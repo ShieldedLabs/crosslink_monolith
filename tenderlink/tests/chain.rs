@@ -5,7 +5,8 @@ use tenderlink::engine::{
     *,
 };
 use zcash_primitives::bft::{
-    BftBlock, TFCHash, FatPointerToBftBlock, HashKeys, PubKeyID, Vote as ChainVote,
+    fat_pointer_history::{History, Layer, Leaf}, scheme::TaggedSignature,
+    BftBlock, Certificate, TFCHash, FatPointerToBftBlock, HashKeys, PubKeyID, Vote as ChainVote,
 };
 
 /// The roster cap the exports here are made under: twelve seats, so a two-byte signer bitmap.
@@ -46,15 +47,31 @@ fn native(c: &Config) -> Config {
     .unwrap()
 }
 fn block(version: u32, height: u32) -> BftBlock {
-    BftBlock {
+    let mut history = History::new(Layer::Bft);
+    let mut parent = FatPointerToBftBlock::null();
+    for cited in 0..height {
+        // Nobody signs the genesis TFC.
+        let signed = (cited > 0).then(|| (0, TaggedSignature::ed25519([3; 64])));
+        parent = FatPointerToBftBlock::from_parts(
+            TFCHash([u8::try_from(cited + 1).unwrap(); 32]),
+            BftHeight64(cited.into()),
+            0,
+            Certificate::from_signers(signed).unwrap(),
+        );
+        history.extend(Leaf::from_pointer(&parent)).unwrap();
+    }
+    let mut block = BftBlock {
         version,
         height: zcash_primitives::bft::BftHeight(height),
-        previous_block_fat_ptr: FatPointerToBftBlock::null(),
+        previous_block_fat_ptr: parent,
         fat_pointer_history_root: [0; 32],
+        fat_pointer_history_path: vec![],
         headers: vec![],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
-    }
+    };
+    block.set_parent_history(&history);
+    block
 }
 fn header(c: &Config, height: u64, round: Round, body: &[u8]) -> Header {
     let signer = c.proposer(BftHeight64(height), round);
@@ -224,7 +241,9 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                 let b = block(version, height);
                 let bytes = b.zcash_serialize_to_vec().unwrap();
                 assert_eq!(c.body_id(&bytes), b.blake3_hash().0);
-                assert_eq!(c.body_id(&bytes), HashKeys::default().value_id.hash(&bytes));
+                let mut ledger = Vec::new();
+                b.write_ledger_bytes(&mut ledger).unwrap();
+                assert_eq!(c.body_id(&bytes), HashKeys::default().value_id.hash(&ledger));
                 for round in [0, 17, MAX_ROUND] {
                     let h = header(&c, u64::from(height), round, &bytes);
                     let votes = precommits(&c, &h, &[0, 2, 3]);

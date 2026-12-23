@@ -371,17 +371,10 @@ pub fn fat_pointer_signers_digest(signer_bitmap: &[u8; SIGNER_BITMAP_LEN]) -> [u
         .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the tagged signatures alone, in roster order. `K` fixes their count, and
-/// each signature's tag fixes its length.
+/// `S`: [`signatures_digest`](zcash_primitives::bft::Certificate::signatures_digest) of the
+/// pointer's certificate.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
-    let mut state = blake2b_simd::Params::new()
-        .hash_length(32)
-        .personal(b"ZcashCLFatPtrSig")
-        .to_state();
-    for signature in fat_pointer.certificate.signatures() {
-        state.update(signature.as_bytes());
-    }
-    state.finalize().as_bytes().try_into().expect("32 byte array")
+    fat_pointer.certificate.signatures_digest()
 }
 
 impl ToHex for &ChainHistoryBlockTxAuthCommitmentHash {

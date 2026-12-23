@@ -509,7 +509,7 @@ Where: `zebra-crosslink/zebra-chain/src/block/serialize.rs`, `zebra-crosslink/ze
 |---|---|---|
 | Terminator | depends on the upgrade at the height | Crosslink digest: BLAKE2b-256 with personalization `ZcashCLHistoryV1` over certificate history root (32) ‖ 32 zero bytes |
 
-The certificate history is a Merkle tree of depth 32 over the fat pointers of the PoW branch. Where: `zebra-crosslink/zebra-chain/src/block/fat_pointer_history.rs`.
+The certificate history is a Merkle tree of depth 32 over the fat pointers of the PoW branch. Where: `librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs`.
 
 | Item | Bytes |
 |---|---|
@@ -548,15 +548,18 @@ Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src
 |---|---|---|---|
 | 1 | version, u32 LE | by upgrade | 0 (`TFC_VERSION`) |
 | 2 | height, u32 LE | height + 1 below version 2, height from version 2 | height, counted from 0 |
-| 3 | fat pointer to the previous TFC | old format | new format |
-| 4 | reserved, u32 LE | 0 | 0 |
-| 5 | header count, u32 LE | 4 | 4 |
-| 6 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
-| 7 | slash fork count, u8, then slash forks | from version 2 | always |
-| 8 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
-| 9 | `fat_pointer_history_root`, 32 bytes | | always |
+| 3 | previous TFC | its fat pointer, old format | its hash (32), the first 32 bytes of its fat pointer |
+| 4 | `fat_pointer_history_root`, 32 bytes | | always |
+| 5 | reserved, u32 LE | 0 | |
+| 6 | header count, u32 LE | 4 | 4 |
+| 7 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
+| 8 | slash fork count, u8, then slash forks | from version 2 | always |
+| 9 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
+| 10 | the rest of the previous TFC's fat pointer | | from byte 32 of the new format on: height, round, bitmap, signatures |
+| 11 | history path: count, u8, then that many 32-byte hashes | | always |
 
-- TFC hash = BLAKE3 in keyed mode over all of these bytes. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- TFC hash = BLAKE3 in keyed mode over fields 1 to 9 (old: over all of the bytes). The signatures in field 10 are outside the hash; the history root commits to them. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- The history path holds the left siblings on the way from the previous TFC's leaf, at position height − 1, up to the history root, lowest first: one for each bit set in height − 1. It is empty in the genesis TFC. Where: `root_from_path` in `librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs`.
 - The finalized PoW block (the snapshot) is the block that the first header names as its previous block.
 - The genesis TFC has height 0, round 0 and no signatures. Every node derives it from its own PoW chain.
 - A TFC's snapshot is strictly above its parent's snapshot, except in a child of the genesis TFC, which may repeat it.
@@ -813,7 +816,7 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 
 ### E. A whole TFC and its certificate
 
-1. Parse the TFC. Serialize it again; the bytes must be equal.
+1. Parse the TFC. Serialize it again; the bytes must be equal. Rebuild the history root from the previous fat pointer and the history path; it must equal `fat_pointer_history_root`. Skip this and a changed signature goes unnoticed, since the hash leaves signatures out.
 2. Compute the TFC hash (see [TFC](#tfc)). It must equal the first 32 bytes of the fat pointer.
 3. The fat pointer's height must equal the TFC's height, and its precommit bit must be set.
 4. Every set bit must be below the roster's length.
