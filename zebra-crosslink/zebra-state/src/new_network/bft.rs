@@ -237,7 +237,7 @@ impl VotingRoster {
     }
 
     /// Whether every signature of `fat_pointer` verifies under the hot key of the member its bit
-    /// names; a bit past the roster's end fails.
+    /// names; a bit past the roster's end fails, and so does a certificate nobody signed.
     pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
         fat_pointer.validate_signatures_with(&self.vote_namespace, |position| self.member_at(position))
     }
@@ -3540,7 +3540,12 @@ impl BftRunner {
                 if !certificate_is_valid(fat_pointer, height, &voting) {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
-            } else if source != Source::Stored && does(CHECK_SIGNATURES) && !voting.signatures_are_valid(fat_pointer) {
+            } else if source != Source::Stored
+                && does(CHECK_SIGNATURES)
+                // Nobody signs the genesis decision a node derives.
+                && !(height == BftHeight64(0) && fat_pointer.certificate.is_empty())
+                && !voting.signatures_are_valid(fat_pointer)
+            {
                 if does(FAULTS_ARE_BUGS) {
                     // Preserve the certificate and local context without accepting the decision.
                     // Tenderlink waits for a valid decided tip, as on a block-rule refusal.
