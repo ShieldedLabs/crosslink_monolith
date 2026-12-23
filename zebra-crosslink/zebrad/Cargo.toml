@@ -86,7 +86,13 @@ ape = ["dep:cosmo-build"]
 expensive-signatures = ["zcash_primitives/expensive-signatures"]
 
 # Default features for official ZF binary release builds
-default = ["release_max_level_debug", "progress-bar", "internal-miner"]
+default = [
+    "release_max_level_debug",
+    "progress-bar",
+    "internal-miner",
+    # @Nightly: This chain runs Ed25519 + ML-DSA-44 hot keys, and removing the next line selects BLINCS.
+    "expensive-signatures",
+]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 
@@ -223,7 +229,7 @@ zerocopy-derive = "=0.8.31"
 static_assertions = { workspace = true }
 
 # feature issuance-scan only: the wallet scanner behind the TotalIssuanceFromKey RPC.
-crosslink-wallet = { path = "../../crosslink-wallet", optional = true }
+crosslink-wallet = { path = "../../crosslink-wallet", optional = true, default-features = false }
 
 # Vendored, statically-linked HTTP/2 C library for the handmade lightwallet_server gRPC server
 libnghttp2-sys = "=0.1.13"

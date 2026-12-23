@@ -1510,6 +1510,8 @@ TODO: `crosslink_update_fin` reports a refused switch on stdout only, so the fin
 
 TODO: `BftBlock::new` and the deserialization of TFCs do not check that each header names the one below it; only `BftRunner::validate` does.
 
+TODO: By default, the feature `expensive-signatures` of zebrad, crosslink-wallet and crosslink-cold-signer makes hot keys Ed25519 with ML-DSA-44; without it they are BLINCS.
+
 
 # Open issues
 
