@@ -128,11 +128,6 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "bft_conflicting_certificates",
     // Every perfect subtree of the ZIP 221 history trees, for FlyClient proofs.
     "flyclient_node_by_end_height",
-    // Legacy slash-index column families, empty and unused since Retarget actions
-    // began carrying their `from` finalizer (burn sets are computed lazily at
-    // activation now); still registered so existing databases open.
-    "slashed_bond_intervals",
-    "slashed_bond_index_meta",
 ];
 
 /// The finalized part of the chain state, stored in the db.
