@@ -1,4 +1,4 @@
-//! The test vectors contain real signatures. Only the stake width changes.
+//! The fixture pair holds real signatures over each finalizer's own message.
 use crosslink_engine::flat::{
     recursion::{MergePlan, v5 as merge},
     v5,
@@ -10,23 +10,19 @@ use pq_statement::{Context, PRECOMMIT, Vote};
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 
 fn pair() -> Batch {
-    let raw = include_bytes!("../../lean/tests/vectors/pair.batch");
-    let mut batch = Batch::from(bincode::deserialize::<pq_statement::Batch>(raw).unwrap());
-    for row in &mut batch.rows {
-        row.stake *= 0x1_0000_0001;
-    }
-    batch
+    wire::fixture_pair()
 }
 fn synthetic(n: usize) -> Batch {
     let mut rows = Vec::new();
     let mut bitmap = [0u32; 32];
     for i in 0..n {
-        let mut key = vec![7; 48];
-        key[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        let mut finalizer = [7; 32];
+        finalizer[..8].copy_from_slice(&(i as u64).to_le_bytes());
         bitmap[i / 32] |= 1 << (i % 32);
         rows.push(Seat {
-            key,
+            key: vec![7; 48],
             stake: u64::MAX,
+            finalizer,
             signature: Some(vec![0; 6656]),
         });
     }
@@ -65,16 +61,16 @@ fn wide_stakes_strict_quorum_and_exact_slices() {
     payload[2 * wire::ROW + 48] -= 1;
     public = wire::encode(&b.statement().unwrap());
     let (rows, hints, rest) = compact::admit(&public, &payload).unwrap();
-    assert_eq!(rows.len(), 168);
+    assert_eq!(rows.len(), 3 * wire::ROW);
     assert_eq!(hints, &[33; 160]);
     assert_eq!(rest, &[9, 10, 11]);
     assert_eq!([rows, hints, rest].concat(), payload);
-    for n in 0..328 {
+    for n in 0..3 * wire::ROW + 160 {
         assert!(compact::admit(&public, &payload[..n]).is_none());
     }
-    assert!(compact::admit(&public, &payload[..328]).is_some());
+    assert!(compact::admit(&public, &payload[..3 * wire::ROW + 160]).is_some());
     let mut duplicate = payload.clone();
-    duplicate.copy_within(0..48, 112);
+    duplicate.copy_within(56..88, 2 * wire::ROW + 56);
     assert!(compact::admit(&public, &duplicate).is_none());
     let mut zero = payload;
     zero[48..56].fill(0);
@@ -89,11 +85,11 @@ fn capacity_and_full_u64_max_without_signature_authority() {
         data.extend(row.member().unwrap().wire());
     }
     data.extend(vec![0; 80 * 1024]);
-    assert_eq!(data.len(), 139264);
-    assert_eq!(compact::prefix_len(&st, &data), 139264);
+    assert_eq!(data.len(), 172_032);
+    assert_eq!(compact::prefix_len(&st, &data), 172_032);
     assert!(b.check().is_err());
     let raw = bincode::serialize(&b).unwrap();
-    assert_eq!(raw.len(), 6_890_710);
+    assert_eq!(raw.len(), 6_923_478);
     assert_eq!(Batch::parse(&raw).unwrap(), b);
     data.resize(1 << 20, 0);
     assert!(compact::admit(&st, &data).is_some());
@@ -122,14 +118,16 @@ fn strict_witness_codec_and_validation() {
         269,
         277,
         278,
-        279,
-        286,
-        287,
+        309,
+        310,
+        311,
+        318,
+        319,
         raw.len() - 1,
     ] {
         assert!(Batch::parse(&raw[..i]).is_err());
     }
-    for i in [206, 213, 214, 221, 278, 279, 286] {
+    for i in [206, 213, 214, 221, 310, 311, 318] {
         let mut x = raw.clone();
         x[i] ^= 0xff;
         assert!(Batch::parse(&x).is_err());
@@ -265,17 +263,21 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
     use wire::Member;
     let members = (0..1024u64)
         .map(|i| {
-            // Differ only in the last eight key bytes, including across
+            // Differ only in the last eight name bytes, including across
             // sibling boundaries. Exercise both halves of the stake.
-            let mut key = [0x45; 48];
-            key[40..].copy_from_slice(&(i * 111).to_le_bytes());
+            let mut finalizer = [0x45; 32];
+            finalizer[24..].copy_from_slice(&(i * 111).to_le_bytes());
             let stake = match i % 4 {
                 0 => 1,
                 1 => 1u64 << 32,
                 2 => u64::MAX,
                 _ => (i + 1) * 0x1_0000_0001,
             };
-            Member { key, stake }
+            Member {
+                key: [0x45; 48],
+                stake,
+                finalizer,
+            }
         })
         .collect::<Vec<_>>();
     let mut rows = members.iter().flat_map(|m| m.wire()).collect::<Vec<_>>();
@@ -290,19 +292,19 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
             "roster length {count}",
         );
     }
-    for offset in [0, 1, 48, 55, 57, rows.len() - 1] {
+    for offset in [0, 1, 48, 56, 87, 89, rows.len() - 1] {
         assert_eq!(digest(&rows[..offset]), [0; 32]);
     }
     let mut oversized = rows.clone();
     let mut extra = members[0];
-    extra.key[0] ^= 1;
+    extra.finalizer[0] ^= 1;
     oversized.extend_from_slice(&extra.wire());
     assert_eq!(digest(&oversized), [0; 32]);
     let last = rows.len() - wire::ROW;
-    rows.copy_within(..48, last);
+    rows.copy_within(56..88, last + 56);
     assert_eq!(digest(&rows), [0; 32]);
     rows[last..].copy_from_slice(&members[1023].wire());
-    rows[last + 48..].fill(0);
+    rows[last + 48..last + 56].fill(0);
     assert_eq!(digest(&rows), [0; 32]);
 }
 
@@ -339,7 +341,7 @@ fn extracted_seed_matches_keyed_hash_across_slices_and_chunks() {
         65535,
         65536,
         65537,
-        238 + (56 + 80) * 1024,
+        238 + (wire::ROW + wire::HINT) * 1024,
         CAP,
     ]) {
         let digest = Some(proof_hash::hash(&proof_hash::STATEMENT, &bytes[..len]));
@@ -350,7 +352,7 @@ fn extracted_seed_matches_keyed_hash_across_slices_and_chunks() {
             (1, 63),
             (63, 65),
             (64, 1025),
-            (238, 238 + 56 * 1024),
+            (238, 238 + wire::ROW * 1024),
             (1023, 1024),
             (1024, 2049),
             (len / 3, 2 * len / 3),
@@ -362,7 +364,7 @@ fn extracted_seed_matches_keyed_hash_across_slices_and_chunks() {
         (0, 0),
         (0, CAP + 1),
         (CAP + 1, CAP + 1),
-        (238, 238 + 56 * 1024),
+        (238, 238 + wire::ROW * 1024),
         (CAP, CAP),
     ] {
         check(CAP + 1, a, b, None);

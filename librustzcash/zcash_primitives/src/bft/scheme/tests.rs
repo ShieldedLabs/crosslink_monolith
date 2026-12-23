@@ -75,10 +75,10 @@ fn hybrid_sizes_are_the_drafts() {
 }
 
 /// What a BLINCS hot key signs for a vote is what `pq-fat-pointer` proves. `prover_message` is
-/// `Vote::message` of `pq-fat-pointer/statement/src/lib.rs`, written out here with the reference
-/// `blake3` crate. Votes, namespaces and keys are
-/// random; a signature of a random vote verifies over the prover's 32 bytes alone, and refuses a
-/// change to anything but the signer's identity, which the message leaves out.
+/// `Vote::finalizer_message` of `pq-fat-pointer/statement/src/lib.rs`, written out here with the
+/// reference `blake3` crate. Votes, namespaces and keys are random; a signature of a random vote
+/// verifies over the prover's 32 bytes alone, and refuses a change to any field, the signer's
+/// identity included.
 #[test]
 fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     use crate::bft::{BftHeight64, PubKeyID, TFCHash, Vote, VoteNamespace, VOTE_SIGNATURE_CONTEXT};
@@ -87,11 +87,11 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     eprintln!("seed {seed}");
     let mut rng = StdRng::seed_from_u64(seed);
 
-    let prover_message = |key: &[u8; BLINCS_PUBLIC_KEY_BYTES], vote: &Vote, namespace: &[u8; 32]| {
+    let prover_message = |vote: &Vote, namespace: &[u8; 32]| {
         let round = vote.round as u32 | if vote.typ { 1 << 31 } else { 0 };
         let mut h = blake3::Hasher::new_derive_key("crosslink_zkp_epoch 2026-12-18 identity v1");
         h.update(namespace).update(&vote.value.0).update(&vote.height.0.to_le_bytes()).update(&round.to_le_bytes());
-        *blake3::keyed_hash(h.finalize().as_bytes(), key).as_bytes()
+        *blake3::keyed_hash(h.finalize().as_bytes(), &vote.validator_address.0).as_bytes()
     };
     let random_vote = |rng: &mut StdRng| Vote {
         validator_address: PubKeyID(rng.r#gen()),
@@ -102,18 +102,16 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     };
 
     for _ in 0..100_000 {
-        let mut key = [0; BLINCS_PUBLIC_KEY_BYTES];
-        rng.fill(&mut key[..]);
         let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.r#gen()));
         assert_eq!(
-            blincs_vote_message(&key, &namespace.signed_vote_bytes(&vote.to_bytes())),
-            prover_message(&key, &vote, &namespace.0),
+            blincs_vote_message(&namespace.signed_vote_bytes(&vote.to_bytes())),
+            prover_message(&vote, &namespace.0),
             "{vote:?} {}",
             hex_of(&namespace.0)
         );
     }
 
-    let mut refused = [0u32; 5];
+    let mut refused = [0u32; 6];
     while refused.iter().any(|&count| count < 8) {
         let key = SecretKey::derive(Scheme::Blincs, &rng.r#gen(), rng.r#gen()).unwrap();
         let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
@@ -122,8 +120,7 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
             let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
             let Signature::Blincs(body) = &signature else { unreachable!() };
             let id = blincs_verify::SignetId::from_bytes(&public);
-            assert!(id.verify(&prover_message(&public, &vote, &namespace.0), body).is_ok());
-            vote.validator_address = PubKeyID(rng.r#gen());
+            assert!(id.verify(&prover_message(&vote, &namespace.0), body).is_ok());
             let verifies = |vote: &Vote, namespace: &VoteNamespace| {
                 key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
             };
@@ -134,6 +131,7 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
                 1 => vote.height.0 ^= 1 << rng.gen_range(0..64),
                 2 => vote.round ^= 1 << rng.gen_range(0..31),
                 3 => vote.typ = !vote.typ,
+                4 => vote.validator_address.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
                 _ => namespace.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
             }
             assert!(!verifies(&vote, &namespace), "field {changed}");

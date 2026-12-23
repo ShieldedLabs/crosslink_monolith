@@ -253,10 +253,10 @@ the context string `crosslink_zkp_epoch 2026-12-18 identity v1`, over these 76 b
 
 The signature is a hot signature by the signer's hot key (finalizer keys and signatures
 [^crosslink-finality-finalizer-keys-and-signatures]), with no context string, over the 32-byte
-BLAKE3 hash of that hot key's 48 bytes, keyed with the vote digest. Prevotes and precommits differ
-only in the kind bit, so a precommit certificate counts only votes with that bit set.
-
-TODO: A vote's signature binds the signer's hot key and leaves out its identity. Whether two finalizers may hold the same hot key is undecided.
+BLAKE3 hash of the signer's 32-byte finalizer identity, keyed with the vote digest. Two finalizers
+may hold the same hot key, and each signature is still the vote of the one finalizer it names.
+Prevotes and precommits differ only in the kind bit, so a precommit certificate counts only votes
+with that bit set.
 
 ### Proposals
 

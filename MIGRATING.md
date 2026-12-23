@@ -769,7 +769,7 @@ Inputs: the hot key, a context string, a message, a signature. Every hot key of 
 With tag 4 (a key of 48 bytes and a signature of 6,656 after their tags):
 
 1. Check that the key's tag and the signature's tag are both 4, and check both lengths.
-2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 48-byte hot key. The identity and the context string are not signed.
+2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 32-byte identity. The context string is not signed. Two finalizers may have one hot key, so check each vote with the identity of the seat it is counted for.
 3. For anything else, signed bytes = `0x00` ‖ context length (1 byte) ‖ context ‖ message.
 4. Verify the BLINCS signature over the signed bytes with the hot key.
 

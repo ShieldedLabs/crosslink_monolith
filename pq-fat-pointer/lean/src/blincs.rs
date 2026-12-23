@@ -1,6 +1,7 @@
 //! BLINCS-128 witness generation. Keep the order of compression queries and
 //! signature nodes synchronized with guest/blincs.py, including the initial
-//! hash of the vote identity and the complete 48-byte public key.
+//! hash of the vote digest and the words that name the signer: the whole
+//! 48-byte public key in the guests, the finalizer's 32 bytes in v5.
 use crate::{calls::SignatureTrace, wots::wots};
 
 type Node = [u32; 4];
@@ -57,6 +58,18 @@ pub fn verify_blincs(
     identity: Key,
     sig: &[u8],
 ) -> Node {
+    verify_named(h, pk, identity, &pk, sig)
+}
+
+/// The same queries with any single-block name for the signer in the vote's
+/// own message. Every later query hashes under the public key.
+pub fn verify_named(
+    h: &mut impl SignatureTrace,
+    pk: [u32; 12],
+    identity: Key,
+    name: &[u32],
+    sig: &[u8],
+) -> Node {
     assert_eq!(sig.len(), 6656);
     if let Some(h) = h.advice()
         && crate::batch::active()
@@ -64,7 +77,7 @@ pub fn verify_blincs(
         h.cells("sig", crate::cells::pack_bytes(sig));
     }
     let key: Key = pk[..8].try_into().unwrap();
-    let msg = hash(h, identity, &pk, 0);
+    let msg = hash(h, identity, name, 0);
     let salt = [read_node(h, sig), read_node(h, &sig[16..])];
     let msg_key = hash(h, key, salt.as_flattened(), 1 << 54);
     let inner = hash(h, msg_key, &msg, 0);
