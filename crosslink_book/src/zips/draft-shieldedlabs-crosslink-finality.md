@@ -1489,23 +1489,11 @@ TODO: Name the network upgrade and its ZIP.
 
 TODO: Link the reference implementation.
 
-TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
-
-TODO: The check of a fat pointer accepts a fat pointer with no signatures and round 0 against a roster of zero stake, at any BFT height and not only for the genesis TFC, where the Fat pointer rules accept only the genesis TFC's (GitHub issue #547). The node's admission of a decision from a peer refuses such a height past genesis.
-
-TODO: A TFC writes each terminated finalizer of a slash fork as a 32-byte key, not a 96-byte finalizer address (GitHub issue #440).
-
-TODO: The block header holds the fat pointer, a block is identified by a hash that includes it, and a TFC carries its headers with their fat pointers (GitHub issues #417, #540 and #550).
-
 TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of WL4. The light-wallet server does not yet tell clients about finality.
 
 TODO: A node that cannot follow the BFT chain, as in B4, drops BFT altogether, and its operator resynchronizes.
 
-TODO: The code enforces non-strict Linearity, $\mathsf{snapshot}(\mathrm{parent}(B)) \preceq \mathsf{snapshot}(B)$, in `BftRunner::validate`: a TFC whose snapshot equals its parent's is accepted.
-
 TODO: `crosslink_update_fin` reports a refused switch on stdout only, so the finalization safety hazard is not recorded in anything that survives a restart.
-
-TODO: `MAX_BLOCK_REORG_HEIGHT` is 99 in the code, where the intended reorganization limit is 999, so a node drops BFT (B4) at a smaller depth than intended.
 
 TODO: `BftBlock::new` and the deserialization of TFCs do not check that each header names the one below it; only `BftRunner::validate` does.
 

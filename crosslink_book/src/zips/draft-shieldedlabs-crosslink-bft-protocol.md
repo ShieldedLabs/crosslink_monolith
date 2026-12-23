@@ -737,8 +737,6 @@ TODO: Name the network upgrade and its ZIP.
 
 TODO: Link the reference implementation.
 
-TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
-
 TODO: A re-proposal that cannot be accepted yet is voted nil before its prevote certificate arrives.
 
 

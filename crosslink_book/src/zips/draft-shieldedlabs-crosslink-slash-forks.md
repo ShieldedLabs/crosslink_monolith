@@ -230,7 +230,7 @@ finalizer key is the finalizer's identity, as specified under finalizer keys and
 Crosslink: Trailing Finality [^crosslink-finality-finalizer-keys-and-signatures]. An operator writes
 a finalizer in a configuration as its identity in hex.
 
-TODO: What are the size and form of a finalizer address in a rule under post-quantum finalizer identities, and, if signatures by a cold key are randomised or stateful, should the encoding that the vote namespace and a TFC commit to hold the key alone, so that two valid addresses of one finalizer name the same rule?
+TODO: What are the size and form of a finalizer in a rule under post-quantum finalizer identities?
 
 Software MAY include rules already in force on the chain it follows. A configured rule and an
 included rule that are equal are one rule.
@@ -675,10 +675,6 @@ TODO: Name the network upgrade and its ZIP.
 # Reference implementation
 
 TODO: Link the reference implementation.
-
-TODO: Zebra Crosslink writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses (GitHub issue #440).
-
-TODO: Post-quantum finalizer identities in a rule are not implemented.
 
 
 # Open issues

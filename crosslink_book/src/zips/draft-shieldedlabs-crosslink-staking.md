@@ -224,7 +224,7 @@ ZIP 316 [^zip-0316] extends it beyond 90 characters, with the human-readable par
 form MUST refuse it unless the checksum is valid, the human-readable part is that of its network,
 the version byte is `0x02`, the payload is 49 bytes and the work stamp passes on its chain.
 
-TODO: Encoding of a finalizer address once finalizer identities are post-quantum cold keys.
+TODO: Encoding of a finalizer address.
 
 - **FA1.** The work stamp of a finalizer address MUST pass on the chain.
 
@@ -684,7 +684,7 @@ Publish hot key (kind 9), the certificate:
 
 A transaction of any other kind byte, including 2, 3 and 4, is invalid.
 
-TODO: Encoding of finalizer keys and signatures in finalizer addresses, in the conversion and in the redelegate under post-quantum finalizer keys.
+TODO: Encoding of the finalizer's signature in the conversion under post-quantum finalizer keys.
 
 ### Transaction digests
 
@@ -1337,13 +1337,9 @@ TODO: Which values of the staking period, staking day window and roster size doe
 
 TODO: Link the reference implementation.
 
-TODO: Post-quantum finalizer keys and rotations are not implemented.
-
 TODO: A transaction with a staking action may use pools other than the Ironwood pool; the rule under Staking from wallets is not enforced (GitHub issue #136).
 
 TODO: The wallet adds a staking action to ZIP 317's logical actions outside the grace allowance, and the node's mempool counts any staking transaction as one logical action, whatever else it holds (GitHub issue #481).
-
-TODO: A staking action accepts a bare 64-character finalizer key in place of a signed `zfinv1` address in some node inputs; the rule that only signed addresses are valid is not enforced everywhere (GitHub issue #440).
 
 # Open issues
 

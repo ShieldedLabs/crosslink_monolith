@@ -733,8 +733,6 @@ TODO: Are NewNet and STP in use before Crosslink's network upgrade, and for how 
 
 TODO: Link the reference implementation.
 
-TODO: Post-quantum voting keys are not implemented: the messages of the BFT family carry Ed25519 keys and signatures alone.
-
 
 # Open issues
 
