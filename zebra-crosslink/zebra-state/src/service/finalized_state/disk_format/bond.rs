@@ -24,10 +24,7 @@ pub use zcash_primitives::bft::BondKey;
 
 /// A bond stored in the state
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    any(test, feature = "proptest-impl"),
-    derive(Arbitrary, serde::Serialize, serde::Deserialize)
-)]
+#[cfg_attr(any(test, feature = "proptest-impl"), derive(Arbitrary))]
 pub struct Bond {
     /// The amount of the bond in zatoshis
     pub amount: Amount<NonNegative>,
@@ -43,7 +40,6 @@ pub struct Bond {
     /// when no action has, and the bond's txid is that of the transaction at `created_at`,
     /// which created the bond. See [`zcash_primitives::transaction::StakingAction::spends`].
     #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<Option<[u8; 32]>>().prop_map(|bond_txid| bond_txid.map(TxId::from_bytes))"))]
-    #[cfg_attr(any(test, feature = "proptest-impl"), serde(with = "zcash_primitives::bft::serde_as::opt_txid_reversed_hex"))]
     pub bond_txid: Option<TxId>,
 }
 

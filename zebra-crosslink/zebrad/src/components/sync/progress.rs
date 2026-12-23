@@ -218,7 +218,6 @@ pub async fn show_block_chain_progress(
                     ?network_upgrade,
                     %time_since_last_state_block,
                     %target_block_spacing,
-                    %max_block_spacing,
                     ?is_syncer_stopped,
                     "chain updates have stalled, \
                      state height has not increased for {} minutes. \

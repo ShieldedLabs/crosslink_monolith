@@ -3262,7 +3262,7 @@ impl BftRunner {
         // Stored rows restore an earlier decision. Only sample new decisions,
         // and emit a row only if this attempt reaches publication.
         let before = if source == Source::Stored { None } else { block_writer.decision_state() };
-        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster, Option<History>), Refusal> = 'admit: {
+        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster, History), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
