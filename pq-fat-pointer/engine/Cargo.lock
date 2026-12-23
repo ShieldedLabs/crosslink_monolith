@@ -159,7 +159,6 @@ dependencies = [
  "crosslink-proof-hash",
  "crosslink-sme",
  "fiat_shamir_prover",
- "isa",
  "lean_vm_core",
  "native-blake3",
  "pq-blincs",
@@ -168,7 +167,6 @@ dependencies = [
  "rayon",
  "tracing",
  "verifier",
- "zkdsl_compiler",
 ]
 
 [[package]]

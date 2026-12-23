@@ -203,45 +203,6 @@ fn named_calls(
     Ok(trace)
 }
 
-/// Advice for the experimental single-commitment backend. The engine
-/// generates the BLAKE3 reduction and the memory image from these calls.
-pub struct EngineAdvice {
-    pub streams: Vec<(String, Vec<Vec<F192>>)>,
-    pub calls: Vec<native_blake3::Call>,
-}
-
-pub fn engine_advice(batch: &Batch) -> Result<EngineAdvice> {
-    ensure!(active(), "select the batch witness format first");
-    batch.statement().map_err(anyhow::Error::msg)?;
-    let width = batch.context.seats.next_power_of_two();
-    let (mut job, mut calls) = prepare(batch, 0, width)?;
-    calls.extend(roster_calls(batch, 0, width)?);
-    job.hints
-        .cells("identity", hash_to_scalars(&job.claim.identity).to_vec());
-    job.hints.cells("end", vec![cells::count(job.claim.end)]);
-    Ok(EngineAdvice {
-        streams: job.hints.streams,
-        calls,
-    })
-}
-
-pub fn engine_public(statement: &pq_statement::Statement) -> Result<[F192; 2]> {
-    let ctx = &statement.context;
-    ctx.check().map_err(anyhow::Error::msg)?;
-    let node = pq_statement::Node {
-        start: 0,
-        width: ctx.seats.next_power_of_two(),
-        root: statement.roster,
-        total: 0,
-        signed: 0,
-    };
-    let c = tree::claim(ctx, &node);
-    let mut input = c.identity.to_vec();
-    input.extend(cells::cell_bytes([cells::count(c.end)]));
-    input.extend(c.digest);
-    Ok(hash_to_scalars(&keccak256::hash(&input)))
-}
-
 /// Derivation key embedded as a constant in the native engine's vote guest.
 pub fn roster_key(tag: &str) -> [u32; 8] {
     tree::context_key(&format!("crosslink_zkp_epoch 2026-12-18 roster {tag} v1"))

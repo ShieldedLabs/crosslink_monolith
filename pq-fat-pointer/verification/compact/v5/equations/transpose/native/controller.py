@@ -9,7 +9,7 @@ def fragment(start, end):
     return source[a:b]
 (output / "controller.rs").write_text(
     fragment("use crate::checked_eq::eq_table_checked;", "use fiat_shamir_prover::ProverState;") +
-    fragment("fn opening(", "pub fn prove(") +
+    fragment("fn opening(", "// In a zero-padded trace") +
     fragment("pub fn verify_scaled(", "#[cfg(test)]\nmod tests")
 )
 for name in ("reference.rs",):

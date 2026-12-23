@@ -30,7 +30,7 @@ gkr = "engine/src/gkr.rs"
 )
 
 # Pin the producer call site as well as the wiring wrapper used by the probe.
-prover = part(gkr, "pub(super) fn prove_outputs(", "pub fn verify(")
+prover = part(gkr, "pub(super) fn prove_outputs(", "pub fn verify_scaled(")
 assert "let (linear, _) = wiring(r, &gates, &mem, ps.sample(), upper.is_some());" in prover
 assert "wiring_with" not in prover and "eq_table_checked" not in prover
 (out / "gkr_prover.rs").write_text(prover)

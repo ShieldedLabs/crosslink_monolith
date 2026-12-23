@@ -149,10 +149,6 @@ fn opening(
     }
 }
 
-pub fn prove(ps: &mut ProverState, r: &Reduction, folded: &[F]) -> BlakeOpening {
-    prove_scaled(ps, r, folded, F::ONE)
-}
-
 // In a zero-padded trace the IV is present only on active calls.
 pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F) -> BlakeOpening {
     prove_outputs(ps, r, folded, active, None)
@@ -197,10 +193,6 @@ pub(super) fn prove_outputs(
     ps.add_scalars(&slices);
     opening(r, point, slices, mem, [low, high])
 }
-pub fn verify(t: &mut Transcript<'_>, r: &Reduction) -> Result<BlakeOpening, VerifierError> {
-    verify_scaled(t, r, F::ONE)
-}
-
 pub fn verify_scaled(
     t: &mut Transcript<'_>,
     r: &Reduction,
@@ -270,6 +262,33 @@ mod tests {
     use super::*;
     use native_blake3::engine::FOLDED;
     use verifier::Digest;
+
+    #[test]
+    fn transpose_matches_forward_blake3() {
+        let f = |i: usize| {
+            let n = (i as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+            F::new(n, n.rotate_left(11), n.rotate_right(15))
+        };
+        let vals: Vec<_> = (0..FOLDED).map(f).collect();
+        let weights: Vec<_> = (0..TRIPLES)
+            .map(|i| Triple {
+                x: f(3 * i + 1),
+                y: f(3 * i + 2),
+                z: f(3 * i + 3),
+            })
+            .collect();
+        let mut triples = vec![Triple::default(); TRIPLES];
+        wires(&vals, F::ONE, &mut triples);
+        let forward: F = weights
+            .iter()
+            .zip(triples)
+            .map(|(a, b)| a.x * b.x + a.y * b.y + a.z * b.z)
+            .sum();
+        let (adj, c) = transpose(&weights);
+        assert_eq!(adj.len(), FOLDED);
+        let reverse: F = adj.into_iter().zip(vals).map(|(a, b)| a * b).sum();
+        assert_eq!(forward, reverse + c);
+    }
 
     // Construct a single equality weight directly, low bit first.
     fn basis(t: &[F], i: usize) -> F {
