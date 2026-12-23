@@ -35,6 +35,18 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(actual["commission"]["paid"], [wide(1)])
         check_aggregates(ledger, ROSTER)
 
+    def test_hot_key_publication_preserves_staking_balances(self):
+        hot_key = f"Action {A} {G} 1 2 {B} PublishHotKey {F} - {F} 0 - unread true\n"
+        trace = (TRACE.replace(f"1:{T} - -", f"1:{T},2:{B} - -")
+                 .replace(f"Actions {A}", hot_key + f"Actions {A}"))
+        ledger = Ledger(trace, WRITER)
+        rows, burns = ledger_rows(ledger)
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(burns)
+        self.assertEqual([a.kind for a in ledger.blocks[A].actions], ["Create", "PublishHotKey"])
+        with self.assertRaises(ValueError):
+            ledger_rows(Ledger(trace.replace(" 0 - unread true", " 1 - unread true"), WRITER))
+
     def test_framing(self):
         for broken in (TRACE[:-1], TRACE.replace("Staking 1", "Staking 2"), TRACE.split("Rewards")[0],
                        TRACE.replace(ACTION, ""), TRACE.replace(ACTION, ACTION * 2),

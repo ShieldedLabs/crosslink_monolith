@@ -65,10 +65,12 @@ def siblings(rows, roots):
             raise ValueError("wrong root after reorganization or restart")
     check([dict(b, pointer=a["pointer"])], "substitute another quorum on the same TFC", True)
     check([dict(b, owner=a["block"])], "substitute a sibling with the same height", True)
-    last = rows[-1]
-    if last["kind"] != "Boot" or last["pointer"] == "-":
+    restarted = [i for i, row in enumerate(rows) if row["kind"] == "Boot"]
+    if len(restarted) != 2 or rows[restarted[-1]]["pointer"] == "-":
         raise ValueError("missing non-null restart")
-    check([dict(last, pointer="-")], "erase a pointer on restart", True)
+    if not any(row["kind"] == "Commit" for row in rows[restarted[-1] + 1:]):
+        raise ValueError("missing post-restart PoW admission")
+    check([dict(rows[restarted[-1]], pointer="-")], "erase a pointer on restart", True)
 
 
 def nodes(capture=scene):

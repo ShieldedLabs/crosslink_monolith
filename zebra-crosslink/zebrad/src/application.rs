@@ -557,11 +557,21 @@ impl Application for ZebradApp {
         //   which forwards to sentry. If possible, use eyre's panic report for formatting.
         // - do we also need to call this code in `zebra_consensus::init()`,
         //   when that crate is being used by itself?
-        rayon::ThreadPoolBuilder::new()
+        // Crosslink can process signing images larger than the default worker stack.
+        let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(config.sync.parallel_cpu_threads)
             .thread_name(|thread_index| format!("rayon {thread_index}"))
-            .build_global()
-            .expect("unable to initialize rayon thread pool");
+            .stack_size(16 * 1024 * 1024)
+            .build_global();
+        // Block and signature preparation can use Rayon before the node boots. Rayon returns
+        // GlobalPoolAlreadyInitialized in that case; the existing pool remains usable.
+        // A failed worker spawn has an underlying I/O error and is still fatal.
+        let rayon_pool_reused = pool.is_err();
+        if let Err(error) = pool {
+            if std::error::Error::source(&error).is_some() {
+                panic!("unable to initialize rayon thread pool: {error}");
+            }
+        }
 
         let default_filter = command.cmd().default_tracing_filter(command.verbose);
         let is_server = command.cmd().is_server();
@@ -641,7 +651,8 @@ impl Application for ZebradApp {
 
         tracing::info!(
             num_threads = rayon::current_num_threads(),
-            "initialized rayon thread pool for CPU-bound tasks",
+            rayon_pool_reused,
+            "rayon thread pool ready for CPU-bound tasks",
         );
 
         // Launch network and async endpoints only for long-running commands.
@@ -741,7 +752,16 @@ pub fn run_node(node: impl FnOnce() + Send + 'static) {
         );
         std::process::exit(0);
     });
-    std::thread::spawn(node).join().expect("node thread panicked");
+    // Restoring a large Crosslink signing image can exceed the platform's default
+    // thread stack. The command thread owns the whole node life, so give it room
+    // for the restore path rather than depending on RUST_MIN_STACK in the caller.
+    std::thread::Builder::new()
+        .name("zebrad-node".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(node)
+        .expect("could not start node thread")
+        .join()
+        .expect("node thread panicked");
 }
 
 /// Boot the given application, parsing subcommand and options from

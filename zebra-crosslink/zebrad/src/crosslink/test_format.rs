@@ -1061,7 +1061,7 @@ pub fn val_from_finality(val: Option<TFLBlockFinality>) -> [u64; 2] {
 }
 
 /// How [`read_instrs`] runs a file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadOptions {
     /// The instructions before this index submit their PoW blocks through
     /// [`zebra_state::new_network::submit_trusted_block_to_new_network`]: the blocks' proofs,
@@ -1077,11 +1077,18 @@ pub struct ReadOptions {
     /// The file is a chain prefix being imported (`chain_prefix`): every TFC it carries past the
     /// genesis is admitted on its certificate (`force_feed_tfc`).
     pub importing_prefix: bool,
+    /// Wait for a block verdict. Large test-only finalization batches can take longer
+    /// than the normal per-instruction wait in a debug build.
+    pub verdict_wait: Duration,
 }
 
 impl ReadOptions {
     /// Every check runs.
-    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false, importing_prefix: false };
+    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false, importing_prefix: false, verdict_wait: NODE_ANSWER_WAIT };
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self { Self::UNTRUSTED }
 }
 
 /// The file magic this build writes. Version 1 always writes the staking calendar in SET_PARAMS
@@ -2203,9 +2210,9 @@ pub(crate) async fn handle_instr(
             // Through new_network's ingest queue, the doorway submitblock uses, so blocks take
             // the production admission path rather than a parallel one.
             let outcome = if instr_i < options.trusted_before {
-                zebra_state::new_network::submit_trusted_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
+                zebra_state::new_network::submit_trusted_block_to_new_network(Arc::new(block), options.verdict_wait).await
             } else {
-                zebra_state::new_network::submit_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
+                zebra_state::new_network::submit_block_to_new_network(Arc::new(block), options.verdict_wait).await
             };
             check_ingest(flags, "", outcome);
         }
@@ -2230,7 +2237,7 @@ pub(crate) async fn handle_instr(
                         slots.retain(|(taken, _)| *taken != slot);
                         slots.push((slot, block.hash()));
                     }
-                    let outcome = zebra_state::new_network::submit_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await;
+                    let outcome = zebra_state::new_network::submit_block_to_new_network(Arc::new(block), options.verdict_wait).await;
                     check_ingest(flags, &label, outcome);
                 }
             },

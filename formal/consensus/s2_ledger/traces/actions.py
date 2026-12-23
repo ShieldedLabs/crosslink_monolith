@@ -48,6 +48,10 @@ def observation(ledger, b, a, bond, bank):
 
 def apply(a, bonds, banks, pools):
     """Update the independent copy only after an observed successful check."""
+    # Hot-key publication changes the key registry, not this staking ledger.
+    # Its admission rule belongs to the hot-key model, not Staking.ValidAction.
+    if a.kind == "PublishHotKey":
+        return
     if a.kind in ("Create", "ConvertFinalizerReward"):
         bonds[a.key] = Bond(a.amount, a.target, a.height, a.index, "-", "A")
         pools[0] += a.amount
@@ -113,7 +117,8 @@ def ledger_rows(ledger):
             raise ValueError(f"{b.hash}: input ledger differs from its parent")
         bonds, banks, pools = b.before.bonds.copy(), b.before.banks.copy(), list(b.before.pools)
         for a in b.actions:
-            rows.append(observation(ledger, b, a, bonds.get(a.key), banks.get(a.target, 0)))
+            if a.kind != "PublishHotKey":
+                rows.append(observation(ledger, b, a, bonds.get(a.key), banks.get(a.target, 0)))
             if a.accepted:
                 apply(a, bonds, banks, pools)
         if b.after is not None and not matches(b.after, bonds, banks, pools):

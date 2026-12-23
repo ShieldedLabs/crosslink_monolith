@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "fork_choice/traces"))
 from participation import HASH, boolean, history
 
-KINDS = {"Create", "Redelegate", "Unbond", "Withdraw", "ConvertFinalizerReward"}
+KINDS = {"Create", "Redelegate", "Unbond", "Withdraw", "ConvertFinalizerReward", "PublishHotKey"}
 
 
 def number(value, bits=32):
@@ -108,6 +108,8 @@ class Action:
         block, parent, height, index, tx, kind, key, source, target, amount, spends, result, ok = fields
         if kind not in KINDS or (source != "-") != (kind == "Redelegate"):
             raise ValueError("unexpected staking action or source")
+        if kind == "PublishHotKey" and (amount != "0" or spends != "-"):
+            raise ValueError("hot-key publication must not transfer stake")
         if source != "-":
             identity(source)
         if spends != "-":

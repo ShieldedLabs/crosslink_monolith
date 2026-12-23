@@ -275,7 +275,7 @@ async fn load_import(handle: NodeHandle, import: ChainImport) -> bool {
     crate::crosslink::test_timing::RECORD.store(false, Relaxed);
 
     let instrs = &tf.instrs[..import.run_n];
-    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true };
+    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true, ..ReadOptions::UNTRUSTED };
     info!(
         "chain import: loading {} instructions from {}{}{}",
         instrs.len(),

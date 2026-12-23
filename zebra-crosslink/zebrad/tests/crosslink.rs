@@ -49,6 +49,22 @@ macro_rules! function_name {
 pub fn set_test_name(name: &'static str) {
     // Every test body calls this first, before building any blocks, so the time from here to
     // `test_start` is the scenario's setup.
+    // Scenario construction uses Rayon before Zebrad starts. Initialize the shared pool with
+    // the same stack size as the node so large imported signing images do not run on Rayon's
+    // default small stacks in node-backed tests.
+    static CPU_POOL: std::sync::Once = std::sync::Once::new();
+    CPU_POOL.call_once(|| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .thread_name(|thread_index| format!("rayon {thread_index}"))
+            .stack_size(16 * 1024 * 1024)
+            .build_global();
+        if let Err(error) = pool {
+            assert!(
+                std::error::Error::source(&error).is_none(),
+                "could not initialize test Rayon pool: {error}"
+            );
+        }
+    });
     zebrad::crosslink::test_timing::mark_setup_begin();
     *zebrad::crosslink::TEST_NAME.lock().unwrap() = name;
 }
@@ -5096,7 +5112,7 @@ fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) 
     tf.push_instr_expect_pow_block_finality(&p5, Some(TFLBlockFinality::NotYetFinalized), 0);
 
     let trusted_before = if trusted { tf.instrs.len() } else { 0 };
-    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before, race: false, importing_prefix: true };
+    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before, race: false, importing_prefix: true, ..zebrad::crosslink::test_format::ReadOptions::UNTRUSTED };
     test_bytes(tf.write_to_bytes());
 }
 
@@ -6384,7 +6400,7 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
         assert_eq!(import.last_tfc, Some(BftHeight(1)), "the file's last TFC");
         zebrad::crosslink::chain_prefix::hold_signing_for(&import);
     }
-    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before: 0, race: false, importing_prefix: true };
+    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before: 0, race: false, importing_prefix: true, ..zebrad::crosslink::test_format::ReadOptions::UNTRUSTED };
     test_bytes(bytes);
 }
 
@@ -7703,6 +7719,9 @@ fn crosslink_pow_reorg_limit_is_independent_of_bft_conflict() {
 #[test]
 fn crosslink_pointer_histories_across_reorg_and_restart() {
     set_test_name(function_name!());
+    // This scenario moves over a thousand PoW blocks from the non-finalized to
+    // the finalized database at once. Give that debug-build write its own bound.
+    zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap().verdict_wait = Duration::from_secs(15 * 60);
     let params = &TWELVE_SEATS_PARAMETERS;
     let network = regtest_network(params);
     let mut tf = TF::new(params);

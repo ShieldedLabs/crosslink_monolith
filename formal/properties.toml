@@ -2648,7 +2648,7 @@ invariant = "ObservedTL0"
 claim = """Match decision H to the active roster at H+1, including the first height after import."""
 inspect = ["Probe#observe_height",
            "Engine#init_inner",
-           "Host#height_after",
+           "Host#host_tip",
            "Observations#rosters",
            "Checks#imports",
            "Zebra#crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided",
@@ -3700,7 +3700,7 @@ inspect = ["Trace checker#check", "PoW tree#extend",
 "Verification" = "formal/consensus/citations/history_verify.py"
 "Workload" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/citation.rs"
-"PoW tree" = "zebra-crosslink/zebra-chain/src/block/fat_pointer_history.rs"
+"PoW tree" = "librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs"
 "PoW validation" = "zebra-crosslink/zebra-state/src/service/check.rs"
 "BFT validation" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "ZIP 244 hash" = "zebra-crosslink/zebra-chain/src/block/commitment.rs"
