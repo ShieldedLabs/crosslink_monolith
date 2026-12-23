@@ -201,7 +201,7 @@ fn kat_bft_decisions_packet_one() {
     ]
     .concat();
     assert_eq!(hex::encode(&packet), expected);
-    assert_eq!(root, "UNRECORDED"); // @Todo: Record.
+    assert_eq!(root, "b1c60a0c18bf1f2c6152ea689bef5e2c6137c940eadaee91a39dc07da33a2ea3");
     assert_eq!(hash, "UNRECORDED"); // @Todo: Record.
     assert_eq!(
         read_bft_decisions(&packet[1..]),
