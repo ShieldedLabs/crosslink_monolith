@@ -240,16 +240,19 @@ pub(crate) fn first_verified_addresses(
 pub fn bc_tip_roster(
     non_finalized_state: &NonFinalizedState,
     db: &ZebraDb,
-) -> (
-    Vec<zcash_primitives::transaction::RosterMember>,
-    Vec<PubKeyID>,
-) {
+) -> Result<
+    (
+        Vec<zcash_primitives::transaction::RosterMember>,
+        Vec<PubKeyID>,
+    ),
+    crate::BlockReadError,
+> {
     // Same tip `read::find::tip` returns: the non-finalized best chain's tip when a chain
     // exists, otherwise the finalized tip. An overlap where the finalized tip is ahead is
     // acceptable either way, matching the other tip readers.
     let chain = non_finalized_state.best_chain();
     let Some((_, hash)) = super::find::tip(chain, db) else {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
 
     let stakes = chain
@@ -257,8 +260,7 @@ pub fn bc_tip_roster(
         .or_else(|| db.aggregated_stakes(&hash))
         .unwrap_or_default();
 
-    let signers = super::find::tip_block(chain, db)
-        .expect("the tip block is readable")
+    let signers = super::find::tip_block(chain, db)?
         .filter(|block| block.hash() == hash)
         .map(|block| fat_pointer_signers(block.as_ref()))
         .unwrap_or_default();
@@ -284,7 +286,7 @@ pub fn bc_tip_roster(
             }
         })
         .collect();
-    (roster, signers)
+    Ok((roster, signers))
 }
 
 /// The signers of `block`'s certificate, which names them by position in the decided chain's

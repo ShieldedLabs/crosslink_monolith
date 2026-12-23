@@ -1702,6 +1702,9 @@ where
             e if Self::is_queue_full(e) => "queue_full",
             Invalid { .. } => "invalid",
             IngestRejected { duplicate: true, .. } => "already_verified",
+            IngestRejected { reason, .. } if reason.contains("held in the commit queue") => "held_in_commit_queue",
+            // The ingest queue's own failures, such as no verdict in time, carry no score.
+            IngestRejected { misbehavior_score: 0, .. } => "ingest_rejected",
             IngestRejected { .. } => "invalid",
             ValidationRequestError { error, .. }
                 if error.is::<tower::timeout::error::Elapsed>() =>

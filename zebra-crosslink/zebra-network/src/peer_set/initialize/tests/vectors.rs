@@ -3193,7 +3193,7 @@ async fn legacy_network_off_neither_listens_nor_connects() {
     assert!(!config.legacy_network, "off by default");
 
     let inbound_service = service_fn(|_| async { unreachable!("no peer can reach us") });
-    let (_peer_set, _address_book, _misbehavior) =
+    let (_peer_set, _address_book, _misbehavior, _advertiser) =
         init(config, inbound_service, NoChainTip, "Test user agent".to_string()).await;
 
     // Nothing holds our listen port.

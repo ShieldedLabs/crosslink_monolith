@@ -2678,7 +2678,9 @@ pub fn sync(
             }
 
             let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
-                let block = read_state.block_from_any_chain(hash.into()).ok()??;
+                let block = read_state.block_from_any_chain(hash.into())
+                    .inspect_err(|error| tracing::error!(%error, %hash, "a block a peer asked for is unreadable in the database"))
+                    .ok()??;
                 let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
                 assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
                 Some(serialized)

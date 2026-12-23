@@ -886,14 +886,12 @@ where
                 // Only fully verified blocks: the checkpoint verifier holds the final checkpoint
                 // block until its whole range arrives, which can legitimately take longer.
                 if block_height > max_checkpoint_height && block_height <= short_timeout_max {
+                    // Keep the typed `Elapsed` so `should_restart_sync` can match it (#11168).
                     rsp = timeout(FINAL_CHECKPOINT_BLOCK_VERIFY_TIMEOUT, rsp)
-                        .map_err(move |timeout| BlockDownloadVerifyError::IngestRejected {
-                            reason: format!("initial fully verified block timed out: retrying: {timeout:?}"),
-                            misbehavior_score: 0,
-                            duplicate: false,
+                        .map_err(move |elapsed| BlockDownloadVerifyError::ValidationRequestError {
+                            error: elapsed.into(),
                             height: block_height,
                             hash,
-                            advertiser_addr,
                         })
                         .map(|nested_result| nested_result.and_then(convert::identity)).boxed();
                 }

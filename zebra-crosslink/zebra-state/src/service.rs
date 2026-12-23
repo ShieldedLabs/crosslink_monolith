@@ -1303,7 +1303,7 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::CrosslinkBcTipRoster => {
                 let non_finalized_state = state.latest_non_finalized_state();
                 let (roster, signers) =
-                    read::bond::bc_tip_roster(&non_finalized_state, &state.db);
+                    read::bond::bc_tip_roster(&non_finalized_state, &state.db)?;
                 Ok(ReadResponse::CrosslinkBcTipRoster { roster, signers })
             }
 
