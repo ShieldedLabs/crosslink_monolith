@@ -481,7 +481,7 @@ fn test_format_node_config_round_trips_the_network() {
     let defaulted = node_config_with_activation_heights(ConfiguredActivationHeights::default());
     assert_eq!(test_network(&HARNESS_PARAMETERS, &defaulted), plain);
 
-    let heights = ConfiguredActivationHeights { nu6_1: Some(10), ..Default::default() };
+    let heights = ConfiguredActivationHeights { nu6: Some(1), nu6_3: Some(10), ..Default::default() };
     let later_upgrade = Network::new_regtest(RegtestParameters {
         activation_heights: heights,
         crosslink: Some(HARNESS_PARAMETERS),
@@ -499,6 +499,7 @@ fn test_format_node_config_round_trips_the_network() {
 /// Regtest with NU6.3 at this height, and NU6.2 below it.
 fn nu6_3_at(activation: u32) -> String {
     node_config_with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+        nu6_2: Some(1),
         nu6_3: Some(activation),
         ..Default::default()
     })

@@ -1112,7 +1112,7 @@ mod proof_of_work_hash {
             let _init_guard = zebra_test::init();
 
             let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-                nu5: Some(1),
+                nu6_3: Some(1),
                 ..Default::default()
             }));
             let mut header = header;

@@ -187,7 +187,7 @@ proptest! {
         let _init_guard = zebra_test::init();
 
         let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            nu5: Some(1),
+            nu6_3: Some(1),
             ..Default::default()
         }));
         let commitment = |[history, auth, pointers]: [[u8; 32]; 3]| {

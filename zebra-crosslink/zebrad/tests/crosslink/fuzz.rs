@@ -4197,6 +4197,7 @@ fn fast_coinbase_is_the_builders() {
         test_network(&BFT_ROUNDS_PARAMETERS, ""),
         regtest_network(&HARNESS_PARAMETERS),
         test_network(&HARNESS_PARAMETERS, &node_config_with_activation_heights(ConfiguredActivationHeights {
+            nu6_2: Some(1),
             nu6_3: Some(5),
             ..Default::default()
         })),

@@ -490,7 +490,8 @@ impl ConfiguredActivationHeights {
         Self { crosslink, ..zcash }.fill_regtest()
     }
 
-    /// Gives each upgrade through NU6.3 without a height that of the upgrade before it.
+    /// Gives each upgrade through Canopy without a height that of the upgrade before it. A later
+    /// upgrade without one activates with the next upgrade that has one.
     fn fill_regtest(self) -> Self {
         let Self {
             before_overwinter,
@@ -516,11 +517,6 @@ impl ConfiguredActivationHeights {
         let blossom = blossom.or(sapling);
         let heartwood = heartwood.or(blossom);
         let canopy = canopy.or(heartwood);
-        let nu5 = nu5.or(canopy);
-        let nu6 = nu6.or(nu5);
-        let nu6_1 = nu6_1.or(nu6);
-        let nu6_2 = nu6_2.or(nu6_1);
-        let nu6_3 = nu6_3.or(nu6_2);
 
         Self {
             before_overwinter,
