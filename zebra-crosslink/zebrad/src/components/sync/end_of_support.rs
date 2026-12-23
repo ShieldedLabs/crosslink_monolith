@@ -12,8 +12,9 @@ use zebra_chain::{
 
 use crate::application::release_version;
 
-/// The estimated height that this release will be published.
-pub const ESTIMATED_RELEASE_HEIGHT: u32 = 269_800;
+/// The estimated height that this release will be published. The release that starts a chain is
+/// published at height 0.
+pub const ESTIMATED_RELEASE_HEIGHT: u32 = 0;
 
 /// The number of blocks per day on the featurenet, with its 25-second block time.
 pub const ESTIMATED_BLOCKS_PER_DAY: u32 = 24 * 60 * 60 / POST_BLOSSOM_POW_TARGET_SPACING;
@@ -25,11 +26,11 @@ pub const ESTIMATED_BLOCKS_PER_DAY: u32 = 24 * 60 * 60 / POST_BLOSSOM_POW_TARGET
 ///
 /// - Zebra will exit with a panic if the current tip height is bigger than the
 ///   `ESTIMATED_RELEASE_HEIGHT` plus this number of days.
-/// - Currently set to 3 weeks.
-pub const EOS_PANIC_AFTER: u32 = 21;
+/// - Currently set to 2 weeks.
+pub const EOS_PANIC_AFTER: u32 = 14;
 
 /// The number of days after `ESTIMATED_RELEASE_HEIGHT` where Zebra starts displaying warnings.
-pub const EOS_WARN_AFTER: u32 = 14;
+pub const EOS_WARN_AFTER: u32 = 7;
 
 /// A string which is part of the panic that will be displayed if Zebra halts.
 pub const EOS_PANIC_MESSAGE_HEADER: &str = "Zebra refuses to run";
