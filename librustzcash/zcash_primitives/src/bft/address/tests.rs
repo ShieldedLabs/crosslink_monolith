@@ -169,12 +169,15 @@ fn decoding_refuses_non_zero_padding() {
 /// key, so a finalizer address is never taken for one, nor one for it.
 #[test]
 fn prefixes_are_distinct_from_every_other_kind() {
-    use zcash_protocol::constants::{mainnet, regtest, testnet};
-    let mut others = std::vec::Vec::new();
+    use zcash_address::constants::{mainnet, regtest, testnet};
+    // The Sapling extended keys' prefixes, from `zcash_keys`, which depends on this crate.
+    let mut others = std::vec![
+        "secret-extended-key-main", "secret-extended-key-test", "secret-extended-key-regtest",
+        "zxviews", "zxviewtestsapling", "zxviewregtestsapling",
+    ];
     macro_rules! hrps {
         ($($net:ident),*) => {$(
             others.extend([
-                $net::HRP_SAPLING_EXTENDED_SPENDING_KEY, $net::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY,
                 $net::HRP_SAPLING_PAYMENT_ADDRESS, $net::HRP_TEX_ADDRESS, $net::HRP_UNIFIED_ADDRESS,
                 $net::HRP_UNIFIED_FVK, $net::HRP_UNIFIED_IVK,
             ]);

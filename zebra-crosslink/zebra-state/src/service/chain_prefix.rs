@@ -253,6 +253,7 @@ impl crate::ReadStateService {
         let mut blocks = Vec::with_capacity(height.0 as usize + 1);
         for h in 0..=height.0 {
             let block = super::read::block(best_chain.as_ref(), &self.db, Height(h).into())
+                .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("no block at height {h}, below the best tip"))?;
             blocks.push(block);
         }

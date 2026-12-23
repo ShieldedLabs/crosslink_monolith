@@ -954,7 +954,7 @@ fn spawn_server(
                                                             let mut svc = c.mempool.clone();
                                                             svc.ready().await.map_err(internal)?
                                                                 .call(mempool::Request::Queue(vec![
-                                                            mempool::Gossip::Tx(tx.into()),
+                                                            mempool::Gossip::Tx(std::sync::Arc::new(tx).into()),
                                                         ]))
                                                                 .await
                                                                 .map_err(internal)?
@@ -1195,7 +1195,11 @@ fn spawn_server(
                                                     let utxos = match c
                                                         .read_state
                                                         .clone()
-                                                        .oneshot(ReadRequest::UtxosByAddresses(set))
+                                                        .oneshot(ReadRequest::UtxosByAddresses {
+                                                            addresses: set,
+                                                            height_range: Height(0)..=Height::MAX,
+                                                            max_entries: None,
+                                                        })
                                                         .await
                                                         .map_err(internal)?
                                                     {
@@ -1382,6 +1386,7 @@ fn spawn_server(
                                                         .oneshot(ReadRequest::TransactionIdsByAddresses {
                                                             addresses: [addr].into(),
                                                             height_range: Height(start)..=Height(end),
+                                                            max_entries: None,
                                                         })
                                                         .await
                                                         .map_err(internal)?
@@ -1441,18 +1446,18 @@ fn spawn_server(
                                                         let outputs: Vec<CompactSaplingOutput> = tx
                                                             .sapling_outputs()
                                                             .map(|o| CompactSaplingOutput {
-                                                                cmu: o.cm_u.to_bytes().to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(o.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(o.enc_ciphertext)[..52].to_vec(),
+                                                                cmu: o.cmu().to_bytes().to_vec(),
+                                                                ephemeral_key: o.ephemeral_key().0.to_vec(),
+                                                                ciphertext: o.enc_ciphertext()[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         let actions: Vec<CompactOrchardAction> = tx
                                                             .orchard_actions()
                                                             .map(|a| CompactOrchardAction {
-                                                                nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                                                                cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                                                                nullifier: a.nullifier().to_bytes().to_vec(),
+                                                                cmx: a.cmx().to_bytes().to_vec(),
+                                                                ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                                                                ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         // Ironwood actions are a separate bundle with its own note commitment
@@ -1462,10 +1467,10 @@ fn spawn_server(
                                                         let ironwood_actions: Vec<CompactOrchardAction> = tx
                                                             .ironwood_actions()
                                                             .map(|a| CompactOrchardAction {
-                                                                nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                                                                cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                                                                ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                                                                ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                                                                nullifier: a.nullifier().to_bytes().to_vec(),
+                                                                cmx: a.cmx().to_bytes().to_vec(),
+                                                                ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                                                                ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                                                             })
                                                             .collect();
                                                         if spends.is_empty() && outputs.is_empty() && actions.is_empty()
@@ -2268,9 +2273,9 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
             } else {
                 tx.sapling_outputs()
                     .map(|o| CompactSaplingOutput {
-                        cmu: o.cm_u.to_bytes().to_vec(),
-                        ephemeral_key: <[u8; 32]>::from(o.ephemeral_key).to_vec(),
-                        ciphertext: <[u8; 580]>::from(o.enc_ciphertext)[..52].to_vec(),
+                        cmu: o.cmu().to_bytes().to_vec(),
+                        ephemeral_key: o.ephemeral_key().0.to_vec(),
+                        ciphertext: o.enc_ciphertext()[..52].to_vec(),
                     })
                     .collect()
             };
@@ -2280,17 +2285,17 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 .map(|a| {
                     if nulls {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
                             cmx: Vec::new(),
                             ephemeral_key: Vec::new(),
                             ciphertext: Vec::new(),
                         }
                     } else {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
+                            cmx: a.cmx().to_bytes().to_vec(),
+                            ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                            ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                         }
                     }
                 })
@@ -2307,17 +2312,17 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 .map(|a| {
                     if nulls {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
                             cmx: Vec::new(),
                             ephemeral_key: Vec::new(),
                             ciphertext: Vec::new(),
                         }
                     } else {
                         CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+                            nullifier: a.nullifier().to_bytes().to_vec(),
+                            cmx: a.cmx().to_bytes().to_vec(),
+                            ephemeral_key: a.encrypted_note().epk_bytes.to_vec(),
+                            ciphertext: a.encrypted_note().enc_ciphertext.0[..52].to_vec(),
                         }
                     }
                 })

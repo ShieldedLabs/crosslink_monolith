@@ -2678,7 +2678,7 @@ pub fn sync(
             }
 
             let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
-                let block = read_state.block_from_any_chain(hash.into())?;
+                let block = read_state.block_from_any_chain(hash.into()).ok()??;
                 let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
                 assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
                 Some(serialized)
@@ -3781,6 +3781,8 @@ pub fn sync(
                     // the real height so the receiver can apply its normal finalized/window checks.
                     height_hash.height = read_state
                         .block_from_any_chain(height_hash.hash_or_0.into())
+                        .ok()
+                        .flatten()
                         .and_then(|block| block.coinbase_height())
                         .unwrap_or(block::Height(u32::MAX));
                 }
@@ -4432,9 +4434,9 @@ pub fn sync(
                                     if zebra_chain::shutdown::is_shutting_down() { return true; }
                                     for input in tx.inputs() {
                                         if let zebra_chain::transparent::Input::PrevOut { outpoint, .. } = input {
-                                            if !spent_utxos.contains_key(outpoint) {
-                                                if let Some(utxo) = read_state.any_chain_utxo(outpoint) {
-                                                    spent_utxos.insert(*outpoint, utxo);
+                                            if !spent_utxos.contains_key(&outpoint) {
+                                                if let Some(utxo) = read_state.any_chain_utxo(&outpoint) {
+                                                    spent_utxos.insert(outpoint, utxo);
                                                 }
                                             }
                                         }
@@ -4486,6 +4488,7 @@ pub fn sync(
                         new_outputs: new_outputs.clone(),
                         transaction_hashes: cheap.transaction_hashes.clone(),
                         pos_payout: *pos_payout,
+                        received_time: Some(std::time::Instant::now()),
                     };
                     block_writer
                         .handle_commit(semantically_verified)

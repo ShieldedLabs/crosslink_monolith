@@ -77,7 +77,7 @@ use zebra_chain::{
     },
     serialization::{
         BytesInDisplayOrder, DateTime32, Duration32, SerializationError, ZcashDeserialize,
-        ZcashSerialize,
+        ZcashDeserializeInto, ZcashSerialize,
     },
     subtree::NoteCommitmentSubtreeIndex,
     transaction::{self, SerializedTransaction, Transaction, UnminedTx},

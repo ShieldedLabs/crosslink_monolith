@@ -258,6 +258,7 @@ pub fn bc_tip_roster(
         .unwrap_or_default();
 
     let signers = super::find::tip_block(chain, db)
+        .expect("the tip block is readable")
         .filter(|block| block.hash() == hash)
         .map(|block| fat_pointer_signers(block.as_ref()))
         .unwrap_or_default();

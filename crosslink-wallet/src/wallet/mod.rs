@@ -1541,7 +1541,6 @@ pub fn finalizer_address_text(address: &bft::FinalizerAddress, network: NetworkT
 pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
     use zcash_address::{ConversionError, ZcashAddress};
     use zcash_client_backend::address::Address;
-    use zcash_protocol::consensus::NetworkConstants;
 
     let network = TEST_NETWORK.network_type(); // @todo: the wallet loop is hard-wired to TEST_NETWORK too
 
@@ -1552,7 +1551,7 @@ pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
                 if address.to_ascii_lowercase().starts_with(&format!("{}1", bft::address::finalizer_address_prefix(net))) {
                     return Err("This is a finalizer address, not a payment address".to_string());
                 }
-                if address.starts_with(&format!("{}1", net.hrp_unified_address())) {
+                if address.starts_with(&format!("{}1", zcash_address::constants::hrp_unified_address(net))) {
                     return Err("Unified address is damaged or incomplete, copy it again".to_string());
                 }
             }
@@ -1565,7 +1564,7 @@ pub fn decode_send_address(address: &str) -> Result<UnifiedAddress, String> {
             if ua.orchard().is_none() {
                 return Err("Unified address has no Ironwood receiver".to_string());
             }
-            Ok(ua)
+            Ok(*ua)
         }
         Ok(Address::Transparent(_)) => Err("Transparent addresses are not supported, use a unified address".to_string()),
         Ok(Address::Sapling(_)) => Err("Sapling addresses are not supported, use a unified address".to_string()),
@@ -4471,7 +4470,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         state.user_recv_ua = user_ua_str.clone();
         state.is_faucet = run_faucet;
         state.user_seed_mnemonic = user_mnemonic.to_string();
-        state.user_ufvk = user_account.ufvk.encode(network);
+        state.user_ufvk = user_account.ufvk.encode(network).expect("a key with shielded items has an encoding");
         rpc_state.publish_ufvk(state.user_ufvk.clone());
     }
 

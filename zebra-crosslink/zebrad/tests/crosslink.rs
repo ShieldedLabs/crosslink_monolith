@@ -435,6 +435,8 @@ fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_c
         extend_funding_stream_addresses_as_required: field(configured, "extend_funding_stream_addresses_as_required"),
         should_allow_unshielded_coinbase_spends: field(configured, "should_allow_unshielded_coinbase_spends"),
         crosslink: Some(*params),
+        initial_nsm_value_balance: field(configured, "initial_nsm_value_balance"),
+        nsm_reissuance_height: field(configured, "nsm_reissuance_height"),
     })
 }
 
@@ -2587,7 +2589,7 @@ impl BlockGen {
             for (index, output) in tx.outputs().iter().enumerate() {
                 self.utxos.insert(
                     zebra_chain::transparent::OutPoint::from_usize(hash, index),
-                    zebra_chain::transparent::Utxo { output: output.clone(), height, from_coinbase: tx.is_coinbase() },
+                    zebra_chain::transparent::Utxo::new(output.clone(), height, tx.is_coinbase()),
                 );
             }
         }
@@ -2616,7 +2618,7 @@ impl BlockGen {
             let hash = tx.hash();
             for (index, output) in tx.outputs().iter().enumerate() {
                 let outpoint = zebra_chain::transparent::OutPoint { hash, index: index as u32 };
-                utxos.insert(outpoint, zebra_chain::transparent::Utxo { output: output.clone(), height, from_coinbase: false });
+                utxos.insert(outpoint, zebra_chain::transparent::Utxo::new(output.clone(), height, false));
             }
         }
         total

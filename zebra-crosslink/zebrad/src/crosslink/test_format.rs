@@ -2752,7 +2752,7 @@ pub(crate) async fn handle_instr(
         TestInstr::RecvTx { tx, peer } => {
             let sender = synthetic_peer(peer);
             let label = format!("SUBMIT_TX {} via wire peer {sender}", tx.hash());
-            let (accepted, message) = match zebra_network::wire::tx_message_bytes(&internal_handle.network, UnminedTx::from(tx.clone())) {
+            let (accepted, message) = match zebra_network::wire::tx_message_bytes(&internal_handle.network, UnminedTx::from(Arc::new(tx.clone()))) {
                 Err(err) => (false, format!("{label}: does not frame: {err}")),
                 Ok(wire) => match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.inbound_wire)(sender, wire)).await {
                     Ok(Ok(())) => await_tx_verdict(internal_handle, &tx, &label).await,
@@ -4143,7 +4143,7 @@ async fn submit_tx(internal_handle: &NodeHandle, transaction: Transaction) -> (b
     let txid = transaction.hash();
     let queued = tokio::time::timeout(
         NODE_ANSWER_WAIT,
-        internal_handle.call.mempool(Request::Queue(vec![Gossip::Tx(transaction.into())])),
+        internal_handle.call.mempool(Request::Queue(vec![Gossip::Tx(Arc::new(transaction).into())])),
     )
     .await;
     let verdict = match queued {

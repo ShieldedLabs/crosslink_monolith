@@ -286,10 +286,11 @@ where
             }
             .in_current_span(),
         );
+        peer_set.extend_tasks([hold_open.abort_handle()]);
         handle_tx
-            .send(vec![hold_open, address_book_updater_guard])
+            .send(vec![hold_open, address_book_updater_guard, poll_peer_set_guard])
             .unwrap();
-        return (peer_set, address_book, misbehavior_tx);
+        return (peer_set, address_book, misbehavior_tx, block_advertiser);
     };
 
     // Connect peerset_tx to the 3 peer sources:

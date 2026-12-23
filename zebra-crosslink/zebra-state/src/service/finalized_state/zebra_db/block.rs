@@ -33,7 +33,6 @@ use zebra_chain::{
     value_balance::ValueBalance,
 };
 
-use crate::ValidateContextError;
 use crate::{
     error::{BlockReadError, CommitCheckpointVerifiedError},
     request::FinalizedBlock,

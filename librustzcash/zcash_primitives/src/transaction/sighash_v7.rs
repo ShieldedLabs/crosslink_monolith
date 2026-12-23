@@ -933,6 +933,7 @@ mod shielded_variant_tests {
             None,
             Some(ShieldedSigningData::from_effects(&effects, Some(&auth))),
             None,
+            None,
         )
         .unwrap();
 

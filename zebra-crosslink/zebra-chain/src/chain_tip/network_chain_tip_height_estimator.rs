@@ -1,9 +1,11 @@
 //! A module with helper code to estimate the network chain tip's height.
 
+use std::vec;
+
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    block,
+    block::{self, HeightDiff},
     parameters::{Network, NetworkUpgrade},
 };
 
@@ -146,6 +148,5 @@ impl NetworkChainTipHeightEstimator {
             // happen if the local time is set incorrectly to a time too far in the future.
             block::Height::MAX
         }
-        unreachable!("the last target-spacing segment always returns an estimate")
     }
 }

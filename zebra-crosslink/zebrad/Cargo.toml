@@ -207,9 +207,9 @@ zcash_script = { workspace = true }
 # The finalizer key derivation (zcash_primitives::bft).
 zcash_primitives = { workspace = true }
 # The default miner address (a P2PKH key derived from the node seed).
-zcash_keys = { workspace = true }
+zcash_keys = { workspace = true, features = ["transparent-inputs"] }
 zcash_protocol = { workspace = true }
-zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
+zcash_transparent = { workspace = true }
 zip32 = { workspace = true }
 bip39 = "2.2.0"
 

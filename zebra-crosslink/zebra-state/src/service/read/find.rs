@@ -28,7 +28,7 @@ use zebra_chain::{
 use crate::{
     constants,
     service::{
-        block_iter::any_chain_ancestor_iter,
+        block_iter::{any_ancestor_blocks, any_chain_ancestor_iter},
         check::{difficulty::POW_MEDIAN_BLOCK_SPAN, AdjustedDifficulty},
         finalized_state::ZebraDb,
         non_finalized_state::{Chain, NonFinalizedState},
@@ -701,6 +701,8 @@ pub fn block_sequence(
     let mut seq: Vec<(Height, block::Hash, Arc<Block>)> =
         any_ancestor_blocks(non_finalized_state, db, hi_hash)
             .take(len)
+            // An unreadable finalized block ends the run.
+            .map_while(Result::ok)
             .enumerate()
             .map(|(i, block)| {
                 // The iterator yields exactly one block per height, descending from hi.

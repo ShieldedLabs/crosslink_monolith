@@ -251,7 +251,8 @@ fn rewrite_fork_block_header(
         | NetworkUpgrade::Nu6_2
         | NetworkUpgrade::Nu6_3
         | NetworkUpgrade::Nu7
-        | NetworkUpgrade::Nu8 => {
+        | NetworkUpgrade::Nu8
+        | NetworkUpgrade::Crosslink => {
             ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                 &hist_root,
                 &auth_root,

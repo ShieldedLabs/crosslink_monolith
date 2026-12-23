@@ -16,7 +16,6 @@ use std::{
     time::Instant,
 };
 
-#[cfg(test)]
 use chrono::Utc;
 use futures_util::FutureExt;
 use thiserror::Error;

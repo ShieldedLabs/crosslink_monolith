@@ -54,7 +54,7 @@ pub fn default_p2pkh_from_entropy<P: zcash_protocol::consensus::Parameters>(
     params: &P,
     entropy: &[u8; 32],
 ) -> Option<zcash_transparent::address::TransparentAddress> {
-    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
+    use zcash_keys::keys::transparent::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
     let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).ok()?;
     // ZIP 32 takes the whole 64-byte BIP 39 seed (empty passphrase), as Zcash wallets do.
     let seed = mnemonic.to_seed("");

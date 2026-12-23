@@ -34,7 +34,7 @@ use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
 use super::ReadState;
-use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
+use crate::service::check::{self, difficulty::MAX_POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::{disk_format::AggregatedStakes, ZebraDb};
 use crate::service::write::WriteBlockWorkerTask;
@@ -1106,7 +1106,7 @@ fn header_from_lrz(header: &BcBlockHeader) -> Result<Header, String> {
 }
 
 /// The `(nBits, time)` pairs the difficulty adjustment reads for the block above `snapshot`: the
-/// snapshot and its ancestors, nearest first, up to `POW_ADJUSTMENT_BLOCK_SPAN` of them or back to
+/// snapshot and its ancestors, nearest first, up to `MAX_POW_ADJUSTMENT_BLOCK_SPAN` of them or back to
 /// genesis. The walk follows each header's own parent hash, so it reads the snapshot's chain
 /// wherever that chain forks from the best one.
 fn difficulty_context_above(
@@ -1114,7 +1114,7 @@ fn difficulty_context_above(
     snapshot_height: Height,
     mut header_of: impl FnMut(Hash) -> Option<Arc<Header>>,
 ) -> VecDeque<(CompactDifficulty, DateTime<Utc>)> {
-    let mut context = VecDeque::with_capacity(POW_ADJUSTMENT_BLOCK_SPAN + 1);
+    let mut context = VecDeque::with_capacity(MAX_POW_ADJUSTMENT_BLOCK_SPAN + 1);
     let mut cursor = snapshot_hash;
     let mut height = snapshot_height;
     loop {
@@ -1123,7 +1123,7 @@ fn difficulty_context_above(
              the finalized tip, and the finalized state holds the rest",
         );
         context.push_back((header.difficulty_threshold, header.time));
-        if context.len() == POW_ADJUSTMENT_BLOCK_SPAN || height == Height(0) {
+        if context.len() == MAX_POW_ADJUSTMENT_BLOCK_SPAN || height == Height(0) {
             return context;
         }
         cursor = header.previous_block_hash;
@@ -1154,7 +1154,7 @@ fn headers_meet_required_difficulty(
             return Err(format!("carried header {i} at height {}: {error}", height.0));
         }
         context.push_front((header.difficulty_threshold, header.time));
-        context.truncate(POW_ADJUSTMENT_BLOCK_SPAN);
+        context.truncate(MAX_POW_ADJUSTMENT_BLOCK_SPAN);
         previous_height = height;
     }
     Ok(())
@@ -5993,28 +5993,28 @@ mod tests {
 
     #[test]
     fn difficulty_context_follows_the_snapshot_across_a_side_chain() {
-        // Branch 1 is the finalized prefix and best chain, heights 0 to 40. Branch 2 is a side
-        // chain forking above height 30, heights 31 to 35.
+        // Branch 1 is the finalized prefix and best chain, heights 0 to 140. Branch 2 is a side
+        // chain forking above height 130, heights 131 to 135.
         let mut held: HashMap<Hash, Arc<Header>> = HashMap::new();
         let mut add = |branch: u8, height: u32, parent: Hash| {
             let bits = CompactDifficulty(0x1f00_0000 + height);
             held.insert(block_id(branch, height), Arc::new(header(parent, branch_time(branch, height), bits)));
         };
         add(1, 0, zebra_chain::parameters::GENESIS_PREVIOUS_BLOCK_HASH);
-        for height in 1..=40 {
+        for height in 1..=140 {
             add(1, height, block_id(1, height - 1));
         }
-        add(2, 31, block_id(1, 30));
-        for height in 32..=35 {
+        add(2, 131, block_id(1, 130));
+        for height in 132..=135 {
             add(2, height, block_id(2, height - 1));
         }
         let entry = |branch: u8, height: u32| (CompactDifficulty(0x1f00_0000 + height), time(branch_time(branch, height)));
 
-        // A full node validating the block above side-chain block 35 reads that block and its 27
-        // ancestors on its own chain: 35 to 31 on the side chain, then 30 down to 8 below the fork.
-        let context = difficulty_context_above(block_id(2, 35), Height(35), |hash| held.get(&hash).cloned());
-        let expected: Vec<_> = (31..=35).rev().map(|h| entry(2, h)).chain((8..=30).rev().map(|h| entry(1, h))).collect();
-        assert_eq!(context.len(), POW_ADJUSTMENT_BLOCK_SPAN);
+        // The context above side-chain block 135 is that block and its 112 ancestors on its own
+        // chain: 135 to 131 on the side chain, then 130 down to 23 below the fork.
+        let context = difficulty_context_above(block_id(2, 135), Height(135), |hash| held.get(&hash).cloned());
+        let expected: Vec<_> = (131..=135).rev().map(|h| entry(2, h)).chain((23..=130).rev().map(|h| entry(1, h))).collect();
+        assert_eq!(context.len(), MAX_POW_ADJUSTMENT_BLOCK_SPAN);
         assert_eq!(context.into_iter().collect::<Vec<_>>(), expected);
 
         // Near genesis the context is shorter and ends at genesis, without asking for its parent.
@@ -6038,8 +6038,8 @@ mod tests {
         let pow_limit = network.target_difficulty_limit().to_compact();
         let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
         let snapshot_time = 2_000_000_000;
-        let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
-            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
+        let context: VecDeque<_> = (0..MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is small"))))
             .collect();
 
         let required = |context: &VecDeque<(CompactDifficulty, DateTime<Utc>)>, previous: Height, seconds: i64| {
@@ -6086,8 +6086,8 @@ mod tests {
         let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(&network, snapshot_height).num_seconds();
         let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
         let snapshot_time = 2_000_000_000;
-        let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
-            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
+        let context: VecDeque<_> = (0..MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is small"))))
             .collect();
         let gapped = header(block_id(1, snapshot_height.0), snapshot_time + spacing * 6 + 1, network.target_difficulty_limit().to_compact());
         let err = headers_meet_required_difficulty(&network, snapshot_height, context, &[bc_hdr_to_lrz(&gapped)])

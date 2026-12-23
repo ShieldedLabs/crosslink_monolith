@@ -613,11 +613,11 @@ impl ReadStateService {
 
     /// Return the block identified by `hash_or_height`, searching all non-finalized chains
     /// before falling back to the finalized state.
-    pub fn block_from_any_chain(&self, hash_or_height: crate::HashOrHeight) -> Option<Arc<block::Block>> {
+    pub fn block_from_any_chain(&self, hash_or_height: crate::HashOrHeight) -> Result<Option<Arc<block::Block>>, crate::BlockReadError> {
         self.non_finalized_state_receiver.with_watch_data(|non_finalized_state| {
             for chain in non_finalized_state.chain_iter() {
                 if let Some(contextual) = chain.block(hash_or_height) {
-                    return Some(contextual.block.clone());
+                    return Ok(Some(contextual.block.clone()));
                 }
             }
             self.db.block(hash_or_height)
@@ -1382,7 +1382,7 @@ impl Service<ReadRequest> for ReadStateService {
 
             // Like ReadRequest::Block, but searches all non-finalized chains.
             ReadRequest::BlockButAlsoAllChains(hash_or_height) => {
-                let block = state.block_from_any_chain(hash_or_height);
+                let block = state.block_from_any_chain(hash_or_height)?;
 
 
                 Ok(ReadResponse::BlockButAlsoAllChains(block))

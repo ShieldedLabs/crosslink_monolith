@@ -1701,6 +1701,8 @@ where
             e if Self::is_post_checkpoint_verify_timeout(e) => "final_checkpoint_verify_timeout",
             e if Self::is_queue_full(e) => "queue_full",
             Invalid { .. } => "invalid",
+            IngestRejected { duplicate: true, .. } => "already_verified",
+            IngestRejected { .. } => "invalid",
             ValidationRequestError { error, .. }
                 if error.is::<tower::timeout::error::Elapsed>() =>
             {

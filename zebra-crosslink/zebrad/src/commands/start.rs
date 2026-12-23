@@ -588,11 +588,9 @@ impl StartCmd {
                 // },
                 mining: zebra_rpc::config::mining::Config {
                     miner_address: Some(config.mining.miner_address.clone().unwrap_or_else(||{
-                        #[allow(unused_imports)] // trait method; rustc reports it unused in the lib target
-                        use zcash_address::ToAddress;
                         let t_addr = crate::components::miner::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
                         info!("Miner address unspecified. Mining to {}", crate::components::miner::string_from_t_addr(&config.network.network, t_addr));
-                        t_addr.to_zcash_address(config.network.network.kind().into())
+                        zcash_keys::address::Receiver::Transparent(t_addr).to_zcash_address(config.network.network.kind().into())
                     })),
                     // TODO: extra_coinbase_data
                     ..config.mining.clone()

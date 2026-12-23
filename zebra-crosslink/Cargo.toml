@@ -365,9 +365,6 @@ opt-level = 3
 [profile.dev.package.keccak]
 opt-level = 3
 
-[profile.dev.package.blake2]
-opt-level = 3
-
 [profile.dev.package.zpq-blake2-160]
 opt-level = 3
 debug-assertions = false

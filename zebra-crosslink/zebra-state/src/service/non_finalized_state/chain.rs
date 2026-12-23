@@ -2883,7 +2883,7 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         &mut self,
         contextually_valid: &ContextuallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
-        self.update_chain_tip_with_block_parallel(contextually_valid, None)
+        self.update_chain_tip_with_block_parallel(contextually_valid)
     }
 
     #[instrument(

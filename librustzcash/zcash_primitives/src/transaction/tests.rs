@@ -8244,6 +8244,7 @@ mod v7_byte_digests {
                                 V7AuthBundleBytes::Ironwood(modified)
                             }
                         }
+                        V7AuthBundleBytes::Staking { .. } => unreachable!("fixture has no staking bundle"),
                         V7AuthBundleBytes::Opaque(_) => unreachable!("fixture uses known bundles"),
                     };
 
