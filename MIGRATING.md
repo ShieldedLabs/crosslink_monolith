@@ -1,7 +1,7 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
 - **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `1edafe41982bb2968721c165e3533df54d7bdd3b`.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `1edafe41982bb2968721c165e3533df54d7bdd3b`, plus the merge of Zebra 8.0.1 and librustzcash 0.32 on top of it.
 - **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 1edafe419:<path>` the new one, and `git diff 21782f00f 1edafe419 -- <path>` the change.
 
 Conventions:
@@ -33,7 +33,7 @@ Conventions:
 13. [Renamed names](#renamed-names)
 14. [How to verify](#how-to-verify)
 15. [Where the ZIP drafts and the code disagree](#where-the-zip-drafts-and-the-code-disagree)
-16. [Planned next: Zebra 8.0.1](#planned-next-zebra-801)
+16. [Zebra 8.0.1: money and consensus](#zebra-801-money-and-consensus)
 17. [Unknown or unverified](#unknown-or-unverified)
 
 ## Do this first
@@ -67,11 +67,11 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 1. Replace the block parser: the fat pointer sits outside the header, and the block hash covers the Zcash header alone. See [Block format](#block-format).
 2. Replace the fat pointer parser. See [Fat pointer](#fat-pointer).
-3. Replace the staking action parser: the address field is 48 bytes, tag 9 is new, and tags 2, 3 and 4 are refused. See [Action bodies](#action-bodies).
+3. Replace the transaction parser for version 7, and the staking action parser with it: an action is a bundle of the ZIP 248 format. See [Action bodies](#action-bodies).
 4. Show every action kind: Create, Redelegate, Unbond, Withdraw, ConvertFinalizerReward and PublishHotKey.
 5. Remove any limit of 12 finalizers. The voting roster holds up to 100. Draw all of them, and design tables, charts and signer lists for 100 rows. The roster RPCs return every finalizer with stake, past 100 as well.
 6. Read `finalizer_address` as an optional `zfin…` string. Key your finalizer table by identity (`pub_key`).
-7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (150 on the default build), and `0x37a5165b` below it.
+7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (150 on the default build), and `0x42e13092` below it.
 8. Raise your block size limit from 100,000 to 2,000,000 bytes.
 9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
 10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
@@ -82,7 +82,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 2. Rename the staking request variants and the reply's `kind` values. See [Staking requests](#staking-requests).
 3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
 4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
-5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (150 on the default build), `0x37a5165b` below it. Transaction version 7 and version group `0xFFFFFFFE` are the same on both branches.
+5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (150 on the default build), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
 6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
 
@@ -124,8 +124,7 @@ A config with no `[network]` table gets the built-in magic. If a config has `net
 | Item | Value on both branches | Where in the repo |
 |---|---|---|
 | Genesis block hash | `05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38` | `zebra-crosslink/zebra-chain/src/parameters/network/testnet.rs` |
-| Transaction version for staking | 7 | `VCROSSLINK_TX_VERSION` |
-| Version group ID | `0xFFFFFFFE` | `VCROSSLINK_VERSION_GROUP_ID` |
+| Transaction version for staking | 7 (the version group and the format differ, see [Action bodies](#action-bodies)) | `V7_TX_VERSION` |
 | Confirmation depth σ (headers a TFC carries) | 4 | `librustzcash/zcash_primitives/src/bft.rs` |
 | `FINALITY_LIVENESS_ALLOWANCE` | 3 | `librustzcash/zcash_primitives/src/bft.rs` |
 
@@ -135,8 +134,8 @@ The old and new chains share a genesis hash. Tell them apart by the network magi
 
 | Item | Old | New | What to do |
 |---|---|---|---|
-| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, Nu6_3 at 1, `Crosslink` at 150 (2 × period on the commented Featurenet line) | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
-| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x37a5165b` (Nu6_3) from 1, `0xc9c6a952` (Crosslink) from 150 | Delete the five IDs. Pick the ID by block height. |
+| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, every upgrade through Nu8 at 1, `Crosslink` at 150 (2 × period on the commented Featurenet line) | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
+| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x42e13092` (Nu8) from 1, `0xc9c6a952` (Crosslink) from 150 | Delete the five IDs. Pick the ID by block height. |
 
 Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
 
@@ -154,7 +153,7 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 | `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 44,928 |
 | `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | |
 
-Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/staking.rs`.
 
 What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`.
 
@@ -289,7 +288,7 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 36 (`36.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 37 | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
 | New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version` | same directory |
 
@@ -400,7 +399,7 @@ A fat pointer as JSON:
 
 ### Staking requests
 
-`wallet_staking_action` takes one of these objects. Where: `StakingActionRequest` in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+`wallet_staking_action` takes one of these objects. Where: `StakingActionRequest` in `librustzcash/zcash_primitives/src/transaction/staking.rs`.
 
 | Old request | New request |
 |---|---|
@@ -440,7 +439,7 @@ Service: `cash.z.wallet.sdk.rpc.CompactTxStreamer`. The `.proto` messages and fi
 | `GetRoster` | records with a 64-byte address signature | records with a 48-byte address | Change the parser, as below. |
 | `GetBondInfo` | `version` meaningful from `FeaturenetUpgrade3` | `version` always meaningful | Put its 32 bytes in the `spends` field of the next action on the bond. |
 
-`GetRoster` returns records back to back in `Bytes.data`. One record (`RosterMember::write_to_vec` in `librustzcash/zcash_primitives/src/transaction/mod.rs`):
+`GetRoster` returns records back to back in `Bytes.data`. One record (`RosterMember::write_to_vec` in `librustzcash/zcash_primitives/src/transaction/staking.rs`):
 
 | Bytes | Old | New |
 |---|---|---|
@@ -484,7 +483,7 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Peer address suffix | `-fCmrBqp` | same | |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
-| `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,170 | `zebra-crosslink/zebra-network/src/constants.rs` |
+| `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 
 Limits that a crawler or a cluster behind one address can meet (`tenderlink/src/transport.rs`):
@@ -669,11 +668,11 @@ The body of a PublishHotKey staking action, 8,124 bytes (6,828 in a BLINCS build
 
 ### Action tags
 
-Where: `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+Where: `librustzcash/zcash_primitives/src/transaction/staking.rs`.
 
 | Tag | Old name | New name | On `dev` | Staking day required |
 |---|---|---|---|---|
-| 0 | `Null` | `Null` | no action | |
+| 0 | `Null` | `Null` | refused: a transaction with no action has no staking bundle | |
 | 1 | `CreateNewDelegationBond` | `Create` | valid | yes |
 | 2, 3, 4 | earlier encodings of unbond, withdraw and retarget | | refused | |
 | 5 | `ConvertFinalizerRewardToDelegationBond` | `ConvertFinalizerReward` | valid | no |
@@ -684,16 +683,26 @@ Where: `librustzcash/zcash_primitives/src/transaction/mod.rs`.
 
 ### Action bodies
 
-The action follows the Ironwood bundle at the end of a version 7 transaction: one tag byte, then the body. Fields in order:
+A staking transaction has version 7, version group `0x8787A320` and the format of ZIP 248: a list of typed bundles and a list of the value each bundle moves. The action is one bundle of type 7, 8 or 9, variant 0. A transaction holds at most one. The three type numbers are provisional.
 
-| Action | Body on `dev` | Change from `main` |
+| Bundle type | Staking pool | Actions |
 |---|---|---|
-| Create | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ target address 48 ‖ amount u64 LE | the address was 96 bytes |
-| Unbond | bond key 32 ‖ bond signature 64 ‖ spends 32 | none |
-| Withdraw | bond key 32 ‖ bond signature 64 ‖ amount u64 LE ‖ spends 32 | none |
-| Redelegate | bond key 32 ‖ bond signature 64 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes |
-| ConvertFinalizerReward | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; the signature was 64 bytes with no tag |
-| PublishHotKey | the hot-key certificate | new |
+| 7 | delegated | Create, Redelegate, PublishHotKey |
+| 8 | undelegated | Unbond, Withdraw |
+| 9 | finalizer rewards | ConvertFinalizerReward |
+
+The bundle's effecting data is one tag byte, then the body. Fields in order:
+
+| Action | Body on `dev` | Change from `main`, beside the bond signature | Value entries |
+|---|---|---|---|
+| Create | bond key 32 ‖ salt 32 ‖ target address 48 ‖ amount u64 LE | the address was 96 bytes | type 7: −amount |
+| Unbond | bond key 32 ‖ spends 32 | none | none |
+| Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
+| Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
+| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| PublishHotKey | the hot-key certificate | new | none |
+
+The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
 
 - `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
 - A Create amount is a power of 10, in zats.
@@ -702,16 +711,15 @@ The action follows the Ironwood bundle at the end of a version 7 transaction: on
 
 ### Transaction digests
 
-Each is as in ZIP 244 for a version 6 transaction, with one more leaf at the end. Where: `librustzcash/zcash_primitives/src/transaction/txid.rs` and `sighash_vcrosslink.rs`.
+Each is as in ZIP 248. The staking bundle supplies the first two rows. Where: `librustzcash/zcash_primitives/src/transaction/txid.rs` and `sighash_v7.rs`.
 
 | Item | Value |
 |---|---|
-| Staking leaf | BLAKE2b-256, personalization `ZTxCrosslinkHash`, over tag ‖ body |
-| Leaf in the transaction ID and signature hash | the 64 bytes of the bond signature are replaced by zero bytes; with no action the leaf is 32 zero bytes |
-| Leaf in the authorizing data digest | the bond signature as carried; with no action, the hash of empty input |
+| Effects digest | BLAKE2b-256, personalization `ZTxIdStakingH_v7`, over the effecting data |
+| Authorizing digest | BLAKE2b-256, personalization `ZTxAuthStakeH_v7`, over the authorizing data |
 | Root personalization of the transaction ID | `ZcashTxHash_` ‖ consensus branch ID, u32 LE |
 
-Known answers: `librustzcash/zcash_primitives/src/transaction/staking_kat_tests.rs`.
+Known answers: `librustzcash/zcash_primitives/src/transaction/staking_tests.rs`.
 
 ### Bond keys
 
@@ -726,7 +734,7 @@ Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `libru
 
 ### Fees
 
-The wallet pays 15,000 zats for an ordinary staking transaction. Relay and mining policy sets the fee; consensus does not check it. Where: `zebra-crosslink/zebra-chain/src/transaction/unmined/zip317.rs`, `crosslink-wallet/src/wallet/mod.rs`.
+The fee is 1,000 zats × max(2, transparent actions + Ironwood actions + 1 for the staking action): 3,000 zats for an ordinary staking transaction, where `main` paid 15,000. The transaction states it (ZIP 2002). Relay and mining policy sets the fee; consensus does not check it. Where: `zebra-crosslink/zebra-chain/src/transaction/unmined/zip317.rs`, `crosslink-wallet/src/wallet/mod.rs`.
 
 ### Rejections
 
@@ -857,12 +865,12 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 Applies to Create, Unbond, Withdraw, Redelegate and ConvertFinalizerReward. PublishHotKey has none; use list B for it.
 
 1. Take the bond key and the bond signature from the action.
-2. Compute the transaction's signature hash with signature type `ALL` and no input: the version 6 digests, with the staking leaf at the end, the bond signature zeroed in that leaf, and the consensus branch ID `0xc9c6a952` in the personalization.
+2. Compute ZIP 248's signature digest, sighash variant 0, for the staking bundle's type and variant 0, with an empty signature context and the consensus branch ID `0xc9c6a952`.
 3. Refuse a bond key under which an all-zero signature verifies.
 4. Verify the Ed25519 signature with ZIP 215 rules over the 32-byte signature hash. There is no context string.
 5. For Unbond, Withdraw and Redelegate, check that `spends` is the bond's last transaction.
 
-Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transaction/check.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_vcrosslink.rs`.
+Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transaction/check.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_v7.rs`.
 
 ### H. The finalizer's signature in ConvertFinalizerReward
 
@@ -888,23 +896,21 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 
 Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
 
-## Planned next: Zebra 8.0.1
+## Zebra 8.0.1: money and consensus
 
-**Every line of this section is planned. None of it is in the code at the commit above, and any of it can change.** Do not build for it yet. Use it to avoid hard-coding values that are expected to move.
+Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chain/src/parameters/network/subsidy.rs` and its `check.rs`; the streams are in `crosslink_default` in `zebra-crosslink/zebrad/src/config.rs`.
 
-- Planned: merge Zebra `v8.0.1` and librustzcash `zcash_primitives-0.32.0`.
-- Planned: a new chain again. Databases, heights and transaction IDs start over.
-- Planned: transaction version 7 with group `0xFFFFFFFE` is replaced by the NU8 version 7 format with group `0x8787A320`, which holds typed bundles (ZIP 248).
-- Planned: one bundle type for each staking pool. The delegated pool's bundle carries Create and Redelegate. The undelegated pool's carries the start of an exit and Withdraw. The finalizer rewards pool's carries conversions. Type 7 is meant for the first; the other two numbers and all names are provisional.
-- Planned: the bond signature moves to the transaction's authorizing data. The bond key signs ZIP 248's digest for variant 0.
-- Planned: NU7 and NU8 rules active from block 1, with branch IDs `0x77190ad9` (NU7) and `0x42e13092` (NU8).
-- Planned: peer protocol version 170,210 or higher.
-- Planned: ZIP 218 (block subsidy divided by 3, 2.08333333 cTAZ per block), ZIP 235 (60% of fees removed from circulation), ZIP 237, ZIP 1018 (a second lockbox), ZIP 233 (voluntary removal of funds), ZIP 219, and explicit fees by ZIP 2002.
-- Planned: a fee of 1,000 zats × max(2, transparent actions + Ironwood actions + 1 per staking action), which is 3,000 zats for an ordinary staking transaction. Relay and mining policy only.
-- Planned: transaction fees go to the miner. The rest of the subsidy, after the two funding streams, is split in half between miner and staking. The staking half is split 90% to bonds and 10% to finalizers.
-- Planned: the coinbase transaction states the staking share as an explicit entry. Its ID, 2, is provisional.
-- Planned: the value of burned bonds is credited to the balance of removed funds.
-- Planned, later: post-quantum bond keys.
+| Item | New |
+|---|---|
+| Block subsidy | 2.08333333 cTAZ, a third of the old one (ZIP 218) |
+| Funding streams | 12% to `tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy` and 8% to `tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq`, as transparent coinbase outputs. `main` pays 20% to one address |
+| Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner |
+| Staking half in the coinbase | A version 7 coinbase states it as a lockbox deposit with identifier 2, which is provisional. No lockbox holds it: leave it out of lockbox balances |
+| Transaction fees | 60% is removed from circulation (ZIP 235). The rest goes to the miner |
+| Voluntary removal of funds | Bundle type 6 (ZIP 233) |
+| Burned bonds and burned finalizer rewards | Move from the staking pools to the balance of removed funds at the slash fork's activation height |
+| Sapling | Takes no new value, and no coinbase output (ZIP 219) |
+| Transactions of version 4 | Refused |
 
 ## Unknown or unverified
 
@@ -917,6 +923,5 @@ Nothing in this file was tested by running a node. It was read from the source.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
 7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
-8. **Test hash.** `kat_staking_json` in `librustzcash/zcash_primitives/src/transaction/staking_kat_tests.rs` has the placeholder `UNRECORDED` for the JSON of a reward conversion, so that JSON has no recorded known answer.
-9. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
-10. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
+8. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
+9. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
