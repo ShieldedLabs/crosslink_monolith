@@ -1104,10 +1104,11 @@ fn deterministic_mixed_evidence_trace() {
     // identity became its key's hash, which changes every signed vote's bytes,
     // again when that hash became BLAKE3's, and again when the single-key
     // identity took a context of its own (`single_key_identity`), and again
-    // when the Rule 6 deadlines met those changes.
+    // when the Rule 6 deadlines met those changes, and again when the signing
+    // strings took the prefix BFT/.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "faa943e02ad1a7ec6a62e2786a1b79a9548b9f542883ced3d30c4b17811434c6"
+        "79d5f7df7a354ec80688b593c381668bd08c5ffda86a31a83b1374828bbc5d50"
     );
 }
 
