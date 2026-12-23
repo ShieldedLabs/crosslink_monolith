@@ -290,6 +290,7 @@ pub fn check_best_tip_block_commitments(
     let history_tree =
         check_best_tip_header(non_finalized_state, db, network, &block.header, height)?;
 
+    check::fat_pointer_is_null_where_unbindable(&block, network)?;
     // The header also commits to the certificate citation that follows it, so the check needs the
     // PoW certificate history up to this block.
     let parent_hash = block.header.previous_block_hash;

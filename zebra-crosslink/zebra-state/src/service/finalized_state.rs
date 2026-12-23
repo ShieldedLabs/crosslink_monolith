@@ -383,6 +383,7 @@ impl FinalizedState {
                 //
                 // TODO: run this CPU-intensive cryptography in a parallel rayon
                 // thread, if it shows up in profiles
+                check::fat_pointer_is_null_where_unbindable(&block, &self.network())?;
                 let pointer_history = check::pow_history(
                     &self.db, None, block.header.previous_block_hash, &block.fat_pointer_to_tfc,
                     check::PointerSource::Live(&crate::new_network::bft::bft_chain().read().unwrap()),

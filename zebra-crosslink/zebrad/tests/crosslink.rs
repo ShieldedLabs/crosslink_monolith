@@ -547,14 +547,7 @@ fn fat_pointer_binding_node() -> (TF, Network) {
 /// it as well, so its refusal would prove nothing about the binding. Changed signature lists
 /// are covered by `crosslink_fat_pointer_binding_covers_the_signature_list`.
 fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<Arc<Block>>) {
-    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
-    let mut gen = bonded_start(tf, network);
-    let mut pow = vec![gen.tip.clone()];
-    for _ in 1..6 {
-        pow.push(gen.next_block(&miner));
-        tf.push_instr_load_pow(pow.last().unwrap(), 0);
-    }
-
+    let (mut gen, miner, pow) = bonded_six_blocks(tf, network);
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
     let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0);
     push_decided_pos(tf, &bft0, 0);
@@ -676,6 +669,130 @@ fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash() {
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// The start of a scene on the bonded roster: `bonded_start`, then five more blocks, all loaded.
+/// Returns the generator at the last, the miner of those five, and the six blocks from
+/// `bonded_start`'s last on.
+fn bonded_six_blocks(tf: &mut TF, network: Network) -> (BlockGen, Address, Vec<Arc<Block>>) {
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(tf, network);
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 1..6 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(pow.last().unwrap(), 0);
+    }
+    (gen, miner, pow)
+}
+
+/// The null fat pointer rule before the Crosslink upgrade (#486), on a network that bootstraps
+/// BFT from the chain, as every real one does: the upgrade activates at the bootstrap's start,
+/// and no TFC exists below it. After four blocks, the fifth is loaded citing a TFC, then as
+/// mined, with the null pointer; the control loads only the latter.
+///
+/// Before the upgrade a commitment has no room for a pointer: its terminator is ZIP 244's zero
+/// whatever the block carries, and the block hash leaves the pointer out (#417). The citing copy
+/// is the mined block in every byte that is hashed or committed, so only the null pointer rule
+/// can refuse it. Its TFC can never exist, so the rule must refuse it rather than hold it for the
+/// TFC: a held copy would keep the mined block, which has its hash, from committing.
+fn fat_pointer_before_the_crosslink_upgrade_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BOOTSTRAP_HARNESS_PARAMETERS);
+    let network = regtest_network(&BOOTSTRAP_HARNESS_PARAMETERS);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let mut pow = vec![gen.tip.clone()];
+    tf.push_instr_load_pow(&gen.tip, 0);
+    for _ in 2..5 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+
+    let tfc = next_pos(&mut 0, &mut FatPointerToTFC::null(), &pow[1..4]);
+    let mined = gen.next_block(&miner);
+    assert!(!network.crosslink_is_active(mined.coinbase_height().unwrap()));
+    let citing = Arc::new(Block {
+        fat_pointer_to_tfc: tfc.0.fat_ptr.clone(),
+        ..mined.as_ref().clone()
+    });
+    assert_eq!(mined.fat_pointer_to_tfc, FatPointerToTFC::null());
+    assert_ne!(citing.fat_pointer_to_tfc, FatPointerToTFC::null());
+    assert_eq!(citing.header, mined.header);
+
+    if !control {
+        tf.push_instr_load_pow(&citing, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("commitment: InvalidBlockCommitment(FatPointerWithoutCommitment", 0);
+        tf.push_instr_expect_pow_chain_length(5, 0);
+    }
+    tf.push_instr_load_pow(&mined, 0);
+    tf.push_instr_expect_pow_chain_length(6, 0);
+    tf.push_instr_expect_pow_tip(&mined.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_fat_pointer_before_the_crosslink_upgrade_is_refused() {
+    fat_pointer_before_the_crosslink_upgrade_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_fat_pointer_before_the_crosslink_upgrade_is_refused_control() {
+    fat_pointer_before_the_crosslink_upgrade_scene(function_name!(), true);
+}
+
+/// The null fat pointer rule on the Heartwood activation block (#486), with Crosslink active
+/// there: the harness's regtest, like the featurenet, activates both at height 1. That block's
+/// commitment is the reserved all-zero value, which binds nothing, so it may not carry a pointer
+/// even under Crosslink. On the bonded roster, with the BFT genesis decided, a second block 1
+/// mined to another miner is loaded citing that TFC, then citing the next TFC, which the node
+/// does not hold; both are refused for good, not held for a TFC. The control loads it with the
+/// null pointer, as a fork the node holds beside its chain.
+fn fat_pointer_on_the_heartwood_activation_block_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    assert_eq!(NetworkUpgrade::Heartwood.activation_height(&network), Some(BlockHeight(1)));
+    assert!(network.crosslink_is_active(BlockHeight(1)));
+    let (_, _, pow) = bonded_six_blocks(&mut tf, network.clone());
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0);
+    push_decided_pos(&mut tf, &bft0, 0);
+    let unknown = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+
+    let other_miner = TestKey::new(b"crosslink other miner").address();
+    let sibling = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &other_miner).tip;
+    assert_eq!(sibling.header.commitment_bytes.0, [0; 32]);
+    let length = 7 + BONDED_SHIFT;
+
+    if control {
+        tf.push_instr_load_pow(&sibling, 0);
+    } else {
+        for pointer in [&bft0.0.fat_ptr, &unknown.0.fat_ptr] {
+            let citing = Arc::new(Block {
+                fat_pointer_to_tfc: pointer.clone(),
+                ..sibling.as_ref().clone()
+            });
+            tf.push_instr_load_pow(&citing, SHOULD_FAIL);
+            tf.push_instr_expect_rejection_reason("commitment: InvalidBlockCommitment(FatPointerWithoutCommitment", 0);
+        }
+    }
+    tf.push_instr_expect_pow_chain_length(length, 0);
+    tf.push_instr_expect_pow_tip(&pow[5].hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_fat_pointer_on_the_heartwood_activation_block_is_refused() {
+    fat_pointer_on_the_heartwood_activation_block_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_fat_pointer_on_the_heartwood_activation_block_is_refused_control() {
+    fat_pointer_on_the_heartwood_activation_block_scene(function_name!(), true);
 }
 
 /// Pins block hashes: the regtest genesis, and the ten blocks of finality diagram scene 1, the
@@ -1839,40 +1956,6 @@ fn configured_slashfork_scene(configured: bool) {
     tf.push_instr_expect_pos_chain_length(1, 0);
     tf.push_instr_load_pos(&accepted, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
-
-    test_bytes(tf.write_to_bytes());
-}
-
-/// With BFT bootstrapped from the chain, a PoW block at or below the finality height may not point
-/// at a TFC. Every other scenario supplies BFT directly (`HARNESS_PARAMETERS`) and so never
-/// meets this rule; this one runs the prototype's bootstrap so the rule itself stays tested.
-#[test]
-fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
-    set_test_name(function_name!());
-    let mut tf = TF::new(&BOOTSTRAP_HARNESS_PARAMETERS);
-
-    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
-    let network = regtest_network(&BOOTSTRAP_HARNESS_PARAMETERS);
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
-    let mut gen =
-        BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
-    let mut pow = vec![gen.tip.clone()];
-    tf.push_instr_load_pow(&gen.tip, 0);
-    for _ in 2..5 {
-        pow.push(gen.next_block(&miner_addr));
-        tf.push_instr_load_pow(&gen.tip, 0);
-    }
-
-    // The TFC the PoW block points at is never loaded: on a network that bootstraps BFT
-    // from the chain there is no TFC before the finality height, and none is needed for
-    // a rule that refuses any pointer at or below it.
-    let bft = next_pos(pos_h, fat_ptr, &pow[1..4]);
-
-    // Height 5 points at that TFC, far below the prototype's finality height.
-    pow.push(gen.next_block(&miner_addr));
-    point_tip_at_bft(&mut gen, &bft.0.fat_ptr);
-    tf.push_instr_load_pow(&gen.tip, SHOULD_FAIL);
-    tf.push_instr_expect_pow_chain_length(5, 0);
 
     test_bytes(tf.write_to_bytes());
 }
