@@ -221,7 +221,6 @@ def render(template, root, index, args, peers):
                   "delete_old_database": False,
                   "seed_file": str(node / "node.seed"),
                   "bft_public_address": f"127.0.0.1:{p['stp']}",
-                  "disable_shipped_slashforks": True,
                   "explicit_bft_key_secret": hashlib.sha256(
                       f"{args.seed}:finalizer:{index}".encode()).hexdigest(),
                   "network_identity_seed_string": TRANSPORT_SEEDS[index],
@@ -861,7 +860,6 @@ def selftest():
                 self.assertFalse(cfg["mining"]["internal_miner"])
                 self.assertEqual(cfg["state"]["network_identity_seed_string"], TRANSPORT_SEEDS[i])
                 self.assertEqual(len(bytes.fromhex(cfg["state"]["explicit_bft_key_secret"])), 32)
-                self.assertTrue(cfg["state"]["disable_shipped_slashforks"])
                 self.assertEqual(cfg["stp"]["listen_addr"], f"127.0.0.1:{p['wallet_stp']}")
                 self.assertEqual(cfg["lightwalletd"]["ready_port"], p["ready"])
                 self.assertNotIn("crosslink", cfg)

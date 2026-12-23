@@ -86,7 +86,6 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             if !node_config.is_empty() {
                 let file: ZebradConfig = toml::from_str(&node_config).expect("a test file's node config parses as zebrad.toml");
                 base.state.slashforks = file.state.slashforks;
-                base.state.disable_shipped_slashforks = file.state.disable_shipped_slashforks;
                 base.state.network_checkpoint = file.state.network_checkpoint;
                 base.state.explicit_bft_key_secret = file.state.explicit_bft_key_secret;
                 base.state.bft_payload_mode = file.state.bft_payload_mode;

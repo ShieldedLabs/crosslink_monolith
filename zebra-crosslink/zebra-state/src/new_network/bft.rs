@@ -4109,7 +4109,7 @@ mod tests {
             let mut fixture = HostFixture::new(2);
             let key = host_stakes(10)[0].0;
             fixture.runner.rules.slashforks = Arc::new(
-                zebra_chain::parameters::SlashForkSchedule::new_without_shipped(vec![SlashForkConfig {
+                zebra_chain::parameters::SlashForkSchedule::new(vec![SlashForkConfig {
                     bft_certificate_height: BftHeight64(3),
                     pow_activation_height: BlockHeight64(150),
                     terminated_finalizers: vec![key],

@@ -254,13 +254,8 @@ pub struct Config {
     /// checked at config load; consensus retains only the keys.
     pub slashforks: Vec<SlashForkConfig>,
 
-    /// Ignore the slashfork rules shipped in the executable and use only `slashforks`. Lets a
-    /// testnet operator specify the entire slashfork schedule manually instead of inheriting the
-    /// built-in (mainnet) assumed past.
-    pub disable_shipped_slashforks: bool,
-
     /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
-    /// and `disable_shipped_slashforks` by the caller.
+    /// by the caller.
     #[serde(skip)]
     pub slashfork_schedule: Arc<SlashForkSchedule>,
 }
@@ -406,7 +401,6 @@ impl Default for Config {
             explicit_bft_key_secret: None,
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
-            disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),
         }
     }

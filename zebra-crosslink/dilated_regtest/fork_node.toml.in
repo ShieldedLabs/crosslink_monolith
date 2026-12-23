@@ -6,12 +6,6 @@ multiplier = 90
 [consensus]
 checkpoint_sync = true
 
-[crosslink]
-public_address = "127.0.0.1:123@SLOT@@N@"
-explicit_bft_key_seed = "127.0.0.1:123@SLOT@@N@"
-disable_shipped_slashforks = true
-seed_file = "@OUT@/fork@N@.id/secret.seed"
-
 [mining]
 # Blocks come from the `generate` RPC alone, so each chain stops where the script leaves it.
 internal_miner = false
@@ -49,6 +43,8 @@ listen_addr = "127.0.0.1:8@RPC@@N@2"
 cache_dir = "@OUT@/fork@N@"
 delete_old_database = true
 ephemeral = false
+seed_file = "@OUT@/fork@N@.id/secret.seed"
+bft_public_address = "127.0.0.1:123@SLOT@@N@"
 network_identity_seed_string = "@SEED@"
 network_local_port = 12@SLOT@0@N@
 network_initial_peers = [@PEERS@]

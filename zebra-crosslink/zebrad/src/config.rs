@@ -280,17 +280,11 @@ impl ZebradConfig {
     /// and `fixup-db-stake` cannot apply different rules.
     ///
     /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
-    /// rejected at load time. `disable_shipped_slashforks` skips the built-in rules so a
-    /// testnet operator can specify the whole schedule manually.
+    /// rejected at load time.
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let user_slashforks = self.state.slashforks.clone();
-        let schedule = if self.state.disable_shipped_slashforks {
-            SlashForkSchedule::new_without_shipped(user_slashforks)
-        } else {
-            SlashForkSchedule::new(user_slashforks)
-        };
+        let schedule = SlashForkSchedule::new(self.state.slashforks.clone());
         self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }

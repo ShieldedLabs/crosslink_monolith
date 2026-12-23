@@ -23,13 +23,9 @@ use zcash_primitives::bft::BlockHeight64;
 /// Slashfork rules shipped in the executable.
 ///
 /// User-led slashforks (from the config file) are merged with these, since over
-/// time user-led slashforks become assumed by the software.
+/// time user-led slashforks become assumed by the software. A rule added here needs a certificate
+/// height above the BFT tip: earlier certificates are signed without it.
 pub fn shipped_slashforks() -> Vec<SlashForkConfig> {
-    // None. The featurenet used to ship a slash at PoW height 228,096, certified at BFT height
-    // 2158, of a finalizer that never staked on the current chain. BFT never received the
-    // schedule, so no TFC carried that rule and every certificate from 2158 on is signed
-    // without it in its namespace: shipping it to BFT now would fork BFT off there. A new slash
-    // needs a certificate height above the BFT tip.
     Vec::new()
 }
 
@@ -127,15 +123,6 @@ impl SlashForkSchedule {
     ///   which the user rules may restate exactly and then extend).
     pub fn new(user_slashforks: Vec<SlashForkConfig>) -> Self {
         Self::merge(user_slashforks, shipped_slashforks())
-    }
-
-    /// Like [`SlashForkSchedule::new`], but ignores the rules shipped in the
-    /// executable: the schedule is built from `user_slashforks` alone. Lets a
-    /// testnet operator specify the entire schedule manually rather than
-    /// inheriting the built-in assumed past (see the `disable_shipped_slashforks`
-    /// config flag). The same ordering/duplicate validation still applies.
-    pub fn new_without_shipped(user_slashforks: Vec<SlashForkConfig>) -> Self {
-        Self::merge(user_slashforks, Vec::new())
     }
 
     fn merge(user_slashforks: Vec<SlashForkConfig>, shipped: Vec<SlashForkConfig>) -> Self {
@@ -243,91 +230,131 @@ impl SlashForkSchedule {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand_chacha::ChaCha20Rng;
     use zcash_primitives::bft::{BftHeight64, PubKeyID};
 
-    const NEVER: u64 = SlashForkConfig::NEVER.0;
+    use super::*;
 
-    fn rule(pow: u64, bft: u64, finalizer: u8) -> SlashForkConfig {
-        SlashForkConfig {
-            pow_activation_height: BlockHeight64(pow),
-            bft_certificate_height: BftHeight64(bft),
-            terminated_finalizers: vec![PubKeyID([finalizer; 32])],
+    /// `rules` as one source of a merge might list them: in a random order, some of them twice.
+    fn listed(rules: &[SlashForkConfig], rng: &mut ChaCha20Rng) -> Vec<SlashForkConfig> {
+        let mut source = rules.to_vec();
+        if !source.is_empty() && rng.gen_bool(0.2) {
+            source.push(source.choose(rng).unwrap().clone());
         }
+        source.shuffle(rng);
+        source.iter_mut().for_each(|rule| rule.terminated_finalizers.shuffle(rng));
+        source
     }
 
+    /// Random user and shipped rules, some of them conflicting, out of order by certificate height
+    /// or interleaved. A merge gives every distinct rule once, by activation height, or panics
+    /// exactly when a comparison of every pair and triple of rules finds one of those faults.
     #[test]
-    fn shipped_slashforks_build_a_valid_schedule() {
-        // `merge` validates ordering/duplicates, so this panics if the shipped
-        // rules are ever incoherent.
-        let schedule = SlashForkSchedule::new(Vec::new());
-        assert_eq!(schedule.rules(), shipped_slashforks());
-    }
+    fn a_merge_is_the_ordered_union_or_refuses() {
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|seed| seed.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let (mut merged, mut overlapping, mut conflicts, mut inversions, mut interleavings) = (0, 0, 0, 0, 0);
 
-    #[test]
-    fn bft_heights_strictly_increasing_is_accepted() {
-        let schedule = SlashForkSchedule::new_without_shipped(vec![rule(300, 20, 2), rule(150, 10, 1)]);
-        // Sorted by pow_activation_height; bft_certificate_height increases with it.
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
-        assert_eq!(bfts, vec![10, 20]);
-    }
+        for case in 0..3_000 {
+            let (mut pow_height, mut bft_height) = (0u64, 0u64);
+            let mut rules: Vec<SlashForkConfig> = (0..rng.gen_range(0..10))
+                .map(|_| {
+                    pow_height += rng.gen_range(1..5u64);
+                    bft_height += rng.gen_range(0..3u64);
+                    let mut keys: Vec<PubKeyID> = (0..rng.gen_range(1..4)).map(|_| PubKeyID(rng.gen())).collect();
+                    keys.sort();
+                    SlashForkConfig {
+                        pow_activation_height: BlockHeight64(pow_height),
+                        bft_certificate_height: if rng.gen_bool(0.25) { SlashForkConfig::NEVER } else { BftHeight64(bft_height) },
+                        terminated_finalizers: keys,
+                    }
+                })
+                .collect();
+            if rules.len() > 1 && rng.gen_bool(0.2) {
+                let (a, b) = (rng.gen_range(0..rules.len()), rng.gen_range(0..rules.len()));
+                let height = rules[a].bft_certificate_height;
+                rules[a].bft_certificate_height = rules[b].bft_certificate_height;
+                rules[b].bft_certificate_height = height;
+            }
 
-    #[test]
-    fn duplicate_bft_height_is_accepted() {
-        // Two rules certified at the same BFT height, distinct pow activations:
-        // both survive, in pow order.
-        let schedule = SlashForkSchedule::new_without_shipped(vec![rule(300, 10, 2), rule(150, 10, 1)]);
-        let heights: Vec<(u64, u64)> = schedule
-            .rules()
-            .iter()
-            .map(|r| (r.pow_activation_height.0, r.bft_certificate_height.0))
-            .collect();
-        assert_eq!(heights, vec![(150, 10), (300, 10)]);
-    }
+            let mut cuts: Vec<usize> = (0..4).map(|_| rng.gen_range(0..=rules.len())).collect();
+            cuts.sort();
+            // The two sources overlap, one holds the other, they are apart, or each rule goes to
+            // either or both by chance.
+            let (user, shipped) = match rng.gen_range(0..5) {
+                0 => (rules[cuts[1]..cuts[3]].to_vec(), rules[cuts[0]..cuts[2]].to_vec()),
+                1 => (rules[cuts[0]..cuts[3]].to_vec(), rules[cuts[1]..cuts[2]].to_vec()),
+                2 => (rules[cuts[2]..cuts[3]].to_vec(), rules[cuts[0]..cuts[1]].to_vec()),
+                3 => (rules[cuts[1]..].to_vec(), rules[..cuts[1]].to_vec()),
+                _ => {
+                    let (mut user, mut shipped) = (Vec::new(), Vec::new());
+                    for rule in &rules {
+                        let holders = rng.gen_range(0..3);
+                        if holders != 0 { user.push(rule.clone()); }
+                        if holders != 1 { shipped.push(rule.clone()); }
+                    }
+                    (user, shipped)
+                }
+            };
+            let (mut user, shipped) = (listed(&user, &mut rng), listed(&shipped, &mut rng));
+            if !user.is_empty() && rng.gen_bool(0.15) {
+                user.choose_mut(&mut rng).unwrap().terminated_finalizers.push(PubKeyID(rng.gen()));
+            }
 
-    #[test]
-    #[should_panic(expected = "bft_certificate_height must be non-decreasing")]
-    fn inverted_bft_height_is_rejected() {
-        // pow_activation_height increases but bft_certificate_height decreases.
-        SlashForkSchedule::new_without_shipped(vec![rule(150, 20, 1), rule(300, 10, 2)]);
-    }
+            let canonical = |rule: &SlashForkConfig| {
+                let mut rule = rule.clone();
+                rule.terminated_finalizers.sort();
+                rule
+            };
+            let (from_user, from_shipped): (Vec<_>, Vec<_>) =
+                (user.iter().map(canonical).collect(), shipped.iter().map(canonical).collect());
+            let mut union: Vec<SlashForkConfig> = Vec::new();
+            for rule in from_user.iter().chain(&from_shipped) {
+                if !union.contains(rule) {
+                    union.push(rule.clone());
+                }
+            }
+            union.sort_by_key(|rule| rule.pow_activation_height);
+            let pairs = || (0..union.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
+            let conflict = pairs().any(|(a, b)| union[a].pow_activation_height == union[b].pow_activation_height);
+            let inversion = pairs().any(|(a, b)| {
+                let (a, b) = (union[a].bft_certificate_height, union[b].bft_certificate_height);
+                a != SlashForkConfig::NEVER && b != SlashForkConfig::NEVER && a > b
+            });
+            let interleaved = [&from_user, &from_shipped].iter().any(|source| {
+                pairs().any(|(a, b)| {
+                    source.contains(&union[a]) && source.contains(&union[b]) && union[a..b].iter().any(|rule| !source.contains(rule))
+                })
+            });
 
-    #[test]
-    fn pow_only_rule_followed_by_a_bft_height_is_accepted() {
-        let schedule = SlashForkSchedule::new_without_shipped(vec![rule(300, 10, 2), rule(150, NEVER, 1)]);
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
-        assert_eq!(bfts, vec![NEVER, 10]);
-    }
+            let what = format!("seed {seed}, case {case}: user {user:?}, shipped {shipped:?}");
+            let result = catch_unwind(AssertUnwindSafe(|| SlashForkSchedule::merge(user.clone(), shipped.clone())));
+            if conflict || inversion || interleaved {
+                assert!(result.is_err(), "merged a faulty schedule; {what}");
+                conflicts += usize::from(conflict);
+                inversions += usize::from(inversion);
+                interleavings += usize::from(interleaved && !conflict && !inversion);
+                continue;
+            }
+            let Ok(schedule) = result else { panic!("refused a sound schedule; {what}") };
+            assert_eq!(schedule.rules(), &union[..], "{what}");
+            assert_eq!(SlashForkSchedule::from_canonical(union.clone()), schedule, "{what}");
+            for height in (0..=pow_height + 1).map(BlockHeight64) {
+                let active = union.iter().filter(|rule| rule.pow_activation_height <= height).last();
+                assert_eq!(schedule.rule_active_at(height), active, "height {height}; {what}");
+            }
+            merged += 1;
+            overlapping += usize::from(from_user.iter().any(|rule| from_shipped.contains(rule)));
+        }
 
-    #[test]
-    fn bft_height_followed_by_pow_only_rules_is_accepted() {
-        let schedule = SlashForkSchedule::new_without_shipped(vec![
-            rule(150, 10, 1),
-            rule(300, NEVER, 2),
-            rule(450, NEVER, 3),
-        ]);
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
-        assert_eq!(bfts, vec![10, NEVER, NEVER]);
-    }
-
-    #[test]
-    #[should_panic(expected = "bft_certificate_height must be non-decreasing")]
-    fn pow_only_rule_does_not_hide_an_inversion() {
-        // The real BFT heights around the PoW-only rule decrease: 5000, then 4000.
-        SlashForkSchedule::new_without_shipped(vec![rule(150, 5000, 1), rule(300, NEVER, 2), rule(450, 4000, 3)]);
-    }
-
-    #[test]
-    fn from_canonical_accepts_what_merge_accepts() {
-        let rules = vec![rule(150, NEVER, 1), rule(300, 10, 2), rule(450, NEVER, 3), rule(600, 10, 4)];
-        let merged = SlashForkSchedule::new_without_shipped(rules.clone());
-        assert_eq!(SlashForkSchedule::from_canonical(rules), merged);
-    }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "bft_certificate_height must be non-decreasing")]
-    fn from_canonical_rejects_an_inversion_around_a_pow_only_rule() {
-        SlashForkSchedule::from_canonical(vec![rule(150, 5000, 1), rule(300, NEVER, 2), rule(450, 4000, 3)]);
+        eprintln!("{merged} merged, {overlapping} of them overlapping; {conflicts} conflicts, {inversions} inversions, {interleavings} interleavings");
+        assert!(merged >= 500 && overlapping >= 100 && conflicts >= 50 && inversions >= 50 && interleavings >= 50, "seed {seed}");
     }
 }

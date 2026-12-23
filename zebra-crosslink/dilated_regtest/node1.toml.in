@@ -44,7 +44,6 @@ ephemeral = false
 # Own seed per node (required with a custom cache_dir); created on first start.
 seed_file = "@ROOT@/dilated_regtest/out/state1.seed"
 bft_public_address = "127.0.0.1:12302"
-disable_shipped_slashforks = true
 network_identity_seed_string = "This is node two."
 network_local_port = 12002
 network_initial_peers = ["[::ffff:127.0.0.1]:12001:-fCmrBqp:t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg"]
