@@ -384,8 +384,7 @@ impl DiskWriteBatch {
         // Finalizer banks this block changes (ConvertFinalizerReward debits, commission credits),
         // read once from the db and written once at the end.
         // A slash empties its finalizers' banks before the block's staking actions and
-        // commissions, as the non-finalized state does, so they start from zero. The value
-        // stays in the finalizer rewards pool.
+        // commissions, as the non-finalized state does, so they start from zero.
         let mut banks: HashMap<PubKeyID, u64> = finalized.bank_burns.iter().map(|finalizer| (*finalizer, 0)).collect();
         let chain_id = db.network().genesis_hash().0;
 

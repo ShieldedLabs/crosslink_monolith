@@ -374,8 +374,8 @@ const POS_FILE_IDX: [usize; 7] = [5, 8, 11, 16, 20, 24, 27];
 
 /// The regtest network a scenario's node runs, for building that scenario's blocks. Consensus
 /// rules that depend on the Crosslink parameters must see the same ones on both sides: the staking
-/// share of the coinbase, for one, starts at the bootstrap activation height, or at genesis when
-/// BFT is supplied.
+/// share of the coinbase, for one, starts at the bootstrap activation height, or at the
+/// Crosslink upgrade's when BFT is supplied.
 fn regtest_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> Network {
     test_network(params, "")
 }
@@ -2672,8 +2672,8 @@ impl BlockGen {
         zebra_rpc::methods::types::get_block_template::MinerParams::new(network, mining_config).expect("valid miner params")
     }
 
-    /// `builder_coinbase`'s transaction built directly, for a transparent miner at a height that
-    /// pays no funding streams or lockbox disbursements; `None` otherwise. The builder loads the
+    /// `builder_coinbase`'s transaction built directly, for a transparent miner at a height whose
+    /// coinbase has no output but the miner's; `None` otherwise. The builder loads the
     /// Sapling prover's parameters, about 110 ms in every process that builds a block, and works
     /// through shielded bundles it then leaves out; this takes microseconds.
     /// `fast_coinbase_is_the_builders` checks that the two are the same bytes.
@@ -2685,17 +2685,39 @@ impl BlockGen {
     ) -> Option<Transaction> {
         use zcash_script::opcode::Evaluable;
         use zcash_transparent::address::TransparentAddress;
-        use zebra_chain::parameters::subsidy::{block_subsidy, funding_stream_values, miner_subsidy};
+        use zebra_chain::parameters::subsidy::{block_subsidy, funding_stream_values, lockbox_id, miner_subsidy, nsm_fee_contribution, v7_lockbox_deposits};
 
         let Address::Transparent(addr) = miner_addr else { return None };
-        if NetworkUpgrade::current(network, height) < NetworkUpgrade::Nu6_3 {
+        let upgrade = NetworkUpgrade::current(network, height);
+        if upgrade < NetworkUpgrade::Nu6_3 {
             return None;
         }
+        let is_v7 = upgrade >= NetworkUpgrade::Nu8;
         let subsidy = block_subsidy(height, network).ok()?;
-        if !funding_stream_values(height, network, subsidy).ok()?.is_empty() || !network.lockbox_disbursements(height).is_empty() {
+        let streams = funding_stream_values(height, network, subsidy).ok()?;
+        let pays_a_stream = streams.keys().any(|receiver| !is_v7 || lockbox_id(*receiver).is_none());
+        if pays_a_stream || !network.lockbox_disbursements(height).is_empty() {
             return None;
         }
-        let miner_reward = (miner_subsidy(height, network, subsidy).ok()? + txs_fee).ok()?;
+        let miner_fees = (txs_fee - nsm_fee_contribution(height, network, txs_fee)).ok()?;
+        let miner_reward = (miner_subsidy(height, network, subsidy).ok()? + miner_fees).ok()?;
+        if is_v7 {
+            let address = match addr {
+                TransparentAddress::PublicKeyHash(hash) => zebra_chain::transparent::Address::from_pub_key_hash(network.kind(), *hash),
+                TransparentAddress::ScriptHash(hash) => zebra_chain::transparent::Address::from_script_hash(network.kind(), *hash),
+            };
+            let coinbase = zebra_chain::transaction::V7Coinbase {
+                height,
+                block_subsidy: subsidy,
+                lockbox_deposits: v7_lockbox_deposits(height, network, subsidy).ok()?,
+                miner_data: BlockGen::miner_params(network, miner_addr).data().as_ref().map(|data| data.value()).unwrap_or_default(),
+                transaction_fees: txs_fee,
+                transparent_outputs: vec![(address, miner_reward)],
+                ..Default::default()
+            };
+            let burn = zebra_chain::amount::Amount::zero();
+            return Some(coinbase.build_transparent_with_zip233(network, burn).expect("the coinbase is well formed"));
+        }
         let lock_script = match addr {
             TransparentAddress::PublicKeyHash(hash) => [&[0x76, 0xa9, 0x14][..], &hash[..], &[0x88, 0xac]].concat(),
             TransparentAddress::ScriptHash(hash) => [&[0xa9, 0x14][..], &hash[..], &[0x87]].concat(),

@@ -4212,7 +4212,7 @@ fn fast_coinbase_is_the_builders() {
             }
         }
     }
-    // Every case above is a transparent miner on a network with no funding streams.
+    // Every case above is a transparent miner on a network whose coinbases pay no one else.
     assert_eq!(compared, networks.len() * 17 * miners.len() * 2, "every case was built directly");
 }
 

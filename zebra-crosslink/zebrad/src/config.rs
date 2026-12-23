@@ -332,11 +332,18 @@ impl ZebradConfig {
                     .expect("Crosslink genesis-only checkpoint list is valid")
                     .with_funding_streams(vec![testnet::ConfiguredFundingStreams {
                         height_range: Some(Height(1)..Height(99_999_999)),
-                        recipients: Some(vec![testnet::ConfiguredFundingStreamRecipient {
-                            receiver: FundingStreamReceiver::MajorGrants,
-                            numerator: 20,
-                            addresses: Some(vec!["t27tjLaUJZ53JKqWPkgd1XCTNWF636eLQRg".to_string()]),
-                        }]),
+                        recipients: Some(vec![
+                            testnet::ConfiguredFundingStreamRecipient {
+                                receiver: FundingStreamReceiver::Deferred,
+                                numerator: 12,
+                                addresses: None,
+                            },
+                            testnet::ConfiguredFundingStreamRecipient {
+                                receiver: FundingStreamReceiver::FutureDevAndLegalDefenseFund,
+                                numerator: 8,
+                                addresses: None,
+                            },
+                        ]),
                     }])
                 .to_network()
                 .expect("Crosslink testnet parameters are valid"),

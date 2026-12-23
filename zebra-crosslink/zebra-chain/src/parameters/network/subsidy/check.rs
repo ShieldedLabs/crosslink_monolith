@@ -4,7 +4,7 @@
 mod tests;
 
 use mset::MultiSet;
-use zcash_primitives::transaction::zip248::{BundleType, CoinbaseBundle};
+use zcash_primitives::transaction::zip248::{BundleType, CoinbaseBundle, LockboxId};
 
 use crate::{
     amount::{
@@ -237,6 +237,10 @@ pub fn lockbox_id(receiver: FundingStreamReceiver) -> Option<u64> {
 /// Returns the lockbox deposits that a V7 coinbase transaction ([ZIP 248]) must state at `height`,
 /// as a lockbox identifier and a value, in ascending order of identifier.
 ///
+/// Where Crosslink pays staking rewards, the last deposit is the staking share, [`pos_subsidy`]:
+/// it is new issuance that the coinbase transaction does not pay out, like a lockbox deposit. It
+/// goes to the staking pools and enters no lockbox.
+///
 /// [ZIP 248]: https://zips.z.cash/zip-0248#cross-bundle-and-chain-context-rules
 pub fn v7_lockbox_deposits(
     height: Height,
@@ -248,6 +252,10 @@ pub fn v7_lockbox_deposits(
         .filter_map(|(receiver, value)| Some((lockbox_id(receiver)?, value)))
         .filter(|(_lockbox_id, value)| !value.is_zero())
         .collect();
+    let staking_share = pos_subsidy(height, net, block_subsidy)?;
+    if !staking_share.is_zero() {
+        deposits.push((LockboxId::STAKING.to_u64(), staking_share));
+    }
     deposits.sort_unstable_by_key(|(lockbox_id, _value)| *lockbox_id);
 
     Ok(deposits)
@@ -271,7 +279,8 @@ pub fn v7_lockbox_deposits(
 ///
 /// <https://zips.z.cash/zip-0248#cross-bundle-and-chain-context-rules>
 ///
-/// `LockboxDeposit` is the total value of the funding streams to that lockbox. It is not reduced
+/// `LockboxDeposit` is the total value of the funding streams to that lockbox, and for
+/// [`LockboxId::STAKING`] it is the staking share of the block subsidy. It is not reduced
 /// by the lockbox disbursements of the block, so no V7 coinbase is valid in a block that has any.
 /// A coinbase bundle has no zero deposit and no repeated lockbox, and lists its deposits in
 /// ascending order of identifier, so only one list of deposits is valid at each height.
@@ -400,8 +409,7 @@ pub fn miner_fees_are_valid(
     .map_err(|_| SubsidyError::Overflow)?;
 
     // Crosslink: the staking share of the subsidy is never the miner's. The state pays it to bonds
-    // and finalizers, and burns it when nothing is at stake, so the coinbase input is the subsidy
-    // less that share.
+    // and finalizers, so the coinbase input is the subsidy less that share.
     let pos_subsidy = pos_subsidy(height, network, expected_block_subsidy)?;
     let total_input_value = (expected_block_subsidy - pos_subsidy)
         .and_then(|miner_share| miner_share + claimable_miner_fees)

@@ -257,13 +257,13 @@ fn zip248_invalid_vectors() {
 fn v7_map_entries_are_limited() {
     let _init_guard = zebra_test::init();
 
-    assert!(BundleType::new(6).is_some_and(|last| last.is_known()));
-    assert!(BundleType::new(7).is_some_and(|next| !next.is_known()));
+    assert!(BundleType::new(9).is_some_and(|last| last.is_known()));
+    assert!(BundleType::new(10).is_some_and(|next| !next.is_known()));
 
     let header = hex::decode("0700008020a387879230e14200000000").expect("valid hex");
     // The deltas, the effecting bundles and the authorizing bundles.
     for map in 0..3 {
-        for entries in [7, 8, 0x7f] {
+        for entries in [10, 11, 0x7f] {
             let mut bytes = header.clone();
             bytes.extend(vec![0; map]); // the maps before it are empty
             bytes.push(entries);
@@ -274,7 +274,7 @@ fn v7_map_entries_are_limited() {
                     error,
                     SerializationError::Parse("v7 transaction has too many bundles")
                 ),
-                entries > 7,
+                entries > 10,
                 "map {map} with {entries} entries: {error}"
             );
         }

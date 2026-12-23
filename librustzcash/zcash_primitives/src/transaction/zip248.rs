@@ -1030,6 +1030,11 @@ impl LockboxId {
     pub const DEFERRED_POOL: Self = Self(0);
     /// The Future Dev and Legal Defense Fund pool.
     pub const FDLDF_POOL: Self = Self(1);
+    /// The staking share of the block subsidy, which the state pays to bonds and finalizers.
+    ///
+    /// It is assigned only in a branch that allows staking, so [`Self::is_known`] leaves it out.
+    // @Todo: Request this identifier from the ZIP editors; 2 is provisional.
+    pub const STAKING: Self = Self(2);
 
     /// Constructs an identifier, or returns `None` if it exceeds CompactSize's
     /// wire range.
@@ -1046,7 +1051,8 @@ impl LockboxId {
         self.0
     }
 
-    /// Returns whether this implementation recognizes the assigned identifier.
+    /// Returns whether this implementation recognizes the assigned identifier in every branch
+    /// that has version 7 transactions.
     pub const fn is_known(self) -> bool {
         self.0 <= Self::FDLDF_POOL.0
     }

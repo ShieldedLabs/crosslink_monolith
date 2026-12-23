@@ -18,11 +18,17 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use zcash_primitives::{bft::PubKeyID, transaction::StakingAction};
+use zcash_primitives::{
+    bft::PubKeyID,
+    transaction::{zip248::LockboxId, StakingAction},
+};
 use zebra_chain::{
     amount::{Amount, NonNegative, MAX_MONEY},
     block::{Block, Height},
-    parameters::{SlashForkSchedule, Network},
+    parameters::{
+        subsidy::{block_subsidy, pos_subsidy},
+        Network, SlashForkSchedule,
+    },
     transaction,
     value_balance::ValueBalance,
 };
@@ -35,7 +41,7 @@ use crate::{
             slashing::slash_burn_set,
         },
         non_finalized_state::BondStatusInChain,
-        pos_block_reward, update_bonds_with_pos_issuance, update_chain_tip_with_bond,
+        update_bonds_with_pos_issuance, update_chain_tip_with_bond,
     },
     ValidateContextError,
 };
@@ -121,7 +127,7 @@ impl StakingReplay {
         }
 
         if pays_reward {
-            self.apply_block_reward(network, height);
+            self.apply_block_reward(network, height, block)?;
         }
         Ok(slash)
     }
@@ -162,11 +168,28 @@ impl StakingReplay {
         )
     }
 
-    /// Pays the block's staking reward, the `pos_subsidy` at `height`. Call once per paying
+    /// Pays the staking reward of `block`, the `pos_subsidy` at `height`. Call once per paying
     /// non-genesis block, after all of its staking actions.
-    pub fn apply_block_reward(&mut self, network: &Network, height: Height) {
-        let reward = pos_block_reward(height, network);
+    ///
+    /// A replay tracks no value pools, and the subsidy depends on them once the NSM reissues. A
+    /// version 7 coinbase transaction states the staking share, so the replay reads it there.
+    pub fn apply_block_reward(&mut self, network: &Network, height: Height, block: &Block) -> Result<(), ValidateContextError> {
+        let stated = block.transactions.first().and_then(|coinbase| {
+            let deposits = coinbase.coinbase_bundle()?.lockbox_deposits();
+            Some(deposits.iter().find(|(id, _)| *id == LockboxId::STAKING).map_or(0, |(_, value)| u64::from(*value)))
+        });
+        let reward = match stated {
+            Some(reward) => reward,
+            None => block_subsidy(height, network)
+                .and_then(|subsidy| Ok(pos_subsidy(height, network, subsidy)?.into()))
+                .map_err(|subsidy_error| ValidateContextError::InvalidSubsidy {
+                    subsidy_error: subsidy_error.into(),
+                    height,
+                    block_hash: block.hash(),
+                })?,
+        };
         update_bonds_with_pos_issuance(network, reward, &mut self.bonds, &mut self.finalizer_rewards);
+        Ok(())
     }
 
     /// Whether a slashfork slash activates at `height`, so the caller must read its window.

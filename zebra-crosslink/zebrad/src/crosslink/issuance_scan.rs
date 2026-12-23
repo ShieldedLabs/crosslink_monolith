@@ -154,7 +154,8 @@ pub(crate) async fn total_issuance_from_key(
         // PoS issuance is applied once per block, after that block's staking actions, exactly as
         // the live commit path does. VARIABLE REWARD DISABLED: every non-genesis block pays.
         if height != 0 {
-            timed(&PROF.replay_ns, || staking.apply_block_reward(&internal_handle.network, ZebBlockHeight(height)));
+            timed(&PROF.replay_ns, || staking.apply_block_reward(&internal_handle.network, ZebBlockHeight(height), &block))
+                .map_err(|err| format!("failed to replay the staking reward at height {height}: {err}"))?;
         }
 
         // Variable reward is disabled: every non-genesis block pays above. Re-enabling it means

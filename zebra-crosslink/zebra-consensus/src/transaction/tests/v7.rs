@@ -658,11 +658,11 @@ async fn v7_transaction_that_breaks_a_rule_is_rejected() {
             spend_with_deltas(vec![
                 delta(BundleType::TRANSPARENT, 1_000),
                 delta(BundleType::FEE, -2_000),
-                delta(BundleType::new(7).expect("a small bundle type"), 1_000),
+                delta(BundleType::new(10).expect("a small bundle type"), 1_000),
             ]),
             NU8_HEIGHT,
             Err(Library::UnregisteredBundleType {
-                bundle_type: BundleType::new(7).expect("a small type"),
+                bundle_type: BundleType::new(10).expect("a small type"),
             }),
             None,
         ),

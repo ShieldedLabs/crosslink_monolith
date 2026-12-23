@@ -435,7 +435,7 @@ impl NonFinalizedState {
 
         // Pop the lowest height block from the best chain to be finalized, and
         // also obtain its associated treestate, bond rewards, and unbonding amounts.
-        let (best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts) = mut_best_chain.pop_root();
+        let (best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, burned_value, unbonding_amounts) = mut_best_chain.pop_root();
 
         // Side chains rebuild their maps from the best chain's, so they keep sharing them.
         let shared_best_chain = best_chain.clone();
@@ -464,7 +464,7 @@ impl NonFinalizedState {
             //
             // Popping the root separately from the best chain stops sharing its map paths.
             mut_side_chain.detach_index_entries_at(best_chain_root.height);
-            let (side_chain_root, _treestate, _side_rewards, _side_commissions, _side_burns, _side_bank_burns, _side_unbonding) = mut_side_chain.pop_root();
+            let (side_chain_root, _treestate, _side_rewards, _side_commissions, _side_burns, _side_bank_burns, _side_burned_value, _side_unbonding) = mut_side_chain.pop_root();
             assert_eq!(side_chain_root.hash, best_chain_root.hash);
 
             // Rebuilding costs about the entries the chains don't share, so wait until the chain
@@ -485,7 +485,7 @@ impl NonFinalizedState {
         self.update_metrics_for_chains();
 
         // Add the treestate, bond rewards, and unbonding amounts to the finalized block.
-        FinalizableBlock::new(Arc::unwrap_or_clone(best_chain_root), root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts)
+        FinalizableBlock::new(Arc::unwrap_or_clone(best_chain_root), root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, burned_value, unbonding_amounts)
     }
 
     // ALT: return height

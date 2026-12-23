@@ -1115,11 +1115,11 @@ pub const POS_SUBSIDY_DENOMINATOR: u64 = 100;
 /// from the Crosslink activation height on and paid to stakers and finalizers on every block.
 ///
 /// Issuance is conserved: `block_subsidy = founders + funding_streams + miner_subsidy +
-/// pos_subsidy` at every height. A block with nothing at stake burns its `pos_subsidy`; the miner
-/// never gets it, so a coinbase claiming it is invalid. (The variable reward, which also burned it
-/// when a block did not advance finality, is disabled.)
+/// pos_subsidy` at every height. The miner never gets the staking share, so a coinbase claiming
+/// it is invalid.
 ///
-/// Only the subsidy is shared. Transaction fees are not part of it and go to the miner in full.
+/// Only the subsidy is shared, the NSM's reissuance included. The staking share takes no part of
+/// the transaction fees.
 ///
 /// Zero before the activation height, and on networks without one (Mainnet).
 pub fn pos_subsidy(

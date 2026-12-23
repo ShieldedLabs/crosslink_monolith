@@ -370,11 +370,11 @@ Effects of each event on a bond and on the staking pools.
 | Unbond | active to unbonding | minus the value | plus the value | |
 | Withdraw | unbonding to withdrawn | | minus the value | |
 | Reward | stays active | plus the share | | plus the commission |
-| Burn | active or unbonding to burned | no change | no change | |
+| Burn | active or unbonding to burned | minus the value, if active | minus the value, if unbonding | |
 
-A burned bond's value stays counted in the pool that held it, and no action can pay it out. The
-value of a withdrawn bond is paid out through the withdrawing transaction's balance. A create takes
-its amount from the transaction's balance; a conversion takes it from the finalizer rewards pool.
+A burned bond's value moves to the NSM Value Balance [^zip-0237]. The value of a withdrawn bond is
+paid out through the withdrawing transaction's balance. A create takes its amount from the
+transaction's balance; a conversion takes it from the finalizer rewards pool.
 
 ### Bond states
 
@@ -392,7 +392,7 @@ bond active.
 
 An active bond's value is in the delegated pool. An unbonding bond's value is in the undelegated
 pool. A withdrawn bond's value has left the staking pools into a shielded pool, and a burned bond's
-value stays in the pool that held it.
+value has left them into the NSM Value Balance.
 
 An unbonding bond keeps its target finalizer for the record, but is not delegated to it and does not
 count in its stake.
@@ -880,16 +880,22 @@ $$Y(n) = \left\lfloor \frac{R(n)}{\mathsf{STAKING\_SUBSIDY\_DIVISOR}} \right\rfl
 $Y$ is the staking subsidy, $M$ the miner subsidy, $C$ the finalizer pool and $B$ the bond pool. Below $h_2$, $Y(n) = 0$ and $M(n) = R(n)$.
 
 **Rule I2.** The coinbase transaction of the block is judged by Zcash's rules for coinbase
-transactions [^protocol-coinbasetransactions] [^zip-0236] with the block subsidy $S(n)$ replaced by
-$S(n) - Y(n)$: it carries the funding stream outputs of $F(n)$ that Zcash requires, and its total
-output equals $M(n) + F(n)$ plus the transaction fees that Zcash lets a miner claim [^zip-0235]. It
-claims nothing of $Y(n)$.
+transactions [^protocol-coinbasetransactions] [^zip-0236] [^zip-0248], with one more lockbox deposit
+where $Y(n) > 0$: its coinbase bundle MUST state a deposit of exactly $Y(n)$ to the lockbox
+identifier 2, after the deposits that Zcash requires. The stated block subsidy is $S(n)$, so the
+transaction's outputs leave $M(n)$ and the transaction fees that Zcash lets a miner claim
+[^zip-0235] for the miner. No lockbox holds the deposit of $Y(n)$: the rules below credit it to the
+staking pools.
 
 **Rule I3.** Every block pays $Y(n)$ whatever the state of finality: no vote, certificate or
 finality gap enters $Y$, $B$ or $C$.
 
 **Rule I4.** The part of $Y(n)$ not credited under the rules below is never issued, given to the
 miner, or carried forward.
+
+TODO: What a block from $h_2$ does with $Y(n)$ when nothing is at stake: the node stops there (GitHub issue #547, a chain whose roster is empty).
+
+TODO: The lockbox identifier 2 is provisional until the ZIP editors assign one (`LockboxId::STAKING`).
 
 The miner takes the larger half when $R(n)$ is odd. Transaction fees are not part of $R(n)$ and are
 not shared.
@@ -976,17 +982,18 @@ commission. These invariants hold after every block:
    rewards roster has finalizer rewards ($\Omega = 0$, so $B(n)$ is not issued), or the rewards
    roster has no stake ($\tau = 0$, so $C(n)$ is not issued). The unissued part of $Y(n)$ is not
    part of the supply.
-2. The delegated pool equals the sum of the values of the active bonds, plus the values that bonds
-   had when burned from the active state. A block raises it by $g^{\mathrm{bond}}(n)$ and by the
-   amounts of its creations and conversions, and lowers it by the values of its unbonds.
-3. The undelegated pool equals the sum of the values of the unbonding bonds, plus the values that
-   bonds had when burned from the unbonding state. It rises by the values of the block's unbonds and
-   falls by the amounts of its withdrawals.
-4. The finalizer rewards pool equals the sum of all finalizer rewards, plus the finalizer rewards
-   that were burned. A block raises it by $g^{\mathrm{fin}}(n)$ and lowers it by the amounts of its
-   conversions.
-5. A burn changes no pool: a burned value stays counted in the pool that held it, and no action pays
-   it out.
+2. The delegated pool equals the sum of the values of the active bonds. A block raises it by
+   $g^{\mathrm{bond}}(n)$ and by the amounts of its creations and conversions, and lowers it by the
+   values of its unbonds and of the active bonds it burns.
+3. The undelegated pool equals the sum of the values of the unbonding bonds. It rises by the values
+   of the block's unbonds and falls by the amounts of its withdrawals and the values of the unbonding
+   bonds it burns.
+4. The finalizer rewards pool equals the sum of all finalizer rewards. A block raises it by
+   $g^{\mathrm{fin}}(n)$ and lowers it by the amounts of its conversions and the finalizer rewards it
+   burns.
+5. The block that burns value adds all of it to the NSM Value Balance [^zip-0237]. The addition
+   follows every other change of the block to that balance, and the block subsidy of the burning block
+   itself is computed without it.
 6. Every other movement of value between a shielded pool and a staking pool is a create (into the
    delegated pool) or a withdrawal (out of the undelegated pool), by the transaction's value
    balance.
@@ -1069,8 +1076,8 @@ withdrawal finality are what keep a bond slashable for as long as a slash fork m
 
 A burn happens at the start of the block, before its staking actions (step O1 of [Order of
 updates](#order-of-updates)). A burned bond and burned finalizer rewards leave the stakes of the
-block, the rewards roster and every later snapshot; a burn changes no staking pool (see
-[Accounting](#accounting)).
+block, the rewards roster and every later snapshot, and their value moves to the NSM Value Balance
+(see [Accounting](#accounting)).
 
 ## Staking from wallets
 
@@ -1128,7 +1135,7 @@ TODO: Specify as changes to ZIP 244 the staking action leaf that Transaction dig
 
 ## Changes to the Zcash Protocol Specification
 
-TODO: Specify, in the form "In § 7.8 ‘Calculating Block Subsidy, Funding Streams, Lockbox Disbursement, and Founders' Reward’ [^protocol-subsidies]: replace ... with:", the staking subsidy that the coinbase transaction leaves out (Rule I2, with § 3.11 ‘Coinbase Transactions’ [^protocol-coinbasetransactions]) and the exemption of G8 from § 7.1.2 ‘Transaction Consensus Rules’ [^protocol-txnconsensus].
+TODO: Specify, in the form "In § 7.8 ‘Calculating Block Subsidy, Funding Streams, Lockbox Disbursement, and Founders' Reward’ [^protocol-subsidies]: replace ... with:", the staking subsidy that the coinbase transaction deposits (Rule I2, with § 3.11 ‘Coinbase Transactions’ [^protocol-coinbasetransactions]) and the exemption of G8 from § 7.1.2 ‘Transaction Consensus Rules’ [^protocol-txnconsensus].
 
 ## Applicability
 
@@ -1232,9 +1239,10 @@ participant's weight depends on its own share. A bond earns from the block that 
 waiting a block for a better share gains nothing and the rule needs no special case for the creating
 block: the shares are a function of the state the actions leave, and nothing else.
 
-A burn changes no pool because the pools are running sums of values and a burned value is not paid
-to anyone; leaving the sum alone needs no rule about where the destroyed value goes, and it keeps a
-reorganization across a burn a plain reversal.
+A burned value goes to the NSM Value Balance because that balance is where Zcash puts value removed
+from circulation, and it is reissued through the block subsidies of later blocks. No holder,
+finalizer or miner is paid by a burn, and each staking pool holds exactly what its bonds or finalizer
+rewards account for.
 
 ## Incentive analysis
 
@@ -1301,7 +1309,7 @@ keep new bonds from diluting its share cannot do so: the new bonds earn at once.
 freeze the voting roster, hold back its own exits and earn the same split as before.
 
 **Miners cannot capture the staking subsidy and gain nothing by acting against finality.** The
-staking subsidy is withheld from the coinbase, so no miner can claim it, and a miner's share is the
+coinbase transaction deposits the staking subsidy, so no miner can claim it, and a miner's share is the
 same whether its block cites a new certificate, an old one or, at $h_2$ and below, none. Censoring
 staking actions costs a miner the fees it forgoes and nothing in the split; staking actions are
 recognisable on chain, and a hash power majority can delay them. Only an emergency fork of the users
@@ -1339,8 +1347,6 @@ TODO: Link the reference implementation.
 
 TODO: A transaction with a staking action may use pools other than the Ironwood pool; the rule under Staking from wallets is not enforced (GitHub issue #136).
 
-TODO: The wallet adds a staking action to ZIP 317's logical actions outside the grace allowance, and the node's mempool counts any staking transaction as one logical action, whatever else it holds (GitHub issue #481).
-
 # Open issues
 
 TODO: How does a wallet that is not running withdraw a bond, or send a staking action meant for a staking day, without a person present and without relying on the operating system to wake it?
@@ -1376,7 +1382,11 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 
 [^zip-0236]: [ZIP 236: Blocks should balance exactly](https://zips.z.cash/zip-0236)
 
+[^zip-0237]: [ZIP 237: Network Sustainability Mechanism: Halving-Preserving Issuance](https://zips.z.cash/zip-0237)
+
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
+
+[^zip-0248]: [ZIP 248: Extensible Transaction Format](https://zips.z.cash/zip-0248)
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](https://zips.z.cash/zip-0316)
 

@@ -14,7 +14,7 @@ Call the part of the block subsidy that is left after the funding streams the re
 - 45% to bonds, in proportion to their value.
 - 5% to finalizers as commission, in proportion to their stake.
 
-Staking is rewarded for the mechanism as a whole, never for particular finalizer or miner behaviour. The staking share is paid whatever the state of finality: no vote, certificate or finality gap enters it. The staking share is withheld from the coinbase, so no miner can claim it. Destruction of funds is reserved for a slash fork, which users start when they judge that a staker aided or was negligent in an attack.
+Staking is rewarded for the mechanism as a whole, never for particular finalizer or miner behaviour. The staking share is paid whatever the state of finality: no vote, certificate or finality gap enters it. The coinbase transaction deposits the staking share, so no miner can claim it. Destruction of funds is reserved for a slash fork, which users start when they judge that a staker aided or was negligent in an attack.
 
 A miner gets no separate reward for including a new trailing finality certificate (TFC). Its share is the same whether its block names a newly decided TFC or the one its parent names.
 
@@ -60,4 +60,4 @@ The pools stay in step with the bonds. The delegated pool equals the value of th
 
 ## What is open
 
-The ZIP specifies how the staking share is subtracted from the coinbase as changes to the Zcash Protocol Specification, and that specification is still to be written. Mainnet values of the staking calendar and the roster size are open. The ZIP's Open issues list the rest.
+The ZIP specifies how the coinbase deposits the staking share as changes to the Zcash Protocol Specification, and that specification is still to be written. Mainnet values of the staking calendar and the roster size are open. The ZIP's Open issues list the rest.

@@ -328,6 +328,9 @@ impl DiskWriteBatch {
             new_value_pool.set_staking_undelegated_amount(new_undelegated);
         }
 
+        // Crosslink: a slash fork's burns, last, as the non-finalized state applies them.
+        finalized.burned_value.move_to_nsm(&mut new_value_pool);
+
         // Update value pool metrics for observability (ZIP-209 compliance monitoring)
         value_pool_metrics(&new_value_pool);
 

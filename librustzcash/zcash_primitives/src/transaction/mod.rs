@@ -4523,7 +4523,8 @@ impl<A: Authorization> TransactionData<A> {
     /// Retained bundles other than staking bundles return
     /// [`V7ConsensusError::UnsupportedBundles`].
     ///
-    /// Staking bundle types and value pool deltas are unregistered before Crosslink's branch.
+    /// Staking bundle types, staking value pool deltas and the staking lockbox deposit are
+    /// unregistered before Crosslink's branch.
     /// A transaction has one staking bundle at most, never in a coinbase transaction and with
     /// no transparent, Sapling or Orchard bundle beside it, and the staking pools' value pool
     /// deltas are exactly [`StakingAction::value_pool_deltas`].
@@ -4584,7 +4585,8 @@ impl<A: Authorization> TransactionData<A> {
         let is_coinbase = coinbase_bundle.is_some();
         if let Some(coinbase) = coinbase_bundle {
             for &(lockbox_id, _) in coinbase.lockbox_deposits() {
-                if !lockbox_id.is_known() {
+                let is_staking = lockbox_id == zip248::LockboxId::STAKING && self.consensus_branch_id.allows_staking();
+                if !lockbox_id.is_known() && !is_staking {
                     return Err(V7ConsensusError::UnregisteredLockboxId { lockbox_id });
                 }
             }

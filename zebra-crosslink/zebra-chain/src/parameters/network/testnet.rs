@@ -1689,14 +1689,13 @@ impl Network {
     }
 
     /// The first height whose block subsidy carries a staking share (see
-    /// [`super::subsidy::pos_subsidy`]): the Crosslink activation height `h2`, genesis when BFT
-    /// is supplied from outside, and `None` on Mainnet, where Crosslink is not activated and the
-    /// historical miner subsidy must keep validating.
+    /// [`super::subsidy::pos_subsidy`]): `h2`, where BFT starts, or the height of the Crosslink
+    /// upgrade when BFT is supplied from outside. `None` on a network without that upgrade, such
+    /// as Mainnet, where the whole subsidy after the funding streams is the miner's.
     pub fn pos_issuance_start_height(&self) -> Option<Height> {
-        if let Self::Mainnet = self {
-            return None;
-        }
-        Some(Height(self.crosslink_parameters().bootstrap.activation_height().unwrap_or(0)))
+        let upgrade = NetworkUpgrade::Crosslink.activation_height(self)?;
+        let bft_start = self.crosslink_parameters().bootstrap.activation_height().unwrap_or(0);
+        Some(upgrade.max(Height(bft_start)))
     }
 
     /// Returns slow start interval for this network

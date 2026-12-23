@@ -451,6 +451,7 @@ impl FinalizedState {
                 finalizer_rewards,
                 bond_burns,
                 bank_burns,
+                burned_value,
                 unbonding_amounts,
             } => {
                 let height = contextually_verified.height;
@@ -476,6 +477,7 @@ impl FinalizedState {
                         finalizer_rewards,
                         bond_burns,
                         bank_burns,
+                        burned_value,
                         unbonding_amounts,
                     ),
                     prev_note_commitment_trees,

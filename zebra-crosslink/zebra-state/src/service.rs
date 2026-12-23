@@ -2360,9 +2360,8 @@ pub fn burn_bonds(bonds: &mut HashMap<BondKey, (Bond, BondStatusInChain)>, burn_
 }
 
 /// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
-/// banked along with the bonds delegated to it. The value stays in the `finalizer_rewards`
-/// pool, locked like a burned bond's in `staking_delegated`. Returns each emptied bank's prior
-/// balance, for a revert to add back.
+/// banked along with the bonds delegated to it. Returns each emptied bank's prior balance, for
+/// [`BurnedValue`] and for a revert to add back.
 ///
 /// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
 /// a missing entry would let the finalized balance show through.
@@ -2382,10 +2381,57 @@ pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, 
 
 /// The staking reward every block at `height` pays (variable reward disabled): the block subsidy's
 /// `pos_subsidy`, which the consensus check withheld from the miner. Zero before activation.
-pub fn pos_block_reward(height: block::Height, network: &Network) -> u64 {
-    use zebra_chain::parameters::subsidy::{block_subsidy, pos_subsidy};
-    let subsidy = block_subsidy(height, network).unwrap_or_default();
-    pos_subsidy(height, network, subsidy).map(u64::from).unwrap_or_default()
+///
+/// `parent_pools` are the chain value pools after the block's parent, which the subsidy depends on
+/// once the NSM reissues.
+pub fn pos_block_reward(
+    height: block::Height,
+    network: &Network,
+    parent_pools: zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
+) -> Result<u64, zebra_chain::parameters::subsidy::SubsidyError> {
+    use zebra_chain::parameters::subsidy::{block_subsidy_with_parent_pools, pos_subsidy};
+    let subsidy = block_subsidy_with_parent_pools(height, network, parent_pools)?;
+    Ok(pos_subsidy(height, network, subsidy)?.into())
+}
+
+/// The value a slash fork's burns take out of each staking pool. All of it goes to the NSM value
+/// balance, at the end of the activation block: that block's own subsidy is computed from the
+/// balance after its parent, without the burned value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BurnedValue {
+    /// From bonds that were active.
+    pub delegated: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+    /// From bonds that were unbonding.
+    pub undelegated: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+    /// From the slashed finalizers' reward banks.
+    pub finalizer_rewards: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+}
+
+impl BurnedValue {
+    fn total(&self) -> zebra_chain::amount::Amount<zebra_chain::amount::NonNegative> {
+        [self.delegated, self.undelegated, self.finalizer_rewards]
+            .into_iter()
+            .sum::<Result<_, _>>()
+            .expect("burned value was issued, so it is within the supply")
+    }
+
+    /// Moves the burned value from the staking pools to the NSM value balance.
+    pub fn move_to_nsm(&self, pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>) {
+        const BACKED: &str = "a staking pool holds at least the value of the bonds and banks it backs";
+        pools.set_staking_delegated_amount((pools.staking_delegated_amount() - self.delegated).expect(BACKED));
+        pools.set_staking_undelegated_amount((pools.staking_undelegated_amount() - self.undelegated).expect(BACKED));
+        pools.set_finalizer_rewards_amount((pools.finalizer_rewards_amount() - self.finalizer_rewards).expect(BACKED));
+        pools.set_nsm_amount((pools.nsm_amount() + self.total()).expect("all issued value is within the supply"));
+    }
+
+    /// Undoes [`Self::move_to_nsm`].
+    pub fn move_from_nsm(&self, pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>) {
+        const WITHIN: &str = "all issued value is within the supply";
+        pools.set_nsm_amount((pools.nsm_amount() - self.total()).expect("the burn put this value in the balance"));
+        pools.set_staking_delegated_amount((pools.staking_delegated_amount() + self.delegated).expect(WITHIN));
+        pools.set_staking_undelegated_amount((pools.staking_undelegated_amount() + self.undelegated).expect(WITHIN));
+        pools.set_finalizer_rewards_amount((pools.finalizer_rewards_amount() + self.finalizer_rewards).expect(WITHIN));
+    }
 }
 
 /// A position that shares a block's PoS issuance: an active bond, or a roster finalizer's
@@ -2441,8 +2487,8 @@ mod stake_holder_tests {
 ///   the network's `active_roster_max_n` by active bonds plus bank) in proportion to that same stake, and
 ///   credited to their banks. The rounding remainder goes to the biggest roster finalizer.
 ///
-/// A pool with nobody to pay is left unpaid (burned). Returns the amounts actually paid, per
-/// bond and per finalizer, so a revert can undo exactly what was done.
+/// With nothing at stake nobody is paid. Returns the amounts actually paid, per bond and per
+/// finalizer, so a revert can undo exactly what was done.
 pub fn update_bonds_with_pos_issuance(
     network: &Network,
     bond_reward_total: u64,

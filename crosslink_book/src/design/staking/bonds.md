@@ -97,7 +97,7 @@ Only two designs give up a single property: two transactions give up the single 
 
 ## Where a bond's value lives
 
-The chain tracks three staking pools. The delegated pool holds the value of active bonds, the undelegated pool the value of unbonding bonds, and the finalizer rewards pool the finalizer rewards. A create moves value from a transaction into the delegated pool, an unbond moves it to the undelegated pool, and a withdraw moves it out of the undelegated pool into the transaction's balance. A burn moves nothing: the burned value stays counted in the pool that held it, and no action can pay it out. [Rewards](./rewards.md) explains how value is added to the pools.
+The chain tracks three staking pools. The delegated pool holds the value of active bonds, the undelegated pool the value of unbonding bonds, and the finalizer rewards pool the finalizer rewards. A create moves value from a transaction into the delegated pool, an unbond moves it to the undelegated pool, and a withdraw moves it out of the undelegated pool into the transaction's balance. A burn moves the burned value out of the pool that held it into Zcash's NSM Value Balance, from which later block subsidies reissue it. [Rewards](./rewards.md) explains how value is added to the pools.
 
 ## Several actions in one block
 

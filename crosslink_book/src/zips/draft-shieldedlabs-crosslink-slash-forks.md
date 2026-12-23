@@ -385,9 +385,9 @@ $[A - W, A)$, and its interior is the heights $b$ with $A - W < b < A$ and $b \g
 - **BB4.** Before the staking actions of block $A$, the node burns the finalizer rewards of every
   finalizer in $F$, setting them to zero. Commission credited in block $A$ or later is held and
   converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-rewards].
-- **BB6.** A burn moves no value between pools: the value of a burned bond or of burned finalizer
-  rewards stays counted in the pool that held it, and nothing pays it out (see the accounting of
-  Crosslink: Staking [^crosslink-staking-accounting]).
+- **BB6.** The value of every bond in $S(r)$ and of every burned finalizer reward leaves the staking
+  pool that held it and is added to the NSM Value Balance [^zip-0237] by block $A$ (see the accounting
+  of Crosslink: Staking [^crosslink-staking-accounting]).
 
 Steps to compute $S(r)$:
 
@@ -696,6 +696,8 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 [^protocol-networks]: [Zcash Protocol Specification, Version 2026.9.1 [NU7]. Section 3.12: Mainnet and Testnet](https://zips.z.cash/protocol/protocol.pdf#networks)
 
 [^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
+
+[^zip-0237]: [ZIP 237: Network Sustainability Mechanism: Halving-Preserving Issuance](https://zips.z.cash/zip-0237)
 
 [^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
 
