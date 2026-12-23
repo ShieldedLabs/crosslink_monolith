@@ -276,8 +276,8 @@ impl ZebradConfig {
     /// Merges the configured slashforks with the ones shipped in the executable, validates
     /// them, and stores the canonical (sorted, deduplicated) list back, as well as the
     /// schedule in `state`, which every command that opens the state or runs BFT reads.
-    /// This is the one place the schedule is built, so the state service, BFT, `export-chain`
-    /// and `fixup-db-stake` cannot apply different rules.
+    /// This is the one place the schedule is built, so the state service, BFT and
+    /// `export-chain` cannot apply different rules.
     ///
     /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
     /// rejected at load time.

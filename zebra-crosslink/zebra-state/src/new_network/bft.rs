@@ -2147,16 +2147,14 @@ fn apply_decision(
         // branch above replaces it wholesale. Carrying over is implicit: `roster` is deliberately
         // NOT written here.
         //
-        // A present but incorrect zero-stake aggregate can still indicate a torn stake cache.
         // Missing aggregates are refused before reaching here (except dropped historical replay).
-        // `zebrad --fixup-db-stake` remains the offline repair path.
         if chain.roster.iter().any(|val| val.voting_power > 1) {
             tracing::warn!(
                 "No aggregated stakes for BFT height {} (snapshot {:?}); carrying the previous \
                  roster forward as a ghost roster ({} finalizers) until a new bond \
                  establishes a consistent stake set. Expected when every bond has been \
-                 unbonded. If it persists once new bonds exist the stake cache may be torn \
-                 -- stop the node and run `zebrad --fixup-db-stake` to repair it.",
+                 unbonded. If it persists once new bonds exist, the state cache is damaged: \
+                 stop the node, delete the cache and sync again.",
                 insert_i, final_snapshot, chain.roster.len(),
             );
         }

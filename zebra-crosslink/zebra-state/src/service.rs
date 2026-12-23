@@ -70,7 +70,6 @@ pub(crate) mod non_finalized_state;
 mod pending_utxos;
 mod queued_blocks;
 pub(crate) mod read;
-pub mod stake_fixup;
 pub mod staking_replay;
 mod staking_trace;
 mod traits;

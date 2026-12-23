@@ -2673,8 +2673,8 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     // A reward bank a slash empties likewise stays in the finalizer rewards pool.
     let mut burned_banks = 0u64;
     for (height, block) in blocks.iter().enumerate() {
-        // Every block pays issuance: variable reward is disabled in Chain::push, and the stake
-        // repair tool (stake_fixup.rs) replays with the same rule. If that changes, so must this.
+        // Every block pays issuance: variable reward is disabled in Chain::push. If that changes,
+        // so must this.
         let pays_reward = true;
         let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize].clone();
         let height = zebra_chain::block::Height(height as u32);

@@ -1,8 +1,7 @@
 //! Rebuilding staking state from blocks, with the rules of the live commit path.
 //!
 //! Anything that reconstructs bonds from blocks instead of reading them from a `Chain`
-//! uses this: the aggregated-stakes repair (`stake_fixup`) and the wallet issuance scan in
-//! zebra-crosslink. The live path applies the same three steps in the same order: at a
+//! uses this, as the issuance scan in zebrad does. The live path applies the same three steps in the same order: at a
 //! rule's activation height the slashfork slash burns come first, then
 //! `Chain::update_chain_tip_with_block_except_trees` applies each transaction's staking
 //! action and then the block reward if the block pays one. A replay that pays the reward per
