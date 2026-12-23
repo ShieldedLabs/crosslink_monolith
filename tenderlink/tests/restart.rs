@@ -1,0 +1,737 @@
+//! Finalizers that crash, restart, lose packets, split into partitions and fail
+//! to write their signing image, in random combinations.
+//!
+//! CROSSLINK_FUZZ_SEED replays a run and CROSSLINK_FUZZ_CASES sizes one.
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+use rand::{Rng, RngCore, SeedableRng, seq::SliceRandom};
+use rand_chacha::ChaCha20Rng;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tenderlink::d28::durable::{DurableStore, Limits, image_size};
+use tenderlink::d28::gossip::StatusSnapshot;
+use tenderlink::d28::*;
+
+const LIMITS: Limits = Limits {
+    max_members: 7,
+    max_body: 128,
+};
+/// Heights every correct finalizer must add once the network is calm.
+const CALM_HEIGHTS: usize = 3;
+const CALM_TICKS: u64 = 10_000;
+
+#[derive(Default)]
+struct DiskState {
+    image: Option<Vec<u8>>,
+    /// How many more writes succeed before one fails, and whether the failing
+    /// write still leaves the new image behind.
+    fail: Option<(usize, bool)>,
+    failed: Option<bool>,
+}
+#[derive(Clone, Default)]
+struct Disk(Arc<Mutex<DiskState>>);
+impl AtomicBlockStore for Disk {
+    fn block_size(&self) -> usize {
+        image_size(LIMITS).unwrap()
+    }
+    fn load(&mut self, block: &mut [u8]) -> Result<bool> {
+        let state = self.0.lock().unwrap();
+        if let Some(image) = &state.image {
+            block.copy_from_slice(image);
+        }
+        Ok(state.image.is_some())
+    }
+    fn replace(&mut self, next: &[u8]) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let plan = state.fail.take();
+        if let Some((0, keeps_new)) = plan {
+            if keeps_new {
+                state.image = Some(next.to_vec());
+            }
+            state.failed = Some(keeps_new);
+            return Err(Error::Storage);
+        }
+        state.fail = plan.map(|(left, keeps_new)| (left - 1, keeps_new));
+        state.image = Some(next.to_vec());
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Packet {
+    target: Target,
+    message: Message,
+    outer: Option<Vote>,
+    proposal: Option<(Header, Vec<u8>)>,
+    groups: Vec<(CertKind, Vec<Vote>)>,
+}
+impl Packet {
+    fn new(target: Target, frame: Frame<'_>) -> Self {
+        Self {
+            target,
+            message: frame.message,
+            outer: frame.outer.copied(),
+            proposal: frame.proposal.map(|p| (*p.header, p.body.to_vec())),
+            groups: frame
+                .groups
+                .iter()
+                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .collect(),
+        }
+    }
+}
+#[derive(Clone)]
+enum Event {
+    Frame(Packet),
+    Status(StatusSnapshot),
+}
+struct Delivery {
+    due: u64,
+    from: usize,
+    to: usize,
+    event: Event,
+}
+
+#[derive(Default)]
+struct Outbox {
+    packets: Vec<Packet>,
+    decisions: Vec<(u64, Packet)>,
+}
+impl Sink for Outbox {
+    fn send(&mut self, target: Target, frame: Frame<'_>) {
+        self.packets.push(Packet::new(target, frame));
+    }
+    fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>) {
+        let groups = [certificate];
+        let frame = Frame {
+            message: Message::Dec,
+            outer: None,
+            proposal: Some(proposal),
+            groups: &groups,
+        };
+        self.decisions
+            .push((height, Packet::new(Target::All, frame)));
+    }
+}
+
+struct Node {
+    key: SigningKey,
+    disk: Disk,
+    engine: Option<Engine<DurableStore<Disk>>>,
+    outbox: Outbox,
+    up_at: u64,
+    /// The host's decided values by height, each the frame that proves it.
+    chain: Vec<Packet>,
+    /// May sign anything, and so is held to no rule.
+    faulty: bool,
+    /// Loses its signing image in every crash.
+    forgets: bool,
+}
+
+#[derive(Default, Debug)]
+struct Coverage {
+    crashes: usize,
+    crashes_of_all: usize,
+    resumed_votes: usize,
+    replayed_decisions: usize,
+    failed_writes_old: usize,
+    failed_writes_new: usize,
+    cut_by_partition: usize,
+    equivocations: usize,
+    archive_frames: usize,
+    storm_heights: usize,
+    late_rounds: usize,
+}
+
+struct World<'a> {
+    rng: &'a mut ChaCha20Rng,
+    seen: &'a mut Coverage,
+    config: Config,
+    nodes: Vec<Node>,
+    queue: Vec<Delivery>,
+    now: u64,
+    storm: bool,
+    drop: f64,
+    repeat: f64,
+    max_delay: u64,
+    side: Vec<bool>,
+    votes: BTreeMap<(usize, u64, u64, VoteKind), Option<Id>>,
+    proposals: BTreeMap<(usize, u64, u64), ProposalContent>,
+    decided: BTreeMap<u64, Id>,
+    /// Values proposed at any height, for a faulty finalizer to vote for.
+    values: Vec<(u64, Id)>,
+}
+type Check = std::result::Result<(), String>;
+
+impl World<'_> {
+    fn post(&mut self, from: usize, to: usize, event: Event) {
+        let copies = if self.storm && self.rng.random_bool(self.drop) {
+            0
+        } else {
+            1 + usize::from(self.storm && self.rng.random_bool(self.repeat))
+        };
+        for _ in 0..copies {
+            let delay = if self.storm {
+                self.rng.random_range(1..=self.max_delay)
+            } else {
+                1
+            };
+            self.queue.push(Delivery {
+                due: self.now + delay,
+                from,
+                to,
+                event: event.clone(),
+            });
+        }
+    }
+
+    fn crash(&mut self, i: usize, down: u64) {
+        let node = &mut self.nodes[i];
+        if let Some(engine) = node.engine.take() {
+            self.seen.crashes += 1;
+            // The host may die after the engine decided and before it saved the
+            // decision, which the engine then has to announce again.
+            let unsaved = engine.view().is_some_and(|d| {
+                d.step == Step::Decided && d.height + 1 == node.chain.len() as u64
+            });
+            if unsaved && !node.forgets && self.rng.random_bool(0.5) {
+                node.chain.pop();
+                self.seen.replayed_decisions += 1;
+            }
+        }
+        if node.forgets {
+            node.disk.0.lock().unwrap().image = None;
+        }
+        node.up_at = self.now + down;
+    }
+
+    /// Checks and posts what a call into node `i` put out, then handles its result.
+    fn finish(&mut self, i: usize, result: Result<()>) -> Check {
+        let Outbox { packets, decisions } = std::mem::take(&mut self.nodes[i].outbox);
+        let honest = !self.nodes[i].faulty;
+        for packet in packets {
+            if let Some(vote) = packet.outer {
+                let v = vote.content;
+                if honest && v.signer as usize == i {
+                    let slot = (i, v.height, v.round, v.kind);
+                    let first = *self.votes.entry(slot).or_insert(v.id);
+                    if first != v.id {
+                        return Err(format!(
+                            "finalizer {i} signed two votes: {first:?} and {v:?}"
+                        ));
+                    }
+                }
+            }
+            if let Some((header, _)) = &packet.proposal {
+                let p = header.content;
+                self.values.push((p.height, p.id));
+                if honest && p.signer as usize == i {
+                    let first = *self
+                        .proposals
+                        .entry((i, p.height, p.round))
+                        .or_insert(p);
+                    if first != p {
+                        return Err(format!(
+                            "finalizer {i} signed two proposals: {first:?} and {p:?}"
+                        ));
+                    }
+                }
+            }
+            for to in 0..self.nodes.len() {
+                let meant = match packet.target {
+                    Target::All => to != i,
+                    Target::Peer(peer) => to == peer as usize,
+                };
+                if meant {
+                    self.post(i, to, Event::Frame(packet.clone()));
+                }
+            }
+        }
+        for (height, proof) in decisions {
+            let id = proof.proposal.as_ref().unwrap().0.content.id;
+            let first = *self.decided.entry(height).or_insert(id);
+            if first != id {
+                return Err(format!(
+                    "height {height} was decided as {first:?} and as {id:?}"
+                ));
+            }
+            let chain = &mut self.nodes[i].chain;
+            match (height as usize).cmp(&chain.len()) {
+                Ordering::Less => {}
+                Ordering::Equal => chain.push(proof),
+                Ordering::Greater => {
+                    return Err(format!("finalizer {i} skipped to height {height}"));
+                }
+            }
+        }
+        if let Err(error) = result {
+            let failed = self.nodes[i].disk.0.lock().unwrap().failed.take();
+            match failed {
+                Some(true) => self.seen.failed_writes_new += 1,
+                Some(false) => self.seen.failed_writes_old += 1,
+                None => {
+                    return Err(format!(
+                        "finalizer {i} failed at tick {}: {error:?}",
+                        self.now
+                    ));
+                }
+            }
+            let down = self.rng.random_range(1..=30);
+            self.crash(i, down);
+        }
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        i: usize,
+        f: impl FnOnce(&mut Engine<DurableStore<Disk>>, &mut Outbox) -> Result<()>,
+    ) -> Check {
+        let node = &mut self.nodes[i];
+        let Some(engine) = &mut node.engine else {
+            return Ok(());
+        };
+        let result = f(engine, &mut node.outbox);
+        self.finish(i, result)
+    }
+
+    fn start(&mut self, i: usize) -> Check {
+        let tau = self.rng.random_range(0..10);
+        let config = self.config.clone();
+        let node = &mut self.nodes[i];
+        let key = node.key.clone();
+        let store = DurableStore::open_buffered(node.disk.clone(), LIMITS)
+            .map_err(|e| format!("finalizer {i} cannot open its image: {e:?}"))?;
+        let resumed = store
+            .descriptor()
+            .map(|d| d.intents.iter().skip(1).any(Option::is_some));
+        let started = if let Some(voted) = resumed {
+            self.seen.resumed_votes += usize::from(voted);
+            Engine::recover_with_emission(store, key, Emission::Guided, &mut node.outbox)
+        } else {
+            let height = node.chain.len() as u64;
+            Engine::boot(store, key, config.clone()).and_then(|mut engine| {
+                engine.set_emission(Emission::Guided);
+                engine.init(&config, height, tau, &mut node.outbox)?;
+                Ok(engine)
+            })
+        };
+        let result = started.map(|engine| node.engine = Some(engine));
+        self.finish(i, result)
+    }
+
+    fn step(&mut self, i: usize) -> Check {
+        let Some(engine) = &self.nodes[i].engine else {
+            return if self.now >= self.nodes[i].up_at {
+                self.start(i)
+            } else {
+                Ok(())
+            };
+        };
+        let d = engine.view().unwrap();
+        let (height, step) = (d.height, d.step);
+        self.seen.late_rounds += usize::from(d.round >= 3);
+        let next = self.nodes[i].chain.len() as u64;
+        if step == Step::Decided && next > height && self.rng.random_bool(0.2) {
+            let config = self.config.clone();
+            let tau = self.rng.random_range(0..10);
+            self.call(i, |e, out| e.init(&config, next, tau, out).map(|_| ()))?;
+        }
+        // Each attempt offers a new body, as a host does whose chain has moved on.
+        let mut body = vec![0u8; self.rng.random_range(1..=LIMITS.max_body)];
+        self.rng.fill_bytes(&mut body);
+        let ready = self.rng.random_bool(0.4);
+        self.call(i, |e, out| match e.proposal_tag() {
+            Some(tag) if ready => e.supply_proposal(tag, &body, Status::Valid, out),
+            _ => Ok(()),
+        })?;
+        let ticks = if self.storm {
+            self.rng.random_range(0..=2)
+        } else {
+            1
+        };
+        self.call(i, |e, out| e.elapse(ticks, out))?;
+        if self.rng.random_bool(0.5) {
+            self.answer(i)?;
+        }
+        if self.rng.random_bool(0.05) {
+            self.call(i, |e, _| e.checkpoint())?;
+        }
+        if self.rng.random_bool(0.125) {
+            let mut status = None;
+            self.call(i, |e, _| {
+                e.publication_checkpoint()?;
+                status = e.status();
+                Ok(())
+            })?;
+            if let Some(status) = status {
+                for to in (0..self.nodes.len()).filter(|to| *to != i) {
+                    self.post(i, to, Event::Status(status));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The host's validity answers for the bodies that still wait for one.
+    fn answer(&mut self, i: usize) -> Check {
+        for pending in [false, true] {
+            self.call(i, |e, out| {
+                let d = e.view().unwrap();
+                let slot = if pending {
+                    d.pending.map(|p| p.proposal)
+                } else {
+                    d.slot
+                };
+                let Some(slot) = slot else {
+                    return Ok(());
+                };
+                if d.statuses[slot.index] == Status::Valid {
+                    return Ok(());
+                }
+                let tag = e.body_tag(slot);
+                e.validity(tag, Status::Valid, out)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn deliver(&mut self, from: usize, to: usize, event: Event) -> Check {
+        if self.nodes[to].engine.is_none() {
+            return Ok(());
+        }
+        match event {
+            Event::Status(status) => {
+                let proof = self.nodes[to].chain.get(status.height as usize).cloned();
+                if let Some(proof) = proof {
+                    if status.step != Step::Decided {
+                        self.seen.archive_frames += 1;
+                        self.post(to, from, Event::Frame(proof));
+                    }
+                    return Ok(());
+                }
+                self.call(to, |e, out| e.serve(from as u32, &status, out).map(|_| ()))
+            }
+            Event::Frame(packet) => {
+                let status = self.rng.random_bool(0.7).then_some(Status::Valid);
+                self.call(to, |e, out| {
+                    let groups: Vec<_> = packet
+                        .groups
+                        .iter()
+                        .map(|(kind, votes)| Group {
+                            kind: *kind,
+                            votes: Votes::Dense(votes),
+                        })
+                        .collect();
+                    let frame = Frame {
+                        message: packet.message,
+                        outer: packet.outer.as_ref(),
+                        proposal: packet
+                            .proposal
+                            .as_ref()
+                            .map(|(header, body)| Proposal { header, body }),
+                        groups: &groups,
+                    };
+                    match e.receive(frame, status, out) {
+                        // A late frame of another height is refused, which changes nothing.
+                        Err(Error::Invalid | Error::Stale) => Ok(()),
+                        result => result,
+                    }
+                })
+            }
+        }
+    }
+
+    /// A faulty finalizer tells each of the others something else.
+    fn equivocate(&mut self, i: usize) {
+        let Some(d) = self.nodes[i].engine.as_ref().and_then(|e| e.view()) else {
+            return;
+        };
+        let (height, round) = (d.height, d.round);
+        self.seen.equivocations += 1;
+        let key = self.nodes[i].key.clone();
+        let empty = Packet {
+            target: Target::All,
+            message: Message::Ordinary,
+            outer: None,
+            proposal: None,
+            groups: Vec::new(),
+        };
+        let others: Vec<usize> = (0..self.nodes.len()).filter(|to| *to != i).collect();
+        if self.config.proposer(height, round) == i && self.rng.random_bool(0.5) {
+            let bodies: [[u8; 32]; 2] = [self.rng.random(), self.rng.random()];
+            for to in others {
+                let body = bodies[self.rng.random_range(0..2)];
+                let content = ProposalContent {
+                    height,
+                    round,
+                    valid_round: None,
+                    id: self.config.body_id(&body),
+                    signer: i as u32,
+                };
+                self.values.push((height, content.id));
+                let header = Header::sign(&self.config, &key, content);
+                let packet = Packet {
+                    proposal: Some((header, body.to_vec())),
+                    ..empty.clone()
+                };
+                self.post(i, to, Event::Frame(packet));
+            }
+            return;
+        }
+        let kinds = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit];
+        let kind = kinds[self.rng.random_range(0..3)];
+        let round = round + self.rng.random_range(0..2);
+        let mut ids: Vec<Option<Id>> = vec![None];
+        if kind != VoteKind::Enter {
+            let known = self.values.iter().rev().filter(|v| v.0 == height);
+            ids.extend(known.take(8).map(|v| Some(v.1)));
+        }
+        for to in others {
+            let content = VoteContent {
+                height,
+                round,
+                kind,
+                id: ids[self.rng.random_range(0..ids.len())],
+                signer: i as u32,
+            };
+            let packet = Packet {
+                outer: Some(Vote::sign(&self.config, &key, content)),
+                ..empty.clone()
+            };
+            self.post(i, to, Event::Frame(packet));
+        }
+    }
+
+    /// One tick's worth of crashes, partitions, disk failures and lies.
+    fn disturb(&mut self, crash: f64, split: f64, fail: f64) {
+        let n = self.nodes.len();
+        if self.rng.random_bool(crash) {
+            let scope = self.rng.random_range(0..4);
+            let one = self.rng.random_range(0..n);
+            self.seen.crashes_of_all += usize::from(scope == 3);
+            for i in 0..n {
+                let hit = match scope {
+                    3 => true,
+                    2 => self.rng.random_bool(0.6),
+                    _ => i == one,
+                };
+                if hit {
+                    let down = self.rng.random_range(1..=60);
+                    self.crash(i, down);
+                }
+            }
+        }
+        if self.rng.random_bool(split) {
+            let heal = self.rng.random_bool(0.4);
+            for i in 0..n {
+                self.side[i] = !heal && self.rng.random_bool(0.5);
+            }
+        }
+        for i in 0..n {
+            if self.rng.random_bool(fail) {
+                let plan = (self.rng.random_range(0..5), self.rng.random_bool(0.5));
+                self.nodes[i].disk.0.lock().unwrap().fail = Some(plan);
+            }
+            if self.nodes[i].faulty && self.rng.random_bool(0.2) {
+                self.equivocate(i);
+            }
+        }
+    }
+
+    fn tick(&mut self) -> Check {
+        self.now += 1;
+        for i in 0..self.nodes.len() {
+            self.step(i)?;
+        }
+        let now = self.now;
+        let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|d| d.due <= now);
+        self.queue = later;
+        due.shuffle(&mut *self.rng);
+        for Delivery {
+            from, to, event, ..
+        } in due
+        {
+            if self.side[from] != self.side[to] {
+                self.seen.cut_by_partition += 1;
+                continue;
+            }
+            self.deliver(from, to, event)?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs one random network. `forget` makes every finalizer lose its signing image
+/// in a crash, which no rule of the protocol survives.
+fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
+    let n = rng.random_range(4..=LIMITS.max_members);
+    let weights: Vec<u64> = (0..n).map(|_| rng.random_range(1..=9)).collect();
+    let keys: Vec<SigningKey> = (0..n)
+        .map(|i| SigningKey::from([i as u8 + 1; 32]))
+        .collect();
+    let members = keys
+        .iter()
+        .zip(&weights)
+        .map(|(key, &weight)| Member {
+            public_key: VerificationKeyBytes::from(key).into(),
+            weight,
+        })
+        .collect();
+    let timeouts = Timeouts {
+        propose: 30,
+        prevote: 15,
+        precommit: 15,
+        inc_propose: 5,
+        inc_prevote: 2,
+        inc_precommit: 2,
+    };
+    let config = if rng.random_bool(0.5) {
+        Config::crosslink([42; 32], members, LIMITS.max_body, 10, timeouts)
+    } else {
+        Config::new([42; 32], members, LIMITS.max_body, 10, timeouts)
+    }
+    .unwrap();
+
+    let total: u64 = weights.iter().sum();
+    let mut faulty = vec![false; n];
+    let mut faulty_weight = 0;
+    let mut order: Vec<usize> = (0..n).collect();
+    order.shuffle(rng);
+    for i in order {
+        if !forget && 3 * (faulty_weight + weights[i]) < total && rng.random_bool(0.6) {
+            faulty[i] = true;
+            faulty_weight += weights[i];
+        }
+    }
+    let nodes = keys
+        .into_iter()
+        .zip(&faulty)
+        .map(|(key, &faulty)| Node {
+            key,
+            disk: Disk::default(),
+            engine: None,
+            outbox: Outbox::default(),
+            up_at: 0,
+            chain: Vec::new(),
+            faulty,
+            forgets: faulty || forget,
+        })
+        .collect();
+
+    let crash = rng.random_range(0.0..0.03);
+    let split = rng.random_range(0.0..0.02);
+    let fail = rng.random_range(0.0..0.01);
+    let storm_ticks = rng.random_range(200..600);
+    let (drop, repeat) = (rng.random_range(0.0..0.4), rng.random_range(0.0..0.3));
+    let max_delay = rng.random_range(1..=12);
+    let mut world = World {
+        rng,
+        seen,
+        config,
+        nodes,
+        queue: Vec::new(),
+        now: 0,
+        storm: true,
+        drop,
+        repeat,
+        max_delay,
+        side: vec![false; n],
+        votes: BTreeMap::new(),
+        proposals: BTreeMap::new(),
+        decided: BTreeMap::new(),
+        values: Vec::new(),
+    };
+    for _ in 0..storm_ticks {
+        world.disturb(crash, split, fail);
+        world.tick()?;
+    }
+
+    world.storm = false;
+    world.side.fill(false);
+    for i in 0..n {
+        world.nodes[i].disk.0.lock().unwrap().fail = None;
+        world.nodes[i].up_at = world.now;
+        if faulty[i] && world.rng.random_bool(0.5) {
+            world.nodes[i].engine = None;
+            world.nodes[i].up_at = u64::MAX;
+        }
+    }
+    let reached = world.nodes.iter().map(|node| node.chain.len()).max().unwrap();
+    world.seen.storm_heights += reached;
+    let target = reached + CALM_HEIGHTS;
+    for _ in 0..CALM_TICKS {
+        let mut correct = world.nodes.iter().filter(|node| !node.faulty);
+        if correct.all(|node| node.chain.len() >= target) {
+            return Ok(());
+        }
+        world.tick()?;
+    }
+    let heights: Vec<_> = world.nodes.iter().map(|node| node.chain.len()).collect();
+    Err(format!(
+        "weights {weights:?}, faulty {faulty:?}: height {target} not reached in {CALM_TICKS} calm ticks, chains {heights:?}"
+    ))
+}
+
+fn seed() -> u64 {
+    let seed = std::env::var("CROSSLINK_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| rand::rng().next_u64());
+    eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+    seed
+}
+
+/// Correct finalizers holding more than two thirds of the weight never sign two
+/// different votes of one kind, or two proposals, in one round; no height is
+/// decided as two values; and once the crashes and losses stop, every correct
+/// finalizer keeps deciding.
+#[test]
+fn finalizers_survive_crashes_restarts_and_partitions() {
+    let seed = seed();
+    let cases = std::env::var("CROSSLINK_FUZZ_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24usize);
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let mut seen = Coverage::default();
+    for case in 0..cases {
+        if let Err(what) = run(&mut rng, &mut seen, false) {
+            panic!("seed {seed}, case {case}: {what}");
+        }
+    }
+    eprintln!("{seen:?}");
+    if cases >= 24 {
+        assert!(
+            seen.crashes > 50
+                && seen.crashes_of_all > 5
+                && seen.resumed_votes > 20
+                && seen.replayed_decisions > 0
+                && seen.failed_writes_old > 3
+                && seen.failed_writes_new > 3
+                && seen.cut_by_partition > 100
+                && seen.equivocations > 50
+                && seen.archive_frames > 20
+                && seen.storm_heights > 20
+                && seen.late_rounds > 0,
+            "seed {seed}: the cases missed a path: {seen:?}"
+        );
+    }
+}
+
+/// The checks above see a finalizer that signs twice after losing its image.
+#[test]
+fn a_forgotten_signing_image_is_caught() {
+    let seed = seed();
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let mut seen = Coverage::default();
+    let caught = (0..20).any(|_| {
+        run(&mut rng, &mut seen, true).is_err_and(|what| what.contains("signed two"))
+    });
+    assert!(
+        caught,
+        "seed {seed}: no double signature in 20 cases: {seen:?}"
+    );
+}
