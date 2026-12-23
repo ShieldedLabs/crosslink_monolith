@@ -85,7 +85,7 @@ impl NodeCalls {
 }
 
 /// What the Crosslink code in zebrad needs from the running node: its services, the slashfork
-/// rules and finalizer secret from the config, and the network. Cheap to clone.
+/// rules from the config, and the network. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct NodeHandle {
     /// The node's services.
@@ -93,8 +93,6 @@ pub struct NodeHandle {
     /// The canonical (merged with the shipped rules) slashfork list, `state.slashforks` after
     /// config load.
     pub slashforks: Vec<SlashForkConfig>,
-    /// `state.explicit_bft_key_secret`, decoded.
-    pub bft_key_secret: Option<[u8; 32]>,
     /// The network's Crosslink consensus parameters.
     pub params: ZcashCrosslinkParameters,
     /// The network, for the staking share of the block subsidy (`pos_subsidy`) in replays.

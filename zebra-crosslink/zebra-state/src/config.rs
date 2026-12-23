@@ -237,10 +237,6 @@ pub struct Config {
     /// port; only the IP of this address is used. Unset: the node's public IP, looked up.
     pub bft_public_address: Option<String>,
 
-    /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
-    /// characters, instead of from the seed (`seed_file`).
-    pub explicit_bft_key_secret: Option<RedactedString>,
-
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
     /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
     /// 1048576. Defaults to "inline". An inline node ignores outlined and Merkle proposals, so
@@ -398,7 +394,6 @@ impl Default for Config {
             network_checkpoint: None,
             seed_file: None,
             bft_public_address: None,
-            explicit_bft_key_secret: None,
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             slashfork_schedule: Default::default(),
@@ -407,20 +402,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// `explicit_bft_key_secret` as bytes.
-    ///
-    /// # Panics
-    ///
-    /// If `explicit_bft_key_secret` is set but is not 64 hex characters.
-    pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
-        self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
-            let mut secret = [0u8; 32];
-            hex::decode_to_slice(hex_secret.as_str(), &mut secret)
-                .expect("state.explicit_bft_key_secret must be 64 hex characters");
-            secret
-        })
-    }
-
     /// `bft_payload_mode` parsed, or why it does not parse.
     pub fn bft_payload_mode(&self) -> Result<tenderlink::engine::runtime::PayloadMode, String> {
         self.bft_payload_mode.parse().map_err(|err| format!("state.bft_payload_mode: {err}"))

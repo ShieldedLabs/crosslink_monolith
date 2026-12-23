@@ -234,9 +234,6 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
         let configured_seed = crate::seed::path(&config).ok();
         config.state.cache_dir = self.target(&config.state.cache_dir);
         config.state.seed_file = if self.keep_identity { configured_seed } else { self.seed_file.clone() };
-        if !self.keep_identity {
-            config.state.explicit_bft_key_secret = None;
-        }
         // A cookie written where the configured node keeps its own would lock out that node's
         // RPC clients.
         config.rpc.cookie_dir = config.state.cache_dir.clone();

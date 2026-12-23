@@ -44,17 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `crosslink.stp_seed`, `crosslink.stp_control_keys`), whose address zebrad prints at startup.
 - The finalizer key is now derived from all 256 bits of `secret.seed`, so every finalizer gets a
   new key and address; merge only for a new Nightly or Featurenet chain. The
-  `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,
-  a 32-byte secret in hex, and the `ConvertFinalizerRewardToDelegationBond` staking request drops
-  `finalizer_key_seed` and converts the node's own finalizer reward.
-- The Crosslink wallet/default-finalizer seed file location has been changed to
-  `<application directory>/crosslink/<chain>/secret.seed`. Existing users must stop
-  the node, back up `secret.seed`, and run `zebrad --config <node.toml> migrate-seed`
-  with their usual configuration and environment before restarting. Custom cache
-  roots require an absolute `crosslink.seed_file` outside the cache. Migration
-  preserves the seed bytes and verifies the new file before removing the old copy.
-  Back up the new file; chain data cannot recover it. BFT signing history remains
-  in the cache: moving the seed does not make deleting a finalizer's cache safe.
+  `crosslink.explicit_bft_key_seed` config option is gone: write the 32 bytes to the file that
+  `state.seed_file` names ([#464](https://github.com/ShieldedLabs/crosslink_monolith/issues/464)).
+  The `ConvertFinalizerRewardToDelegationBond` staking request drops `finalizer_key_seed` and
+  converts the node's own finalizer reward.
+- The wallet and finalizer seed is in `crosslink/<chain>/secret.seed` under the local data
+  directory. A node makes a new seed there at its first start, so to keep your keys on a new chain,
+  copy your old `secret.seed` there first. A custom `state.cache_dir` requires an absolute
+  `state.seed_file` outside it. Back the seed up; chain data cannot recover it.
 - APE builds on Windows refuse seed operations rather than rely on Unix mode bits
   that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API

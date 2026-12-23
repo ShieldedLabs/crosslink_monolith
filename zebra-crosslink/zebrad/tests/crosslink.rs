@@ -87,7 +87,6 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
                 let file: ZebradConfig = toml::from_str(&node_config).expect("a test file's node config parses as zebrad.toml");
                 base.state.slashforks = file.state.slashforks;
                 base.state.network_checkpoint = file.state.network_checkpoint;
-                base.state.explicit_bft_key_secret = file.state.explicit_bft_key_secret;
                 base.state.bft_payload_mode = file.state.bft_payload_mode;
             }
             // Runs a scenario with the node sending its proposals in another tenderlink payload mode, as
@@ -100,12 +99,6 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             base.state.slashforks.extend(rule);
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
-            // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
-            // instructions can find it on the roster.
-            if base.state.explicit_bft_key_secret.is_none() {
-                let secret = zebrad::crosslink::test_finalizer_secret(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes());
-                base.state.explicit_bft_key_secret = Some(hex::encode(secret).into());
-            }
             base.state.ephemeral = true;
             // lightwallet_server's ports default to the P2P port + 10001 and + 10000, the same in
             // every test, so tests running side by side (the fuzzer runs 16) answered each other's
@@ -129,7 +122,14 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             let seed_root = zebrad::crosslink::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
             });
-            base.state.seed_file = Some(seed_root.join("identity/secret.seed"));
+            let seed_file = seed_root.join("identity/secret.seed");
+            // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
+            // instructions can find it on the roster.
+            if !seed_file.exists() {
+                std::fs::create_dir_all(seed_file.parent().unwrap()).unwrap();
+                std::fs::write(&seed_file, zebrad::crosslink::test_finalizer_secret(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes())).unwrap();
+            }
+            base.state.seed_file = Some(seed_file);
             base.state.cache_dir = seed_root.join("state");
             if let Some(dir) = zebrad::crosslink::test_format::test_life_dir() {
                 // A restarting test's lives share one state, and the node keeps one identity, as

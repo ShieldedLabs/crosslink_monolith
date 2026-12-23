@@ -2842,7 +2842,7 @@ fn proposal_packet_with_polka(
         // usize to u32: a roster index.
         let content = prevote(node_i as u32);
         if TEST_BFT_SENT.lock().unwrap().iter().any(|sent| *sent == SentConsensus::Vote(content)) {
-            signed.push((finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0, content));
+            signed.push((finalizer_key_from_node_secret(&test_node_finalizer_secret()).0, content));
         }
     }
     signed.sort_by_key(|(_, content)| content.signer);
@@ -2874,13 +2874,12 @@ fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::
 }
 
 fn node_roster_index(internal_handle: &NodeHandle, view: &BftView) -> Option<usize> {
-    roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0)
+    roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret()).0)
 }
 
-/// The node's finalizer secret: its config's, or [TEST_NODE_FINALIZER_SEED]'s as the test
-/// harness configures by default.
-fn test_node_finalizer_secret(internal_handle: &NodeHandle) -> [u8; 32] {
-    internal_handle.bft_key_secret.unwrap_or_else(|| test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()))
+/// The node's finalizer secret, which the test harness writes as its seed.
+fn test_node_finalizer_secret() -> [u8; 32] {
+    test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes())
 }
 
 fn view_proposer(view: &BftView, height: u64, round: u32) -> Option<usize> {
@@ -4200,7 +4199,7 @@ pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
     };
 
     *TEST_INSTRS.lock().unwrap() = tf.instrs.clone();
-    *TEST_NODE_BFT_SECRET.lock().unwrap() = Some(test_node_finalizer_secret(&internal_handle));
+    *TEST_NODE_BFT_SECRET.lock().unwrap() = Some(test_node_finalizer_secret());
     resume_life();
 
     let params = internal_handle.params;

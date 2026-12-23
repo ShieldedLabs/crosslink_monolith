@@ -696,7 +696,6 @@ impl StartCmd {
                 rpc_call: rpc_call.clone(),
             },
             slashforks: config.state.slashforks.clone(),
-            bft_key_secret: config.state.bft_key_secret(),
             params: config.network.network.crosslink_parameters(),
             network: config.network.network.clone(),
         };
@@ -728,9 +727,7 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity: derived from the node seed unless the config names a secret.
-            let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
-            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
+            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&global_seed);
             let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
             info!(name: "finalizer.address", address = %finalizer_address.encode());
             stp_finalizer_key = Some(bft_signing_key.clone());

@@ -221,8 +221,6 @@ def render(template, root, index, args, peers):
                   "delete_old_database": False,
                   "seed_file": str(node / "node.seed"),
                   "bft_public_address": f"127.0.0.1:{p['stp']}",
-                  "explicit_bft_key_secret": hashlib.sha256(
-                      f"{args.seed}:finalizer:{index}".encode()).hexdigest(),
                   "network_identity_seed_string": TRANSPORT_SEEDS[index],
                   "network_local_port": p["stp"], "network_initial_peers": peers,
                   "network_connect_only": True},
@@ -405,6 +403,8 @@ class Node:
         self.path.mkdir()
         (self.path / "home").mkdir()
         self.config = self.path / "node.toml"
+        # The finalizer key derives from this seed, so --seed fixes it.
+        (self.path / "node.seed").write_bytes(hashlib.sha256(f"{args.seed}:finalizer:{index}".encode()).digest())
         self.proc = None
         self.boot = 0
         self.logs = []
@@ -859,7 +859,6 @@ def selftest():
                 self.assertTrue(cfg["state"]["network_connect_only"])
                 self.assertFalse(cfg["mining"]["internal_miner"])
                 self.assertEqual(cfg["state"]["network_identity_seed_string"], TRANSPORT_SEEDS[i])
-                self.assertEqual(len(bytes.fromhex(cfg["state"]["explicit_bft_key_secret"])), 32)
                 self.assertEqual(cfg["stp"]["listen_addr"], f"127.0.0.1:{p['wallet_stp']}")
                 self.assertEqual(cfg["lightwalletd"]["ready_port"], p["ready"])
                 self.assertNotIn("crosslink", cfg)

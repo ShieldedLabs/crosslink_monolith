@@ -1039,17 +1039,3 @@ proptest! {
         prop_assert_eq!(config.rpc.enable_cookie_auth, env_value.or(file_value).unwrap_or(true));
     }
 }
-
-/// The finalizer's explicit secret is redacted: it loads from the config file as written, but a
-/// config printed with `Debug` (as `copy-state` logs it) doesn't show it.
-#[test]
-fn finalizer_secret_loads_but_is_redacted_from_debug() {
-    const SECRET: &str = "abababababababababababababababababababababababababababababababab";
-    let config: ZebradConfig = toml::from_str(&format!("[state]\nexplicit_bft_key_secret = \"{SECRET}\"\n"))
-        .expect("a config with a finalizer secret parses");
-    let secret = config.state.explicit_bft_key_secret.as_ref().expect("the secret is kept");
-    assert_eq!(secret.as_str(), SECRET);
-    assert_eq!(config.state.bft_key_secret(), Some([0xab; 32]));
-    assert!(!format!("{config:?}").contains(SECRET), "Debug output shows the finalizer secret");
-    assert!(toml::to_string(&config).expect("the config serializes").contains(SECRET), "the secret doesn't round-trip");
-}
