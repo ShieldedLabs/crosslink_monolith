@@ -3,7 +3,10 @@
 //! Regtest tests use this to put real, signed, spendable transactions into block templates and
 //! blocks.
 
-use rand::{rand_core::UnwrapErr, rngs::SysRng};
+use rand::{
+    rand_core::{CryptoRng, Rng, UnwrapErr},
+    rngs::SysRng,
+};
 use sapling_crypto::prover::mock::{MockOutputProver, MockSpendProver};
 use secp256k1::{Message, PublicKey, SecretKey};
 use zcash_primitives::transaction::{
@@ -299,6 +302,15 @@ impl Transaction {
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn v7_coinbase(network: &Network, coinbase: &V7Coinbase) -> Result<Self, BoxError> {
+        Self::v7_coinbase_with_rng(network, coinbase, UnwrapErr(SysRng))
+    }
+
+    /// As [`Self::v7_coinbase`], with the randomness of the Ironwood bundle from `rng`.
+    pub fn v7_coinbase_with_rng(
+        network: &Network,
+        coinbase: &V7Coinbase,
+        rng: impl CryptoRng + Rng,
+    ) -> Result<Self, BoxError> {
         let mut builder = Builder::new(
             network,
             compat::height_to_block_height(coinbase.height),
@@ -339,7 +351,7 @@ impl Transaction {
                 &NoPqKeys,
                 &[],
                 &[],
-                UnwrapErr(SysRng),
+                rng,
                 &MockSpendProver,
                 &MockOutputProver,
                 &FeeRule::standard(),

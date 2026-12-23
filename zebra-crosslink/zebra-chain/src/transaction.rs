@@ -24,6 +24,8 @@ pub mod arbitrary;
 mod test_signing;
 #[cfg(any(test, feature = "proptest-impl"))]
 pub mod test_signing_pq;
+#[cfg(any(test, feature = "proptest-impl"))]
+mod test_staking;
 #[cfg(test)]
 mod test_signing_tests;
 #[cfg(test)]
@@ -47,6 +49,8 @@ pub use test_signing::TransparentSigningKey;
 pub use test_signing::V7Coinbase;
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use test_signing_pq::PqSigningKey;
+#[cfg(any(test, feature = "proptest-impl"))]
+pub use test_staking::{IronwoodCoin, IronwoodCoins};
 pub use unmined::{
     zip317, UnminedTx, UnminedTxId, VerifiedUnminedTx, MEMPOOL_TRANSACTION_COST_THRESHOLD,
 };

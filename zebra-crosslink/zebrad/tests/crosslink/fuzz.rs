@@ -116,9 +116,6 @@ pub(crate) struct FuzzGen {
     pub model_tip: (u32, BlockHash),
 }
 
-/// A transparent output and what the chain holds for it.
-type FuzzCoin = (zebra_chain::transparent::OutPoint, zebra_chain::transparent::Utxo);
-
 /// A spend the node took into its mempool.
 #[derive(Clone)]
 pub(crate) struct FuzzPending {
@@ -447,6 +444,18 @@ fn fund(g: &mut FuzzGen) {
     while free_coins(g, false).is_empty() {
         let mut next = g.tip().clone();
         let block = next.next_block(&g.miner.clone());
+        g.main.push(next);
+        g.tf.push_instr_load_pow(&block, if g.tip_known { 0 } else { ANY_OUTCOME });
+        g.after_main_grew();
+    }
+    g.expect_tip();
+}
+
+/// Extends `main` until it holds an Ironwood note that funds a bond.
+fn fund_bond(g: &mut FuzzGen) {
+    while g.tip().ironwood.unspent().is_empty() {
+        let mut next = g.tip().clone();
+        let block = next.next_coin_block(1);
         g.main.push(next);
         g.tf.push_instr_load_pow(&block, if g.tip_known { 0 } else { ANY_OUTCOME });
         g.after_main_grew();
@@ -803,7 +812,7 @@ fn fuzz_redelegate(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, sp
 }
 
 /// Mines `tx`, a valid staking action on bond `bond_i`, in the next block of `main`, and records
-/// what it did: the bond is in `state` and targets `target` after it. `coin` is what a create spends.
+/// what it did: the bond is in `state` and targets `target` after it.
 fn mine_staking(
     g: &mut FuzzGen,
     c: &mut Choices,
@@ -812,7 +821,6 @@ fn mine_staking(
     state: FuzzBondState,
     target: usize,
     redelegate: Option<(usize, usize)>,
-    coin: Option<FuzzCoin>,
 ) {
     let h = g.height() + 1;
     let known = mine(g, c, &[tx.clone()]);
@@ -827,7 +835,6 @@ fn mine_staking(
     }
     bond.known = known;
     bond.bond_txid = TxId::from(tx.hash());
-    g.mined_spends.extend(coin.map(|coin| FuzzMinedSpend { coin, height: at.0, block: at.1 }));
     g.mined_staking.push(FuzzMinedStaking { tx, bond_i, height: at.0, block: at.1, redelegate });
 }
 
@@ -846,20 +853,18 @@ fn fuzz_spends(c: &mut Choices, bond: &FuzzBond) -> (TxId, bool) {
 }
 
 /// A create of the bond `bond_seed` names, to `fuzz_finalizer(target)`, for the next block of
-/// `main`, paid for by its oldest free coin, which there must be, and that coin. The amount is a power
-/// of 10 the coin covers, or with `wrong_amount` one zat more, which no power of 10 is.
-fn fuzz_create(g: &FuzzGen, c: &mut Choices, bond_seed: &[u8], target: usize, wrong_amount: bool) -> (Arc<Transaction>, FuzzCoin) {
+/// `main`, paid for by its oldest unspent Ironwood note, which there must be. The amount is a power
+/// of 10 the note covers, or with `wrong_amount` one zat more, which no power of 10 is.
+fn fuzz_create(g: &FuzzGen, c: &mut Choices, bond_seed: &[u8], target: usize, wrong_amount: bool) -> Arc<Transaction> {
     // Above any fee the create pays.
     const FEE_MAX: u64 = 100_000;
-    let coin = free_coins(g, false).swap_remove(0);
-    let value = u64::from(coin.1.output.value);
+    let coin = &g.tip().ironwood.unspent()[0];
+    let value = coin.value();
     let covered = (1..=8).take_while(|&exponent| 10u64.pow(exponent) + FEE_MAX < value).count();
-    assert!(covered > 0, "a coinbase output of {value} zats covers no bond");
+    assert!(covered > 0, "a coinbase note of {value} zats covers no bond");
     // usize to u32: at most 8.
     let amount = 10u64.pow(1 + c.below(covered) as u32) + u64::from(wrong_amount);
-    let input = (coin.0, coin.1.output.clone());
-    let tx = staking_tx_create_bond_funded(g.tip().next_upgrade(), bond_seed, fuzz_finalizer(target), amount, &g.key, input);
-    (tx, coin)
+    staking_tx_create_bond_funded(g.tip(), bond_seed, fuzz_finalizer(target), amount, coin)
 }
 
 /// An unbond of the bond `bond_seed` names, spending `spends`.
@@ -932,7 +937,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     let is_staking_day = |h: u32| h % staking.period < staking.day_window;
     let bond = g.bonds[bond_i].clone();
     if action == 0 {
-        fund(g);
+        fund_bond(g);
     }
     // A redelegate is exempt from the calendar, so it has nothing to wait for.
     if action != 3 && !c.unusual(96) {
@@ -945,15 +950,12 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     let h = g.height() + 1;
     let (spends, spends_right) = fuzz_spends(c, &bond);
     let mut redelegate = None;
-    let mut coin = None;
     let (tx, valid, after, target) = match action {
         0 => {
             let target = c.below(3);
             let wrong_amount = c.unusual(32);
-            let (tx, spent) = fuzz_create(g, c, &bond.seed, target, wrong_amount);
-            coin = Some(spent);
             (
-                tx,
+                fuzz_create(g, c, &bond.seed, target, wrong_amount),
                 bond.state == FuzzBondState::Absent && !wrong_amount,
                 FuzzBondState::Active,
                 target,
@@ -990,17 +992,15 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         g.tf.push_instr_expect_node_alive(0);
         g.tip_known = false;
         g.rival_height = g.rival_height.max(h);
-        g.unsure_coins.extend(coin.map(|coin| coin.0));
         return;
     }
     if valid {
-        mine_staking(g, c, bond_i, tx, after, target, redelegate, coin);
+        mine_staking(g, c, bond_i, tx, after, target, redelegate);
     } else {
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[tx]);
         refuse(g, c, &block);
         if !g.tip_known {
             g.bonds[bond_i].known = false;
-            g.unsure_coins.extend(coin.map(|coin| coin.0));
         }
     }
 
@@ -1118,7 +1118,7 @@ fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == FuzzBondState::Active).collect()
     };
     if active_bonds(g).is_empty() {
-        fund(g);
+        fund_bond(g);
         while (g.height() + 1) % staking.period >= staking.day_window {
             mine(g, c, &[]);
         }
@@ -1126,8 +1126,8 @@ fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
             let bond_i = new_fuzz_bond(g);
             let target = c.below(3);
             let seed = g.bonds[bond_i].seed.clone();
-            let (create, coin) = fuzz_create(g, c, &seed, target, false);
-            mine_staking(g, c, bond_i, create, FuzzBondState::Active, target, None, Some(coin));
+            let create = fuzz_create(g, c, &seed, target, false);
+            mine_staking(g, c, bond_i, create, FuzzBondState::Active, target, None);
         }
     }
     let mut past = c.below(8) as u32;
@@ -1190,7 +1190,7 @@ fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
         let bond = g.bonds[bond_i].clone();
         if g.tip_known && bond.target != from && !c.unusual(32) {
             let back = fuzz_redelegate(g, &bond.seed, bond.target, from, bond.bond_txid);
-            mine_staking(g, c, bond_i, back, FuzzBondState::Active, from, Some((bond.target, from)), None);
+            mine_staking(g, c, bond_i, back, FuzzBondState::Active, from, Some((bond.target, from)));
         }
         i
     } else {
@@ -1401,6 +1401,8 @@ struct EngineFuzz {
     pending: Vec<Arc<Transaction>>,
     /// Coins spent by `pending`, which the generator's own coin tracking does not see until mined.
     held: Vec<zebra_chain::transparent::OutPoint>,
+    /// As `held`, the positions of the Ironwood notes that `pending`'s bonds spend.
+    held_notes: Vec<usize>,
     bonds_made: u32,
     /// The decision `main`'s tip cites, null until a block cites one, and its snapshot. Once a
     /// block cites a decision, every block above it cites that one or a later one (the
@@ -1445,7 +1447,12 @@ const STRANGERS_FROM: u64 = 1000;
 
 /// The next block on `gen`, citing `cite` unless it is null.
 fn cited_block(gen: &mut BlockGen, miner: &Address, txs: &[Arc<Transaction>], cite: &FatPointerToTFC) -> Arc<Block> {
-    let block = gen.next_block_with_txs(miner, txs);
+    cited_block_paying(gen, miner, txs, 0, cite)
+}
+
+/// See `BlockGen::create_block` for `coins`.
+fn cited_block_paying(gen: &mut BlockGen, miner: &Address, txs: &[Arc<Transaction>], coins: usize, cite: &FatPointerToTFC) -> Arc<Block> {
+    let block = gen.next_block_paying(miner, txs, coins);
     if *cite == FatPointerToTFC::null() {
         block
     } else {
@@ -1616,6 +1623,11 @@ impl EngineFuzz {
     /// a decision moves `fin` to that decision's snapshot, which every decision here buries
     /// `sigma` deep, so the clamp to `prune_sigma` never binds.
     fn extend_with(&mut self, c: &mut Choices, txs: &[Arc<Transaction>]) {
+        self.extend_paying(c, txs, 0);
+    }
+
+    /// See `BlockGen::create_block` for `coins`.
+    fn extend_paying(&mut self, c: &mut Choices, txs: &[Arc<Transaction>], coins: usize) {
         self.gens.push(self.scene.gen.clone());
         self.gen_cites.push(self.cite.clone());
         if let Some((pointer, snapshot)) = self.citable.clone() {
@@ -1624,7 +1636,7 @@ impl EngineFuzz {
                 self.cite_snapshot = snapshot;
             }
         }
-        let block = cited_block(&mut self.scene.gen, &self.scene.miner.clone(), txs, &self.cite);
+        let block = cited_block_paying(&mut self.scene.gen, &self.scene.miner.clone(), txs, coins, &self.cite);
         self.main.push(Some(block.clone()));
         if c.unusual(64) {
             self.tf.push_instr_recv_pow(&block, self.next_fresh_peer, 0);
@@ -1800,6 +1812,7 @@ impl EngineFuzz {
         }
         let txs = std::mem::take(&mut self.pending);
         self.held.clear();
+        self.held_notes.clear();
         self.chainable.clear();
         // Expiring ones stay in the mempool, and their coins stay held.
         self.held.extend(self.expiring.iter().map(|(_, _, coin)| *coin));
@@ -1812,11 +1825,12 @@ impl EngineFuzz {
         }
     }
 
-    /// A bond of 10^8 zats to a member of the roster, so the roster's stake moves and the
+    /// A bond of 10^7 zats to a member of the roster, so the roster's stake moves and the
     /// writer's replay of it must follow. Inside the staking window it goes through the mempool
     /// and is mined later; outside it, a block holding it is refused.
     fn bond(&mut self, c: &mut Choices) {
-        let Some(coin) = self.coin() else { return self.extend(c) };
+        let free = self.scene.gen.ironwood.unspent().iter().find(|coin| !self.held_notes.contains(&coin.position())).copied();
+        let Some(coin) = free else { return self.extend_paying(c, &[], 1) };
         let staking = BFT_ROUNDS_PARAMETERS.staking;
         let target = match c.below(1 + self.scene.finalizers.len()) {
             0 => node_finalizer(),
@@ -1824,12 +1838,12 @@ impl EngineFuzz {
         };
         self.bonds_made += 1;
         let seed = format!("engine-bond-{}", self.bonds_made);
-        let tx = staking_tx_create_bond_funded(self.scene.gen.next_upgrade(), seed.as_bytes(), target, 100_000_000, &self.key, coin.clone());
+        let tx = staking_tx_create_bond_funded(&self.scene.gen, seed.as_bytes(), target, 10_000_000, &coin);
         let next_height = self.tip_height() + 1;
         if next_height % staking.period < staking.day_window {
             self.submit(c, &tx, 0);
             self.tf.push_instr_expect_mempool_contains(&tx, 0);
-            self.held.push(coin.0);
+            self.held_notes.push(coin.position());
             self.pending.push(tx);
         } else {
             let refused = cited_block(&mut self.scene.gen.clone(), &self.scene.miner.clone(), &[tx], &self.cite);
@@ -2220,6 +2234,7 @@ impl EngineFuzz {
         self.chainable.clear();
         self.expiring.clear();
         self.held.clear();
+        self.held_notes.clear();
         self.tf.push_instr_expect_bft_restores(1, Some(false), 0);
         self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
         self.round_ticks = 0;
@@ -2342,7 +2357,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut f = EngineFuzz {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
-        key: TestKey::new(b"crosslink test miner"), pending: Vec::new(), held: Vec::new(), bonds_made: 0,
+        key: TestKey::new(b"crosslink test miner"), pending: Vec::new(), held: Vec::new(), held_notes: Vec::new(), bonds_made: 0,
         cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, decisions: Vec::new(), recited: 0, fin: None,
         side_blocks: Vec::new(), next_stranger: STRANGERS_FROM, parent_known: true, round_start_tip: 0,
     };
@@ -3528,12 +3543,12 @@ fn replayed_redelegate(blocks_between: u32) -> Vec<u8> {
     let mut c = directed_choices();
     let mut g = FuzzGen::new(&params);
     let staking = params.staking;
-    fund(&mut g);
+    fund_bond(&mut g);
     while (g.height() + 1) % staking.period >= staking.day_window {
         mine(&mut g, &mut c, &[]);
     }
     let seed = b"crosslink fuzz replayed redelegate".to_vec();
-    let (create, _) = fuzz_create(&g, &mut c, &seed, 0, false);
+    let create = fuzz_create(&g, &mut c, &seed, 0, false);
     let created = TxId::from(create.hash());
     assert!(mine(&mut g, &mut c, &[create]));
 
@@ -3586,13 +3601,13 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     let mut c = directed_choices();
     let mut g = FuzzGen::new(&params);
     let staking = params.staking;
-    fund(&mut g);
+    fund_bond(&mut g);
     while (g.height() + 1) % staking.period >= staking.day_window {
         mine(&mut g, &mut c, &[]);
     }
     let seed = b"crosslink fuzz first bond spend".to_vec();
     let from = c.below(3);
-    let (create, _) = fuzz_create(&g, &mut c, &seed, from, false);
+    let create = fuzz_create(&g, &mut c, &seed, from, false);
     let created = TxId::from(create.hash());
     let key = create.staking_action().expect("a staking transaction").bond_key();
     assert!(mine(&mut g, &mut c, &[create]));
@@ -3694,22 +3709,22 @@ fn mine_bonds(gen: &mut BlockGen, chain: &mut Vec<Arc<Block>>, bonds: &mut [With
         let next_height = chain.len() as u32 + 1;
         let upgrade = gen.next_upgrade();
         let mut txs = Vec::new();
+        let coins = gen.ironwood.unspent();
+        // The first blocks' rewards fund the bonds.
+        let short = coins.len() < bonds.iter().filter(|bond| bond.prior.is_none()).count();
         let making = bonds.iter().filter(|bond| bond.made_at == next_height).count();
-        if making != 0 {
-            let coins = gen.mature_coinbases_for(&key);
-            assert!(coins.len() >= making, "a staking period matures a coinbase for each bond");
-            for (bond, coin) in bonds.iter_mut().filter(|bond| bond.made_at == next_height).zip(coins) {
-                let create = staking_tx_create_bond_funded(upgrade, &bond.seed, bond.target, bond.amount, &key, coin);
-                bond.prior = Some(create.clone());
-                txs.push(create);
-            }
+        assert!(coins.len() >= making, "the blocks before the staking day fund each bond");
+        for (bond, coin) in bonds.iter_mut().filter(|bond| bond.made_at == next_height).zip(coins) {
+            let create = staking_tx_create_bond_funded(gen, &bond.seed, bond.target, bond.amount, coin);
+            bond.prior = Some(create.clone());
+            txs.push(create);
         }
         for bond in bonds.iter_mut().filter(|bond| bond.unbonded_at == next_height) {
             let unbond = staking_tx_unbond(upgrade, &bond.seed, bond.prior.as_ref().expect("made a day earlier"));
             bond.prior = Some(unbond.clone());
             txs.push(unbond);
         }
-        chain.push(gen.next_block_with_txs(&key.address(), &txs));
+        chain.push(gen.next_block_paying(&key.address(), &txs, usize::from(short)));
     }
 }
 

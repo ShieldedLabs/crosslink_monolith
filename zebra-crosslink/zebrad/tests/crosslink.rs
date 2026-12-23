@@ -21,7 +21,7 @@ use zebra_chain::{
     parameters::{Network, NetworkUpgrade},
     sapling,
     serialization::*,
-    transaction::{LockTime, Transaction},
+    transaction::{IronwoodCoin, IronwoodCoins, LockTime, Transaction},
     work::{self, difficulty::CompactDifficulty},
 };
 use zebrad::crosslink::test_format::*;
@@ -2477,10 +2477,8 @@ struct BlockGen {
     // NOTE: these roots need updating if we include shielded transactions
     sapling_root: sapling::tree::Root,
     orchard_root: orchard::tree::Root,
-    // Ironwood (NU6.3) note-commitment root. Its type is orchard::tree::Root and its value is
-    // ignored by the chain-history commitment before NU6.3 (which regtest never reaches), so an
-    // empty tree root is correct for every block we generate.
-    ironwood_root: orchard::tree::Root,
+    // The Ironwood notes that fund bonds, and their tree, up to and including the tip.
+    ironwood: IronwoodCoins,
 
     history_tree: HistoryTree,
 
@@ -2510,7 +2508,7 @@ impl BlockGen {
             network: Network::new_regtest(Default::default()),
             sapling_root: sapling::tree::NoteCommitmentTree::default().root(),
             orchard_root: orchard::tree::NoteCommitmentTree::default().root(),
-            ironwood_root: orchard::tree::NoteCommitmentTree::default().root(),
+            ironwood: IronwoodCoins::default(),
             history_tree: HistoryTree::default(),
             pointer_history: History::new(Layer::Pow),
             tip: tip.clone(),
@@ -2559,6 +2557,7 @@ impl BlockGen {
             difficulty_threshold,
             extra_txs,
             zebra_chain::amount::Amount::zero(),
+            0,
         );
         let mut gen = BlockGen {
             network,
@@ -2566,7 +2565,7 @@ impl BlockGen {
             pointer_history,
             sapling_root: sapling::tree::NoteCommitmentTree::default().root(),
             orchard_root: orchard::tree::NoteCommitmentTree::default().root(),
-            ironwood_root: orchard::tree::NoteCommitmentTree::default().root(),
+            ironwood: IronwoodCoins::default(),
             tip: tip.clone(),
             utxos: Default::default(),
             certified,
@@ -2575,8 +2574,9 @@ impl BlockGen {
         gen
     }
 
-    /// Records `block`'s outputs as unspent and removes the outputs it spends.
+    /// Records `block`'s outputs and notes as unspent and removes those it spends.
     fn record_block(&mut self, block: &Block) {
+        self.ironwood.push_block(block);
         let height = block.coinbase_height().expect("generated blocks have a height");
         for tx in &block.transactions {
             for outpoint in tx.spent_outpoints() {
@@ -2732,6 +2732,29 @@ impl BlockGen {
         ))
     }
 
+    /// A coinbase that pays the miner's whole reward into `coins` Ironwood notes, which
+    /// `staking_tx_create_bond_funded` spends.
+    fn coin_coinbase(
+        network: &Network,
+        height: BlockHeight,
+        txs_fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+        coins: usize,
+    ) -> Transaction {
+        use zebra_chain::parameters::subsidy::{block_subsidy, v7_lockbox_deposits};
+
+        let subsidy = block_subsidy(height, network).expect("a regtest height has a subsidy");
+        let coinbase = zebra_chain::transaction::V7Coinbase {
+            height,
+            block_subsidy: subsidy,
+            lockbox_deposits: v7_lockbox_deposits(height, network, subsidy).expect("the deposits are valid amounts"),
+            transaction_fees: txs_fee,
+            ..Default::default()
+        };
+        IronwoodCoins::coinbase(network, coinbase, coins).expect("the coinbase is well formed")
+    }
+
+    /// `coins` is how many Ironwood notes the coinbase pays the miner's reward into. With 0, it pays
+    /// `miner_addr`.
     pub fn create_block(
         network: &Network,
         miner_addr: &Address,
@@ -2743,9 +2766,14 @@ impl BlockGen {
         difficulty_threshold: CompactDifficulty,
         extra_txs: &[Arc<Transaction>],
         txs_fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+        coins: usize,
     ) -> Arc<zebra_chain::block::Block> {
-        let coinbase_tx = BlockGen::fast_coinbase(network, miner_addr, height, txs_fee)
-            .unwrap_or_else(|| BlockGen::builder_coinbase(network, miner_addr, height, txs_fee));
+        let coinbase_tx = if coins > 0 {
+            BlockGen::coin_coinbase(network, height, txs_fee, coins)
+        } else {
+            BlockGen::fast_coinbase(network, miner_addr, height, txs_fee)
+                .unwrap_or_else(|| BlockGen::builder_coinbase(network, miner_addr, height, txs_fee))
+        };
 
         let mut transactions: Vec<Arc<Transaction>> = Vec::with_capacity(1 + extra_txs.len());
         transactions.push(coinbase_tx.into());
@@ -2839,10 +2867,28 @@ impl BlockGen {
         NetworkUpgrade::current(&self.network, height)
     }
 
+    /// The next block, with its miner's reward in `coins` Ironwood notes that the block after it
+    /// can already spend.
+    pub fn next_coin_block(&mut self, coins: usize) -> Arc<zebra_chain::block::Block> {
+        assert!(coins > 0);
+        let unpaid = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([0; 20]));
+        self.next_block_paying(&unpaid, &[], coins)
+    }
+
     pub fn next_block_with_txs(
         &mut self,
         miner_addr: &Address,
         extra_txs: &[Arc<Transaction>],
+    ) -> Arc<zebra_chain::block::Block> {
+        self.next_block_paying(miner_addr, extra_txs, 0)
+    }
+
+    /// See `create_block` for `coins`.
+    pub fn next_block_paying(
+        &mut self,
+        miner_addr: &Address,
+        extra_txs: &[Arc<Transaction>],
+        coins: usize,
     ) -> Arc<zebra_chain::block::Block> {
         // NOTE: it's not completely obvious where this should be done. Having it here allows for
         // tip modification by the user, but means that the history_tree is never visibly
@@ -2854,7 +2900,7 @@ impl BlockGen {
                 zebra_chain::primitives::zcash_history::BlockCommitmentTreeRoots {
                     sapling: &self.sapling_root,
                     orchard: &self.orchard_root,
-                    ironwood: &self.ironwood_root,
+                    ironwood: &self.ironwood.root(),
                 },
             )
             .unwrap();
@@ -2879,6 +2925,7 @@ impl BlockGen {
             difficulty_threshold,
             extra_txs,
             fees,
+            coins,
         );
         let tip = self.tip.clone();
         self.record_block(&tip);
@@ -3055,6 +3102,15 @@ fn matured_coinbases(
         }
         tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
+}
+
+/// Loads blocks until `count` Ironwood notes can each fund a bond of 1 ZEC in the next block, and
+/// returns those, oldest first.
+fn bond_coins(tf: &mut TF, gen: &mut BlockGen, count: usize) -> Vec<IronwoodCoin> {
+    while gen.ironwood.unspent().len() < count {
+        tf.push_instr_load_pow(&gen.next_coin_block(1), 0);
+    }
+    gen.ironwood.unspent()[..count].to_vec()
 }
 
 /// The mempool verified a transaction while its input was unspent; then a block spends that
@@ -3288,10 +3344,10 @@ fn crosslink_mempool_and_staking_state_instructions() {
     // new bond in its own block, so this checks only that the pool moved.
     let target = fixture_finalizer(b"staking-target");
     let target_pub_key = target.identity(&test_chain_id()).0;
-    let input = mature(&mut gen, &mut tf);
+    let coin = bond_coins(&mut tf, &mut gen, 1)[0];
     tf.push_instr_expect_pool_totals(0, 0, TEST_STAKE_IGNORED, 0);
     tf.push_instr_expect_finalizer_bank(target_pub_key, 0, 0);
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"funded-bond", target, 100_000_000, &key, input);
+    let bond = staking_tx_create_bond_funded(&gen, b"funded-bond", target, 100_000_000, &coin);
     let bond_key = bond.staking_action().expect("a staking transaction").bond_key().0;
     tf.push_instr_expect_bond(bond_key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
@@ -3819,40 +3875,40 @@ fn transparent_spend(
     signed_tx(upgrade, Some(key), &[input], change(fee), None, 0)
 }
 
-/// Bonds `amount_zats` to `target`, funded by `input` (locked to `key`), which also pays
-/// `mempool_fee`; the rest comes back to `key`. Unlike an input-less staking action,
-/// this pays a fee, so the mempool admits it.
+/// `action` in a transaction for the next block of `gen` that spends `coin`, pays the conventional
+/// fee and keeps the rest, so the mempool admits it. The bond key `bond_seed` names signs it; `None`
+/// is for an action that no bond key signs.
+fn funded_staking_tx(
+    gen: &BlockGen,
+    bond_seed: Option<&[u8]>,
+    action: zcash_primitives::transaction::StakingAction,
+    coin: &IronwoodCoin,
+) -> Arc<Transaction> {
+    let height = BlockHeight(gen.tip.coinbase_height().expect("generated blocks have a height").0 + 1);
+    let bond_key = bond_seed.map(|seed| zebrad::crosslink::test_format::test_finalizer_key(seed).0);
+    Arc::new(
+        gen.ironwood
+            .staking_transaction(&gen.network, height, coin, &action, bond_key)
+            .expect("the coin covers the action and the fee"),
+    )
+}
+
+/// Bonds `amount_zats` to `target_finalizer`, for the next block of `gen`, funded by `coin`.
 fn staking_tx_create_bond_funded(
-    upgrade: NetworkUpgrade,
+    gen: &BlockGen,
     bond_seed: &[u8],
     target_finalizer: zcash_primitives::bft::FinalizerAddress,
     amount_zats: u64,
-    key: &TestKey,
-    input: (zebra_chain::transparent::OutPoint, zebra_chain::transparent::Output),
+    coin: &IronwoodCoin,
 ) -> Arc<Transaction> {
-    use zcash_primitives::transaction::StakingAction;
-
-    let create = move |unique_pubkey, signature| StakingAction::Create {
+    let create = zcash_primitives::transaction::StakingAction::Create {
         amount_zats,
-        unique_pubkey,
+        unique_pubkey: zcash_primitives::bft::BondKey(zebrad::crosslink::test_format::test_finalizer_key(bond_seed).1 .0),
         bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
         target_finalizer,
-        signature,
+        signature: zcash_primitives::bft::BondSignature::NIL,
     };
-    let bonded = zebra_chain::amount::Amount::<zebra_chain::amount::NonNegative>::try_from(amount_zats)
-        .expect("a test bond amount is a valid amount");
-    let input_value = input.1.value;
-    let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
-        let spent = (bonded + fee).expect("bond plus fee is a valid amount");
-        vec![zebra_chain::transparent::Output::new(
-            (input_value - spent).expect("the input covers the bond and the fee"),
-            key.lock_script(),
-        )]
-    };
-    // The conventional fee depends only on the transaction's shape, not its amounts.
-    let draft = signed_tx(upgrade, Some(key), &[input.clone()], change(zebra_chain::amount::Amount::zero()), Some((bond_seed, &create)), 0);
-    let fee = mempool_fee(&draft);
-    signed_tx(upgrade, Some(key), &[input], change(fee), Some((bond_seed, &create)), 0)
+    funded_staking_tx(gen, Some(bond_seed), create, coin)
 }
 
 /// An action on an existing bond spends the bond's current transaction, `prior`: the one that made
@@ -3917,11 +3973,11 @@ fn crosslink_pow_block_with_staking_tx() {
     // A valid finalizer target: a fixture's address. It publishes no hot key, so the block holds
     // the bond alone.
     let target = zebrad::crosslink::test_format::test_finalizer_address(b"staking-target");
-    let [first, second] = <[_; 2]>::try_from(matured_coinbases(&mut tf, &mut gen, &key, 2)).expect("two matured coinbases");
+    let [first, second] = <[_; 2]>::try_from(bond_coins(&mut tf, &mut gen, 2)).expect("two coins");
 
     // The block's commitment is the ZIP-244 hashBlockCommitments, so this exercises both the
     // merkle root and the auth-data commitment accounting for the extra transaction.
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"staking-bond", target, 100_000_000, &key, first);
+    let bond = staking_tx_create_bond_funded(&gen, b"staking-bond", target, 100_000_000, &first);
     let block_with_tx = gen.next_block_with_txs(&miner, &[bond]);
     assert_eq!(block_with_tx.transactions.len(), 2);
     tf.push_instr_load_pow(&block_with_tx, 0);
@@ -3934,7 +3990,7 @@ fn crosslink_pow_block_with_staking_tx() {
 
     // Appending a transaction without rebuilding the header must be rejected: the merkle root and
     // commitment no longer match the transaction list.
-    let appended = staking_tx_create_bond_funded(gen.next_upgrade(), b"staking-bond-tampered", target, 100_000_000, &key, second);
+    let appended = staking_tx_create_bond_funded(&gen, b"staking-bond-tampered", target, 100_000_000, &second);
     let mut tampered = gen.next_block(&miner).as_ref().clone();
     tampered.transactions.push(appended);
     tf.push_instr_load_pow(&tampered, SHOULD_FAIL);
@@ -4248,8 +4304,9 @@ fn roster_source_scene(later: bool) {
     let miner = key.address();
     let mut gen = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
     let mut pow = vec![gen.tip.clone()];
-    for _ in 0..8 {
-        pow.push(gen.next_block(&miner));
+    for i in 0..8 {
+        // One block's reward funds the newcomer's bond, on the branch made below.
+        pow.push(if i == 0 { gen.next_coin_block(1) } else { gen.next_block(&miner) });
         tf.push_instr_load_pow(&gen.tip, 0);
     }
     let (mut height, mut ptr) = (0, FatPointerToTFC::null());
@@ -4275,8 +4332,7 @@ fn roster_source_scene(later: bool) {
     let new = fixture_finalizer(b"snapshot newcomer");
     let newcomer = new.identity(&test_chain_id());
     let bond = staking_tx_create_bond_funded(
-        gen.next_upgrade(), b"new stake", new, 100_000_000,
-        &key, gen.mature_coinbase_for(&key).expect("mature coinbase"),
+        &gen, b"new stake", new, 100_000_000, &gen.ironwood.unspent()[0],
     );
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
     let mut tail = Vec::new();
@@ -4335,11 +4391,9 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     let pub_key = target.identity(&test_chain_id());
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     let mut pow_common = vec![gen.tip.clone()];
-    while gen.mature_coinbase_for(&miner).is_none() {
-        pow_common.push(gen.next_block(&miner_addr));
-    }
-    let input = gen.mature_coinbase_for(&miner).expect("mined coinbase matured");
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"newcomer-bond", target, 100_000_000, &miner, input);
+    pow_common.push(gen.next_coin_block(1));
+    let coin = gen.ironwood.unspent()[0];
+    let bond = staking_tx_create_bond_funded(&gen, b"newcomer-bond", target, 100_000_000, &coin);
     pow_common.push(gen.next_block_with_txs(&miner_addr, &[bond]));
     for _ in 0..3 {
         pow_common.push(gen.next_block(&miner_addr));
@@ -4380,14 +4434,12 @@ fn bond_stamp_scene(name: &'static str, control: bool) {
 
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     let mut pow_common = vec![gen.tip.clone()];
-    while gen.mature_coinbase_for(&miner).is_none() {
-        pow_common.push(gen.next_block(&miner_addr));
-    }
+    pow_common.push(gen.next_coin_block(1));
     for block in &pow_common {
         tf.push_instr_load_pow(block, 0);
     }
-    let input = gen.mature_coinbase_for(&miner).expect("mined coinbase matured");
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"stamp-bond", target, 100_000_000, &miner, input);
+    let coin = gen.ironwood.unspent()[0];
+    let bond = staking_tx_create_bond_funded(&gen, b"stamp-bond", target, 100_000_000, &coin);
     let bonded = gen.next_block_with_txs(&miner_addr, &[bond]);
     if !control {
         assert_eq!(bonded.transactions.len(), 2, "no hot key is published for an address no fixture has");
@@ -4987,72 +5039,6 @@ fn crosslink_reject_pow_block_with_oversized_staking_amount() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// `coinbase` rebuilt as a version 7 transaction that also creates a bond of `amount_zats`, signed
-/// by the bond key. Its outputs are unchanged, so nothing pays for the bond.
-fn coinbase_creating_bond(
-    coinbase: &Transaction,
-    upgrade: NetworkUpgrade,
-    bond_seed: &[u8],
-    target_finalizer: zcash_primitives::bft::FinalizerAddress,
-    amount_zats: u64,
-) -> Transaction {
-    use zcash_primitives::transaction::StakingAction;
-
-    let (bond_signing_key, bond_pub_key) = zebrad::crosslink::test_format::test_finalizer_key(bond_seed);
-    let build = |signature: zcash_primitives::bft::BondSignature| Transaction::test_v7_with_staking(
-        upgrade,
-        coinbase.inputs(),
-        coinbase.outputs(),
-        LockTime::unlocked(),
-        coinbase.expiry_height().expect("a coinbase expires at its own height"),
-        Some(StakingAction::Create {
-            amount_zats,
-            unique_pubkey: zcash_primitives::bft::BondKey(bond_pub_key.0),
-            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
-            target_finalizer,
-            signature,
-        }),
-    );
-
-    let sighash = build(zcash_primitives::bft::BondSignature::NIL)
-        .sighasher(upgrade, Default::default(), Default::default())
-        .expect("a coinbase spends no previous output")
-        .v7_staking_sighash()
-        .expect("the transaction has a staking action");
-    build(zcash_primitives::bft::BondSignature(<[u8; 64]>::from(bond_signing_key.sign(sighash.as_ref()))))
-}
-
-/// A coinbase that creates a bond, with its outputs still paying the full subsidy, is rejected.
-/// Coinbase balance leaves staking value out, so this used to mint the bond from nothing. The bad
-/// block is built on a copy of the generator, so the good block at the same height follows it.
-#[test]
-fn crosslink_reject_pow_block_with_staking_action_in_coinbase() {
-    set_test_name(function_name!());
-    let mut tf = TF::new(&HARNESS_PARAMETERS);
-
-    let network = regtest_network(&HARNESS_PARAMETERS);
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
-    let mut gen =
-        BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
-    tf.push_instr_load_pow(&gen.tip, 0);
-
-    let target = fixture_finalizer(b"staking-target");
-    const BOND_ZATS: u64 = 1_000_000_000_000;
-    let upgrade = gen.next_upgrade();
-    let mut bad_gen = gen.clone();
-    let honest = bad_gen.next_block(&miner_addr);
-    let coinbase = coinbase_creating_bond(&honest.transactions[0], upgrade, b"coinbase-bond", target, BOND_ZATS);
-    tf.push_instr_load_pow(&bad_gen.tip_with_coinbase(&honest, coinbase), SHOULD_FAIL);
-
-    // Answering this needs the node still running, with its chain unchanged.
-    tf.push_instr_expect_pow_chain_length(2, 0);
-
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
-    tf.push_instr_expect_pow_chain_length(3, 0);
-
-    test_bytes(tf.write_to_bytes());
-}
-
 /// Harness parameters with a staking calendar a scene can withdraw on after `bonded_start`.
 ///
 /// `bonded_start` bonds the supplied finalizer at height BONDED_SHIFT, which the day window
@@ -5109,16 +5095,16 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     let withdrawn_at = (3 * staking.period).max(required + sigma + 2);
     assert!(withdrawn_at + 1 < 3 * staking.period + staking.day_window);
 
+    let seeds: [&[u8]; 3] = [b"bond-a", b"bond-b", b"bond-c"];
+    load(&mut tf, gen.next_coin_block(seeds.len()));
     while height(&gen) + 1 < created_at {
         load(&mut tf, gen.next_block(&miner));
     }
-    let seeds: [&[u8]; 3] = [b"bond-a", b"bond-b", b"bond-c"];
-    let inputs = matured_coinbases(&mut tf, &mut gen, &key, seeds.len());
     let upgrade = gen.next_upgrade();
     let creates: Vec<_> = seeds
         .iter()
-        .zip(inputs)
-        .map(|(seed, input)| staking_tx_create_bond_funded(upgrade, seed, target, AMOUNT, &key, input))
+        .zip(gen.ironwood.unspent())
+        .map(|(seed, coin)| staking_tx_create_bond_funded(&gen, seed, target, AMOUNT, coin))
         .collect();
     load(&mut tf, gen.next_block_with_txs(&miner, &creates));
     assert_eq!(height(&gen), created_at);
@@ -5294,9 +5280,10 @@ fn withdrawal_finality_scene(case: WithdrawalCase) -> Vec<u8> {
         model.bonds.iter().find(|bond| bond.0 == bond_key).expect("the bond was made above").1
     };
 
+    let block = gen.next_coin_block(1);
+    load(&mut tf, &mut blocks, block);
     mine_until(&mut gen, &mut tf, &mut blocks, created_at);
-    let input = gen.mature_coinbase_for(&key).expect("a coinbase has matured since bonded_start's");
-    let create = staking_tx_create_bond_funded(gen.next_upgrade(), BOND, target, BONDED, &key, input);
+    let create = staking_tx_create_bond_funded(&gen, BOND, target, BONDED, &gen.ironwood.unspent()[0]);
     let block = gen.next_block_with_txs(&miner, &[create.clone()]);
     load(&mut tf, &mut blocks, block);
     assert_eq!(height(&gen), created_at);
@@ -5407,6 +5394,7 @@ fn crosslink_staking_actions_follow_their_branch() {
     let mut right = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&right.tip, 0);
     let height = |g: &BlockGen| g.tip.coinbase_height().unwrap().0;
+    let coin = bond_coins(&mut tf, &mut right, 1)[0];
     while height(&right) + 1 < staking.period {
         tf.push_instr_load_pow(&right.next_block(&miner), 0);
     }
@@ -5416,8 +5404,7 @@ fn crosslink_staking_actions_follow_their_branch() {
     const BOND: &[u8] = b"fork-bond";
     let redelegate = |from, to, prior: &Arc<Transaction>| staking_tx_redelegate(upgrade, BOND, from, to, prior);
     let unbond = |prior: &Arc<Transaction>| staking_tx_unbond(upgrade, BOND, prior);
-    let input = right.mature_coinbase_for(&key).unwrap();
-    let create = staking_tx_create_bond_funded(upgrade, BOND, a, 100_000_000, &key, input);
+    let create = staking_tx_create_bond_funded(&right, BOND, a, 100_000_000, &coin);
     tf.push_instr_load_pow_rejected(&right.clone().next_block_with_txs(&miner, &[create.clone(), unbond(&create)]), "staking action delay");
     let first = redelegate(a, b, &create);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[create, first.clone()]), 0);
@@ -5493,13 +5480,13 @@ fn crosslink_staking_burns_precede_actions() {
         assert_eq!(g.tip.coinbase_height().unwrap().0 + 1, n);
     };
     let seeds: [&[u8]; 5] = [b"edge", b"inside", b"visit", b"unbond", b"active"];
-    let mut inputs = matured_coinbases(&mut tf, &mut gen, &key, seeds.len() + 1);
-    let last = inputs.pop().unwrap();
+    let mut coins = bond_coins(&mut tf, &mut gen, seeds.len() + 1);
+    let last = coins.pop().unwrap();
     until(&mut tf, &mut gen, activation - 2 * staking.period);
     let upgrade = gen.next_upgrade();
-    let bonds = seeds.into_iter().zip(inputs).map(|(seed, input)| {
+    let bonds = seeds.into_iter().zip(&coins).map(|(seed, coin)| {
         let target = if seed == b"visit" { safe } else { bad };
-        staking_tx_create_bond_funded(upgrade, seed, target, 10_000_000, &key, input)
+        staking_tx_create_bond_funded(&gen, seed, target, 10_000_000, coin)
     }).collect::<Vec<_>>();
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
 
@@ -5517,7 +5504,7 @@ fn crosslink_staking_burns_precede_actions() {
     tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active", &active)]), "burned");
     // The old balance burned before the first transaction. A new bond's
     // commission arrives after every transaction in the activation block.
-    let new = staking_tx_create_bond_funded(upgrade, b"new", bad, 100_000_000, &key, last);
+    let new = staking_tx_create_bond_funded(&gen, b"new", bad, 100_000_000, &last);
     let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
     tf.push_instr_load_pow_rejected(
         &gen.clone().next_block_with_txs(&miner, &[new.clone(), draw.clone()]),
@@ -5543,8 +5530,8 @@ fn crosslink_staking_burns_precede_actions() {
     }));
 }
 
-/// A test can mine to a key it holds and spend the matured coinbase with a fee: first a plain
-/// transparent spend, then a bond creation funded the same way. Each passes the mempool's ZIP-317
+/// A test can mine to a key it holds and spend the coinbase with a fee: first a plain transparent
+/// spend, then a bond creation funded by a shielded coinbase. Each passes the mempool's ZIP-317
 /// rules, and the block that mines it credits the fee to its coinbase (NU6 onward requires coinbase
 /// outputs to equal the subsidy, less the staking share, plus the fees exactly), so the node
 /// accepts the block and drops the transaction from its mempool.
@@ -5570,19 +5557,15 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     tf.push_instr_load_pow(&block, 0);
     tf.push_instr_expect_mempool_absent(&spend, 0);
 
-    // A bond funded by the next matured coinbase output.
-    while gen.mature_coinbase_for(&key).is_none() {
-        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
-    }
+    let coin = bond_coins(&mut tf, &mut gen, 1)[0];
     let target = fixture_finalizer(b"staking-target");
     let bond_seed = b"funded-bond";
     let bond = staking_tx_create_bond_funded(
-        gen.next_upgrade(),
+        &gen,
         bond_seed,
         target,
         100_000_000,
-        &key,
-        gen.mature_coinbase_for(&key).expect("matured above"),
+        &coin,
     );
     tf.push_instr_submit_tx(&bond, 0);
     tf.push_instr_expect_mempool_contains(&bond, 0);
@@ -5730,11 +5713,11 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 7);
+    let coins = bond_coins(&mut tf, &mut gen, 7);
     let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: 3 };
-    let bonds = inputs.into_iter().enumerate().map(|(i, input)| {
+    let bonds = coins.iter().enumerate().map(|(i, coin)| {
         let target = fixture_finalizer(format!("tie-finalizer-{i}").as_bytes());
-        let tx = staking_tx_create_bond_funded(gen.next_upgrade(), format!("tie-bond-{i}").as_bytes(), target, 10_000_000, &key, input);
+        let tx = staking_tx_create_bond_funded(&gen, format!("tie-bond-{i}").as_bytes(), target, 10_000_000, coin);
         model.bonds.push((tx.staking_action().unwrap().bond_key().0, 10_000_000, target.identity(&test_chain_id()).0));
         tx
     }).collect::<Vec<_>>();
@@ -5766,23 +5749,22 @@ fn crosslink_payout_splits_the_issuance_over_the_roster() {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let inputs = matured_coinbases(&mut tf, &mut gen, &key, SEATS + 1);
+    let coins = bond_coins(&mut tf, &mut gen, SEATS + 1);
 
     // Twelve bonds of 1 ZEC and one of 0.1 ZEC, each to its own finalizer.
     let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: SEATS };
     let mut bonds = Vec::new();
-    for (index, input) in inputs.into_iter().enumerate() {
+    for (index, coin) in coins.iter().enumerate() {
         // Not a registered fixture, so no hot-key certificate follows its bond: the payout rules
         // read no hot key.
         let finalizer = zebrad::crosslink::test_format::test_finalizer_address(format!("payout-finalizer-{index}").as_bytes());
         let amount = if index == SEATS { 10_000_000 } else { 100_000_000 };
         let bond = staking_tx_create_bond_funded(
-            gen.next_upgrade(),
+            &gen,
             format!("payout-bond-{index}").as_bytes(),
             finalizer,
             amount,
-            &key,
-            input,
+            coin,
         );
         model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.identity(&test_chain_id()).0));
         bonds.push(bond);
@@ -5809,13 +5791,13 @@ fn crosslink_new_bonds_must_be_a_power_of_10() {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let [input] = <[_; 1]>::try_from(matured_coinbases(&mut tf, &mut gen, &key, 1)).expect("one matured coinbase");
+    let coin = bond_coins(&mut tf, &mut gen, 1)[0];
     let target = fixture_finalizer(b"power-of-10-target");
     let bond = |gen: &BlockGen, amount: u64| {
-        staking_tx_create_bond_funded(gen.next_upgrade(), b"power-of-10", target, amount, &key, input.clone())
+        staking_tx_create_bond_funded(gen, b"power-of-10", target, amount, &coin)
     };
 
-    let refused = bond(&gen, 150_000_000);
+    let refused = bond(&gen, 50_000_000);
     tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[refused]), "power of 10");
     let accepted = bond(&gen, 100_000_000);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[accepted]), 0);
@@ -5893,19 +5875,19 @@ fn bft_rounds_scene_with(
     params: &zcash_primitives::bft::ZcashCrosslinkParameters,
     txs_at: &dyn Fn(u32, NetworkUpgrade, &[u16; 3]) -> Vec<Arc<Transaction>>,
 ) -> BftRoundsScene {
-    const STAKE: u64 = 100_000_000;
+    const STAKE: u64 = 10_000_000;
     let network = regtest_network(params);
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    // Each member's stake is its base stake plus RANK_STEP for each member below it in identity
+    // Each member's stake is its base stake plus the one of RANK_STAKES for its place in identity
     // order, so members of one base stake keep the roster order their identities give them as
     // rewards accrue: issuance pays a rounding remainder of a few zats to one member, which would
     // otherwise reorder members of equal stake, and a certificate's signers must be in roster
     // order.
-    const RANK_STEP: u64 = 1_000_000;
+    const RANK_STAKES: [u64; 4] = [0, 10_000, 100_000, 1_000_000];
     let node = node_finalizer().identity(&test_chain_id());
     // Within the indices the harness connects by itself.
     let n = SYNTHETIC_FINALIZERS_MAX_N;
@@ -5916,7 +5898,7 @@ fn bft_rounds_scene_with(
             .collect();
         let identities: Vec<[u8; 32]> = members.iter().map(|(identity, _)| *identity).collect();
         for (identity, stake) in &mut members {
-            *stake += RANK_STEP * identities.iter().filter(|other| *other < identity).count() as u64;
+            *stake += RANK_STAKES[identities.iter().filter(|other| *other < identity).count()];
         }
         members
     };
@@ -5934,14 +5916,27 @@ fn bft_rounds_scene_with(
 
     let addresses = std::iter::once(node_finalizer())
         .chain(finalizers.iter().map(|&k| fixture_finalizer(synthetic_finalizer_seed(k.into()).as_bytes())));
-    let members = addresses.zip(member_pub_keys.iter().map(|&(_, stake)| stake));
-    let inputs = matured_coinbases(tf, &mut gen, &key, 4);
-    let bonds: Vec<Arc<Transaction>> = inputs
-        .into_iter()
+    // A bond is a power of 10, so a member has a bond for each unit of each digit of its stake.
+    let members: Vec<_> = addresses
+        .zip(member_pub_keys.iter().map(|&(_, stake)| stake))
+        .flat_map(|(finalizer, stake)| {
+            (1..=8)
+                .map(|exponent| 10u64.pow(exponent))
+                .flat_map(move |power| (0..stake / power % 10).map(move |_| (finalizer, power)))
+        })
+        .collect();
+    for _ in 0..3 {
+        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+    }
+    tf.push_instr_load_pow(&gen.next_coin_block(members.len()), 0);
+    let bonds: Vec<Arc<Transaction>> = gen
+        .ironwood
+        .unspent()
+        .iter()
         .zip(members)
         .enumerate()
-        .map(|(i, (input, (finalizer, stake)))| {
-            staking_tx_create_bond_funded(gen.next_upgrade(), format!("bft-rounds-bond-{i}").as_bytes(), finalizer, stake, &key, input)
+        .map(|(i, (coin, (finalizer, amount)))| {
+            staking_tx_create_bond_funded(&gen, format!("bft-rounds-bond-{i}").as_bytes(), finalizer, amount, coin)
         })
         .collect();
     let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
@@ -6035,12 +6030,10 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(1, 0, None, 0);
 
-    let miner = TestKey::new(b"crosslink test miner");
     let newcomer = fixture_finalizer(b"after-roster-cut");
-    let bonds: Vec<_> = matured_coinbases(&mut tf, &mut scene.gen, &miner, 4)
-        .into_iter().enumerate().map(|(i, input)| staking_tx_create_bond_funded(
-            scene.gen.next_upgrade(), format!("late-stake-{i}").as_bytes(),
-            newcomer, 100_000_000, &miner, input,
+    let bonds: Vec<_> = bond_coins(&mut tf, &mut scene.gen, 4)
+        .iter().enumerate().map(|(i, coin)| staking_tx_create_bond_funded(
+            &scene.gen, format!("late-stake-{i}").as_bytes(), newcomer, 100_000_000, coin,
         )).collect();
     tf.push_instr_load_pow(&scene.gen.next_block_with_txs(&scene.miner, &bonds), 0);
     tf.push_instr_expect_pow_tip(&scene.gen.tip.hash(), 0);
@@ -7309,13 +7302,12 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
 
     let addresses = std::iter::once(node_finalizer())
         .chain(finalizers.iter().map(|&k| fixture_finalizer(synthetic_finalizer_seed(k.into()).as_bytes())));
-    let inputs = matured_coinbases(tf, &mut gen, &key, 12);
-    let bonds: Vec<Arc<Transaction>> = inputs
-        .into_iter()
+    let bonds: Vec<Arc<Transaction>> = bond_coins(tf, &mut gen, 12)
+        .iter()
         .zip(addresses)
         .enumerate()
-        .map(|(i, (input, finalizer))| {
-            staking_tx_create_bond_funded(gen.next_upgrade(), format!("twelve-seats-bond-{i}").as_bytes(), finalizer, SEAT_STAKE, &key, input)
+        .map(|(i, (coin, finalizer))| {
+            staking_tx_create_bond_funded(&gen, format!("twelve-seats-bond-{i}").as_bytes(), finalizer, SEAT_STAKE, coin)
         })
         .collect();
     let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
@@ -8181,8 +8173,8 @@ const SUPPLIED_STAKE: u64 = 100_000_000;
 /// `i + 1 + BONDED_SHIFT`.
 const BONDED_SHIFT: usize = 3;
 
-/// The start of a supplied-BFT scene: loads blocks mined to the test miner until a coinbase
-/// matures, a block bonding SUPPLIED_FINALIZER, and one more. Returns the generator at that last
+/// The start of a supplied-BFT scene: loads a block mined to the test miner, one whose reward
+/// funds a bond, a block bonding SUPPLIED_FINALIZER, and one more. Returns the generator at that last
 /// block, which the scene treats as its first, so even a BFT genesis whose headers start at it
 /// finalizes the bond: its snapshot is the bond block.
 fn bonded_start(tf: &mut TF, network: Network) -> BlockGen {
@@ -8190,9 +8182,9 @@ fn bonded_start(tf: &mut TF, network: Network) -> BlockGen {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let [input] = <[_; 1]>::try_from(matured_coinbases(tf, &mut gen, &key, 1)).expect("one matured coinbase");
+    let coin = bond_coins(tf, &mut gen, 1)[0];
     let finalizer = fixture_finalizer(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"supplied-bond", finalizer, SUPPLIED_STAKE, &key, input);
+    let bond = staking_tx_create_bond_funded(&gen, b"supplied-bond", finalizer, SUPPLIED_STAKE, &coin);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
     tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     let height = gen.tip.coinbase_height().expect("generated blocks have a height").0 as usize;
@@ -8319,14 +8311,14 @@ fn with_fixture_certificates(
     out
 }
 
-/// Loads blocks mined to `key` until one of its coinbase outputs matures, then a block bonding it
+/// Loads a block whose reward funds a bond, then a block mined to `key` that makes the bond,
 /// to the fixture finalizer named `seed`: an identity publishes a hot key only while it has stake.
 /// The finalizer is not a registered fixture, so no certificate follows the bond.
 /// Returns the PoW chain's length after that block.
 fn bond_to_fixture(tf: &mut TF, gen: &mut BlockGen, key: &TestKey, seed: &[u8]) -> usize {
-    let input = matured_coinbases(tf, gen, key, 1).pop().expect("one input matured");
+    let coin = bond_coins(tf, gen, 1)[0];
     let target = zebrad::crosslink::test_format::test_finalizer_address(seed);
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), &[b"bond to ", seed].concat(), target, 100_000_000, key, input);
+    let bond = staking_tx_create_bond_funded(gen, &[b"bond to ", seed].concat(), target, 100_000_000, &coin);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&key.address(), &[bond]), 0);
     gen.tip.coinbase_height().expect("generated blocks have a height").0 as usize + 1
 }
@@ -8646,42 +8638,35 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let mut inputs = matured_coinbases(&mut tf, &mut gen, &key, 2);
-    let input = inputs.pop().expect("two inputs matured");
-    // Pays the conversion's fee, so the mempool judges it on its authorization alone.
-    let fee_input = inputs.pop().expect("two inputs matured");
+    // The second pays the conversion's fee, so the mempool judges it on its authorization alone.
+    let [coin, fee_coin] = <[_; 2]>::try_from(bond_coins(&mut tf, &mut gen, 2)).expect("two coins");
 
     let finalizer = fixture_finalizer(SEED);
-    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"conversion-bond", finalizer, 100_000_000, &key, input);
+    let bond = staking_tx_create_bond_funded(&gen, b"conversion-bond", finalizer, 100_000_000, &coin);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
     tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     let rotation = hot_key_tx(gen.next_upgrade(), fixture_hot_key_certificate(SEED, chain_id, 1));
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[rotation]), 0);
 
     let convert = |gen: &BlockGen, signer: &zcash_primitives::bft::scheme::SecretKey| {
-        let action = |unique_pubkey: zcash_primitives::bft::BondKey, signature| {
-            StakingAction::ConvertFinalizerReward {
-                unique_pubkey,
-                signature,
-                bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
-                this_finalizer: finalizer.identity(&test_chain_id()),
-                amount_zats: AMOUNT,
-                finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
-                    signer,
-                    &chain_id,
-                    finalizer.identity(&test_chain_id()),
-                    &unique_pubkey,
-                    AMOUNT,
-                )
-                .expect("a hot key signs"),
-            }
+        const NEW_BOND: &[u8] = b"conversion-new-bond";
+        let unique_pubkey = zcash_primitives::bft::BondKey(zebrad::crosslink::test_format::test_finalizer_key(NEW_BOND).1 .0);
+        let action = StakingAction::ConvertFinalizerReward {
+            unique_pubkey,
+            signature: zcash_primitives::bft::BondSignature::NIL,
+            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
+            this_finalizer: finalizer.identity(&test_chain_id()),
+            amount_zats: AMOUNT,
+            finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
+                signer,
+                &chain_id,
+                finalizer.identity(&test_chain_id()),
+                &unique_pubkey,
+                AMOUNT,
+            )
+            .expect("a hot key signs"),
         };
-        let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
-            vec![zebra_chain::transparent::Output::new((fee_input.1.value - fee).expect("the input covers the fee"), key.lock_script())]
-        };
-        let staking = Some((&b"conversion-new-bond"[..], &action as &dyn Fn(_, _) -> _));
-        let draft = signed_tx(gen.next_upgrade(), Some(&key), &[fee_input.clone()], change(zebra_chain::amount::Amount::zero()), staking, 0);
-        signed_tx(gen.next_upgrade(), Some(&key), &[fee_input.clone()], change(mempool_fee(&draft)), staking, 0)
+        funded_staking_tx(gen, Some(NEW_BOND), action, &fee_coin)
     };
     if control {
         let conversion = convert(&gen, &fixture_hot_secret(SEED, 1));
@@ -8876,24 +8861,14 @@ fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force_contr
     hot_key_reorg_scene(function_name!(), false);
 }
 
-/// `certificate` in a transaction that spends `input` (locked to `key`) back to `key`, paying
-/// `mempool_fee`, as the mempool takes it.
+/// `certificate` in a transaction funded by `coin`, as the mempool takes it.
 fn hot_key_tx_funded(
-    upgrade: NetworkUpgrade,
+    gen: &BlockGen,
     certificate: zcash_primitives::bft::hot_key::HotKeyCertificate,
-    key: &TestKey,
-    input: (zebra_chain::transparent::OutPoint, zebra_chain::transparent::Output),
+    coin: &IronwoodCoin,
 ) -> Arc<Transaction> {
-    let certificate = Arc::new(certificate);
-    let publish = move |_, _| zcash_primitives::transaction::StakingAction::PublishHotKey(certificate.clone());
-    let input_value = input.1.value;
-    let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
-        vec![zebra_chain::transparent::Output::new((input_value - fee).expect("the input covers the fee"), key.lock_script())]
-    };
-    // The bond seed only names a key whose signature the certificate's action ignores.
-    let draft = signed_tx(upgrade, Some(key), &[input.clone()], change(zebra_chain::amount::Amount::zero()), Some((b"unused", &publish)), 0);
-    let fee = mempool_fee(&draft);
-    signed_tx(upgrade, Some(key), &[input], change(fee), Some((b"unused", &publish)), 0)
+    let publish = zcash_primitives::transaction::StakingAction::PublishHotKey(Arc::new(certificate));
+    funded_staking_tx(gen, None, publish, coin)
 }
 
 /// A bond targets an identity, and its version-2 certificate is mined. Anyone may wrap that
@@ -8913,16 +8888,15 @@ fn hot_key_mempool_scene(name: &'static str, control: bool) {
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     bond_to_fixture(&mut tf, &mut gen, &key, SEED);
-    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 2);
+    let coins = bond_coins(&mut tf, &mut gen, 2);
 
     let mined = fixture_hot_key_certificate(SEED, chain_id, 2);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[hot_key_tx(gen.next_upgrade(), mined.clone())]), 0);
 
     let first = hot_key_tx_funded(
-        gen.next_upgrade(),
+        &gen,
         if control { fixture_hot_key_certificate(SEED, chain_id, 3) } else { mined },
-        &key,
-        inputs[0].clone(),
+        &coins[0],
     );
     if control {
         tf.push_instr_submit_tx(&first, 0);
@@ -8933,7 +8907,7 @@ fn hot_key_mempool_scene(name: &'static str, control: bool) {
         tf.push_instr_expect_mempool_absent(&first, 0);
     }
 
-    let newest = hot_key_tx_funded(gen.next_upgrade(), fixture_hot_key_certificate(SEED, chain_id, 4), &key, inputs[1].clone());
+    let newest = hot_key_tx_funded(&gen, fixture_hot_key_certificate(SEED, chain_id, 4), &coins[1]);
     tf.push_instr_submit_tx(&newest, 0);
     tf.push_instr_expect_mempool_contains(&newest, 0);
     tf.push_instr_expect_mempool_absent(&first, 0);
@@ -9259,14 +9233,13 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let identities: Vec<[u8; 32]> = cold_identities.iter().map(|identity| identity.identity).collect();
     let stakes = [STAKE, STAKE, STAKE, 10 * STAKE];
 
-    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 4);
-    let bonds: Vec<Arc<Transaction>> = inputs
-        .into_iter()
+    let bonds: Vec<Arc<Transaction>> = bond_coins(&mut tf, &mut gen, 4)
+        .iter()
         .zip(cold_identities.iter().zip(stakes))
         .enumerate()
-        .map(|(i, (input, (cold_identity, stake)))| {
+        .map(|(i, (coin, (cold_identity, stake)))| {
             let address = zcash_primitives::bft::FinalizerAddress::of(cold_identity);
-            staking_tx_create_bond_funded(gen.next_upgrade(), format!("strict-bond-{i}").as_bytes(), address, stake, &key, input)
+            staking_tx_create_bond_funded(&gen, format!("strict-bond-{i}").as_bytes(), address, stake, coin)
         })
         .collect();
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
