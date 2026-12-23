@@ -304,6 +304,9 @@ impl ZebradConfig {
                 // Nightly builds reach the nightly nodes and use the nightly network magic below: a
                 // build uses either every @Nightly line or every @Featurenet line.
                 network_initial_peers: vec![
+                    "[::ffff:95.179.185.109]:12001:-fCmrBqp:DdOxtSCY__TI7WNJ3V_ze4rnfN8-OnLUyNv0sr4lWX4".to_owned(), // @Nightly
+                    "[::ffff:45.76.22.55]:12001:-fCmrBqp:taY1CD7BYSY2Em2VihflUG1ouHpSK9ckAzi_6S-A-08".to_owned(), // @Nightly
+                    "[::ffff:167.179.76.133]:12001:-fCmrBqp:rzACOFvNGn7uq1CSyADDVQJuWMOG9h670Jhg_U3vLGM".to_owned(), // @Nightly
                     // "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4".to_owned(), // @Featurenet
                     // "[::ffff:70.34.220.94]:12001:-fCmrBqp:CgjQzIjxFknQOJfxKP4H5adl3uzGfAN1D0219Q3JSyw".to_owned(), // @Featurenet
                     // "[::ffff:64.177.44.176]:12001:-fCmrBqp:jY7963HX-GzMkOhi1c7kxmeKXC4juGhwY2l4NlQheBs".to_owned(), // @Featurenet
@@ -314,6 +317,9 @@ impl ZebradConfig {
             network: zebra_network::config::Config {
                 initial_testnet_peers: {
                     let mut peers = indexmap::IndexSet::new();
+                    peers.insert("95.179.185.109:8233".to_owned()); // @Nightly
+                    peers.insert("45.76.22.55:8233".to_owned()); // @Nightly
+                    peers.insert("167.179.76.133:8233".to_owned()); // @Nightly
                     // peers.insert("45.63.75.9:8233".to_owned()); // @Featurenet
                     // peers.insert("70.34.220.94:8233".to_owned()); // @Featurenet
                     // peers.insert("64.177.44.176:8233".to_owned()); // @Featurenet
