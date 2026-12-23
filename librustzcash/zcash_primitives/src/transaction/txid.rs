@@ -25,12 +25,14 @@ use super::{
         transparent::TransparentEffectsBytes,
     },
     components::transparent::{write_outpoint, write_script, write_txout},
+    staking::{StakingAction, write_bond_authorization},
     uninterpreted,
     zip248::{
         BUNDLE_DIGEST_LENGTH, BundleDigestProvider, BundleId, BundleType, BundleVariant,
         V7DigestError,
     },
 };
+use crate::bft::BondSignature;
 use crate::encoding::{StateWrite, WriteBytesExt};
 
 #[cfg(test)]
@@ -148,6 +150,9 @@ const ZCASH_V7_ORCHARD_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardH_v7";
 const ZCASH_V7_ORCHARD_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthOrchaH_v7";
 const ZCASH_V7_IRONWOOD_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIronwd_Hash";
 const ZCASH_V7_IRONWOOD_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHash";
+// The staking bundles share these: `hash_v7_effects_bundles` tags each digest with its bundle type.
+const ZCASH_V7_STAKING_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdStakingH_v7";
+const ZCASH_V7_STAKING_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthStakeH_v7";
 pub(crate) const ZCASH_V7_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdEffBnd_Hash";
 pub(crate) const ZCASH_V7_AUTH_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthBnd__Hash";
 
@@ -1102,6 +1107,22 @@ fn orchard_action_parts(action: &OrchardActionBytes) -> OrchardActionDigestParts
         enc_ciphertext: *action.enc_ciphertext(),
         out_ciphertext: *action.out_ciphertext(),
     }
+}
+
+/// Hashes a staking bundle's effecting payload.
+pub(crate) fn hash_v7_staking_effects_bytes(action: &StakingAction) -> Blake2bHash {
+    let mut h = hasher(ZCASH_V7_STAKING_HASH_PERSONALIZATION);
+    action
+        .write_effects(&mut h)
+        .expect("writing to a hasher is infallible");
+    h.finalize()
+}
+
+/// Hashes a staking bundle's authorizing payload.
+pub(crate) fn hash_v7_staking_auth_bytes(signature: &BondSignature) -> Blake2bHash {
+    let mut h = hasher(ZCASH_V7_STAKING_AUTH_HASH_PERSONALIZATION);
+    write_bond_authorization(signature, &mut h).expect("writing to a hasher is infallible");
+    h.finalize()
 }
 
 /// [ZIP 248 §A.1.0](https://zips.z.cash/zip-0248#a-1-0-transparent-auth-digest)

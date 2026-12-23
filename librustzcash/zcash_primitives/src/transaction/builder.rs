@@ -23,7 +23,7 @@ use zcash_protocol::{
 use zcash_script::{op, opcode::PushValue, script};
 
 use crate::transaction::{
-    EffectsOnly, Transaction, TransactionData, TxVersion, coinbase,
+    EffectsOnly, StakingAction, Transaction, TransactionData, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
@@ -37,9 +37,12 @@ use std::sync::mpsc::Sender;
 
 #[cfg(feature = "circuits")]
 use {
+    crate::bft::BondSignature,
     crate::transaction::{
         Authorization, Coinbase, Unauthorized,
+        bytes::{V7AuthBundleBytes, V7EffectBundleBytes},
         sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
+        uninterpreted,
     },
     ::sapling::prover::{OutputProver, SpendProver},
     ::transparent::{
@@ -47,7 +50,7 @@ use {
         bundle::Bundle as TransactionTransparentBundle,
         sighash::{SighashType, SignableTransparentInput, TransparentAuthorizingContext},
     },
-    alloc::vec::Vec,
+    alloc::{collections::BTreeMap, vec::Vec},
 };
 
 #[cfg(feature = "transparent-inputs")]
@@ -106,6 +109,11 @@ pub enum Error<FE, SE = Infallible> {
     InsufficientFunds(ZatBalance),
     /// PCZT does not preserve a nonzero ZIP 233 amount.
     Zip233UnsupportedByPczt,
+    /// PCZT does not carry staking actions.
+    StakingUnsupportedByPczt,
+    /// The staking action needs its bond key's signature, and [`Builder::put_staking_action`]
+    /// was given no signing key.
+    StakingSigningKeyNotAvailable,
     /// The transaction has inputs in excess of outputs and fees; the user must
     /// add a change output.
     ChangeRequired(ZatBalance),
@@ -231,6 +239,12 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             ),
             Error::Zip233UnsupportedByPczt => {
                 write!(f, "PCZT does not support a nonzero ZIP 233 amount")
+            }
+            Error::StakingUnsupportedByPczt => {
+                write!(f, "PCZT does not support staking actions")
+            }
+            Error::StakingSigningKeyNotAvailable => {
+                write!(f, "The staking action's bond signing key is missing")
             }
             Error::ChangeRequired(amount) => write!(
                 f,
@@ -1235,6 +1249,29 @@ impl<P: Parameters> PcztParts<P> {
     }
 }
 
+/// The entry a transaction that carries `action` has among its retained bundles.
+#[cfg(feature = "circuits")]
+fn staking_bundles(
+    action: Option<&StakingAction>,
+    bond_signature: Option<BondSignature>,
+) -> BTreeMap<BundleType, uninterpreted::Bundle> {
+    action
+        .map(|action| {
+            let bundle_type = action.bundle_type();
+            let bundle = uninterpreted::Bundle::from_parts(
+                V7EffectBundleBytes::Staking(action.unsigned()),
+                bond_signature.map(|signature| V7AuthBundleBytes::Staking {
+                    bundle_type,
+                    signature,
+                }),
+            )
+            .expect("only a bond-signed action is given a signature");
+            (bundle_type, bundle)
+        })
+        .into_iter()
+        .collect()
+}
+
 /// Generates a [`Transaction`] from its inputs and outputs.
 pub struct Builder<P, U> {
     params: P,
@@ -1249,6 +1286,8 @@ pub struct Builder<P, U> {
     orchard_builder: Option<orchard::builder::Builder>,
     orchard_bundle_version: Option<orchard::bundle::BundleVersion>,
     ironwood_builder: Option<orchard::builder::Builder>,
+    /// The staking action and, if a bond key signs it, that key.
+    staking_action: Option<(StakingAction, Option<ed25519_zebra::SigningKey>)>,
     _progress_notifier: U,
 }
 
@@ -1396,6 +1435,16 @@ impl<P, U> Builder<P, U> {
             ));
         }
 
+        if self.staking_action.is_some()
+            && (version != TxVersion::V7 || !self.consensus_branch_id.allows_staking())
+        {
+            return Err(Error::TargetIncompatible(
+                self.consensus_branch_id,
+                version,
+                None,
+            ));
+        }
+
         let orchard_available = version.has_orchard() && self.consensus_branch_id.has_orchard();
         if !orchard_available && self.orchard_in_use() {
             return Err(Error::TargetIncompatible(
@@ -1412,6 +1461,7 @@ impl<P, U> Builder<P, U> {
                 BranchId::Nu6_3 => true,
                 BranchId::Nu7 => true,
                 BranchId::Nu8 => true,
+                BranchId::Crosslink => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
                 _ => false,
@@ -1531,6 +1581,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder,
             orchard_bundle_version,
             ironwood_builder,
+            staking_action: None,
             _progress_notifier: (),
         }
     }
@@ -1559,6 +1610,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder: self.orchard_builder,
             orchard_bundle_version: self.orchard_bundle_version,
             ironwood_builder: self.ironwood_builder,
+            staking_action: self.staking_action,
             _progress_notifier,
         }
     }
@@ -1857,7 +1909,21 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         Ok(())
     }
 
-    /// Returns the sum of the transparent, Sapling, Orchard, Ironwood, and any
+    /// Puts a staking action in the transaction and selects version 7, which carries it.
+    ///
+    /// `signing_key` is the key of the bond that the action names. Every action needs it but
+    /// [`StakingAction::PublishHotKey`], which no bond key signs. The action's own
+    /// bond signature is ignored.
+    pub fn put_staking_action(
+        &mut self,
+        action: StakingAction,
+        signing_key: Option<ed25519_zebra::SigningKey>,
+    ) {
+        self.staking_action = Some((action, signing_key));
+        self.tx_version = TxVersion::V7;
+    }
+
+    /// Returns the sum of the transparent, Sapling, Orchard, Ironwood, staking, and any
     /// experimental ZIP 233 value balances.
     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
         let value_balances = [
@@ -1883,6 +1949,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         .map_err(|_| BalanceError::Overflow)
                 },
             )?,
+            self.staking_action
+                .as_ref()
+                .map_or(Some(ZatBalance::zero()), |(action, _)| {
+                    let deltas = action.value_pool_deltas()?;
+                    deltas.into_iter().map(|(_, value)| value).sum()
+                })
+                .ok_or(BalanceError::Overflow)?,
             -ZatBalance::from(self.zip233_amount),
         ];
 
@@ -1969,7 +2042,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         )
                     })
                     .map_err(FeeError::Bundle)?,
-                ironwood_actions,
+                // A staking action is one ZIP 317 logical action, and the fee rule only ever adds
+                // this count to the other shielded actions.
+                ironwood_actions + usize::from(self.staking_action.is_some()),
             )
             .map_err(FeeError::FeeRule)
     }
@@ -2234,6 +2309,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // from the authorized bundle (which records no input values).
         let transparent_value_balance = transparent_value_balance(&self.transparent_builder)?;
         let transparent_bundle = build_transparent(self.transparent_builder)?;
+        let (staking_action, bond_signing_key) = self.staking_action.unzip();
+        let bond_signing_key = bond_signing_key.flatten();
+        let staking_deltas = match &staking_action {
+            Some(action) => action.value_pool_deltas().ok_or(BalanceError::Overflow)?,
+            None => Vec::new(),
+        };
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -2327,14 +2408,18 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             },
             Some((zip248::BundleType::ZIP233_NSM, -self.zip233_amount)),
         ];
-        let vp_deltas = zip248::ValuePoolDeltas::from_entries(entries.into_iter().flatten().map(
-            |(ty, value)| {
-                (
-                    zip248::BundleId::new(ty, zip248::BundleVariant::DEFAULT),
-                    value,
-                )
-            },
-        ))
+        let vp_deltas = zip248::ValuePoolDeltas::from_entries(
+            entries
+                .into_iter()
+                .flatten()
+                .chain(staking_deltas)
+                .map(|(ty, value)| {
+                    (
+                        zip248::BundleId::new(ty, zip248::BundleVariant::DEFAULT),
+                        value,
+                    )
+                }),
+        )
         .expect("derived entries have distinct bundle types");
 
         // We don't support constructing Sprout bundles.
@@ -2358,9 +2443,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             coinbase_bundle,
-            Default::default(),
+            staking_bundles(staking_action.as_ref(), None),
         )
-        .expect("builder constructs only recognized bundles with empty unrecognized maps");
+        .expect("builder constructs only recognized bundles, and staking requires v7");
         if is_v7 {
             check_v7_signature_counts::<_, FE, SE>(&unauthed_tx)?;
             unauthed_tx
@@ -2374,6 +2459,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // Version 7 signs a distinct digest per shielded Spend, action and binding
         // signature, so compute them before the transaction is consumed. Earlier versions
         // sign one digest shared by every shielded bundle and input.
+        let mut bond_signature = None;
         let (mut unauthed_tx, transparent_bundle, v7_shielded_sighashes, shielded_sig_commitment) =
             if is_v7 {
                 let cache = V7SighashData::from_authorizing_context(&unauthed_tx, &())
@@ -2420,6 +2506,17 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     .transparent_bundle()
                     .map(|b| authorize_transparent(b, BuilderSighashData::V7(&cache)))
                     .transpose()?;
+                if let Some(action) = staking_action.as_ref().filter(|a| a.is_bond_signed()) {
+                    let signing_key =
+                        bond_signing_key.ok_or(Error::StakingSigningKeyNotAvailable)?;
+                    let sighash: [u8; 32] = *cache
+                        .signature_hash(&V7SignatureContext::Staking {
+                            bundle_type: action.bundle_type(),
+                        })
+                        .map_err(Error::Sighash)?
+                        .as_ref();
+                    bond_signature = Some(BondSignature(signing_key.sign(&sighash).to_bytes()));
+                }
                 (unauthed_tx, transparent, Some(shielded), None)
             } else {
                 let cache = PrecomputedSighashData::new(unauthed_tx, &()).map_err(Error::Digest)?;
@@ -2581,9 +2678,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             unauthed_tx.coinbase_bundle().cloned(),
-            Default::default(),
+            staking_bundles(staking_action.as_ref(), bond_signature),
         )
-        .expect("builder constructs only recognized bundles with empty unrecognized maps");
+        .expect("builder constructs only recognized bundles, and staking requires v7");
 
         // V7 freezing also validates the serialized bundle payload sizes.
         Ok(BuildResult {
@@ -2622,7 +2719,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// V7 validation failures return [`Error::V7Consensus`],
     /// [`Error::TooManySignatureIndices`], [`Error::PcztBalance`], or the
     /// pool-specific `Error::*Pczt` effects-extraction error.
-    /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`].
+    /// Coinbase configurations return [`Error::CoinbaseUnsupportedByPczt`], and staking
+    /// actions [`Error::StakingUnsupportedByPczt`].
     /// When NU8 is active at the target height, returns [`Error::SaplingPoolDeposit`]
     /// if the Sapling outputs are worth more than the Sapling spends.
     /// PQ inputs and outputs require V7 and NU8 activation at the target height;
@@ -2636,6 +2734,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         if self.build_config.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
+        }
+        if self.staking_action.is_some() {
+            return Err(Error::StakingUnsupportedByPczt);
         }
         if self.zip233_amount != Zatoshis::ZERO
             && !(cfg!(feature = "unstable-pczt-v3") && self.tx_version == TxVersion::V7)

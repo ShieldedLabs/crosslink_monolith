@@ -82,7 +82,7 @@ fn hybrid_sizes_are_the_drafts() {
 #[test]
 fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     use crate::bft::{BftHeight64, PubKeyID, TFCHash, Vote, VoteNamespace, VOTE_SIGNATURE_CONTEXT};
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
     let seed: u64 = rand::random();
     eprintln!("seed {seed}");
     let mut rng = StdRng::seed_from_u64(seed);
@@ -94,17 +94,17 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
         *blake3::keyed_hash(h.finalize().as_bytes(), key).as_bytes()
     };
     let random_vote = |rng: &mut StdRng| Vote {
-        validator_address: PubKeyID(rng.r#gen()),
-        value: TFCHash(rng.r#gen()),
-        height: BftHeight64(rng.r#gen::<u64>() >> rng.gen_range(0..64)),
-        typ: rng.r#gen(),
-        round: (rng.r#gen::<u32>() >> rng.gen_range(1..32)) as i32,
+        validator_address: PubKeyID(rng.random()),
+        value: TFCHash(rng.random()),
+        height: BftHeight64(rng.random::<u64>() >> rng.random_range(0..64)),
+        typ: rng.random(),
+        round: (rng.random::<u32>() >> rng.random_range(1..32)) as i32,
     };
 
     for _ in 0..100_000 {
         let mut key = [0; BLINCS_PUBLIC_KEY_BYTES];
         rng.fill(&mut key[..]);
-        let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.r#gen()));
+        let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.random()));
         assert_eq!(
             blincs_vote_message(&key, &namespace.signed_vote_bytes(&vote.to_bytes())),
             prover_message(&key, &vote, &namespace.0),
@@ -115,26 +115,26 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
 
     let mut refused = [0u32; 5];
     while refused.iter().any(|&count| count < 8) {
-        let key = SecretKey::derive(Scheme::Blincs, &rng.r#gen(), rng.r#gen()).unwrap();
+        let key = SecretKey::derive(Scheme::Blincs, &rng.random(), rng.random()).unwrap();
         let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
         for _ in 0..4 {
-            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.r#gen()));
+            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.random()));
             let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
             let Signature::Blincs(body) = &signature else { unreachable!() };
             let id = blincs_verify::SignetId::from_bytes(&public);
             assert!(id.verify(&prover_message(&public, &vote, &namespace.0), body).is_ok());
-            vote.validator_address = PubKeyID(rng.r#gen());
+            vote.validator_address = PubKeyID(rng.random());
             let verifies = |vote: &Vote, namespace: &VoteNamespace| {
                 key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
             };
             assert!(verifies(&vote, &namespace));
-            let changed = rng.gen_range(0..refused.len());
+            let changed = rng.random_range(0..refused.len());
             match changed {
-                0 => vote.value.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
-                1 => vote.height.0 ^= 1 << rng.gen_range(0..64),
-                2 => vote.round ^= 1 << rng.gen_range(0..31),
+                0 => vote.value.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
+                1 => vote.height.0 ^= 1 << rng.random_range(0..64),
+                2 => vote.round ^= 1 << rng.random_range(0..31),
                 3 => vote.typ = !vote.typ,
-                _ => namespace.0[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
+                _ => namespace.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
             }
             assert!(!verifies(&vote, &namespace), "field {changed}");
             refused[changed] += 1;

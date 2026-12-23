@@ -106,7 +106,7 @@ criterion.workspace = true
 incrementalmerkletree = { workspace = true, features = ["legacy-api", "test-dependencies"] }
 proptest.workspace = true
 assert_matches.workspace = true
-rand = { workspace = true, features = ["sys_rng"] }
+rand = { workspace = true, features = ["std", "std_rng", "sys_rng", "thread_rng"] }
 rand_xorshift.workspace = true
 serde_json.workspace = true
 transparent = { workspace = true, features = ["test-dependencies", "pq-verification"] }

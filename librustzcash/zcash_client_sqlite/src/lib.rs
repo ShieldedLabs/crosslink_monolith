@@ -4849,6 +4849,65 @@ mod tests {
         }
     }
 
+    /// The proposal path signs a later action on a bond with a key derived from the terms of
+    /// its create action, which it finds by scanning the stored raw transactions.
+    #[test]
+    fn get_bond_create_action_finds_a_stored_create() {
+        use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::transaction::{
+            Authorized, StakingAction, TransactionData, TxVersion,
+            bytes::{V7AuthBundleBytes, V7EffectBundleBytes},
+            uninterpreted::Bundle,
+            zip248::ValuePoolDeltas,
+        };
+        use zcash_protocol::consensus::{BlockHeight, BranchId};
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+
+        // The bond is empty, because nothing in this transaction pays for one.
+        let create = StakingAction::Create {
+            amount_zats: 0,
+            unique_pubkey: BondKey([0xab; 32]),
+            bond_salt: BondSalt([0x5a; 32]),
+            target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
+            signature: BondSignature([0x5c; 64]),
+        };
+        let bundle_type = create.bundle_type();
+        let bundle = Bundle::from_parts(
+            V7EffectBundleBytes::Staking(create.unsigned()),
+            Some(V7AuthBundleBytes::Staking { bundle_type, signature: create.signature() }),
+        )
+        .unwrap();
+        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TxVersion::V7,
+            BranchId::Crosslink,
+            0,
+            BlockHeight::from_u32(5),
+            ValuePoolDeltas::empty(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [(bundle_type, bundle)].into_iter().collect(),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        crate::wallet::put_tx_data(st.wallet().conn(), &tx, None, None, None, BlockHeight::from_u32(1))
+            .unwrap();
+
+        let find = |key| {
+            crate::wallet::get_bond_create_action(st.wallet().conn(), st.network(), BondKey([key; 32])).unwrap()
+        };
+        assert_eq!(find(0xab), Some(create));
+        assert_eq!(find(0xac), None);
+    }
+
     #[test]
     fn get_subtree_root_round_trips_put_subtree_roots() {
         let mut st = TestBuilder::new()

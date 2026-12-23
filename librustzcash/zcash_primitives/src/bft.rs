@@ -732,10 +732,9 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
         // bonds, one more, with its staking day at its start, to bond and publish hot keys, and
         // then the first gap wider than the reorg limit. A build uses either every @Nightly line
         // or every @Featurenet line.
-        staking_height: 150, // @Nightly
+        staking_height: zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT,
         roster_height: 300, // @Nightly
         activation_height: 1_301, // @Nightly
-        // staking_height: 2 * crate::transaction::STAKING_PERIOD, // @Featurenet
         // roster_height: 3 * crate::transaction::STAKING_PERIOD // @Featurenet
         //     + crate::transaction::STAKING_DAY_WINDOW,
         // activation_height: 7 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet

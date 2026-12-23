@@ -3454,6 +3454,7 @@ pub(crate) fn get_bond_create_action<P: Parameters>(
     params: &P,
     bond_key: zcash_primitives::bft::BondKey,
 ) -> Result<Option<zcash_primitives::transaction::StakingAction>, SqliteClientError> {
+    let chain_tip = chain_tip_height(conn)?;
     let mut stmt = conn.prepare(
         "SELECT raw, mined_height, expiry_height FROM transactions WHERE raw IS NOT NULL",
     )?;
@@ -3468,6 +3469,7 @@ pub(crate) fn get_bond_create_action<P: Parameters>(
             &raw,
             mined.map(BlockHeight::from),
             expiry.map(BlockHeight::from),
+            chain_tip,
         );
         let Ok((_, tx)) = parsed else {
             continue;

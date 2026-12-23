@@ -609,7 +609,7 @@ impl TransactionBytes {
                 V7EffectBundleBytes::Ironwood(_) => {
                     ironwood_digest = Some(bundle.effects_digest(provider)?);
                 }
-                V7EffectBundleBytes::Opaque(_) => {
+                V7EffectBundleBytes::Staking(_) | V7EffectBundleBytes::Opaque(_) => {
                     unknown_effect_digests
                         .push((bundle.digest_key(), bundle.effects_digest(provider)?));
                 }

@@ -776,6 +776,7 @@ mod tests {
                 let supported = match branch {
                     BranchId::Nu6_3 | BranchId::Nu7 => version == V6_TX_VERSION,
                     BranchId::Nu8 => true,
+                    BranchId::Crosslink => true,
                     #[cfg(zcash_unstable = "nutachyon")]
                     BranchId::NuTachyon => true,
                     _ => false,

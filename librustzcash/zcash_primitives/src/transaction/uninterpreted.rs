@@ -5,6 +5,7 @@ use core::fmt;
 use corez::io;
 
 use super::{
+    StakingAction,
     bytes::{V7AuthBundleBytes, V7EffectBundleBytes},
     zip248::BundleId,
 };
@@ -94,6 +95,22 @@ impl Bundle {
     /// Returns the retained effects.
     pub fn effects(&self) -> &V7EffectBundleBytes {
         &self.effects
+    }
+
+    /// Returns the staking action, without its bond signature, if this is a staking pool's bundle.
+    ///
+    /// Staking bundles are interpreted, but are kept here because there is one per
+    /// transaction at most and no typed slot for it.
+    pub fn staking_action(&self) -> Option<&StakingAction> {
+        match &self.effects {
+            V7EffectBundleBytes::Staking(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if this is a staking bundle whose bond signature is missing.
+    pub(super) fn lacks_bond_signature(&self) -> bool {
+        self.auth.is_none() && self.staking_action().is_some_and(StakingAction::is_bond_signed)
     }
 
     /// Returns retained authorizing data, if present.

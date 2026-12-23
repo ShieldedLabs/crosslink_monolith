@@ -4831,16 +4831,16 @@ mod zip248_tests {
             )
             .unwrap();
             vp.set_fee(Zatoshis::from_u64(1_000).unwrap()).unwrap();
-            // Unknown: bundleType 8 (sorts after all known types)
+            // Unknown: bundleType 20 (sorts after all known types)
             vp.insert(
-                zip248::BundleType::new(8).expect("bundle type is in range"),
+                zip248::BundleType::new(20).expect("bundle type is in range"),
                 zip248::BundleVariant::new(0).expect("bundle variant is in range"),
                 ZatBalance::from_i64(99_000).unwrap(),
             )
             .unwrap();
             // Two unknown bundle types inserted in reverse order: the map must
             // emit them by bundle type.
-            for (bundle_type, value) in [(10u64, 2i64), (9u64, 1i64)] {
+            for (bundle_type, value) in [(22u64, 2i64), (21u64, 1i64)] {
                 vp.insert(
                     zip248::BundleType::new(bundle_type).expect("bundle type is in range"),
                     zip248::BundleVariant::new(0).expect("bundle variant is in range"),
@@ -4855,7 +4855,7 @@ mod zip248_tests {
                 .iter()
                 .map(|entry| entry.bundle_type().to_u64())
                 .collect();
-            assert_eq!(types, vec![3, 5, 8, 9, 10]);
+            assert_eq!(types, vec![3, 5, 20, 21, 22]);
         }
     }
 

@@ -2,7 +2,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::println;
 
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_xorshift::XorShiftRng;
 
 use super::*;
@@ -135,45 +135,45 @@ fn random_bytes<const N: usize>(rng: &mut XorShiftRng) -> [u8; N] {
 }
 
 fn random_certificate(rng: &mut XorShiftRng) -> Certificate {
-    let density = rng.gen_range(0.01..1.0);
-    let mut seats: Vec<usize> = (0..128).filter(|_| rng.gen_bool(density)).collect();
+    let density = rng.random_range(0.01..1.0);
+    let mut seats: Vec<usize> = (0..128).filter(|_| rng.random_bool(density)).collect();
     if seats.is_empty() {
-        seats.push(rng.gen_range(0..128));
+        seats.push(rng.random_range(0..128));
     }
     Certificate::from_signers(seats.into_iter().map(|seat| (seat, TaggedSignature::ed25519(random_bytes(rng)))))
         .expect("increasing seats below 128")
 }
 
 fn random_tfc(rng: &mut XorShiftRng) -> TFC {
-    let height: u32 = rng.gen_range(0..80);
+    let height: u32 = rng.random_range(0..80);
     let mut history = History::new(Layer::Bft);
     let mut parent = FatPointerToTFC::null();
     for parent_height in 0..height {
         let (round, certificate) = match parent_height {
             0 => (0, Certificate::EMPTY),
-            _ => (rng.r#gen::<u32>() >> 1, random_certificate(rng)),
+            _ => (rng.random::<u32>() >> 1, random_certificate(rng)),
         };
         parent = FatPointerToTFC::from_parts(
             TFCHash(random_bytes(rng)), BftHeight64(parent_height.into()), round, certificate,
         );
         history.extend(leaf(&parent)).unwrap();
     }
-    let headers = (0..rng.gen_range(0..4))
+    let headers = (0..rng.random_range(0..4))
         .map(|_| BcBlockHeader {
             version: 4,
             prev_block: crate::block::BlockHash(random_bytes(rng)),
             merkle_root: random_bytes(rng),
             final_sapling_root: random_bytes(rng),
-            time: rng.r#gen(),
-            bits: rng.r#gen(),
+            time: rng.random(),
+            bits: rng.random(),
             nonce: random_bytes(rng),
             solution: random_bytes::<16>(rng).to_vec(),
         })
         .collect();
-    let slashforks = (0..rng.gen_range(0..3))
+    let slashforks = (0..rng.random_range(0..3))
         .map(|_| SlashForkConfig {
-            pow_activation_height: BlockHeight64(rng.r#gen()),
-            bft_certificate_height: BftHeight64(rng.r#gen()),
+            pow_activation_height: BlockHeight64(rng.random()),
+            bft_certificate_height: BftHeight64(rng.random()),
             terminated_finalizers: vec![PubKeyID(random_bytes(rng))],
         })
         .collect();
@@ -185,7 +185,7 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
         fat_pointer_history_path: Vec::new(),
         headers,
         slashforks,
-        do_not_include_until_bc_height: BlockHeight64(rng.r#gen()),
+        do_not_include_until_bc_height: BlockHeight64(rng.random()),
     };
     tfc.set_parent_history(&history);
     tfc
@@ -217,23 +217,23 @@ fn fuzz_one_body_for_each_tfc_hash() {
         for _ in 0..8 {
             let mut changed = bytes.clone();
             let mut ledger_changed = false;
-            match rng.gen_range(0..6) {
+            match rng.random_range(0..6) {
                 kind @ 0..=2 => {
                     let (range, count) = match kind {
                         0 => (0..ledger.len(), &mut in_ledger),
                         1 => (ledger.len()..path_at, &mut in_pointer),
                         _ => (path_at..bytes.len(), &mut in_path),
                     };
-                    changed[rng.gen_range(range)] ^= 1 << rng.gen_range(0..8);
+                    changed[rng.random_range(range)] ^= 1 << rng.random_range(0..8);
                     ledger_changed = kind == 0;
                     *count += 1;
                 }
                 3 => {
-                    changed.truncate(rng.gen_range(0..bytes.len()));
+                    changed.truncate(rng.random_range(0..bytes.len()));
                     cut += 1;
                 }
                 4 => {
-                    changed.extend((0..rng.gen_range(1..100)).map(|_| rng.r#gen::<u8>()));
+                    changed.extend((0..rng.random_range(1..100)).map(|_| rng.random::<u8>()));
                     extended += 1;
                 }
                 _ => {

@@ -28,6 +28,9 @@ pub mod tests;
 mod pq_tests;
 
 #[cfg(test)]
+mod staking_tests;
+
+#[cfg(test)]
 mod zip248_pq_vectors;
 
 #[cfg(test)]
@@ -296,6 +299,7 @@ impl TxVersion {
             BranchId::Nu6_3 => TxVersion::V6,
             BranchId::Nu7 => TxVersion::V6,
             BranchId::Nu8 => TxVersion::V6,
+            BranchId::Crosslink => TxVersion::V6,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => TxVersion::V7,
         }
@@ -330,7 +334,7 @@ impl TxVersion {
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => false, // ZIP 2003
-                Nu8 => false,
+                Nu8 | Crosslink => false,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => false,
             },
@@ -339,7 +343,7 @@ impl TxVersion {
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
                 Nu7 => true,
-                Nu8 => true,
+                Nu8 | Crosslink => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
             },
@@ -348,7 +352,7 @@ impl TxVersion {
                 | Nu6_1 | Nu6_2 => false,
                 Nu6_3 => true, // Ironwood / NU6.3
                 Nu7 => true,   // NU7 retains the existing v6 transaction format.
-                Nu8 => true,
+                Nu8 | Crosslink => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
             },
@@ -1434,9 +1438,42 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns bundle components not interpreted as typed data.
     ///
     /// Entries retain their exact type and variant identifiers, effects, and any
-    /// authorizing data.
+    /// authorizing data. A staking bundle is among them, although it is interpreted;
+    /// see [`Self::staking_action`].
     pub fn uninterpreted_bundles(&self) -> &BTreeMap<BundleType, uninterpreted::Bundle> {
         &self.uninterpreted_bundles
+    }
+
+    /// Returns the staking action, with its bond signature if the transaction has one.
+    ///
+    /// Consensus allows one at most; see [`Self::check_v7_consensus_rules`].
+    pub fn staking_action(&self) -> Option<StakingAction> {
+        let (bundle, action) = self
+            .uninterpreted_bundles
+            .values()
+            .find_map(|bundle| Some((bundle, bundle.staking_action()?)))?;
+        let mut action = action.clone();
+        if let Some(V7AuthBundleBytes::Staking { signature, .. }) = bundle.auth() {
+            action.set_signature(*signature);
+        }
+        Some(action)
+    }
+
+    /// Returns what the staking pools together pay into the transaction, negative for what
+    /// they take from it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the total is outside the monetary range, which
+    /// [`Self::check_v7_consensus_rules`] rules out.
+    pub fn staking_value_balance(&self) -> Result<ZatBalance, BalanceError> {
+        // Three deltas, each within the monetary range, fit in an i64.
+        let total: i64 = BundleType::STAKING
+            .into_iter()
+            .filter_map(|bundle_type| self.value_pool_deltas.value_delta(bundle_type))
+            .map(i64::from)
+            .sum();
+        ZatBalance::from_i64(total)
     }
 
     /// Removes and returns the Sapling bundle, if present.
@@ -2047,9 +2084,14 @@ impl TransactionData<Authorized> {
         })
     }
 
-    /// Rejects retained byte entries that typed serialization cannot interpret.
-    fn reject_unrecognized_bundles(&self) -> io::Result<()> {
-        if !self.uninterpreted_bundles.is_empty() {
+    /// Rejects retained byte entries that typed serialization to `body_version` cannot
+    /// interpret: all but version 7's staking bundles.
+    fn reject_unrecognized_bundles(&self, body_version: TxVersion) -> io::Result<()> {
+        if self
+            .uninterpreted_bundles
+            .values()
+            .any(|bundle| body_version != TxVersion::V7 || bundle.staking_action().is_none())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "retained bundles cannot be frozen or serialized as typed transactions",
@@ -2239,7 +2281,7 @@ impl TransactionData<Authorized> {
     ///
     /// The typed fields must first pass [`Self::check_v7_representability`].
     fn v7_body(&self) -> io::Result<V7TransactionBodyBytes> {
-        self.reject_unrecognized_bundles()?;
+        self.reject_unrecognized_bundles(TxVersion::V7)?;
         let value_pool_deltas = self.value_pool_deltas.to_wire_entries();
         let mut effect_bundles = Vec::new();
         let mut auth_bundles = Vec::new();
@@ -2274,6 +2316,17 @@ impl TransactionData<Authorized> {
             effect_bundles.push(V7EffectBundleBytes::Ironwood(effects));
             auth_bundles.push(V7AuthBundleBytes::Ironwood(auth));
         }
+        // The staking bundle types sort after all of the above.
+        for bundle in self.uninterpreted_bundles.values() {
+            if bundle.lacks_bond_signature() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a staking bundle has no bond signature",
+                ));
+            }
+            effect_bundles.push(bundle.effects().clone());
+            auth_bundles.extend(bundle.auth().cloned());
+        }
         V7TransactionBodyBytes::from_parts(value_pool_deltas, effect_bundles, auth_bundles)
     }
 
@@ -2288,11 +2341,12 @@ impl TransactionData<Authorized> {
     /// present shielded bundle's balance must equal its map entry (absent means
     /// zero), all value pool deltas must sum to zero, the consensus branch ID
     /// must be nonzero, and empty effecting bundles must be omitted.
-    /// Retained effecting or authorizing byte entries are rejected.
+    /// Retained effecting or authorizing byte entries are rejected, except a staking
+    /// bundle, which must have its bond signature.
     /// This does not check network activation or other contextual consensus
     /// rules; `check_v7_contextual_rules` requires an inclusion height.
     pub fn freeze(self) -> io::Result<Transaction> {
-        self.reject_unrecognized_bundles()?;
+        self.reject_unrecognized_bundles(self.version)?;
         self.validate_effects_version_consistency(self.version)?;
 
         // A v7 body has additional structural invariants, such as one variant
@@ -2356,13 +2410,16 @@ fn v7_auth_for_conversion<'a>(
     }
 }
 
-/// Retains uninterpreted effect/auth pairs without shifting the remaining entries.
+/// Retains uninterpreted effect/auth pairs, and the staking bundle, without shifting the
+/// remaining entries.
 fn v7_retained_for_conversion(
     body: Cow<'_, V7TransactionBodyBytes>,
 ) -> Result<BTreeMap<BundleType, uninterpreted::Bundle>, V7ConversionError> {
     let is_retained = |effects: &V7EffectBundleBytes, auth: Option<&V7AuthBundleBytes>| {
-        matches!(effects, V7EffectBundleBytes::Opaque(_))
-            || auth.is_some_and(V7AuthBundleBytes::has_unsupported_sighash_info)
+        matches!(
+            effects,
+            V7EffectBundleBytes::Opaque(_) | V7EffectBundleBytes::Staking(_)
+        ) || auth.is_some_and(V7AuthBundleBytes::has_unsupported_sighash_info)
     };
     let mut bundles = BTreeMap::new();
     match body {
@@ -2393,6 +2450,12 @@ fn v7_retained_for_conversion(
                 }
             }
         }
+    }
+    if let Some((&bundle_type, _)) = bundles
+        .iter()
+        .find(|(_, bundle)| bundle.lacks_bond_signature())
+    {
+        return Err(V7ConversionError::MissingAuthorization { bundle_type });
     }
     Ok(bundles)
 }
@@ -2905,7 +2968,7 @@ impl Transaction {
     /// `body_version` selects the format of the body independently of the
     /// version header, as required by the version-specific `write_v*` methods.
     fn to_bytes(&self, body_version: TxVersion) -> io::Result<TransactionBytes> {
-        self.reject_unrecognized_bundles()?;
+        self.reject_unrecognized_bundles(body_version)?;
         self.validate_effects_version_consistency(body_version)?;
         let transparent = || {
             self.transparent_bundle.as_ref().map_or_else(
@@ -3055,7 +3118,7 @@ impl Transaction {
     }
 
     pub fn write_v5<W: Write>(&self, writer: W) -> io::Result<()> {
-        self.reject_unrecognized_bundles()?;
+        self.reject_unrecognized_bundles(TxVersion::V5)?;
         if self.sprout_bundle.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3066,7 +3129,7 @@ impl Transaction {
     }
 
     pub fn write_v6<W: Write>(&self, writer: W) -> io::Result<()> {
-        self.reject_unrecognized_bundles()?;
+        self.reject_unrecognized_bundles(TxVersion::V6)?;
         if self.sprout_bundle.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3584,9 +3647,9 @@ pub enum V7ConversionError {
     },
     /// A variant-0 coinbase bundle has authorizing data.
     CoinbaseAuthorization,
-    /// A shielded bundle is missing authorization needed for typed conversion.
+    /// A shielded or staking bundle is missing authorization needed for typed conversion.
     MissingAuthorization {
-        /// The shielded bundle type.
+        /// The bundle type.
         bundle_type: BundleType,
     },
     /// An effects-only projection would discard unsupported `sighashInfo`.
@@ -4076,6 +4139,28 @@ pub enum V7ConsensusError {
     MissingInputSideCondition,
     /// The transaction satisfies none of the ZIP 248 output-side conditions.
     MissingOutputSideCondition,
+    /// The transaction has more than one staking bundle.
+    MultipleStakingBundles,
+    /// A coinbase transaction has a staking bundle.
+    CoinbaseStaking,
+    /// A bundle of this type accompanies a staking bundle. Staked value comes from the Ironwood
+    /// pool and returns to it.
+    StakingCompanion {
+        /// The bundle type that may not accompany a staking bundle.
+        bundle_type: BundleType,
+    },
+    /// The staking action's amount exceeds the monetary range.
+    StakingAmountOutOfRange,
+    /// A staking pool's value pool delta differs from what the staking action moves, which is
+    /// zero in a transaction without one.
+    StakingValueMismatch {
+        /// The staking pool's bundle type.
+        bundle_type: BundleType,
+        /// The delta that follows from the staking action.
+        expected: ZatBalance,
+        /// The delta encoded in `mValuePoolDeltas`.
+        actual: ZatBalance,
+    },
 }
 
 impl core::fmt::Display for V7ConsensusError {
@@ -4265,6 +4350,28 @@ impl core::fmt::Display for V7ConsensusError {
                 f,
                 "transaction satisfies none of the ZIP 248 output-side conditions"
             ),
+            V7ConsensusError::MultipleStakingBundles => {
+                f.write_str("transaction has more than one staking bundle")
+            }
+            V7ConsensusError::CoinbaseStaking => {
+                f.write_str("coinbase transaction has a staking bundle")
+            }
+            V7ConsensusError::StakingCompanion { bundle_type } => {
+                write!(f, "bundle type {bundle_type} accompanies a staking bundle")
+            }
+            V7ConsensusError::StakingAmountOutOfRange => {
+                f.write_str("staking amount exceeds the monetary range")
+            }
+            V7ConsensusError::StakingValueMismatch {
+                bundle_type,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "staking bundle type {bundle_type} has value pool delta {}, but the staking action moves {}",
+                i64::from(*actual),
+                i64::from(*expected)
+            ),
         }
     }
 }
@@ -4291,6 +4398,66 @@ fn check_v7_network_context<P: zcash_protocol::consensus::Parameters>(
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// Checks the staking rules that [`Self::check_v7_consensus_rules`] documents.
+    fn check_v7_staking_rules(&self) -> Result<(), V7ConsensusError> {
+        let mut actions = self
+            .uninterpreted_bundles
+            .values()
+            .filter_map(uninterpreted::Bundle::staking_action);
+        let action = actions.next();
+        if !self.consensus_branch_id.allows_staking()
+            && let Some(bundle_type) = action.map(StakingAction::bundle_type).or_else(|| {
+                let mut types = self.value_pool_deltas.iter().map(|(&t, _)| t);
+                types.find(|t| t.is_staking())
+            })
+        {
+            return Err(V7ConsensusError::UnregisteredBundleType { bundle_type });
+        }
+        if actions.next().is_some() {
+            return Err(V7ConsensusError::MultipleStakingBundles);
+        }
+
+        let deltas = match action {
+            Some(action) => action
+                .value_pool_deltas()
+                .ok_or(V7ConsensusError::StakingAmountOutOfRange)?,
+            None => vec![],
+        };
+        for bundle_type in BundleType::STAKING {
+            let expected = deltas
+                .iter()
+                .find(|(delta_type, _)| *delta_type == bundle_type)
+                .map_or(ZatBalance::zero(), |&(_, value)| value);
+            let actual = self
+                .value_pool_deltas
+                .value_delta(bundle_type)
+                .unwrap_or(ZatBalance::zero());
+            if actual != expected {
+                return Err(V7ConsensusError::StakingValueMismatch {
+                    bundle_type,
+                    expected,
+                    actual,
+                });
+            }
+        }
+
+        if action.is_some() {
+            if self.coinbase_bundle.is_some() {
+                return Err(V7ConsensusError::CoinbaseStaking);
+            }
+            for (bundle_type, present) in [
+                (BundleType::TRANSPARENT, self.transparent_bundle.is_some()),
+                (BundleType::SAPLING, self.sapling_bundle.is_some()),
+                (BundleType::ORCHARD, self.orchard_bundle.is_some()),
+            ] {
+                if present {
+                    return Err(V7ConsensusError::StakingCompanion { bundle_type });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Checks transaction-local V7 rules and network availability at `height`.
     ///
     /// `height` is the actual containing or target block height, not the
@@ -4326,7 +4493,8 @@ impl<A: Authorization> TransactionData<A> {
                 ]
                 .into_iter()
                 .filter_map(|(bundle_type, present)| present.then_some(bundle_type)),
-            );
+            )
+            .chain(self.uninterpreted_bundles.keys().copied());
         for bundle_type in types {
             if !bundle_type.is_available(params, height) {
                 return Err(V7ConsensusError::BundleNotActivated { bundle_type });
@@ -4352,7 +4520,14 @@ impl<A: Authorization> TransactionData<A> {
     /// with an absent entry interpreted as zero. Orchard and Ironwood slots require
     /// `orchard_v3` and `ironwood_v3` bundles, respectively. Block- and UTXO-context checks
     /// remain the consumer's responsibility; see [`TransactionBytes::validate_v7`].
-    /// Retained bundles return [`V7ConsensusError::UnsupportedBundles`].
+    /// Retained bundles other than staking bundles return
+    /// [`V7ConsensusError::UnsupportedBundles`].
+    ///
+    /// Staking bundle types and value pool deltas are unregistered before Crosslink's branch.
+    /// A transaction has one staking bundle at most, never in a coinbase transaction and with
+    /// no transparent, Sapling or Orchard bundle beside it, and the staking pools' value pool
+    /// deltas are exactly [`StakingAction::value_pool_deltas`].
+    ///
     /// Network activation is not inferred from the branch ID or expiry height;
     /// use [`Self::check_v7_contextual_rules`] with the inclusion height.
     ///
@@ -4365,7 +4540,11 @@ impl<A: Authorization> TransactionData<A> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
         }
-        if !self.uninterpreted_bundles.is_empty() {
+        if self
+            .uninterpreted_bundles
+            .values()
+            .any(|bundle| bundle.staking_action().is_none())
+        {
             return Err(V7ConsensusError::UnsupportedBundles);
         }
         if !TxVersion::V7.valid_in_branch(self.consensus_branch_id) {
@@ -4373,6 +4552,7 @@ impl<A: Authorization> TransactionData<A> {
                 branch_id: self.consensus_branch_id,
             });
         }
+        self.check_v7_staking_rules()?;
         // ZIP 248 defines no Sprout bundle type, so serialization would drop it.
         if self.sprout_bundle.is_some() {
             return Err(V7ConsensusError::SproutBundlePresent);
@@ -4446,6 +4626,8 @@ impl<A: Authorization> TransactionData<A> {
                 zip248::BundleType::SAPLING => self.sapling_bundle.is_some(),
                 zip248::BundleType::ORCHARD => self.orchard_bundle.is_some(),
                 zip248::BundleType::IRONWOOD => self.ironwood_bundle.is_some(),
+                // `check_v7_staking_rules` ties a staking delta to the staking action, which can
+                // be another pool's.
                 _ => true,
             };
             if !present {
@@ -4644,7 +4826,9 @@ impl<A: Authorization> TransactionData<A> {
             .zip233_amount()
             .unwrap_or(Zatoshis::ZERO);
 
+        let has_staking = !self.uninterpreted_bundles.is_empty();
         let has_input_side = is_coinbase
+            || has_staking
             || tx_in_count > 0
             || n_spends_sapling > 0
             || (n_actions_orchard > 0 && enable_spends_orchard)
@@ -4654,6 +4838,7 @@ impl<A: Authorization> TransactionData<A> {
         }
 
         let has_output_side = tx_out_count > 0
+            || has_staking
             || n_outputs_sapling > 0
             || (n_actions_orchard > 0 && enable_outputs_orchard)
             || (n_actions_ironwood > 0 && enable_outputs_ironwood)
@@ -4819,7 +5004,7 @@ pub mod testing {
             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
-            BranchId::Nu8 => Just(TxVersion::V7).boxed(),
+            BranchId::Nu8 | BranchId::Crosslink => Just(TxVersion::V7).boxed(),
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => Just(TxVersion::V7).boxed(),
         }

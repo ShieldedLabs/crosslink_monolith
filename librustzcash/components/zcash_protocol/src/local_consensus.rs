@@ -84,6 +84,7 @@ pub struct LocalNetwork {
     nu6_3: Option<BlockHeight>,
     nu7: Option<BlockHeight>,
     nu8: Option<BlockHeight>,
+    crosslink: Option<BlockHeight>,
     #[cfg(zcash_unstable = "nutachyon")]
     nu_tachyon: Option<BlockHeight>,
 }
@@ -103,6 +104,7 @@ impl LocalNetwork {
         nu6_3: None,
         nu7: None,
         nu8: None,
+        crosslink: None,
         #[cfg(zcash_unstable = "nutachyon")]
         nu_tachyon: None,
     };
@@ -201,6 +203,7 @@ impl LocalNetwork {
             NetworkUpgrade::Nu6_3 => self.nu6_3,
             NetworkUpgrade::Nu7 => self.nu7,
             NetworkUpgrade::Nu8 => self.nu8,
+            NetworkUpgrade::Crosslink => self.crosslink,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => self.nu_tachyon,
         }
@@ -257,6 +260,10 @@ impl LocalNetwork {
             },
             NetworkUpgrade::Nu8 => Self {
                 nu8: height,
+                ..self
+            },
+            NetworkUpgrade::Crosslink => Self {
+                crosslink: height,
                 ..self
             },
             #[cfg(zcash_unstable = "nutachyon")]

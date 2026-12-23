@@ -71,6 +71,8 @@ pub enum V7SignatureContext {
     IronwoodAction { index: usize },
     /// The Ironwood binding signature.
     IronwoodBinding,
+    /// The bond signature of the staking bundle of type `bundle_type`. Its context is empty.
+    Staking { bundle_type: BundleType },
 }
 
 impl V7SignatureContext {
@@ -89,6 +91,7 @@ impl V7SignatureContext {
             V7SignatureContext::IronwoodAction { .. } | V7SignatureContext::IronwoodBinding => {
                 BundleType::IRONWOOD
             }
+            V7SignatureContext::Staking { bundle_type } => *bundle_type,
         }
     }
 
@@ -103,7 +106,8 @@ impl V7SignatureContext {
             | V7SignatureContext::IronwoodAction { index } => Some(*index),
             V7SignatureContext::SaplingBinding
             | V7SignatureContext::OrchardBinding
-            | V7SignatureContext::IronwoodBinding => None,
+            | V7SignatureContext::IronwoodBinding
+            | V7SignatureContext::Staking { .. } => None,
         }
     }
 }

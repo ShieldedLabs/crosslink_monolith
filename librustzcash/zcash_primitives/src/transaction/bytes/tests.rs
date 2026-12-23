@@ -5090,7 +5090,7 @@ mod v7 {
         #[test]
         fn v7_opaque_entries_round_trip_across_encoding_boundaries(
             pair in prop_oneof![
-                (7u64..=700).prop_map(|bundle_type| (bundle_type, 0u64)),
+                (10u64..=700).prop_map(|bundle_type| (bundle_type, 0u64)),
                 (0u64..=6).prop_map(|bundle_type| (bundle_type, 1u64)),
             ],
             effect_len in prop_oneof![Just(0usize), Just(1), Just(252), Just(253), Just(300)],

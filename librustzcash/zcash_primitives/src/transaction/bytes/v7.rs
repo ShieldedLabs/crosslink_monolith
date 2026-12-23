@@ -12,8 +12,11 @@ use super::{
     CoinbaseBundleBytes, SighashInfo, TransparentAuthBytes, TransparentEffectsBytes,
     V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes,
 };
+use crate::bft::BondSignature;
 use crate::transaction::{
-    Authorization, TransactionData, txid,
+    Authorization, TransactionData,
+    staking::{StakingAction, read_bond_authorization, write_bond_authorization},
+    txid,
     zip248::{self, BUNDLE_DIGEST_LENGTH, BundleId, BundleType, BundleVariant, V7DigestError},
 };
 
@@ -274,14 +277,15 @@ pub(crate) fn has_recognized_effect_codec(
     bundle_variant: BundleVariant,
 ) -> bool {
     bundle_variant == BundleVariant::DEFAULT
-        && matches!(
-            bundle_type,
-            BundleType::TRANSPARENT
-                | BundleType::COINBASE
-                | BundleType::SAPLING
-                | BundleType::ORCHARD
-                | BundleType::IRONWOOD
-        )
+        && (bundle_type.is_staking()
+            || matches!(
+                bundle_type,
+                BundleType::TRANSPARENT
+                    | BundleType::COINBASE
+                    | BundleType::SAPLING
+                    | BundleType::ORCHARD
+                    | BundleType::IRONWOOD
+            ))
 }
 
 impl OpaqueEffectBundleBytes {
@@ -349,6 +353,9 @@ pub enum V7EffectBundleBytes {
     Orchard(V7OrchardBundleBytes),
     /// Ironwood effecting data.
     Ironwood(V7OrchardBundleBytes),
+    /// The staking action of a staking pool's bundle. Its bond signature is authorizing data, so
+    /// it is [`BondSignature::NIL`] here.
+    Staking(StakingAction),
     /// An entry whose payload is not interpreted in this map.
     Opaque(OpaqueEffectBundleBytes),
 }
@@ -371,6 +378,7 @@ impl V7EffectBundleBytes {
             Self::Sapling(_) => Self::SAPLING_ID,
             Self::Orchard(_) => Self::ORCHARD_ID,
             Self::Ironwood(_) => Self::IRONWOOD_ID,
+            Self::Staking(action) => BundleId::new(action.bundle_type(), BundleVariant::DEFAULT),
             Self::Opaque(bundle) => bundle.id,
         }
     }
@@ -399,7 +407,10 @@ impl V7EffectBundleBytes {
             Self::Transparent(effects) => effects.validate(),
             Self::Sapling(effects) => effects.validate(),
             Self::Orchard(effects) | Self::Ironwood(effects) => effects.validate(),
-            Self::Coinbase(_) | Self::Opaque(_) => Ok(()),
+            Self::Staking(action) if action.signature() != BondSignature::NIL => Err(
+                invalid_input("a staking action's bond signature is authorizing data"),
+            ),
+            Self::Coinbase(_) | Self::Staking(_) | Self::Opaque(_) => Ok(()),
         }
     }
 
@@ -429,6 +440,7 @@ impl V7EffectBundleBytes {
             Self::Coinbase(bundle) => bundle.write(&mut writer),
             Self::Sapling(bundle) => bundle.write_effects(&mut writer),
             Self::Orchard(bundle) | Self::Ironwood(bundle) => bundle.write_effects(&mut writer),
+            Self::Staking(action) => action.write_effects(&mut writer),
             Self::Opaque(bundle) => writer.write_all(&bundle.payload),
         }
     }
@@ -456,6 +468,7 @@ impl V7EffectBundleBytes {
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_effects_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_effects_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_effects_bytes(bundle)),
+            Self::Staking(action) => Ok(txid::hash_v7_staking_effects_bytes(action)),
             Self::Opaque(_) => {
                 let (_, digest) = provider
                     .effects_digest(key.bundle_type())
@@ -482,6 +495,13 @@ pub enum V7AuthBundleBytes {
     Orchard(V7OrchardAuthBytes),
     /// Ironwood authorizing data.
     Ironwood(V7OrchardAuthBytes),
+    /// The bond signature of a staking pool's bundle.
+    Staking {
+        /// The bundle type of the action it authorizes.
+        bundle_type: BundleType,
+        /// The bond key's signature over the bundle's variant-0 signature digest.
+        signature: BondSignature,
+    },
     /// An entry whose payload is not interpreted in this map.
     Opaque(OpaqueAuthBundleBytes),
 }
@@ -506,7 +526,7 @@ impl V7AuthBundleBytes {
                 .into_iter()
                 .chain(auth.spend_auth_sigs())
                 .any(|sig| !matches!(sig.sighash_info(), SighashInfo::V0)),
-            Self::Opaque(_) => false,
+            Self::Staking { .. } | Self::Opaque(_) => false,
         }
     }
 
@@ -525,6 +545,9 @@ impl V7AuthBundleBytes {
             Self::Sapling(_) => BundleId::new(BundleType::SAPLING, BundleVariant::DEFAULT),
             Self::Orchard(_) => BundleId::new(BundleType::ORCHARD, BundleVariant::DEFAULT),
             Self::Ironwood(_) => BundleId::new(BundleType::IRONWOOD, BundleVariant::DEFAULT),
+            Self::Staking { bundle_type, .. } => {
+                BundleId::new(*bundle_type, BundleVariant::DEFAULT)
+            }
             Self::Opaque(bundle) => bundle.id,
         }
     }
@@ -553,6 +576,7 @@ impl V7AuthBundleBytes {
             Self::Transparent(bundle) => bundle.write(&mut writer),
             Self::Sapling(bundle) => bundle.write_auth(&mut writer),
             Self::Orchard(bundle) | Self::Ironwood(bundle) => bundle.write_auth(&mut writer),
+            Self::Staking { signature, .. } => write_bond_authorization(signature, &mut writer),
             Self::Opaque(bundle) => writer.write_all(&bundle.payload),
         }
     }
@@ -578,6 +602,7 @@ impl V7AuthBundleBytes {
             Self::Sapling(bundle) => Ok(txid::hash_v7_sapling_auth_bytes(bundle)),
             Self::Orchard(bundle) => Ok(txid::hash_v7_orchard_auth_bytes(bundle)),
             Self::Ironwood(bundle) => Ok(txid::hash_v7_ironwood_auth_bytes(bundle)),
+            Self::Staking { signature, .. } => Ok(txid::hash_v7_staking_auth_bytes(signature)),
             Self::Opaque(_) => {
                 let (_, digest) = provider
                     .auth_digest(key.bundle_type())
@@ -1064,6 +1089,18 @@ fn parse_effect(
         (BundleType::IRONWOOD, BundleVariant::DEFAULT) => Ok(V7EffectBundleBytes::Ironwood(
             V7OrchardBundleBytes::read(payload)?,
         )),
+        (bundle_type, BundleVariant::DEFAULT) if bundle_type.is_staking() => {
+            let mut reader = payload;
+            let action = StakingAction::read_effects(&mut reader)?;
+            require_empty(reader, "staking effecting data")?;
+            if action.bundle_type() != bundle_type {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "staking action is in another staking pool's bundle",
+                ));
+            }
+            Ok(V7EffectBundleBytes::Staking(action))
+        }
         _ => opaque(),
     }
 }
@@ -1115,6 +1152,12 @@ fn parse_auth(
                 effects.actions().len(),
             )?))
         }
+        (bundle_type, BundleVariant::DEFAULT, V7EffectBundleBytes::Staking(_)) => {
+            Ok(V7AuthBundleBytes::Staking {
+                bundle_type,
+                signature: read_bond_authorization(payload)?,
+            })
+        }
         _ => opaque(),
     }
 }
@@ -1158,6 +1201,13 @@ fn validate_auth_correspondence(
             {
                 return Err(invalid_input(
                     "Orchard authorizing fields do not correspond to effecting fields",
+                ));
+            }
+        }
+        (V7EffectBundleBytes::Staking(action), V7AuthBundleBytes::Staking { bundle_type, .. }) => {
+            if !action.is_bond_signed() || action.bundle_type() != *bundle_type {
+                return Err(invalid_input(
+                    "staking authorizing data does not correspond to the staking action",
                 ));
             }
         }

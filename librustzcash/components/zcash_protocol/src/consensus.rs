@@ -95,6 +95,7 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
         | BranchId::Nu6_3 => BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
         BranchId::Nu7 => NU7_DEFAULT_TX_EXPIRY_DELTA,
         BranchId::Nu8 => NU7_DEFAULT_TX_EXPIRY_DELTA,
+        BranchId::Crosslink => NU7_DEFAULT_TX_EXPIRY_DELTA,
         #[cfg(zcash_unstable = "nutachyon")]
         BranchId::NuTachyon => NU7_DEFAULT_TX_EXPIRY_DELTA,
     }
@@ -382,11 +383,20 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
             NetworkUpgrade::Nu8 => Some(BlockHeight(3_685_000)),
+            NetworkUpgrade::Crosslink => None,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
         }
     }
 }
+
+/// The height at which [`NetworkUpgrade::Crosslink`] activates on the test network. It is the first
+/// height at which a block may carry a staking action: `zcash_primitives`' Crosslink parameters read
+/// their staking height from here.
+// A build uses either every @Nightly line or every @Featurenet line. The featurenet height is two
+// of its staking periods.
+pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 150; // @Nightly
+// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 20_736; // @Featurenet
 
 /// Marker struct for the test network.
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
@@ -423,6 +433,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(1)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(1)),
             NetworkUpgrade::Nu8 => Some(BlockHeight(1)),
+            NetworkUpgrade::Crosslink => Some(BlockHeight(CROSSLINK_ACTIVATION_HEIGHT)),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => None,
         }
@@ -507,6 +518,8 @@ pub enum NetworkUpgrade {
     Nu7,
     /// The NU8 network upgrade.
     Nu8,
+    /// The Crosslink network upgrade, which adds staking.
+    Crosslink,
     /// The NuTachyon network upgrade.
     #[cfg(zcash_unstable = "nutachyon")]
     NuTachyon,
@@ -530,6 +543,7 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
             NetworkUpgrade::Nu8 => write!(f, "Nu8"),
+            NetworkUpgrade::Crosslink => write!(f, "Crosslink"),
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => write!(f, "NuTachyon"),
         }
@@ -554,6 +568,7 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             NetworkUpgrade::Nu7 => BranchId::Nu7,
             NetworkUpgrade::Nu8 => BranchId::Nu8,
+            NetworkUpgrade::Crosslink => BranchId::Crosslink,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => BranchId::NuTachyon,
         }
@@ -577,6 +592,7 @@ pub const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
     NetworkUpgrade::Nu8,
+    NetworkUpgrade::Crosslink,
     #[cfg(zcash_unstable = "nutachyon")]
     NetworkUpgrade::NuTachyon,
 ];
@@ -827,6 +843,10 @@ pub enum BranchId {
     ///
     /// The consensus branch identifier is `0x42E13092`.
     Nu8,
+    /// The consensus rules to be deployed by [`NetworkUpgrade::Crosslink`].
+    ///
+    /// The consensus branch identifier is `0xC9C6A952`.
+    Crosslink,
     /// The consensus rules deployed by [`NetworkUpgrade::NuTachyon`].
     #[cfg(zcash_unstable = "nutachyon")]
     NuTachyon,
@@ -853,6 +873,7 @@ impl TryFrom<u32> for BranchId {
             0x37a5_165b => Ok(BranchId::Nu6_3),
             0x7719_0ad9 => Ok(BranchId::Nu7),
             0x42e1_3092 => Ok(BranchId::Nu8),
+            0xc9c6_a952 => Ok(BranchId::Crosslink),
             #[cfg(zcash_unstable = "nutachyon")]
             0xffff_fffc => Ok(BranchId::NuTachyon),
             _ => Err("Unknown consensus branch ID"),
@@ -876,6 +897,7 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_3 => 0x37a5_165b,
             BranchId::Nu7 => 0x7719_0ad9,
             BranchId::Nu8 => 0x42e1_3092,
+            BranchId::Crosslink => 0xc9c6_a952,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => 0xffff_fffc,
         }
@@ -917,6 +939,7 @@ impl BranchId {
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             BranchId::Nu7 => NetworkUpgrade::Nu7,
             BranchId::Nu8 => NetworkUpgrade::Nu8,
+            BranchId::Crosslink => NetworkUpgrade::Crosslink,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => NetworkUpgrade::NuTachyon,
         })
@@ -983,9 +1006,16 @@ impl BranchId {
             | BranchId::Nu6_3
             | BranchId::Nu7 => false,
             BranchId::Nu8 => true,
+            BranchId::Crosslink => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
         }
+    }
+
+    /// Returns whether a V7 transaction may carry a staking bundle under this branch's consensus
+    /// rules.
+    pub fn allows_staking(&self) -> bool {
+        matches!(self, BranchId::Crosslink)
     }
 
     // Returns `true` for consensus branches that support the Sprout protocol, `false` otherwise..
@@ -997,6 +1027,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => false,
             BranchId::Nu8 => false,
+            BranchId::Crosslink => false,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => false,
         }
@@ -1011,6 +1042,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => true,
             BranchId::Nu8 => true,
+            BranchId::Crosslink => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
         }
@@ -1025,6 +1057,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             BranchId::Nu7 => true,
             BranchId::Nu8 => true,
+            BranchId::Crosslink => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
         }
@@ -1042,6 +1075,7 @@ impl BranchId {
             Nu6_3 => Some(OrchardProtocolRevision::V3),
             Nu7 => Some(OrchardProtocolRevision::V3),
             Nu8 => Some(OrchardProtocolRevision::V3),
+            Crosslink => Some(OrchardProtocolRevision::V3),
             #[cfg(zcash_unstable = "nutachyon")]
             NuTachyon => Some(OrchardProtocolRevision::V3),
         }
@@ -1093,6 +1127,7 @@ pub mod testing {
             BranchId::Nu6_3,
             BranchId::Nu7,
             BranchId::Nu8,
+            BranchId::Crosslink,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon,
         ])
@@ -1165,6 +1200,7 @@ mod tests {
                 | BranchId::Nu6_3
                 | BranchId::Nu7 => false,
                 BranchId::Nu8 => true,
+                BranchId::Crosslink => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
             };
@@ -1193,6 +1229,7 @@ mod tests {
             (BranchId::Nu6_3, 40),
             (BranchId::Nu7, 120),
             (BranchId::Nu8, super::NU7_DEFAULT_TX_EXPIRY_DELTA),
+            (BranchId::Crosslink, super::NU7_DEFAULT_TX_EXPIRY_DELTA),
             #[cfg(zcash_unstable = "nutachyon")]
             (BranchId::NuTachyon, 120),
         ];
@@ -1211,6 +1248,8 @@ mod tests {
         const NU7: BlockHeight = BlockHeight(20);
         /// The height at which NU8 activates, where it does.
         const NU8: BlockHeight = BlockHeight(25);
+        /// The height at which Crosslink activates, where it does.
+        const CROSSLINK: BlockHeight = BlockHeight(30);
         /// The height at which NuTachyon activates, where it does.
         #[cfg(zcash_unstable = "nutachyon")]
         const NU_TACHYON: BlockHeight = BlockHeight(35);
@@ -1221,6 +1260,7 @@ mod tests {
                 (NetworkUpgrade::Nu6_3, NU6_2),
                 (NetworkUpgrade::Nu7, NU7),
                 (NetworkUpgrade::Nu8, NU8),
+                (NetworkUpgrade::Crosslink, CROSSLINK),
                 #[cfg(zcash_unstable = "nutachyon")]
                 (NetworkUpgrade::NuTachyon, NU_TACHYON),
             ],
@@ -1230,6 +1270,7 @@ mod tests {
                 (NetworkUpgrade::Nu6_3, BlockHeight(10)),
                 (NetworkUpgrade::Nu7, NU7),
                 (NetworkUpgrade::Nu8, NU8),
+                (NetworkUpgrade::Crosslink, CROSSLINK),
                 #[cfg(zcash_unstable = "nutachyon")]
                 (NetworkUpgrade::NuTachyon, NU_TACHYON),
             ],
@@ -1238,6 +1279,7 @@ mod tests {
                 (NetworkUpgrade::Nu6_2, NU6_2),
                 (NetworkUpgrade::Nu7, NU7),
                 (NetworkUpgrade::Nu8, NU8),
+                (NetworkUpgrade::Crosslink, CROSSLINK),
                 #[cfg(zcash_unstable = "nutachyon")]
                 (NetworkUpgrade::NuTachyon, NU_TACHYON),
             ],

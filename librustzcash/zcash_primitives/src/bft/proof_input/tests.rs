@@ -2,7 +2,7 @@ use std::{eprintln, string::String, vec::Vec};
 
 use pq_statement::compact::{self as prover, Batch, Seat};
 use pq_statement::Context;
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use rand::{rngs::StdRng, RngExt, SeedableRng};
 
 use super::*;
 use crate::bft::scheme::{Scheme, SecretKey, TaggedSignature};
@@ -69,37 +69,37 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
 
     const FAULTS: [&str; 8] =
         ["none", "signature", "genesis", "prevote", "stake of zero", "one key twice", "no quorum", "signer past the roster"];
-    let pool: Vec<SecretKey> = (0..24).map(|i| SecretKey::derive(Scheme::Blincs, &rng.r#gen(), i).unwrap()).collect();
+    let pool: Vec<SecretKey> = (0..24).map(|i| SecretKey::derive(Scheme::Blincs, &rng.random(), i).unwrap()).collect();
     let mut seen = [0u32; FAULTS.len()];
     while seen.iter().any(|&count| count < 12) {
-        let fault = rng.gen_range(0..FAULTS.len());
-        let seats = rng.gen_range(1..=pool.len());
+        let fault = rng.random_range(0..FAULTS.len());
+        let seats = rng.random_range(1..=pool.len());
         let mut keys: Vec<&SecretKey> = pool.iter().collect();
         for i in 0..seats {
-            keys.swap(i, rng.gen_range(i..pool.len()));
+            keys.swap(i, rng.random_range(i..pool.len()));
         }
         keys.truncate(seats);
-        let magnitude = rng.gen_range(0..64u32);
-        let stakes: Vec<u64> = (0..seats).map(|_| (rng.r#gen::<u64>() >> magnitude).max(1)).collect();
+        let magnitude = rng.random_range(0..64u32);
+        let stakes: Vec<u64> = (0..seats).map(|_| (rng.random::<u64>() >> magnitude).max(1)).collect();
         let mut order: Vec<usize> = (0..seats).collect();
         for i in 0..seats {
-            order.swap(i, rng.gen_range(i..seats));
+            order.swap(i, rng.random_range(i..seats));
         }
         let total: u128 = stakes.iter().map(|&stake| u128::from(stake)).sum();
         let signed = |signers: &[usize]| signers.iter().map(|&seat| u128::from(stakes[seat])).sum::<u128>();
         let quorum = (1..=seats).find(|&n| 3 * signed(&order[..n]) > 2 * total).unwrap();
-        let mut signers = order[..rng.gen_range(quorum..=seats)].to_vec();
+        let mut signers = order[..rng.random_range(quorum..=seats)].to_vec();
         signers.sort_unstable();
 
         let mut case = Case {
             vote: Vote {
                 validator_address: PubKeyID([0; 32]),
-                value: TFCHash(rng.r#gen()),
-                height: BftHeight64((rng.r#gen::<u64>() >> rng.gen_range(0..64)).max(1)),
+                value: TFCHash(rng.random()),
+                height: BftHeight64((rng.random::<u64>() >> rng.random_range(0..64)).max(1)),
                 typ: true,
-                round: (rng.r#gen::<u32>() >> rng.gen_range(1..32)) as i32,
+                round: (rng.random::<u32>() >> rng.random_range(1..32)) as i32,
             },
-            namespace: VoteNamespace(if rng.r#gen() { rng.r#gen() } else { [0; 32] }),
+            namespace: VoteNamespace(if rng.random() { rng.random() } else { [0; 32] }),
             keys,
             stakes: stakes.clone(),
             signers,
@@ -107,10 +107,10 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         match FAULTS[fault] {
             "genesis" => case.vote.height = BftHeight64(0),
             "prevote" => case.vote.typ = false,
-            "stake of zero" => case.stakes[rng.gen_range(0..seats)] = 0,
+            "stake of zero" => case.stakes[rng.random_range(0..seats)] = 0,
             "one key twice" if seats > 1 => {
-                let from = rng.gen_range(0..seats);
-                let to = (from + rng.gen_range(1..seats)) % seats;
+                let from = rng.random_range(0..seats);
+                let to = (from + rng.random_range(1..seats)) % seats;
                 case.keys[to] = case.keys[from];
             }
             "one key twice" => continue,
@@ -119,17 +119,17 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
                 case.signers = order[..quorum - 1].to_vec();
                 case.signers.sort_unstable();
             }
-            "signer past the roster" => case.signers.push(rng.gen_range(seats..CERTIFICATE_SEATS)),
+            "signer past the roster" => case.signers.push(rng.random_range(seats..CERTIFICATE_SEATS)),
             _ => {}
         }
 
         let mut pointer = case.pointer();
         if FAULTS[fault] == "signature" {
             let mut signatures = pointer.certificate.signatures().to_vec();
-            let one = rng.gen_range(0..signatures.len());
+            let one = rng.random_range(0..signatures.len());
             let mut bytes = signatures[one].as_bytes().to_vec();
-            let at = rng.gen_range(1..bytes.len());
-            bytes[at] ^= 1 << rng.gen_range(0..8);
+            let at = rng.random_range(1..bytes.len());
+            bytes[at] ^= 1 << rng.random_range(0..8);
             signatures[one] = TaggedSignature::from_bytes(&bytes).unwrap();
             pointer.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures).unwrap();
         }
@@ -162,11 +162,11 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
     // `compact_v5 prove` of pq-fat-pointer/engine takes this file, so that a proof can be made of a
     // certificate as large as a network's.
     if let Some(path) = std::env::var_os("CROSSLINK_PROVER_INPUT") {
-        let secrets: Vec<SecretKey> = (0..100).map(|i| SecretKey::derive(Scheme::Blincs, &rng.r#gen(), i).unwrap()).collect();
+        let secrets: Vec<SecretKey> = (0..100).map(|i| SecretKey::derive(Scheme::Blincs, &rng.random(), i).unwrap()).collect();
         let case = Case {
             vote: Vote {
                 validator_address: PubKeyID([0; 32]),
-                value: TFCHash(rng.r#gen()),
+                value: TFCHash(rng.random()),
                 height: BftHeight64(1000),
                 typ: true,
                 round: 0,

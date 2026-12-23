@@ -53,6 +53,21 @@ impl BundleType {
     /// ZIP 233 NSM field, value-only (bundleType 6, ZIP 233).
     pub const ZIP233_NSM: Self = Self(6);
 
+    // One bundle type per staking value pool. The pools are defined with zebra-chain's
+    // `ValueBalance`; merging two of them there merges their bundle types here.
+    /// Staking actions on the staked pool (bundleType 7).
+    pub const STAKED_POOL: Self = Self(7);
+    /// Staking actions on the unstaked pool (bundleType 8).
+    pub const UNSTAKED_POOL: Self = Self(8);
+    /// Staking actions on the finalizer-rewards pool (bundleType 9).
+    pub const FINALIZER_REWARDS_POOL: Self = Self(9);
+    /// The staking pools' bundle types, in order.
+    pub const STAKING: [Self; 3] = [
+        Self::STAKED_POOL,
+        Self::UNSTAKED_POOL,
+        Self::FINALIZER_REWARDS_POOL,
+    ];
+
     /// Constructs a bundle type from its raw wire value, or returns `None` if
     /// the value has no `compactSize` encoding.
     pub const fn new(value: u64) -> Option<Self> {
@@ -70,21 +85,32 @@ impl BundleType {
 
     /// Returns `true` if this implementation recognizes the bundle type.
     pub const fn is_known(self) -> bool {
-        self.0 <= Self::ZIP233_NSM.0
+        self.0 <= Self::FINALIZER_REWARDS_POOL.0
+    }
+
+    /// Returns `true` if this is the bundle type of one of the staking pools.
+    pub const fn is_staking(self) -> bool {
+        self.0 >= Self::STAKED_POOL.0 && self.0 <= Self::FINALIZER_REWARDS_POOL.0
     }
 
     /// Returns whether this registered V7 bundle type is available on the network
     /// at the containing or target block height.
     ///
     /// Registration alone does not establish activation. ZIP 233 deploys with
-    /// ZIP 248; unknown or reserved types are unavailable.
+    /// ZIP 248, the staking types with Crosslink; unknown or reserved types are
+    /// unavailable.
     pub fn is_available<P: zcash_protocol::consensus::Parameters>(
         self,
         params: &P,
         height: BlockHeight,
     ) -> bool {
+        let upgrade = if self.is_staking() {
+            zcash_protocol::consensus::NetworkUpgrade::Crosslink
+        } else {
+            zcash_protocol::consensus::NetworkUpgrade::Nu8
+        };
         bundle_registry_row(self).is_some_and(|row| !row.reserved)
-            && params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::Nu8, height)
+            && params.is_nu_active(upgrade, height)
     }
 }
 
@@ -160,7 +186,7 @@ const fn registry_row(
 }
 
 /// Registry rows indexed by bundle type.
-const BUNDLE_REGISTRY_ROWS: [Option<BundleRegistryRow>; 7] = [
+const BUNDLE_REGISTRY_ROWS: [Option<BundleRegistryRow>; 10] = [
     registry_row(true, true, true),
     registry_row(true, true, false),
     registry_row(true, true, true),
@@ -168,10 +194,13 @@ const BUNDLE_REGISTRY_ROWS: [Option<BundleRegistryRow>; 7] = [
     registry_row(true, true, true),
     registry_row(true, false, false),
     registry_row(true, false, false),
+    registry_row(true, true, true),
+    registry_row(true, true, true),
+    registry_row(true, true, true),
 ];
 
 const _: () = {
-    assert!(BUNDLE_REGISTRY_ROWS.len() == BundleType::ZIP233_NSM.to_u64() as usize + 1);
+    assert!(BUNDLE_REGISTRY_ROWS.len() == BundleType::FINALIZER_REWARDS_POOL.to_u64() as usize + 1);
     assert!(BundleType::TRANSPARENT.to_u64() == 0);
     assert!(BundleType::COINBASE.to_u64() == 1);
     assert!(BundleType::SAPLING.to_u64() == 2);
@@ -179,6 +208,9 @@ const _: () = {
     assert!(BundleType::IRONWOOD.to_u64() == 4);
     assert!(BundleType::FEE.to_u64() == 5);
     assert!(BundleType::ZIP233_NSM.to_u64() == 6);
+    assert!(BundleType::STAKED_POOL.to_u64() == 7);
+    assert!(BundleType::UNSTAKED_POOL.to_u64() == 8);
+    assert!(BundleType::FINALIZER_REWARDS_POOL.to_u64() == 9);
     let mut index = 0;
     while index < BUNDLE_REGISTRY_ROWS.len() {
         assert!(BUNDLE_REGISTRY_ROWS[index].is_some());
@@ -1690,7 +1722,7 @@ mod tests {
         assert!(!row(BundleType::ZIP233_NSM).effect_bundles);
         assert!(!row(BundleType::ZIP233_NSM).auth_bundles);
 
-        let unknown = BundleType::new(BundleType::ZIP233_NSM.to_u64() + 1).unwrap();
+        let unknown = BundleType::new(BundleType::FINALIZER_REWARDS_POOL.to_u64() + 1).unwrap();
         assert!(bundle_registry_row(unknown).is_none());
         assert!(
             bundle_registry_row(BundleType::new(u64::from(MAX_COMPACT_SIZE)).unwrap()).is_none()

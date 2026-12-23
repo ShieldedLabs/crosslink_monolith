@@ -20,11 +20,8 @@ use crate::transaction::{
     sighash::{SighashError, SignatureHash, V7SignatureContext},
     sighash_v5::TransparentInputsDigests,
     txid::{hasher, to_txid_v7},
-    zip248::{BundleDigestProvider, BundleId, BundleType, V7DigestError},
+    zip248::{BundleDigestProvider, BundleId, BundleType, BundleVariant, V7DigestError},
 };
-
-#[cfg(test)]
-use crate::transaction::zip248::BundleVariant;
 
 /// The personalization of every [ZIP 248 variant 0] signature digest.
 ///
@@ -55,6 +52,8 @@ pub struct V7SighashData {
     sapling: Option<ShieldedSigningData>,
     orchard: Option<ShieldedSigningData>,
     ironwood: Option<ShieldedSigningData>,
+    /// The bundle type of the transaction's staking bundle.
+    staking: Option<BundleType>,
 }
 
 #[derive(Debug)]
@@ -223,6 +222,16 @@ impl ShieldedSigningData {
     }
 }
 
+/// Consensus allows one staking bundle at most, so the first stands for them all.
+fn staking_bundle_type<'a>(
+    mut effects: impl Iterator<Item = &'a V7EffectBundleBytes>,
+) -> Option<BundleType> {
+    effects.find_map(|effects| match effects {
+        V7EffectBundleBytes::Staking(action) => Some(action.bundle_type()),
+        _ => None,
+    })
+}
+
 impl V7SighashData {
     /// Precomputes variant-0 commitments using the transparent bundle's spent-output context.
     ///
@@ -316,6 +325,11 @@ impl V7SighashData {
                 BundleType::IRONWOOD,
                 tx.ironwood_bundle().map(|b| b.actions().len()),
             ),
+            staking_bundle_type(
+                tx.uninterpreted_bundles()
+                    .values()
+                    .map(|bundle| bundle.effects()),
+            ),
         )
     }
 
@@ -346,6 +360,7 @@ impl V7SighashData {
             shielded(BundleType::SAPLING),
             shielded(BundleType::ORCHARD),
             shielded(BundleType::IRONWOOD),
+            staking_bundle_type(body.effect_bundles().iter()),
         )
     }
 
@@ -356,6 +371,7 @@ impl V7SighashData {
         sapling: Option<ShieldedSigningData>,
         orchard: Option<ShieldedSigningData>,
         ironwood: Option<ShieldedSigningData>,
+        staking: Option<BundleType>,
     ) -> Result<Self, V7DigestError> {
         fn prevouts(
             inputs: &[TransparentInputEffectingBytes],
@@ -374,6 +390,7 @@ impl V7SighashData {
             sapling,
             orchard,
             ironwood,
+            staking,
         })
     }
 
@@ -416,6 +433,18 @@ impl V7SighashData {
         context: &V7SignatureContext,
     ) -> Result<SignatureHash, SighashError> {
         let bundle_type = context.bundle_type();
+        if let V7SignatureContext::Staking { .. } = context {
+            if self.staking != Some(bundle_type) {
+                return Err(SighashError::MissingBundle(bundle_type));
+            }
+            return Ok(SignatureHash(v7_signature_hash_precomputed(
+                BundleId::new(bundle_type, BundleVariant::DEFAULT),
+                SignatureInput::Shielded,
+                None,
+                &self.txid,
+                &self.spent_outputs,
+            )));
+        }
         let key = match bundle_type {
             BundleType::TRANSPARENT => V7EffectBundleBytes::TRANSPARENT_ID,
             BundleType::SAPLING => V7EffectBundleBytes::SAPLING_ID,

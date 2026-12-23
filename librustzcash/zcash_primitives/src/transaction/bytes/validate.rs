@@ -16,7 +16,7 @@ use zcash_protocol::{
 
 use crate::transaction::{
     Transaction, TxVersion, V7BundleMap, V7ConsensusError, V7ValidationError,
-    bytes::{TransactionBytes, V7TransactionBodyBytes},
+    bytes::{TransactionBytes, V7EffectBundleBytes, V7TransactionBodyBytes},
     check_pq_output_protocol,
     zip248::{self, BundleType, BundleVariant},
 };
@@ -29,21 +29,24 @@ impl TransactionBytes {
     /// additionally enforces:
     ///
     /// - registration of every `(bundleType, bundleVariant)` in any map and
-    ///   compatibility of version 7 with the encoded consensus branch;
+    ///   compatibility of version 7 with the encoded consensus branch, the staking
+    ///   types being registered from Crosslink's branch on;
     /// - the registry's prohibited map columns, including the coinbase
     ///   authorizing column and the fee and ZIP 233 NSM effecting and
     ///   authorizing columns;
     /// - a corresponding effecting bundle for every value pool delta entry
     ///   whose bundle type has effecting data;
-    /// - authorizing data for a transparent bundle with inputs and for every
-    ///   Sapling, Orchard, or Ironwood effecting bundle, and supported
-    ///   signature-hash information in every authorizing entry;
+    /// - authorizing data for a transparent bundle with inputs, for every
+    ///   Sapling, Orchard, or Ironwood effecting bundle, and for every staking
+    ///   bundle whose action a bond key signs, and supported signature-hash
+    ///   information in every authorizing entry;
     /// - assigned coinbase lockbox identifiers, coinbase spend restrictions, the
     ///   [ZIP 219] ban on Sapling outputs in coinbase transactions, nonnegative
     ///   Orchard and Sapling pool balances, the Orchard `enableCrossAddress`
     ///   restriction, fee delta signs, the coinbase value pool delta relation,
     ///   equality of coinbase expiry and encoded block heights, value conservation,
-    ///   and the input- and output-side conditions.
+    ///   the input- and output-side conditions, and the staking rules of
+    ///   [`TransactionData::check_v7_consensus_rules`](crate::transaction::TransactionData::check_v7_consensus_rules).
     ///
     /// Every known bundle is converted to its typed representation, so the
     /// bundle's domain and canonical field checks (curve points, proof
@@ -111,7 +114,7 @@ impl TransactionBytes {
             return Err(V7ValidationError::InvalidExpiryHeight { expiry_height });
         }
 
-        check_registry(body)?;
+        check_registry(body, branch_id)?;
         check_required_effects(body)?;
         check_required_auth(body)?;
         check_coinbase_restrictions(body)?;
@@ -192,8 +195,19 @@ impl TransactionBytes {
 }
 
 /// Checks that every entry in every map names a registered bundle type and
-/// variant, and that the entry's map is permitted by the registry.
-fn check_registry(body: &V7TransactionBodyBytes) -> Result<(), V7ValidationError> {
+/// variant, and that the entry's map is permitted by the registry. The staking
+/// types are registered only on branches that allow staking.
+fn check_registry(
+    body: &V7TransactionBodyBytes,
+    branch_id: BranchId,
+) -> Result<(), V7ValidationError> {
+    if !branch_id.allows_staking() {
+        let deltas = body.value_pool_deltas().iter().map(|d| d.bundle_type());
+        let effects = body.effect_bundles().iter().map(|b| b.bundle_type());
+        if let Some(bundle_type) = deltas.chain(effects).find(|t| t.is_staking()) {
+            return Err(V7ValidationError::UnknownBundleType { bundle_type });
+        }
+    }
     for entry in body.value_pool_deltas() {
         check_registry_entry(
             entry.bundle_type(),
@@ -266,6 +280,8 @@ fn check_required_effects(body: &V7TransactionBodyBytes) -> Result<(), V7Validat
             BundleType::ORCHARD => body.orchard().is_some(),
             BundleType::IRONWOOD => body.ironwood().is_some(),
             BundleType::FEE | BundleType::ZIP233_NSM => true,
+            // A staking delta follows from the transaction's staking action, which can be another
+            // pool's; the typed consensus check compares them.
             _ => true,
         };
         if !present {
@@ -296,6 +312,15 @@ fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7Validation
         (BundleType::IRONWOOD, body.ironwood().is_some()),
     ] {
         if present && body.auth_bundle(bundle_type).is_none() {
+            return Err(V7ValidationError::MissingShieldedAuth { bundle_type });
+        }
+    }
+    for effects in body.effect_bundles() {
+        let bundle_type = effects.bundle_type();
+        if let V7EffectBundleBytes::Staking(action) = effects
+            && action.is_bond_signed()
+            && body.auth_bundle(bundle_type).is_none()
+        {
             return Err(V7ValidationError::MissingShieldedAuth { bundle_type });
         }
     }

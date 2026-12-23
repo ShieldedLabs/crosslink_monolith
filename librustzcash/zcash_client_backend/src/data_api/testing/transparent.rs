@@ -3073,6 +3073,7 @@ where
         }
         .freeze()
         .unwrap(),
+        zcash_primitives::bft::FatPointerToTFC::null(),
         NonEmpty::from((
             fake_transparent_coinbase_tx(lock_time, MINER_REWARD, &MINER_ADDR),
             vec![payment],
