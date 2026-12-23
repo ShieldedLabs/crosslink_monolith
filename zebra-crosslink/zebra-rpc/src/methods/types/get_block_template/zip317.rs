@@ -17,7 +17,7 @@ use chrono::{TimeZone, Utc};
 
 use zebra_chain::{
     amount::Amount,
-    block::{self, merkle, FatPointerToTFC, Height, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION},
+    block::{self, merkle, FatPointerToTFC, Height, CROSSLINK_BLOCK_VERSION, MAX_BLOCK_BYTES},
     parameters::Network,
     serialization::ZcashSerialize,
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, VerifiedUnminedTx},
@@ -208,7 +208,7 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // the solution has a fixed size, and `Solution::for_proposal` is at
     // least as large as any solution a miner can find.
     let header = block::Header {
-        version: ZCASH_BLOCK_VERSION + 2,
+        version: CROSSLINK_BLOCK_VERSION,
         previous_block_hash: block::Hash([0; 32]),
         merkle_root: merkle::Root([0; 32]),
         commitment_bytes: [0; 32].into(),

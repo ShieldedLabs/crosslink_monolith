@@ -211,6 +211,12 @@ pub struct CountedHeader {
 /// However, it is suggested that submitted block versions to be of this exact value.
 pub const ZCASH_BLOCK_VERSION: u32 = 4;
 
+/// The version of the blocks a Crosslink node makes.
+///
+/// A block of version 5 or more carries a fat pointer after its header, and a block of a lower
+/// version has none. As with [`ZCASH_BLOCK_VERSION`], the consensus rules do not force this value.
+pub const CROSSLINK_BLOCK_VERSION: u32 = 6;
+
 impl TrustedPreallocate for CountedHeader {
     /// Cap `CountedHeader` preallocation at the existing protocol-level
     /// constant `MAX_HEADERS_PER_MESSAGE = 160`. The previous return value was

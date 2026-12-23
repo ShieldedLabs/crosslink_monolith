@@ -42,7 +42,7 @@ pub use commitment::{
 pub use hash::Hash;
 pub use header::{
     BlockTimeError, CommandBuf, CommandBuf2, CountedHeader,
-    Header, ZCASH_BLOCK_VERSION,
+    Header, CROSSLINK_BLOCK_VERSION, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
 pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES};

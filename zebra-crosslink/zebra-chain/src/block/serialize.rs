@@ -32,7 +32,7 @@ pub const MAX_BLOCK_BYTES: u64 = 100_000;
 /// Zebra could encounter a [`Header`] with an invalid version when serializing a block header constructed
 /// in memory with the wrong version in tests or the getblocktemplate RPC.
 ///
-/// The getblocktemplate RPC generates a template with version 4. The miner generates the actual block,
+/// The getblocktemplate RPC generates a template with version 6. The miner generates the actual block,
 /// and then we deserialize it and do this check.
 ///
 /// All other blocks are deserialized when we receive them, and never modified,
