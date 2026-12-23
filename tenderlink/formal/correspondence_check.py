@@ -15,8 +15,8 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SOURCES = {
-    "api": ROOT / "tenderlink/src/d28.rs",
-    "core": ROOT / "tenderlink/src/d28/core.rs",
+    "api": ROOT / "tenderlink/src/engine.rs",
+    "core": ROOT / "tenderlink/src/engine/core.rs",
 }
 TEXT = {name: path.read_text() for name, path in SOURCES.items()}
 

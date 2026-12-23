@@ -20,13 +20,13 @@ network services, or physical persistence tests.
 Source baseline: `e1ccfcd53`; audit checkout:
 `929fe5a570b50b58bd366606bb891e09653f1460` on `verify/d28-public-api`.
 The reviewed production files compare unchanged against that baseline.
-`tenderlink/src/d28.rs` SHA-256:
+`tenderlink/src/engine.rs` SHA-256:
 `6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c`.
 The scoped `results/public-api-audit-SHA256SUMS` pins all reviewed source,
 this report, the checker and retained inventory/check log.
 
-Paths below abbreviate `D = tenderlink/src/d28.rs`, and `C`, `R`, `G`, `T`,
-`U`, `A`, `H`, `P` respectively mean `tenderlink/src/d28/{core,recovery,gossip,
+Paths below abbreviate `D = tenderlink/src/engine.rs`, and `C`, `R`, `G`, `T`,
+`U`, `A`, `H`, `P` respectively mean `tenderlink/src/engine/{core,recovery,gossip,
 runtime,durable,atomic,chain,runtime/payload}.rs`.
 
 Review covered the complete `Engine` implementation blocks in D/C/R/G,

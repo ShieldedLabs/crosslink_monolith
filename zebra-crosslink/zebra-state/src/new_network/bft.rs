@@ -471,8 +471,8 @@ const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::fr
 
 /// Close signing and network handoff synchronously, even if the task is in a poll
 /// that will finish after cancellation. A new process restores the stop from its DB.
-static PARTICIPATION: LazyLock<tenderlink::d28::runtime::Participation> =
-    LazyLock::new(tenderlink::d28::runtime::Participation::default);
+static PARTICIPATION: LazyLock<tenderlink::engine::runtime::Participation> =
+    LazyLock::new(tenderlink::engine::runtime::Participation::default);
 
 /// The running Tenderlink task, cancelled after its output has been disabled.
 static TENDERLINK_TASK: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
@@ -692,7 +692,7 @@ static BFT_REQUESTS_IN_FLIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic:
 /// zero the node has answered everything the engine asked of it, so what the engine does next
 /// depends on the engine alone: a test waits for zero before it moves the clock on.
 pub fn bft_requests_in_flight() -> u32 {
-    BFT_REQUESTS_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) + tenderlink::d28::validator::outstanding()
+    BFT_REQUESTS_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) + tenderlink::engine::validator::outstanding()
 }
 
 /// Takes a request off [`BFT_REQUESTS_IN_FLIGHT`] when its handling ends, by any return.
@@ -756,7 +756,7 @@ pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
 pub struct BftLaunch {
     pub max_bft_addresses: usize,
     /// How this node sends its proposals' bodies (`state.bft_payload_mode`).
-    pub payload_mode: tenderlink::d28::runtime::PayloadMode,
+    pub payload_mode: tenderlink::engine::runtime::PayloadMode,
     pub signing_key: ed25519_zebra::SigningKey,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
@@ -766,7 +766,7 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
-    /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
+    /// This node's D28 signing image, in its seed's directory (`signing_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
 }
@@ -1497,7 +1497,7 @@ pub(super) struct BftRunner {
     /// back while catching up: D28 resumes from its image. Without one (a new node, or one whose
     /// key never signed) it is held back while catching up.
     has_signing_image: bool,
-    /// The lock on this node's D28 signing image (`d28_image::lock`), held from the start for as
+    /// The lock on this node's D28 signing image (`signing_image::lock`), held from the start for as
     /// long as the node runs; `None` without a launch.
     image_lock: Option<Arc<std::fs::File>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -2396,11 +2396,11 @@ impl BftRunner {
         }
         if let Some(launch) = runner.launch.as_ref() {
             let image_path = &launch.image_path;
-            let lock = super::d28_image::lock(image_path).unwrap_or_else(|err| {
+            let lock = super::signing_image::lock(image_path).unwrap_or_else(|err| {
                 panic!("cannot lock this node's D28 signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
             });
             // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
-            runner.has_signing_image = super::d28_image::exists(image_path);
+            runner.has_signing_image = super::signing_image::exists(image_path);
             runner.image_lock = Some(Arc::new(lock));
         }
         if runner.launch.is_some() {
@@ -3511,21 +3511,21 @@ impl BftRunner {
             tracing::error!("D28 requires the node's shared STP transport; BFT was not started");
             return;
         };
-        let mut config = tenderlink::d28::runtime::RuntimeConfig::new(
+        let mut config = tenderlink::engine::runtime::RuntimeConfig::new(
             initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
         config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
-        config.next_roster = tenderlink::d28::runtime::NextRoster(Arc::new(|| {
+        config.next_roster = tenderlink::engine::runtime::NextRoster(Arc::new(|| {
             NEXT_ROSTER.lock().unwrap().as_ref().map_or_else(|| Arc::from([]), |(_, roster)| Arc::clone(roster))
         }));
         let image_path = launch.image_path.clone();
-        let backend = match super::d28_image::D28ImageFile::open(
+        let backend = match super::signing_image::D28ImageFile::open(
             &image_path,
             ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
-            tenderlink::d28::durable::Limits { max_members: config.max_members, max_body: config.max_body },
+            tenderlink::engine::durable::Limits { max_members: config.max_members, max_body: config.max_body },
         ) {
             Ok(backend) => backend,
             Err(error) => {
@@ -3533,13 +3533,13 @@ impl BftRunner {
                 return;
             }
         };
-        let size = tenderlink::d28::AtomicBlockStore::block_size(&backend);
+        let size = tenderlink::engine::AtomicBlockStore::block_size(&backend);
         publish_tenderlink_held(false);
         tracing::info!("starting D28 bounded engine at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
         BFT_CHAIN.write().unwrap().is_activated = true;
         let rules = self.rules.clone();
         let read_state = self.read_state.clone();
-        let host = tenderlink::d28::runtime::HostCallbacks {
+        let host = tenderlink::engine::runtime::HostCallbacks {
             propose: tenderlink::ClosureToProposeNewBlock(Arc::new(move || {
                 Box::pin(async move {
                     let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
@@ -3552,11 +3552,11 @@ impl BftRunner {
             })),
             validate: tenderlink::ClosureToValidateProposedBlock(Arc::new(move |block| {
                 // D28 calls this on its own validator thread, one body at a time
-                // (tenderlink `d28::validator`), so it validates right here: not
+                // (tenderlink `engine::validator`), so it validates right here: not
                 // on the sync thread, not behind the sync queue.
                 Box::pin(std::future::ready(validate_d28_body(&rules, &read_state, &block.0)))
             })),
-            votes_for: tenderlink::d28::runtime::VotesFor(Arc::new({
+            votes_for: tenderlink::engine::runtime::VotesFor(Arc::new({
                 let (rules, read_state) = (self.rules.clone(), self.read_state.clone());
                 let withheld_at = std::sync::Mutex::new(None);
                 move |bytes| {
@@ -3600,14 +3600,14 @@ impl BftRunner {
                 *BFT_PEER_STRINGS.lock().unwrap() = peer_strings;
                 Box::pin(async {})
             })),
-            access: tenderlink::d28::runtime::AccessD28(Arc::new(publish_d28_status)),
+            access: tenderlink::engine::runtime::AccessD28(Arc::new(publish_d28_status)),
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
         // The backend can still be writing when the sync thread exits or aborts the task.
         let image_lock = self.image_lock.clone().expect("a launch owns the signing image");
         let task = self.rt.spawn(async move {
             let _image_lock = image_lock;
-            if let Err(error) = tenderlink::d28::runtime::run(launch.signing_key, backend, config, host).await {
+            if let Err(error) = tenderlink::engine::runtime::run(launch.signing_key, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
                     "D28 stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
@@ -3641,8 +3641,8 @@ impl BftRunner {
 
 /// Publish the bounded D28 live view through the existing monitoring structure.
 /// No historical round bank or new chain-facing structure is introduced.
-fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
-    use tenderlink::d28::{Status, Step};
+fn publish_d28_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
+    use tenderlink::engine::{Status, Step};
     if let Some(config) = snapshot.engine_config {
         network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
             traced_sequence(config.members().iter().map(|m| (PubKeyID(m.public_key), m.weight)), false)
@@ -3729,7 +3729,7 @@ mod tests {
         // Each launch has a directory of its own, kept to the end of the test process, since a
         // runner holds its signing image locked.
         let seed_dir = tempfile::tempdir().unwrap();
-        let image_path = seed_dir.path().join(super::super::d28_image::IMAGE_FILE_NAME);
+        let image_path = seed_dir.path().join(super::super::signing_image::IMAGE_FILE_NAME);
         std::mem::forget(seed_dir);
         BftLaunch {
             max_bft_addresses: 0,
@@ -3744,7 +3744,7 @@ mod tests {
     #[test]
     fn d28_export_passes_unchanged_host_certificate_rules() {
         use ed25519_zebra::{SigningKey, VerificationKeyBytes};
-        use tenderlink::d28::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
+        use tenderlink::engine::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
             Timeouts, Vote, VoteContent, VoteKind, Votes};
         let keys = [SigningKey::from([1; 32]), SigningKey::from([2; 32])];
         let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| Member {
@@ -3759,7 +3759,7 @@ mod tests {
         let body = block.zcash_serialize_to_vec().unwrap();
         let height = u64::from(block.height.0);
         for namespace in [[0; 32], [31; 32]] {
-            let config = d28::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
+            let config = engine::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
                 500, Timeouts { propose: 30, prevote: 10, precommit: 20,
                     inc_propose: 3, inc_prevote: 1, inc_precommit: 2 }).unwrap();
             let id = config.body_id(&body);
@@ -3773,7 +3773,7 @@ mod tests {
                 .unwrap()).collect();
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
-            let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
+            let pointer = engine::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
             let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace) };
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
@@ -3786,7 +3786,7 @@ mod tests {
             short.signatures.truncate(1);
             assert!(!certificate_is_valid(&short, BftHeight64(height), &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
-            assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
+            assert!(engine::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
             assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
         }
@@ -4393,11 +4393,11 @@ mod tests {
             let task = runner.task.as_ref().unwrap().abort_handle();
             drop(runner);
             assert!(!task.is_finished());
-            assert!(super::super::d28_image::lock(&path).is_err());
+            assert!(super::super::signing_image::lock(&path).is_err());
             f.runtime.block_on(async { tokio::task::yield_now().await });
             assert!(task.is_finished());
-            assert!(super::super::d28_image::lock(&path).is_ok());
-            assert!(!super::super::d28_image::exists(&path));
+            assert!(super::super::signing_image::lock(&path).is_ok());
+            assert!(!super::super::signing_image::exists(&path));
             assert!(!bft_is_dropped());
         });
     }
@@ -4423,13 +4423,13 @@ mod tests {
     fn host_integration_signing_files_beside_the_seed_decide_when_d28_starts() {
         isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_d28_starts", || {
             let _init = zebra_test::init();
-            for (d28_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
+            for (signing_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
                 let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
                 fixture.aggregate(1, Some(host_stakes(10)));
                 let (genesis, pointer) = fixture.runner.rules.build_bootstrap_genesis(&fixture.read).unwrap();
                 fixture.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
                 let launch = test_bft_launch();
-                if d28_image {
+                if signing_image {
                     std::fs::write(&launch.image_path, b"damaged").unwrap();
                 }
                 *IMPORT_SIGNING_FLOOR.lock().unwrap() = import_floor.map(BftHeight);
@@ -4438,7 +4438,7 @@ mod tests {
                 // signed is beside its seed.
                 fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
                     &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
-                let has_signed = d28_image;
+                let has_signed = signing_image;
                 assert_eq!(fixture.runner.has_signing_image, has_signed);
                 assert_eq!(fixture.runner.catching_up, !has_signed);
                 assert_eq!(BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed), restores + 1);

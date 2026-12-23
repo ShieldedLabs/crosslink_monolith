@@ -8,7 +8,7 @@ node, key, database, peer, or network service is changed or used.
 ## Source correspondence
 
 `python3 tenderlink/formal/signing_order.py` copies the complete, unchanged Rust
-bodies of the following methods from `tenderlink/src/d28.rs` into the template
+bodies of the following methods from `tenderlink/src/engine.rs` into the template
 `signing_order.rs.in`:
 
 * `check`, `checkpoint`, `publication_checkpoint`, `commit`, `commit_with_header`
@@ -160,7 +160,7 @@ as a pass. The compiler's unstable-feature and elided-lifetime warnings are
 retained in the logs; no warning was hidden. The scoped
 `results/signing-order-SHA256SUMS` pins this package and the reused tool provenance.
 
-Source pin: `tenderlink/src/d28.rs`
+Source pin: `tenderlink/src/engine.rs`
 `6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c`.
 Generated Rust pin:
 `6b4b9e2bdc1b72822d4f13e673514f49d22ead0b030e8d99391ae8bce81a576f`.

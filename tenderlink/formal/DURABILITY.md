@@ -14,7 +14,7 @@ One signer, state split into:
 * `dur` — the last atomically committed **complete** image. A `Checkpoint`
   replaces it whole with `vol` (old-or-new, never mixed). This is the
   *assumed* contract of `AtomicBlockStore::replace_regions` /
-  `DurableStore::open_buffered` barriers (D28-PROOF.md, "Persistence and memory
+  `DurableStore::open_buffered` barriers (PROOF.md, "Persistence and memory
   are separate contracts"); it is assumed, not proved here.
 * ghosts `signed` (every signature ever produced, survives crashes) and
   `published` (every emitted record).
@@ -24,7 +24,7 @@ An image holds the current `(h, r)`, a **bounded** per-kind current intent
 lock `(lr, lv)`, and own signed records of the current `(h, r)`. History lives
 only in the ghosts, as in D28 (no WAL, no intent history).
 
-Actions and their D28 counterparts (tenderlink/src/d28.rs):
+Actions and their D28 counterparts (tenderlink/src/engine.rs):
 
 | Quint          | D28                                                                  |
 |----------------|----------------------------------------------------------------------|

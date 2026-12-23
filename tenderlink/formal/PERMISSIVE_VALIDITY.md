@@ -8,7 +8,7 @@ witnesses are `permissive_validity_tests.qnt`.
 
 ## Re-run after the two-answer validity change (#521)
 
-Validity now has two answers (see `tenderlink/D28-PROOF.md`): only Valid (1) is
+Validity now has two answers (see `tenderlink/PROOF.md`): only Valid (1) is
 final, and Invalid (2, "no") may be asked again and become Valid. Abstract
 status 0 is no longer an answer. It is the install-time host check in flight
 (`Engine::asking`), which Rust stores as Invalid. `validate` and
@@ -89,7 +89,7 @@ runner was introduced.
 The documented application premise is one-way: a successful `Valid` verdict
 implies an objectively valid body. It does **not** require an application to
 recognize every valid body immediately, or prevent false `Invalid` verdicts.
-The frozen `d28.qnt:60–61` accidentally requires an `Invalid` body to be
+The frozen `engine.qnt:60–61` accidentally requires an `Invalid` body to be
 objectively invalid. Its receive action (`:144–160`) also upgrades only PEND
 from a separately validated same-ID copy, whereas Rust upgrades current SLOT
 as well, even if the delivered header cannot replace that slot.
@@ -128,7 +128,7 @@ the original is.
 
 | New method | Frozen model difference and Rust correspondence |
 |---|---|
-| `receive` | Uses the one-way predicate. Resolves matching retained SLOT/PEND on fresh Valid **before** jump/merge, following `src/d28/core.rs:272–279,493–515`; then delegates to the unchanged `mergePacket` and `mergeHeader`. A different exact signature, old round, or future round may resolve a body without being adopted. Invalid does not propagate by body ID. |
+| `receive` | Uses the one-way predicate. Resolves matching retained SLOT/PEND on fresh Valid **before** jump/merge, following `src/engine/core.rs:272–279,493–515`; then delegates to the unchanged `mergePacket` and `mergeHeader`. A different exact signature, old round, or future round may resolve a body without being adopted. Invalid does not propagate by body ID. |
 | `receiveDecision` | Uses the one-way predicate. Existing PEND causes `pin` to call `resolve_id` for matching SLOT/PEND (`:479–482`). With no PEND, exact retained SLOT reuse follows `install` (`:455–476`): a fresh Valid can upgrade it, but a fresh Invalid cannot overwrite its determinate status. Otherwise PEND is installed with the fresh status. |
 | `validate` | An abstract current-slot callback answers 1 or 2; it can answer Invalid even for valid body IDs. A successful Valid also resolves matching PEND. The `status != 1` guard (only Valid is final, #521) lets a no be asked again and upgraded to Valid, and still rejects Valid → Invalid (`validity_inner`). |
 | `validatePending` | Same rule for a PEND that is unanswered or no; a successful Valid also resolves matching SLOT. |

@@ -3,8 +3,8 @@
 module detail_refinement_encoding_tests {
   import detailRefinement.* from "./detail_refinement"
   // Pure constructors/types only; the test trace uses detailRefinement's init.
-  import d28(WEIGHTS = Map(0 -> 3, 1 -> 3, 2 -> 1, 3 -> 1), FAULTY = Set(2, 3),
-    MAX_ROUND = 1, VALUES = Set(1, 2), VALID = Set(1, 2)) as d from "./d28"
+  import engine(WEIGHTS = Map(0 -> 3, 1 -> 3, 2 -> 1, 3 -> 1), FAULTY = Set(2, 3),
+    MAX_ROUND = 1, VALUES = Set(1, 2), VALID = Set(1, 2)) as d from "./engine"
 
   pure def membershipCert(ss: Set[d::Vote], r: int, k: int, v: int): bool =
     3 * ((if (ss.contains(d::vote(0, r, k, v))) 3 else 0) +

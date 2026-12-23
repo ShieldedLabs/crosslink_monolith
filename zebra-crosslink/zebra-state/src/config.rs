@@ -428,7 +428,7 @@ impl Config {
     }
 
     /// `bft_payload_mode` parsed, or why it does not parse.
-    pub fn bft_payload_mode(&self) -> Result<tenderlink::d28::runtime::PayloadMode, String> {
+    pub fn bft_payload_mode(&self) -> Result<tenderlink::engine::runtime::PayloadMode, String> {
         self.bft_payload_mode.parse().map_err(|err| format!("state.bft_payload_mode: {err}"))
     }
 }

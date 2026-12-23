@@ -47,7 +47,7 @@ def main() -> None:
     receipt = {
         "raw_sha256": digest(raw), "folded_sha256": digest(folded),
         "source_sha256": {name: digest((formal / name).read_bytes()) for name in [
-            "d28.qnt", "kernel.qnt", "correspondence.qnt", "detail_refinement.qnt",
+            "engine.qnt", "kernel.qnt", "correspondence.qnt", "detail_refinement.qnt",
             "detail_refinement_optimized.qnt", "detail_refinement_prepare.py", Path(__file__).name]},
         "replacements": [
             {"from": cardinality, "to": "4", "count": 4, "raw_lines": [417, 1471, 1636, 1642]},

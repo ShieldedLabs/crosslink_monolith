@@ -8,9 +8,9 @@ use rand_chacha::ChaCha20Rng;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tenderlink::d28::durable::{DurableStore, Limits, image_size};
-use tenderlink::d28::gossip::StatusSnapshot;
-use tenderlink::d28::*;
+use tenderlink::engine::durable::{DurableStore, Limits, image_size};
+use tenderlink::engine::gossip::StatusSnapshot;
+use tenderlink::engine::*;
 
 const LIMITS: Limits = Limits {
     max_members: 7,

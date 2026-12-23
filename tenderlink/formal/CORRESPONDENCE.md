@@ -23,7 +23,7 @@ The assurance blockers are:
    authorization bridge is required; see below. High confidence, high-priority
    proof gap, **not a demonstrated implementation defect**.
 2. **Receive's post-drive timeout continuation is not an explicit transition in
-   `d28.qnt`.** The Rust selector can use retained PC rows plus accepted current-
+   `engine.qnt`.** The Rust selector can use retained PC rows plus accepted current-
    frame PCs after `drive`; the model has a row-only `timeoutRound`. The kernel's
    arbitrary increasing round transition is permissive enough in principle,
    but the complete Rust call must be decomposed into kernel transitions. High
@@ -91,7 +91,7 @@ The compiler emits three expected visibility warnings because the copied public
 
 ### Existing-model transition monitor
 
-`correspondence.qnt` wraps **unmodified** `d28::fullStep`; no correspondence guard
+`correspondence.qnt` wraps **unmodified** `engine::fullStep`; no correspondence guard
 filters the action. It stores the preceding nodes and authenticated ghost history
 and checks each newly produced correct vote against the independent kernel's PV
 or PC rule. It also checks previous PV before PC, signing once, monotone rounds,
@@ -118,21 +118,21 @@ own replay seed. No Apalache/TLC proof of this new monitor is claimed.
 ## Signing-path inventory and kernel mapping
 
 Within `Engine`, all vote cryptography goes through `materialize`
-(`src/d28.rs:1173–1202`, sole `Vote::try_sign` call at 1196). Proposal header
+(`src/engine.rs:1173–1202`, sole `Vote::try_sign` call at 1196). Proposal header
 cryptography goes through `complete_proposal` (1540–1603, call at 1569).
 The public raw `Vote::{sign,try_sign}` and `Header::{sign,try_sign}` constructors
 are **not** consensus authorization guards.
 
 | Rust path | Intended kernel step | Checked source conditions / remaining relation |
 |---|---|---|
-| `drive`, `core.rs:640–665`, nonnil PV | `prevote(p,v)` | Valid current slot; when validRound exists, `justified`; unlocked, same locked ID, or lockRound <= validRound. `Header::verify` (`d28.rs:388–402`) supplies strict older round. `receive_inner:354–361` supplies a verified same-ID old-round polka, or own retained VC publication (`d28.rs:1575–1597`) supplies it. Historical provenance must survive slot/certificate reuse as a ghost fact. |
+| `drive`, `core.rs:640–665`, nonnil PV | `prevote(p,v)` | Valid current slot; when validRound exists, `justified`; unlocked, same locked ID, or lockRound <= validRound. `Header::verify` (`engine.rs:388–402`) supplies strict older round. `receive_inner:354–361` supplies a verified same-ID old-round polka, or own retained VC publication (`engine.rs:1575–1597`) supplies it. Historical provenance must survive slot/certificate reuse as a ghost fact. |
 | Invalid/lock-incompatible choice, or PV timeout, `core.rs:647–668` | `prevote(p,nil)` | Nil is always kernel-permitted; intent/signing-once and current-round invariants remain necessary. |
 | Current same-ID PV quorum, `core.rs:672–716` | `precommit(p,v)` | Only Prevote phase changes lock and installs nonnil PC intent; slot Valid and current same-ID row quorum required. Phase implies prior authorized PV in reachable execution. Lock, VC reference, validRound, phase, and PC intent share one descriptor publication. See linearization caveat below. |
 | Late current polka after already-PC, same branch | stutter | Updates VC/validRound but not lock or PC intent. No second PC is requested. |
 | Nil quorum/PC timeout, `core.rs:717–728` | `precommit(p,nil)` | Only Prevote phase; no lock write. |
-| `start`, `d28.rs:1409–1455` | `enter(p,r)` plus stutters | Clears round-local intents/slot/rows, preserves lock, VC, pending DEC. Jump callers select a greater round; timeout callers use checked `r+1`. Initial round 0 belongs to initialization. ENTER signatures have no PV/PC safety role. |
+| `start`, `engine.rs:1409–1455` | `enter(p,r)` plus stutters | Clears round-local intents/slot/rows, preserves lock, VC, pending DEC. Jump callers select a greater round; timeout callers use checked `r+1`. Initial round 0 belongs to initialization. ENTER signatures have no PV/PC safety role. |
 | `recover_inner`, `core.rs:920–1065` | recovery stutter plus completion of already committed authorizations | Validates descriptor, referenced headers/bodies/certificates; materializes recorded intents before driving. It does not reauthorize a fresh content choice. Correctness needs the committed-authority bridge and reachable durable-state invariant, not just a successful parser. |
-| `complete_proposal`, `d28.rs:1540–1603` | stutter in PV/PC kernel | Body and proposal intent checkpoint precedes header signature; equal current header content is reused, differing same-round content rejected. A header does not itself authorize a vote. |
+| `complete_proposal`, `engine.rs:1540–1603` | stutter in PV/PC kernel | Body and proposal intent checkpoint precedes header signature; equal current header content is reused, differing same-round content rejected. A header does not itself authorize a vote. |
 | External/local DEC, `core.rs:249–267,479–491,585–615` | observe a kernel certificate; lock/PV/PC state stutters | Same-ID same-round distinct-signer precommit quorum; no requirement that certificate round equal current round. Pending does not become Decided until Valid. |
 
 Observers (`me == usize::MAX`) do not produce correct-member votes. Their local
@@ -157,12 +157,12 @@ A sufficient candidate bridge, **not mechanically proved here**, is:
    nonnil-PC authorization and lock advance are one abstract kernel event.
 2. Do not add an authorization merely at `Engine::commit(d)` or a buffered
    `write_descriptor` success. `Storage` explicitly permits staging
-   (`d28.rs:590–617`). `DurableStore::write_descriptor` stages through
+   (`engine.rs:590–617`). `DurableStore::write_descriptor` stages through
    `update_metadata` (`durable.rs:236–245,431–441`); the physical commit is the
    all-regions `replace_regions` in `flush` (`285–318`). Eager mode commits at the
    mutation; buffered mode waits for a barrier.
 3. `materialize` verifies intent height/round/kind/local signer and equality with
-   an existing current OWN (`d28.rs:1181–1191`); otherwise **checkpoint at 1195
+   an existing current OWN (`engine.rs:1181–1191`); otherwise **checkpoint at 1195
    precedes signing at 1196**. Thus, under the storage contract, `S` is a subset
    of `A`. A signature followed by OWN-write failure cannot justify changing the
    authorization; recovery must complete/reuse its already durable content.
@@ -175,7 +175,7 @@ A sufficient candidate bridge, **not mechanically proved here**, is:
    Add the authorization only in the new-image physical outcome. No output is
    permitted on that failing continuation. `mutation_result` maps all mutation/
    replacement errors to Storage and poisons the adapter (`durable.rs:225–233`);
-   `Engine::finish` deactivates on Storage/Corrupt/Exhausted (`d28.rs:1008–1012`).
+   `Engine::finish` deactivates on Storage/Corrupt/Exhausted (`engine.rs:1008–1012`).
    Reloading the physical image is mandatory; never resume the newer cache.
 6. The relation must cover working versus committed state, intermediate program
    counters, arbitrary crash cuts, and complete global execution prefixes.
@@ -198,7 +198,7 @@ reachable-state invariant; inventing initial descriptors is outside the claim.
 - **Flattened length bound is correct at the admitted core boundary.**
   `core.rs:223–228` rejects more than `N+1` groups, any group's physical storage
   length over `N`, or more than `N+1` vote positions. Therefore
-  `d28.qnt:152,310–328` does not need longer flattened lists for these admitted
+  `engine.qnt:152,310–328` does not need longer flattened lists for these admitted
   inputs. This says nothing about wire decoder resource behavior.
 - Groups are accepted in full only after height/authentication/shape/distinct
   signer/threshold checks (`core.rs:9–48`). A malformed group contributes no
@@ -216,7 +216,7 @@ reachable-state invariant; inventing initial descriptors is outside the claim.
   tests confirm the selected guards, not all storage/reference alias cases.
 - **Unclosed timeout continuation:** `core.rs:366–385` runs after `drive`, then
   combines retained PC and accepted RX evidence for the round **as it stands
-  now**, and may call `start(r+1)`. `d28.qnt:223–229` only expresses row-backed
+  now**, and may call `start(r+1)`. `engine.qnt:223–229` only expresses row-backed
   timeout. The new selector test proves its finite local selection rule, not
   that complete Rust calls are simulated by the retained-evidence action set.
   A direct kernel proof can abstract a strictly increasing round as `enter`,
@@ -239,7 +239,7 @@ reachable-state invariant; inventing initial descriptors is outside the claim.
   independently Valid same-ID copy may resolve retained copies (`493–515`),
   which is deliberately different from accepting an old callback.
 - Proposal callback matching is height+round plus current proposer/phase and
-  absence of own PV (`d28.rs:1474–1507`). Runtime additionally checks trusted-tip
+  absence of own PV (`engine.rs:1474–1507`). Runtime additionally checks trusted-tip
   completion before applying acquisition or validity (`runtime.rs:705–735`) and
   rejects same-height configuration changes (`758–779`). These source checks are
   not an executable proof of callback scheduling or host cancellation safety.

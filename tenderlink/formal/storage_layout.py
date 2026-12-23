@@ -13,10 +13,10 @@ import unittest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 TEMPLATE = HERE / "storage_layout.rs.in"
-SOURCES = {"durable": ROOT / "tenderlink/src/d28/durable.rs",
-           "d28": ROOT / "tenderlink/src/d28.rs"}
+SOURCES = {"durable": ROOT / "tenderlink/src/engine/durable.rs",
+           "engine": ROOT / "tenderlink/src/engine.rs"}
 BLOCKS = {
-    "ERROR": ("d28", "pub enum Error {"),
+    "ERROR": ("engine", "pub enum Error {"),
     "LIMITS": ("durable", "pub struct Limits {"),
     "SIZE": ("durable", "pub fn image_size("),
     "REGIONS": ("durable", "pub fn image_regions("),

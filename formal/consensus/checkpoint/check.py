@@ -12,7 +12,7 @@ SPEC = HERE.parent / "spec/Checkpoint.tla"
 sys.path.insert(0, str(HERE.parent))
 from checks import ROOT, cargo, expect, tla, tlc
 
-TEST = "new_network::d28_image::tests::a_crash_anywhere_leaves_the_old_image_or_the_new_one"
+TEST = "new_network::signing_image::tests::a_crash_anywhere_leaves_the_old_image_or_the_new_one"
 SEED, CASES = 342061, 128
 
 

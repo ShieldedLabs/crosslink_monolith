@@ -27,21 +27,21 @@ their output is `results/machine-arithmetic-extraction-tests.log`.
 
 Unmodified arithmetic/encoding bodies are extracted from:
 
-* `src/d28.rs:116–144`: complete `Config::build` validation and checked-total
+* `src/engine.rs:116–144`: complete `Config::build` validation and checked-total
   prefix. The hashing/config-construction suffix is replaced with construction
   of a reduced `Config` carrying members, total, and crosslink mode.
-* `src/d28.rs:195–204,223–227`: round/id validity and strict quorum/witness.
-* `src/d28.rs:60–68`: checked timeout multiplication and addition.
-* `src/d28/core.rs:9–48`: `group_valid_with_outer`, including duplicate detection
+* `src/engine.rs:195–204,223–227`: round/id validity and strict quorum/witness.
+* `src/engine.rs:60–68`: checked timeout multiplication and addition.
+* `src/engine/core.rs:9–48`: `group_valid_with_outer`, including duplicate detection
   and the unchecked weight addition. `Votes`/`Group` and the actual iterator
-  implementation at `src/d28.rs:421–461` are also extracted.
-* `src/d28/chain.rs:15–35`: maximum round and the entire chain vote-byte boundary.
+  implementation at `src/engine.rs:421–461` are also extracted.
+* `src/engine/chain.rs:15–35`: maximum round and the entire chain vote-byte boundary.
 * `librustzcash/zcash_primitives/src/bft.rs:1372–1402`: actual 76-byte vote
   serialization and deserialization, including the high PRECOMMIT bit.
-* `src/d28/core.rs:380,738,472`: the exact checked round and generation increment
+* `src/engine/core.rs:380,738,472`: the exact checked round and generation increment
   expressions; these are placed in minimal `Result` wrappers.
-* `src/d28/core.rs:644–662,672–715`: actual PV-choice closure and PC/polka branch.
-  The header's strict older-round predicate is extracted from `d28.rs:392`.
+* `src/engine/core.rs:644–662,672–715`: actual PV-choice closure and PC/polka branch.
+  The header's strict older-round predicate is extracted from `engine.rs:392`.
 
 `machine_arithmetic_harness.rs` and `machine_arithmetic_guards.rs` are templates,
 not standalone crates. The driver inserts the source slices without changing

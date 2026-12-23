@@ -70,7 +70,7 @@ Line references are to the pinned baseline, not to the other audit's prose.
 | Mandatory advance of the best chain's BFT pointer | `admit_fat_pointer` requires nonregression, minimum confirmation gap, snapshot ancestry, and strict-era certificate validity (`BFT:1181–1192,1197–1231,1267–1278`). It does not require the freshest possible pointer or impose a maximum gap. An old common-ancestor pointer is not invalid solely because PoW advances; hence a candidate at/below existing fin is not closed by this gate. |
 | Live decision revalidation / parking | Revalidation is present (`BFT:2831–2881`), and actually missing snapshots park/refuse rather than guess. But its availability check is `ReadState::known_block` (`:2602–2607`), as is the explicit held-snapshot check (`:2808–2816`). The cached side chain can hide the live-writer loss. Certificates and other admission rules still have to pass; this review does not bypass them. |
 | Single sync-thread serialization | No concurrent writer race is required. `ZS/new_network.rs:4625–4627` calls `handle_commit` directly; decision feeding occurs at `:4699`, and drain/feed occurs between blocks (`:4446–4452`). Drain dispatches requests directly (`:972–979`), including Validate/Decided (`BFT:2211–2232`). None of these operations first republishes the writer's pruned state. Sequential reads can therefore disagree in version. |
-| Runtime same-height Config fence | It compares the host-provided configurations (`tenderlink/src/d28/runtime.rs:1749–1755`); it is not an independent stake calculation for the snapshot. |
+| Runtime same-height Config fence | It compares the host-provided configurations (`tenderlink/src/engine/runtime.rs:1749–1755`); it is not an independent stake calculation for the snapshot. |
 
 **Conditional implication:** after a successful pruning commit with an incompatible
 side chain and no later republish, cached knowledge of a snapshot on that removed
@@ -107,9 +107,9 @@ explicit seed preserves the identity while the state is replaced.
 
 D28's signing image is not in that database. It is the file `tenderlink_d28.img`
 with its journal `tenderlink_d28.journal`, beside the seed and `tenderlink.wal`
-under the WAL's lock (`ZS/new_network/d28_image.rs`). The same seed on a fresh or
+under the WAL's lock (`ZS/new_network/signing_image.rs`). The same seed on a fresh or
 ephemeral state finds the image, so a preserved active key keeps its signing
-history. `d28_image::exists` counts either file as signing history, whatever it
+history. `signing_image::exists` counts either file as signing history, whatever it
 holds (`BFT:2463`).
 
 D28 starts only above the old WAL's highest record and above
@@ -128,15 +128,15 @@ The narrow guarantee is one ordinary host BFT task / one backend, not globally
 exclusive authority over a physical signing key. `spawn_tenderlink` consumes
 `self.launch.take()` (`BFT:3288`); the node's WAL lock covers the image beside it.
 That does not lock a key across different seed directories. `AtomicBlockStore` specifies one writer **per store**
-(`tenderlink/src/d28/atomic.rs:25–49`). Runtime clones the signing key
+(`tenderlink/src/engine/atomic.rs:25–49`). Runtime clones the signing key
 (`runtime.rs:1778,1784`), and public `Vote::try_sign` signs without an authority
-store (`tenderlink/src/d28.rs:276–306`). These are API/deployment boundaries, not
+store (`tenderlink/src/engine.rs:276–306`). These are API/deployment boundaries, not
 evidence that the ordinary node launches two engines.
 
 Scope separation is likewise conditional. Host namespace is a function of the
 slashfork schedule, BFT height and strict-upgrade flag (`BFT:827–854`), not an
 explicit network-genesis/process/store identifier. D28 chain PV/PC omits full
-Config hash (`tenderlink/src/d28/chain.rs:1–7,17–34`) and uses the same namespace
+Config hash (`tenderlink/src/engine/chain.rs:1–7,17–34`) and uses the same namespace
 signing helper as legacy PV/PC (`tenderlink/src/lib.rs:1230–1235,2186–2197`). The
 legacy public entry point still accepts an independent key/WAL (`:3477–3505`);
 the ordinary host launches D28 and fences forward legacy WAL

@@ -30,7 +30,7 @@ def main():
     print("PASS 18 action wrappers, capture and unconditional didStep, no safety/postcondition guards")
     # Each top-level source action alternative is accounted for. Packet wrapper
     # equivalence still relies on existential-disjunction distribution as documented.
-    source = (SOURCE.parents[2] / "d28.qnt").read_text()
+    source = (SOURCE.parents[2] / "engine.qnt").read_text()
     structured = source.split("  action step = {", 1)[1].split("  action arbitraryFrame", 1)[0]
     expected = ["publish", "castPV", "castPV", "polka", "nilPC", "timeoutRound", "pinRow", "decide",
                 "recover", "validate", "validatePending", "deliverCertificate", "receiveVotes", "receiveVotes",

@@ -139,7 +139,7 @@ The unchanged extractor's three tests passed in a private mirror. Regenerated Ru
 and JSON are byte-identical to the author's frozen files. Independently checked
 **14 complete source ranges**, without calling the extractor's brace scanner:
 
-`d28.rs:82–90,235–239,240–244,246–252,505–511,975–983,986–992,995–1001,`
+`engine.rs:82–90,235–239,240–244,246–252,505–511,975–983,986–992,995–1001,`
 `1002–1004,1008–1013,1144–1147,1148–1150,1173–1203,1204–1243`.
 
 These cover all five requested type/impl items and all nine method bodies. The
@@ -218,7 +218,7 @@ facts still requires checked correspondence for guard evidence, complete descrip
 and body regions, call ordering, and all error/retirement/recovery interleavings.
 
 The Lean retirement fence is not a literal generic `ReadyToRetire` check in Rust
-`start` (`d28.rs:1409–1453`). It models the synchronous preparation/fence ordering
+`start` (`engine.rs:1409–1453`). It models the synchronous preparation/fence ordering
 of actual callers. `start`, monotone-round admission, initialization, proposal
 signing, recovery reconstruction and the full public-caller graph are not covered
 by this signing-order package. The read-only source comparisons here are not a

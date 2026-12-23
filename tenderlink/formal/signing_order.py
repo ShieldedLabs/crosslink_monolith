@@ -11,7 +11,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-SOURCE = ROOT / "tenderlink/src/d28.rs"
+SOURCE = ROOT / "tenderlink/src/engine.rs"
 TEMPLATE = HERE / "signing_order.rs.in"
 
 

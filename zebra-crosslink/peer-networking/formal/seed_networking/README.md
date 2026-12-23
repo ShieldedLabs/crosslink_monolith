@@ -434,6 +434,6 @@ Tenderlink's concurrent use of the transport and eventual recovery outside this 
 [recorder]: ../../../network-trace/src/lib.rs
 [sync]: ../../../zebra-state/src/new_network.rs
 [manager]: ../../src/discovery.rs
-[runtime]: ../../../../tenderlink/src/d28/runtime.rs
+[runtime]: ../../../../tenderlink/src/engine/runtime.rs
 [transport]: ../../../../tenderlink/src/transport.rs
 [wire]: ../../tests/seed_reconnect.rs

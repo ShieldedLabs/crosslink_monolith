@@ -42,7 +42,7 @@ value prevote, and at a prevote quorum before it locks, precommits and takes
 the valid value. On a no it does none of those and stays in its step, as if
 the proposal or the quorum had not arrived, and the step's timeout votes nil.
 It asks again on every later call and never before a decision. See
-`../D28-PROOF.md` for the termination premise this adds (M9f).
+`../PROOF.md` for the termination premise this adds (M9f).
 
 The rule removes value votes and adds none, so each run of the engine under it
 is a run the models already allow, with the withheld vote's messages delayed.
@@ -52,7 +52,7 @@ the rule sits in front of them.
 
 Checked against the changed source on 2026-12-16 (Windows x86_64):
 `correspondence_check.py`, and the fuzz test `votes_for_a_value_only_on_a_yes`
-in `tests/d28_public.rs`.
+in `tests/public.rs`.
 
 **Not re-run after #315.** Every Quint, Lean and Kani result in `results/`
 was produced against the earlier source, and none of the models has a host
@@ -66,7 +66,7 @@ whole proposal votes on the answer at once. The only wait is the install-time
 host check, a volatile mark (`Engine::asking`) that the answer ends, at most 2
 rho. Either voting deadline forces nil even while that mark is set.
 Old Indeterminate durable records read as Invalid. See
-`../D28-PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
+`../PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
 M9e) and the weakened termination statement without M9e.
 
 Re-run against the changed source on 2026-12-11 (macOS arm64; Quint 0.35.0,
@@ -85,7 +85,7 @@ statuses were updated first, and the logs were replaced:
 
 **Not re-run after #521.** Every other result in `results/` was produced
 against the earlier source and models, and its source pins name those older
-hashes. That includes the frozen base model `d28.qnt`, `detail_refinement.qnt`
+hashes. That includes the frozen base model `engine.qnt`, `detail_refinement.qnt`
 and `correspondence.qnt` (which still model the old Invalid latch), the
 retention combined/direct/monitor family (which imports `retention.qnt`, now
 changed), the durability, composition, validity, signing-order, storage-layout,
@@ -97,10 +97,10 @@ values, so none is expected to fail. That expectation is argued, not checked.
 `results/issue-521-SHA256SUMS` pins exactly what was re-run.
 
 Validator channel (after #521): host validation now runs on a validator thread
-behind a one-slot channel (`src/d28/validator.rs`, used by `runtime.rs`; zebra
+behind a one-slot channel (`src/engine/validator.rs`, used by `runtime.rs`; zebra
 validates there instead of on its sync thread). `core.rs` and its validity
 behaviour, including the hold and its lapse, are unchanged, and no model here
-covers the runtime or host plumbing. `d28.rs` gained one module line outside
+covers the runtime or host plumbing. `engine.rs` gained one module line outside
 every extracted slice, so only the correspondence guards (PASS, same counts and
 slice hashes) and the machine-arithmetic extraction (generated harness input
 byte-identical, extraction tests PASS) were re-run; the 13 Kani harnesses were
@@ -124,7 +124,7 @@ Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/cr
 2. **Persistent signing authority.** D28's signing image is the file
    `tenderlink_d28.img`, written through the checksummed journal
    `tenderlink_d28.journal`, beside the seed and under the lock of
-   `tenderlink_d28.lock` (`new_network/d28_image.rs`). It is not in the state database, so BFT runs
+   `tenderlink_d28.lock` (`new_network/signing_image.rs`). It is not in the state database, so BFT runs
    with ephemeral state, and deleting the state and resyncing keeps the signing
    history. An ephemeral state restores like a persistent one. D28 starts only
    above `IMPORT_SIGNING_FLOOR`; below it it is held back, not refused.
@@ -340,7 +340,7 @@ the theorem, not merely the test setup.
 | File | Scope | Deliberate boundary |
 |---|---|---|
 | `kernel.qnt` | Strict weighted quorums, actual signature provenance, signing once, arbitrary increasing rounds, nil, locking, older-polka justification, any-round decision-certificate agreement | Evidence can be used immediately once signed; no storage, proposers, or transport mechanics. This permissive abstraction includes more voting schedules than D28. |
-| `d28.qnt` | One current PV/PC column per signer, protected own columns, per-frame supported replacement, greatest-cut jump before merge, no future-vote accumulation, proposal slot/exact header identity, form A versus B, late VC, pending/old-round DEC, validity and completed-transition recovery | VC is metadata, not a physical allocator; groups are flattened. The original oracle requires both Valid and Invalid judgments to be correct and omits some same-ID validity propagation; historical results retain these restrictions. |
+| `engine.qnt` | One current PV/PC column per signer, protected own columns, per-frame supported replacement, greatest-cut jump before merge, no future-vote accumulation, proposal slot/exact header identity, form A versus B, late VC, pending/old-round DEC, validity and completed-transition recovery | VC is metadata, not a physical allocator; groups are flattened. The original oracle requires both Valid and Invalid judgments to be correct and omits some same-ID validity propagation; historical results retain these restrictions. |
 | `permissive_validity*.qnt` | Additive false-negative and fresh-copy validity actions, unchanged safety/correspondence checks, reachable decision witnesses and seeded continuations | Corrected coverage for selected omissions, not exhaustive or inductive verification; physical aliasing, VC identity and tagged storage remain abstract. |
 | `durability.qnt`, `durability2*.qnt` | Separate volatile/durable images, intent/checkpoint/sign/publish cuts, crash, round/height retirement, precommit lock publication; two-value induction and separately fenced irreversible authority | Atomic image replacement is assumed, not proved. One generic vote kind plus PC; no proposal-body staging or quorum proof. |
 | `composition.qnt`, `correspondence.qnt` | Finite context-adoption skeleton and an unfiltered transition monitor on the detailed protocol model | The composition skeleton does not replace multi-round locking; monitor results are tests/sampling, not a complete refinement proof. |
@@ -350,9 +350,9 @@ the theorem, not merely the test setup.
 | `adversary_refinement.lean` | Exact completion simulation for arbitrary outsider changes, cross-time certificates and cumulative excluded-key classification | Real key-history classification, cumulative fault bounds and Rust event correspondence remain premises. |
 | `durability_unbounded.lean`, `retention_unbounded*.lean`, `validity_unbounded.lean` | General-domain signing-image, retained-reference, callback and external-validity theorems | Separate abstractions with their own premises, not automatically one combined whole-node theorem. |
 | `quorums.qnt` | WA1–WA5 arithmetic for every four-member weight assignment in `1..3`, every faulty set, and every pair of signer sets satisfying the fault premise | Finite arithmetic check; the general algebra below is not inferred from finite enumeration. |
-| `d28_tests.qnt`, `boundary_tests.qnt` | Reachable decisions, old DEC after crash/advance, retained pending validation, late VC without relock, exact form-A authorization, form-B handling, packet jumps, duplicates, nil, Byzantine proposer/invalid body, opaque signature identities | Deterministic tests show behaviors are reachable and specific rules distinguish inputs; they are not proofs over all schedules. |
+| `engine_tests.qnt`, `boundary_tests.qnt` | Reachable decisions, old DEC after crash/advance, retained pending validation, late VC without relock, exact form-A authorization, form-B handling, packet jumps, duplicates, nil, Byzantine proposer/invalid body, opaque signature identities | Deterministic tests show behaviors are reachable and specific rules distinguish inputs; they are not proofs over all schedules. |
 
-`d28.qnt` encodes absent row as `-1`, nil as `0`, valid body IDs as `1,2`, and
+`engine.qnt` encodes absent row as `-1`, nil as `0`, valid body IDs as `1,2`, and
 invalid body ID as `3` in the four-member configurations. They are never interchangeable.
 A header has `(round, value, validRound, salt)`: `salt` distinguishes two valid
 signature-byte identities with identical semantic content. Correct proposers
@@ -371,7 +371,7 @@ PEND representation. Ghost history grows with the verification domain. This
 structural model is **not** a byte/RSS bound or a proof of the three-body/four-
 region allocator. Pre-round startup, full tagged-callback generation handling,
 observers, configuration transitions, and machine-integer overflow are not
-fully modeled in `d28.qnt`; corresponding Rust tests are supporting evidence,
+fully modeled in `engine.qnt`; corresponding Rust tests are supporting evidence,
 not a refinement certificate.
 
 ### Assertions, not assumed outcomes
@@ -422,20 +422,20 @@ Paths below are relative to `tenderlink/`; line references use baseline `e1ccfcd
 
 | Obligation / action | Source |
 |---|---|
-| Positive weights, distinct keys, checked total; strict quorum/witness | `src/d28.rs:116–145,223–227` |
-| Group signature, height, kind and distinctness checks | `src/d28/core.rs:9–47,74–106` |
-| Per-tuple support, deduplicated across a frame | `src/d28/core.rs:74–139` |
-| Jump before merge; protected own signing column | `src/d28/core.rs:277–307` |
-| Greatest weighted cut, self exclusion, single-frame witness | `src/d28/core.rs:405–453` |
-| Exact-header slot replacement and form-A justification | `src/d28/core.rs:308–363` |
-| Prevote lock/justification predicate | `src/d28/core.rs:639–670` |
-| Polka, lock and nonnil PC; late VC without second PC | `src/d28/core.rs:672–714` |
-| Nil PC and evidence-backed next round | `src/d28/core.rs:717–744` |
-| Any-round DEC, pending pin, valid-only decision | `src/d28/core.rs:249–267,479–515,585–615` |
-| Tagged validity resolution | `src/d28/core.rs:524–551` |
-| Preserve lock/VC/PEND on ordinary round entry | `src/d28.rs:1409–1455` |
-| Intent/checkpoint before signer invocation | `src/d28.rs:1173–1241,1533–1598` |
-| Reconcile and reinsert durable choices before ordinary guards | `src/d28/core.rs:920–1065`, `src/d28/recovery.rs` |
+| Positive weights, distinct keys, checked total; strict quorum/witness | `src/engine.rs:116–145,223–227` |
+| Group signature, height, kind and distinctness checks | `src/engine/core.rs:9–47,74–106` |
+| Per-tuple support, deduplicated across a frame | `src/engine/core.rs:74–139` |
+| Jump before merge; protected own signing column | `src/engine/core.rs:277–307` |
+| Greatest weighted cut, self exclusion, single-frame witness | `src/engine/core.rs:405–453` |
+| Exact-header slot replacement and form-A justification | `src/engine/core.rs:308–363` |
+| Prevote lock/justification predicate | `src/engine/core.rs:639–670` |
+| Polka, lock and nonnil PC; late VC without second PC | `src/engine/core.rs:672–714` |
+| Nil PC and evidence-backed next round | `src/engine/core.rs:717–744` |
+| Any-round DEC, pending pin, valid-only decision | `src/engine/core.rs:249–267,479–515,585–615` |
+| Tagged validity resolution | `src/engine/core.rs:524–551` |
+| Preserve lock/VC/PEND on ordinary round entry | `src/engine.rs:1409–1455` |
+| Intent/checkpoint before signer invocation | `src/engine.rs:1173–1241,1533–1598` |
+| Reconcile and reinsert durable choices before ordinary guards | `src/engine/core.rs:920–1065`, `src/engine/recovery.rs` |
 
 This is a reviewed, handwritten mapping, not mechanically checked refinement.
 The original design/proof lives in the separate supplied
@@ -445,13 +445,13 @@ models here do not depend on that path being installed.
 ## Host/chain composition remains conditional
 
 Fixed-height agreement does not establish that all nodes use the same roster
-or validate against the same parent. `D28-PROOF.md:21–63` spells out that
+or validate against the same parent. `PROOF.md:21–63` spells out that
 composition contract. In chain-compatible mode PV/PC signing preserves the
 existing namespace/key/value/height/round contract and does **not** add D28's
 entire configuration hash. The host must uniquely authorize each height's roster.
 
 The runtime checks same-height configuration consistency
-(`src/d28/runtime.rs:1749–1772`). This package does not establish
+(`src/engine/runtime.rs:1749–1772`). This package does not establish
 that every sync/admission path satisfies the same authorized
 configuration and parent-validity contract. Nor does it defend
 against later compromise of retired keys. These are explicit deployment proof
@@ -504,9 +504,9 @@ Selected implementation regression checks (91 tests, all passed in this work):
 
 ```sh
 cargo test --offline --locked --manifest-path tenderlink/Cargo.toml \
-  --lib d28::tests:: -- --test-threads=2
+  --lib engine::tests:: -- --test-threads=2
 cargo test --offline --locked --manifest-path tenderlink/Cargo.toml \
-  --test d28_public --test d28_durable --test d28_chain --test d28_wire \
+  --test public --test durable --test chain --test wire \
   -- --test-threads=2
 ```
 

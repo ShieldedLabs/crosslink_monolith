@@ -93,7 +93,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             }
             // Runs a scenario with the node sending its proposals in another D28 payload mode, as
             // `state.bft_payload_mode` takes it, e.g. "outlined" or "merkle:102400". Synthetic peers
-            // still send their proposals inline (`tenderlink::d28::runtime::proposal_packet`), so
+            // still send their proposals inline (`tenderlink::engine::runtime::proposal_packet`), so
             // no scenario has the node receive an outlined or Merkle proposal.
             if let Ok(mode) = std::env::var("CROSSLINK_TEST_PAYLOAD_MODE") {
                 base.state.bft_payload_mode = mode;
@@ -231,7 +231,7 @@ fn run_lives(bytes: &[u8]) -> ! {
             if carry.drop_signing_image {
                 // Beside the seed test_start gives a life. Neither file exists if the node never
                 // signed, which leaves the next life as the deletion would.
-                use zebra_state::new_network::d28_image::{image_path_for_seed, JOURNAL_FILE_NAME};
+                use zebra_state::new_network::signing_image::{image_path_for_seed, JOURNAL_FILE_NAME};
                 let image = image_path_for_seed(&dir.join("identity/secret.seed"));
                 for path in [image.with_file_name(JOURNAL_FILE_NAME), image] {
                     if let Err(err) = std::fs::remove_file(&path) {
@@ -5745,7 +5745,7 @@ const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = z
 const BFT_TICK_MILLIS: u64 = 251;
 
 /// The node's D28 timeouts: milliseconds in round 0, and how many more each round adds.
-const D28_TIMEOUTS: tenderlink::d28::Timeouts = tenderlink::d28::runtime::DEFAULT_TIMEOUTS;
+const D28_TIMEOUTS: tenderlink::engine::Timeouts = tenderlink::engine::runtime::DEFAULT_TIMEOUTS;
 const D28_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.propose, D28_TIMEOUTS.inc_propose);
 const D28_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.prevote, D28_TIMEOUTS.inc_prevote);
 const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.precommit, D28_TIMEOUTS.inc_precommit);

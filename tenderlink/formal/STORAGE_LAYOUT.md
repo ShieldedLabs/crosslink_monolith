@@ -34,14 +34,14 @@ historical baseline evidence, not outputs of the current template.
 
 The copied blocks are:
 
-* `src/d28/durable.rs:85–87`: the complete `SCALAR_BYTES`, `MEMBER_BYTES`, and
+* `src/engine/durable.rs:85–87`: the complete `SCALAR_BYTES`, `MEMBER_BYTES`, and
   `OPTIONAL_VOTE_BYTES` constant declarations, including unchanged literal values;
 * `durable.rs:91–94`: `Limits` with the production `usize` fields;
 * `durable.rs:97–118,125–134`: complete `image_size` and `image_regions`;
 * `durable.rs:902–906,908–910`: complete `BodyCache` and `needs_update`;
 * `durable.rs:217–234`: complete `ready` and `mutation_result`;
 * `durable.rs:285–325`: complete `flush` and `flush_publication`;
-* `src/d28.rs:82–90`: the complete actual seven-variant `Error` enum.
+* `src/engine.rs:82–90`: the complete actual seven-variant `Error` enum.
 
 Attributes enabling equality and symbolic generation are template glue; no
 method body or arithmetic expression is rewritten. The independent assertions
@@ -206,9 +206,9 @@ metrics, while the specialized failure witness has no attached metrics.
 
 Final source SHA-256 pins:
 
-* `src/d28/durable.rs`:
+* `src/engine/durable.rs`:
   `ddb69c8fc64914668d4fa89dcf9ee1cbcf5b62911ec93bf2e89b8e8ed8d70aa3`;
-* `src/d28.rs`:
+* `src/engine.rs`:
   `6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c`;
 * final `results/storage-layout-generated.rs`:
   `b386eaa25b98efef64d062036b96594242172598344a140829efac5e16879458`.

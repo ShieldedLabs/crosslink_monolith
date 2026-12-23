@@ -82,7 +82,7 @@ or application attack is constructed. It demonstrates that even checking a
 
 ## Rust boundary: what remains unproved
 
-The actual nonnil-PC branch in `src/d28/core.rs:674–714` checks
+The actual nonnil-PC branch in `src/engine/core.rs:674–714` checks
 `self.d().statuses[s.index] == Status::Valid` before establishing the polka/lock
 and materializing the PC. This is the source-level analogue of the wrapper's
 extra judgment premise. The existing extracted-branch Kani harness

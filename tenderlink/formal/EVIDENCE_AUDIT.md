@@ -49,17 +49,17 @@ provide an operational reproduction.
 ### 1.1 What an untrusted frame can and cannot claim
 
 `Frame`, `Vote`, `Header` and `Group` have public typed fields
-(`src/d28.rs:245–257,337–349,457–478`), so constructing them is not authentication.
+(`src/engine.rs:245–257,337–349,457–478`), so constructing them is not authentication.
 The public `Engine::receive(frame, status, sink)` calls the full admission path
-(`src/d28/core.rs:165–172,194–248`). `status` is a trusted host judgment, not a
+(`src/engine/core.rs:165–172,194–248`). `status` is a trusted host judgment, not a
 signed property or a field decoded from the wire. The ordinary runtime passes
-no status (`None`, #521; `src/d28/runtime/payload.rs`): the body is stored
+no status (`None`, #521; `src/engine/runtime/payload.rs`): the body is stored
 `Invalid` and its install-time host check marked in flight. A direct library
 caller that supplies `Valid` assumes the host-validity responsibility.
 
 Wire decoding is structural only. Its first pass bounds group count, per-group
 positions, total positions, and body length and consumes the entire byte record
-(`src/d28/wire.rs:507–560,678–755`). The second pass preserves each group's
+(`src/engine/wire.rs:507–560,678–755`). The second pass preserves each group's
 separate descriptor and `[start,end)` range; `with_frame` reconstructs those
 exact slices (`:165–180,328–348,427–453`). It does **not** turn an unverified
 wire group into a certificate. Public construction of a borrowed `Frame` also
@@ -79,17 +79,17 @@ this is not a claim about arbitrary container arithmetic or a whole decoder proo
 `outer_ok` has been computed by current-height comparison and `Vote::verify`
 (`:75–78`). The recovery wrapper calls it with `None` (`:3–4`). `outer_ok`,
 `group_ok` and index scratch are private `Engine` fields
-(`src/d28.rs:885–901`). `clear_rx` clears them before indexing and after receive
+(`src/engine.rs:885–901`). `clear_rx` clears them before indexing and after receive
 (`core.rs:65–78,211`). No public method accepts a `verified_outer: true` claim.
 
 The reuse test compares the complete `Vote`, whose derived equality covers
-content **and signature bytes** (`src/d28.rs:245–257`; `core.rs:18`). It does not
+content **and signature bytes** (`src/engine.rs:245–257`; `core.rs:18`). It does not
 skip current height, duplicate-signer rejection, descriptor-kind matching, or
 quorum/witness weight. A matching outer has already established the membership
 bound needed by the later indexed weight access. In chain mode the apparently
 unchecked member access in `Vote::verify` is preceded by the fallible
 `chain::vote_bytes`, which performs `.members.get(signer)`
-(`src/d28.rs:316–325`; `src/d28/chain.rs:17–34`).
+(`src/engine.rs:316–325`; `src/engine/chain.rs:17–34`).
 
 This is an internal construction invariant worth maintaining and testing, not an
 external consensus axiom. The caller may supply the raw outer vote, but cannot
@@ -99,7 +99,7 @@ supply the successful verification result. No public fast-path bypass was found.
 
 `CheckedBody` and its constructor are scoped inside D28; fields are private.
 Construction checks size and configured body hash, stores config/height/ID, and
-exposes only immutable bytes (`src/d28/checked_body.rs:25–59`). Runtime's private
+exposes only immutable bytes (`src/engine/checked_body.rs:25–59`). Runtime's private
 `VerifiedBody` additionally checks canonical chain encoding
 (`runtime/payload.rs:15–29`). `receive_checked_body` substitutes the token's
 allocation for the frame's separate body slice and passes no status (#521)
@@ -112,10 +112,10 @@ hashes are checked again (`core.rs:940–958`).
 
 | Item | Independently checked source fact |
 |---|---|
-| Native votes | Bytes bind a vote-domain tag, full config hash, domain, height, round, kind, signer index, and a tagged optional-ID digest. Nil does not alias a nonnil all-zero ID (`src/d28.rs:258–274`). Verification selects the configured key for that index (`:308–334`). |
-| Chain PV/PC | Bytes bind raw public key, value, height, kind/round and the namespace; they do **not** bind D28's config hash or index (`src/d28/chain.rs:17–34`; `librustzcash/zcash_primitives/src/bft.rs:1350–1383`; `tenderlink/src/lib.rs:2186–2198`). The checked 31-bit round domain and rejected nonnil zero ID preserve the nil/kind/round distinction. Config/weight interpretation remains host-authorized. |
-| Headers | The signed digest binds config/domain, height, round, optional validRound, the full value ID and signer; verification checks the designated proposer and `validRound < round` (`src/d28.rs:350–402`). Identity also hashes signature bytes (`:404–409`). |
-| Configuration | Positive weights, exact raw-byte key uniqueness, decodable verification keys, checked sum and checked `3*total` are enforced (`src/d28.rs:124–144`). Decodability is **not** a proof of key suitability; see section 6. |
+| Native votes | Bytes bind a vote-domain tag, full config hash, domain, height, round, kind, signer index, and a tagged optional-ID digest. Nil does not alias a nonnil all-zero ID (`src/engine.rs:258–274`). Verification selects the configured key for that index (`:308–334`). |
+| Chain PV/PC | Bytes bind raw public key, value, height, kind/round and the namespace; they do **not** bind D28's config hash or index (`src/engine/chain.rs:17–34`; `librustzcash/zcash_primitives/src/bft.rs:1350–1383`; `tenderlink/src/lib.rs:2186–2198`). The checked 31-bit round domain and rejected nonnil zero ID preserve the nil/kind/round distinction. Config/weight interpretation remains host-authorized. |
+| Headers | The signed digest binds config/domain, height, round, optional validRound, the full value ID and signer; verification checks the designated proposer and `validRound < round` (`src/engine.rs:350–402`). Identity also hashes signature bytes (`:404–409`). |
+| Configuration | Positive weights, exact raw-byte key uniqueness, decodable verification keys, checked sum and checked `3*total` are enforced (`src/engine.rs:124–144`). Decodability is **not** a proof of key suitability; see section 6. |
 | Whole groups | Every member must authenticate at current height, and no earlier occupied vote may name the same signer (`core.rs:9–22`). Sparse physical positions are not trusted signer identities. |
 | Polka / Decision | Every member must have the specified round, nonnil ID and respectively PV / PC kind, then strict quorum weight is required (`core.rs:23–44`). Group descriptors are not signed, but cannot change these signed fields. |
 | Timeout / Jump / Row | Timeout is same-round PC with arbitrary nil/nonnil IDs and quorum. Jump is records at or above the cut with strict witness weight. Row requires the specified non-Enter kind and round, but no threshold (`core.rs:30–46`). A Row is therefore a carrier, not an asserted certificate. |
@@ -141,16 +141,16 @@ For every occupied current row `row[k][s]`, establish:
 - its semantic signed record belongs to the authenticated global history `H`.
 
 This supplies distinct-signature counting: `row_weight` sums the signer carried
-by each stored vote (`src/d28.rs:1151–1161`), so column alignment is essential.
+by each stored vote (`src/engine.rs:1151–1161`), so column alignment is essential.
 A `Vec<Option<Vote>>` alone does not prove it. The source-level construction is:
 
 1. Attach/round retirement/recovery clear volatile rows
-   (`src/d28.rs:928–935,1101–1107,1441–1450`; `core.rs:1015–1016`).
+   (`src/engine.rs:928–935,1101–1107,1441–1450`; `core.rs:1015–1016`).
 2. Receive accepts only current-round non-Enter records and writes at the
    **authenticated content's signer index** (`core.rs:281–305`).
 3. `insert_own` writes only the local column; materialization checks intent
    height/round/kind/signer and existing OWN equality before inserting
-   (`src/d28.rs:1163–1202`). Recovery validates current OWN and reinserts it
+   (`src/engine.rs:1163–1202`). Recovery validates current OWN and reinserts it
    (`core.rs:1025–1042`; `recovery.rs:31–64`).
 4. A round-changing `start` drops current rows before the incoming frame's later
    merge. Retained VC/ENTRY/PEND are different roles and are not silently promoted
@@ -190,7 +190,7 @@ allowed. Proving the exact packet-cut algorithm is useful implementation evidenc
 but is not a new mathematical fault-bound premise for agreement.
 
 `stage_selected` copies by signer into a free region, writes every row and then
-its descriptor (`src/d28.rs:1371–1407`). Its row and group sources inherit the
+its descriptor (`src/engine.rs:1371–1407`). Its row and group sources inherit the
 above provenance; it does not independently reauthenticate every selected record.
 Allocator/reference immutability and physical publication are separate retention/
 durability duties, not implied by this copying loop.
@@ -203,7 +203,7 @@ A current slot may support nonnil PV with an older claimed validRound only if
 its `justified` latch denotes an authenticated same-ID polka at **that exact
 older round**. Header signature validity is insufficient by itself.
 
-- `Header::verify` supplies strict older round (`src/d28.rs:388–402`).
+- `Header::verify` supplies strict older round (`src/engine.rs:388–402`).
 - Receive sets `justified` only for an accepted slot whose incoming complete,
   valid Polka descriptor matches `(header.valid_round, header.id)`
   (`core.rs:308–362`). Exact-header replay may preserve an existing latch;
@@ -211,7 +211,7 @@ older round**. Header signature validity is insufficient by itself.
   do not transfer the latch.
 - Local proposal construction copies the retained VC value, and checks the VC
   descriptor matches the claimed round/ID before publishing a justified slot
-  (`src/d28.rs:1515–1536,1540–1602`). This uses the VC's established provenance.
+  (`src/engine.rs:1515–1536,1540–1602`). This uses the VC's established provenance.
 - The PV branch itself does **not** recheck cryptography or strict older round;
   it checks Valid, the latch, and lock compatibility (`core.rs:644–665`).
 
@@ -268,7 +268,7 @@ Those are deliberately distinct authorization paths.
 
 ### 5.1 Flattening is permissive for evidence admission
 
-`d28.qnt:141–160` starts at the accepted-record boundary. Its list may contain
+`engine.qnt:141–160` starts at the accepted-record boundary. Its list may contain
 any authenticated sequence up to `N+1` positions, including repeated signers and
 Byzantine conflicting tuples. `mergeVote` does tuple-specific distinct support
 and own protection; `mergePacket` performs jump before merge (`:98–127`). Raw
@@ -290,7 +290,7 @@ codec/recovery refinement is established.
 
 ### 5.2 Newly isolated status restrictions
 
-**False Invalid is excluded:** `verdictOK` (`d28.qnt:60–61`) requires an Invalid
+**False Invalid is excluded:** `verdictOK` (`engine.qnt:60–61`) requires an Invalid
 verdict to mean the value is objectively invalid. Rust's trusted host API has no
 such check, and the minimal external-validity premise is only that **successful
 Valid judgments are sound**. A false negative may delay or change nil voting;
@@ -313,7 +313,7 @@ No all-execution equivalence of these oracle models is asserted here.
 header eligibility/replacement (`core.rs:272–275`), and it resolves all matching
 SLOT/VC/PEND references (`:493–515`). A valid fresh copy whose old/future/different
 header cannot replace the current slot can nevertheless validate that slot.
-`d28.qnt:147–149` resolves PEND only before `mergeHeader`; a noncurrent header
+`engine.qnt:147–149` resolves PEND only before `mergeHeader`; a noncurrent header
 leaves the current slot status unchanged. `receiveDecision:242–248` likewise
 omits same-ID current-slot resolution. A later abstract `validate` action can
 imitate some effects, but this is not an established source-level simulation of
@@ -321,25 +321,25 @@ the same call. (Since #521 an Invalid is no longer a latch.) The generic
 retention model is separate evidence, not a fix to this action relation.
 
 The coordinator is handling a **new** permissive-oracle wrapper/test artifact.
-This report neither changes `d28.qnt`/`correspondence.qnt` nor retroactively
+This report neither changes `engine.qnt`/`correspondence.qnt` nor retroactively
 attributes its broader coverage to their historical runs.
 
 ### 5.3 Previously known call decomposition remains necessary
 
 The source contains a post-`drive` timeout selector combining retained PCs and
 accepted RX PCs for the then-current round (`core.rs:366–385,141–164`), whereas
-`timeoutRound` uses retained rows (`d28.qnt:223–229`). Passing selector checks
+`timeoutRound` uses retained rows (`engine.qnt:223–229`). Passing selector checks
 alone does not prove either whole-call correspondence or a reachable difference.
 A smaller candidate discharge is available from the source:
 
 - If `drive` keeps the round, merging an accepted current-round PC fills an empty
   column or leaves it occupied; a protected current OWN column is already occupied
-  in a reachable engine (`core.rs:281–305`; `src/d28.rs:1163–1202`). Thus RX adds
+  in a reachable engine (`core.rs:281–305`; `src/engine.rs:1163–1202`). Thus RX adds
   no signer to retained-PC occupancy. Returning from `drive` with an expired PC
   timer rules out a retained-PC quorum (`core.rs:730–745`).
 - If `drive` advances the round, `start` resets the timers. At a positive new
   round, any rearmed PC timer has positive duration because Config requires
-  `inc_precommit > inc_prevote > 0` (`src/d28.rs:59–67,124–130,1434–1438`), and
+  `inc_precommit > inc_prevote > 0` (`src/engine.rs:59–67,124–130,1434–1438`), and
   receive does not advance elapsed time. A height start at round zero preserves
   the already merged rows instead of clearing them (`:1446–1450`).
 
@@ -402,11 +402,11 @@ The ordinary next-roster construction is:
    There is no FNU3/small-order filtering in either function.
 4. `host_tip_of` passes that roster to runtime (`:1593–1600`);
    `runtime::chain_config` copies active public keys/weights to `Config::crosslink`
-   (`tenderlink/src/d28/runtime.rs:408–434`). D28's constructor rejects duplicate
+   (`tenderlink/src/engine/runtime.rs:408–434`). D28's constructor rejects duplicate
    raw bytes, zero weights and decoding failures, not all unsuitable keys
-   (`src/d28.rs:124–144`).
+   (`src/engine.rs:124–144`).
 5. Core vote verification uses the configured key with the same signature scheme
-   (`src/d28.rs:308–334`); the host certificate verifier ultimately calls the same
+   (`src/engine.rs:308–334`); the host certificate verifier ultimately calls the same
    signature contract after distinct-roster accounting
    (`zebra-state/src/new_network/bft.rs:905–928`). Neither is the height-aware
    staking-address guard.

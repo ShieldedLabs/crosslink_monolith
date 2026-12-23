@@ -1,10 +1,10 @@
-// Additive validity-coverage wrapper. d28.qnt and its vote/lock guards are frozen.
+// Additive validity-coverage wrapper. engine.qnt and its vote/lock guards are frozen.
 module permissiveValidity {
   const Weights: int -> int
   const Faulty: Set[int]
   const MaxRound: int
-  import d28(WEIGHTS = Weights, FAULTY = Faulty, MAX_ROUND = MaxRound,
-    VALUES = Set(1, 2, 3), VALID = Set(1, 2)) as detail from "./d28"
+  import engine(WEIGHTS = Weights, FAULTY = Faulty, MAX_ROUND = MaxRound,
+    VALUES = Set(1, 2, 3), VALID = Set(1, 2)) as detail from "./engine"
 
   // Successful validation is sound; false negatives and unknown are unrestricted.
   pure def verdictOK(v: int, status: int): bool =

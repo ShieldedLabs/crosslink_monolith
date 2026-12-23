@@ -28,7 +28,7 @@ python3 -B formal/tools/verify.py --property P-026 --strict
 python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
-The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 single-round cases. It combines
+The [Rust test](../tenderlink/src/engine/tests/signing.rs) covers 84 single-round cases. It combines
 prevotes and precommits, block and nil votes, three emission modes and seven restart cases.
 It interrupts before or after signing, restarts after publication, or fails a write of
 the intent or signed vote. Each failed write either keeps the old bytes or installs the
@@ -75,7 +75,7 @@ python3 -B formal/tools/verify.py --property P-066 --strict
 ```
 
 The model explores partial writes to two regions and recovery from a previous journal.
-The [Zebra test](../zebra-crosslink/zebra-state/src/new_network/d28_image.rs) runs the
+The [Zebra test](../zebra-crosslink/zebra-state/src/new_network/signing_image.rs) runs the
 real replacement and load functions on simulated files. For each crash, TLC compares
 the old, attempted and recovered bytes using IDs assigned by exact byte equality.
 The raw image file may be incomplete when the journal can repair it.
@@ -114,7 +114,7 @@ contents. They share the same trace and command.
 python3 -B formal/tools/verify.py --property P-072 --strict
 ```
 
-The [Rust tests](../tenderlink/src/d28/tests/retention.rs) cover every assignment of
+The [Rust tests](../tenderlink/src/engine/tests/retention.rs) cover every assignment of
 roles to slots, including synthetic full pools. A separate engine test pauses local
 proposal signing after the new body replaces an old one. A delayed decision for the
 old proposal must use a separate slot. Recovery must preserve the decided block.
@@ -374,9 +374,9 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | P-072, P-073 | 781 allocation and reference cases | Four Zebra scenarios | Engine replay and twelve corruptions |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
-TL-S006 exercises [both deadlines](../tenderlink/src/d28/tests/rounds.rs) with a
+TL-S006 exercises [both deadlines](../tenderlink/src/engine/tests/rounds.rs) with a
 complete proposal awaiting its first validation. Expiry requires a nil prevote even
-if the host approves one millisecond later. See [the timing argument](../tenderlink/D28-PROOF.md).
+if the host approves one millisecond later. See [the timing argument](../tenderlink/PROOF.md).
 
 To replay one uninterrupted engine, set `ROUND_TRACE` to an unused file and run
 `python3 -B formal/consensus/rounds/check.py --replay /path/to/trace`.
@@ -401,7 +401,7 @@ An isolated node capture cannot supply the other signers' histories.
 
 TL-L001 checks both a direct jump and entry through the previous round's precommit
 timer. Inspect the fairness clauses in [Pull.tla](consensus/catchup/Pull.tla).
-The model allows any finite delay. The [service argument](../tenderlink/D28-PROOF.md)
+The model allows any finite delay. The [service argument](../tenderlink/PROOF.md)
 requires bounded delivery and processing. The Rust tests inject messages at the
 transport boundary and check timer expiry separately from frame replay.
 

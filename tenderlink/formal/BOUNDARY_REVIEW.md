@@ -45,7 +45,7 @@ intended arithmetic/branch text was retained. Hashes do not make extraction a
 general verified transformation.
 
 The constructor keeps the complete validation/checked-accumulation prefix through
-`d28.rs:144`, replacing only its hashing/construction suffix. Key decoding is
+`engine.rs:144`, replacing only its hashing/construction suffix. Key decoding is
 intentionally permissive. The PV closure (`core.rs:644–662`) and PC block
 (`core.rs:672–716`, including the closing brace) are unchanged. The group guard
 retains its real duplicate scan **before** unchecked `weight += ...`, and both
@@ -214,7 +214,7 @@ The reviewed source mapping agrees with the conditional claims:
   SLOT/PEND, and status compatibility (`core.rs:528–551`). Header hashes require
   identity binding; a ghost symbolic header does not prove collision resistance.
   The list model permits more roles/aliases, not forged acquisitions.
-- `Storage`'s contract (`d28.rs:590–601`) and `DurableStore::flush`
+- `Storage`'s contract (`engine.rs:590–601`) and `DurableStore::flush`
   (`durable.rs:285–325`) require preserved publication dependencies, complete
   atomic old-or-new replacement, survival of acknowledged state, and fail-stop
   after uncertain writes. The Lean crash rule restores the **latest saved image**;

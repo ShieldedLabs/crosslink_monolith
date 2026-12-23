@@ -933,7 +933,7 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
         return
     if rule == "B4":
         run("Medium", "Tenderlink signing, recovery and queued handoff at B4",
-            cargo("test", "--lib", "d28::runtime::tests::b4_stop", cwd=ROOT / "tenderlink"),
+            cargo("test", "--lib", "engine::runtime::tests::b4_stop", cwd=ROOT / "tenderlink"),
             ROOT / "tenderlink", require="4 passed")
         for test in ("pending_decision_warning_survives_reopen_until_decision_is_stored",
                      "host_pending_recovery_pauses_until_the_exact_decision_is_stored",
@@ -1043,7 +1043,7 @@ def run_seed(prop, run, out, report, tier):
             peer + ["--lib"], require="test result: ok.")
         run("Fast", "Transport and Tenderlink runtime",
             cargo("test", "--lib", "--",
-                  "transport::", "d28::runtime::tests::", cwd=ROOT / "tenderlink"),
+                  "transport::", "engine::runtime::tests::", cwd=ROOT / "tenderlink"),
             ROOT / "tenderlink", require="test result: ok.")
         run("Fast", "Trace validator regression tests",
             PYTHON + ["-m", "unittest", "-v", "test_trace"], traces, require="OK")

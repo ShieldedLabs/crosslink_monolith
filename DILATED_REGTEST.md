@@ -120,13 +120,13 @@ Build and run the real four-node acceptance network from the repository root:
 ```sh
 cargo build --manifest-path zebra-crosslink/Cargo.toml --locked -p zebrad --bin zebrad --profile release-iter
 cargo build --manifest-path crosslink-wallet/Cargo.toml --release --bin crosslink-wallet
-python3 zebra-crosslink/dilated_regtest/d28_network.py selftest
-python3 zebra-crosslink/dilated_regtest/d28_network.py run \
+python3 zebra-crosslink/dilated_regtest/bft_network.py selftest
+python3 zebra-crosslink/dilated_regtest/bft_network.py run \
   --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
   --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
   --crash-restart
 # A separate fresh network also exercises late admission and a withholding/offline finalizer:
-python3 zebra-crosslink/dilated_regtest/d28_network.py run \
+python3 zebra-crosslink/dilated_regtest/bft_network.py run \
   --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
   --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
   --late-finalizer --offline-finalizer --crash-restart

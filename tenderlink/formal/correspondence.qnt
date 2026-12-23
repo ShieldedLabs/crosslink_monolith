@@ -4,8 +4,8 @@ module correspondenceMonitor {
   const Weights: int -> int
   const Faulty: Set[int]
   const MaxRound: int
-  import d28(WEIGHTS = Weights, FAULTY = Faulty, MAX_ROUND = MaxRound,
-    VALUES = Set(1, 2), VALID = Set(1, 2)) as detail from "./d28"
+  import engine(WEIGHTS = Weights, FAULTY = Faulty, MAX_ROUND = MaxRound,
+    VALUES = Set(1, 2), VALID = Set(1, 2)) as detail from "./engine"
 
   var previousNodes: int -> detail::Node
   var previousSigned: Set[detail::Vote]

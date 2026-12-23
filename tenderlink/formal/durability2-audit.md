@@ -46,28 +46,28 @@ filesystem/device proof. Formal results are in [DURABILITY.md](DURABILITY.md).
 
 | Obligation | Observed code |
 |---|---|
-| Vote intent current key/kind/signer; existing semantic choice cannot change | `d28.rs:1178–1187,1218–1233` |
-| Whole intent/evidence/lock fence before invoking vote signer | `d28.rs:1193–1197` |
+| Vote intent current key/kind/signer; existing semantic choice cannot change | `engine.rs:1178–1187,1218–1233` |
+| Whole intent/evidence/lock fence before invoking vote signer | `engine.rs:1193–1197` |
 | Non-nil PC establishes VC, valid round, lock and PC intent in one descriptor; fence before materialization | `core.rs:672–714` |
-| Proposal body hash agrees with intent; checkpoint before header signer; durable publication after header/reference/generation update | `d28.rs:1540–1602` |
-| Current-round retirement clears current intents, not lock; old own records are filtered by current height/round | `d28.rs:1144–1150,1409–1453` |
-| INIT refuses lower/equal heights; saved signing authority ahead of host reconstruction waits rather than reinitializing below it; same-height configuration mismatch rejects | `d28.rs:1031–1035`; `runtime.rs:1749–1792` |
+| Proposal body hash agrees with intent; checkpoint before header signer; durable publication after header/reference/generation update | `engine.rs:1540–1602` |
+| Current-round retirement clears current intents, not lock; old own records are filtered by current height/round | `engine.rs:1144–1150,1409–1453` |
+| INIT refuses lower/equal heights; saved signing authority ahead of host reconstruction waits rather than reinitializing below it; same-height configuration mismatch rejects | `engine.rs:1031–1035`; `runtime.rs:1749–1792` |
 | Failed mutation/encoding/backend replacement poisons adapter and maps error to Storage | `durable.rs:217–233,284–318` |
-| Failed barrier deactivates engine before future output | `d28.rs:975–1012` |
+| Failed barrier deactivates engine before future output | `engine.rs:975–1012` |
 | Dirty bits clear only after successful replacement; discard cached image through into_backend; no drop flush | `durable.rs:211–214,284–325` |
 | Only explicitly normalized countdown/grid updates can avoid publication dirt; complete other descriptor fields compare equal | `durable.rs:327–354` |
 | Exact bounds/layout/version, canonical padding, metadata checksum and actual body digests checked on cold load | `durable.rs:169–179,1140–1198` |
 | Descriptor lock/intent pairing, round bounds, PC/VC/slot relations, signer/kind/current own vote signatures and proposal intent | `recovery.rs:6–143` |
 | Config hash rebuilt; retained header/body identity/signature checked; referenced certificate kind/signatures/digest checked before materializing intents | `core.rs:918–1028` |
-| Image file read whole; exact size, magic and finalizer key checked; an image absent beside a journal, or of the wrong size or key, is corrupt, not fresh | `new_network/d28_image.rs:279–301` |
-| A journal that fails its checksum or is shorter than it says is torn and ignored; a whole one is applied again on load and before the next replacement; a whole journal for another key or size is corrupt | `new_network/d28_image.rs:77–120,305–312` |
-| Creation writes and syncs a temporary file, renames it to the image and syncs the directory; a replacement writes and syncs the checksummed journal of changed ranges, then writes and syncs those ranges in the image | `new_network/d28_image.rs:202–216,262–271` |
-| Any failed read or write stops signing: the store goes to `Failed` and returns `Storage` | `new_network/d28_image.rs:284–289,322–337` |
-| Either D28 file counts as existing signer state, whatever it holds; a failure to tell counts as state, so it cannot bootstrap fresh authority | `new_network/d28_image.rs:38–41`; `new_network/bft.rs:2463` |
+| Image file read whole; exact size, magic and finalizer key checked; an image absent beside a journal, or of the wrong size or key, is corrupt, not fresh | `new_network/signing_image.rs:279–301` |
+| A journal that fails its checksum or is shorter than it says is torn and ignored; a whole one is applied again on load and before the next replacement; a whole journal for another key or size is corrupt | `new_network/signing_image.rs:77–120,305–312` |
+| Creation writes and syncs a temporary file, renames it to the image and syncs the directory; a replacement writes and syncs the checksummed journal of changed ranges, then writes and syncs those ranges in the image | `new_network/signing_image.rs:202–216,262–271` |
+| Any failed read or write stops signing: the store goes to `Failed` and returns `Storage` | `new_network/signing_image.rs:284–289,322–337` |
+| Either D28 file counts as existing signer state, whatever it holds; a failure to tell counts as state, so it cannot bootstrap fresh authority | `new_network/signing_image.rs:38–41`; `new_network/bft.rs:2463` |
 
 Paths in the last five rows are beneath
 `zebra-crosslink/zebra-state/src/`. Core/adapter paths are beneath
-`tenderlink/src/d28/`; `d28.rs` is `tenderlink/src/d28.rs`.
+`tenderlink/src/engine/`; `engine.rs` is `tenderlink/src/engine.rs`.
 
 ### No stale-image detection claim
 
@@ -90,7 +90,7 @@ ambiguous error, but leaves dirty flags set and cannot retry that cache after
 poisoning; only consuming the adapter and reopening the backend is supported.
 
 The engine's `checkpoint`/`publication_checkpoint` map *every* barrier error to
-Storage before `finish`; `finish` (`d28.rs:1008–1012`) disables the engine for
+Storage before `finish`; `finish` (`engine.rs:1008–1012`) disables the engine for
 Storage, Corrupt or Exhausted. Public mutating entry points finish-wrap their
 inner result: `init` (`1022`), `supply_proposal` (`1496`), receive (`core.rs:212`),
 validity (`526`), elapsed paths (`789,798`), recovery (`915`), and explicit service
@@ -110,7 +110,7 @@ retry that engine in place. A later recovery must use a fresh backend load.
 This is a claim about the supplied `DurableStore`, not an arbitrary malicious
 `Storage` implementation. The generic engine deactivates only the three error
 classes above; a third-party store must obey the trait's failure contract
-(`d28.rs:590–601`), including fail-stop handling, rather than return a tolerated
+(`engine.rs:590–601`), including fail-stop handling, rather than return a tolerated
 Stale/Invalid after a partially applied authority mutation. Read-only borrowed
 views are not revoked by engine deactivation; their consumer must still honor
 publication barriers. No failed adapter operation was found that re-enables
@@ -131,7 +131,7 @@ An escaped `BodyTag` can outlive a process. Its generation and the descriptor's
 `next_generation` must be committed before exporting a validation/retry request;
 merely increasing a volatile generation is insufficient across crash/recovery
 and physical slot reuse. Observed barriers include `core.rs:748–781` (`periodic`
-fences before `sink.retry`) and `d28.rs:1599–1601` (completed proposal fences before
+fences before `sink.retry`) and `engine.rs:1599–1601` (completed proposal fences before
 retained headers/tags can escape). Countdown-only dirt may remain unflushed only
 because `write_progress_descriptor` proves it changes no authority/reference/
 generation fields. The durability model does not itself model tags or ABA; the
@@ -160,7 +160,7 @@ The required linearization conditions are:
 * For a signing participant, a new nonnil lock has the matching same-round PC
   intent, and the concrete control flow fences it before clearing that intent
   on retirement. `core.rs:676–714` commits the descriptor and immediately calls
-  `materialize(Precommit)`; `d28.rs:1193–1197` fences before the signer. These are
+  `materialize(Precommit)`; `engine.rs:1193–1197` fences before the signer. These are
   synchronous calls, with no round-entry/INIT interleaving inside that path.
   An observer can lock without a signing intent and must not be projected as a
   correct voting identity in such a kernel.
@@ -201,7 +201,7 @@ model.
 
 ## Supporting tests already in the repository
 
-`tests/d28_durable.rs` names all-acknowledged-write reopen tests, failed-replace
+`tests/durable.rs` names all-acknowledged-write reopen tests, failed-replace
 old-or-new/no-double-sign tests, corruption and forged-length tests, and failed
 configuration-publication tests. They use a local simulated `Disk`, not physical
 power cuts. This investigation inspected those tests; their prior result is not

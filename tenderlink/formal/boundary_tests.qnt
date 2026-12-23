@@ -1,6 +1,6 @@
 module boundary_tests {
-  import d28(WEIGHTS = Map(0 -> 2, 1 -> 3, 2 -> 2, 3 -> 2), FAULTY = Set(0),
-    MAX_ROUND = 3, VALUES = Set(1, 2, 3), VALID = Set(1, 2)).* from "./d28"
+  import engine(WEIGHTS = Map(0 -> 2, 1 -> 3, 2 -> 2, 3 -> 2), FAULTY = Set(0),
+    MAX_ROUND = 3, VALUES = Set(1, 2, 3), VALID = Set(1, 2)).* from "./engine"
   action check(ok: bool): bool = all { assert(ok), stutter }
 
   run byzantineProposerViewsReachableTest = init

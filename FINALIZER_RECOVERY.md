@@ -9,7 +9,7 @@ Every guard against signing a height twice relies on one rule: a finalizer key s
 node, with one signing image (D28's record of what the key signed and may still sign). Two nodes
 with one key, or one key resumed from another node's image or an older copy of its own, can
 sign two values at a height, and a finalizer can be slashed for that. Nothing in the node can
-catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/d28_image.rs`).
+catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/signing_image.rs`).
 
 The signing image is two files in the seed's directory, `tenderlink_d28.img` and
 `tenderlink_d28.journal`. They are not secret, but they belong to the key: deleting or rebuilding

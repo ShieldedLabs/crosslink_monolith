@@ -202,7 +202,7 @@ verdict need not mean objective invalidity: false negatives are allowed, and
 since #521 an `Invalid` ("no") is not final and is asked again on later ticks,
 so a temporary "not known yet" is an `Invalid`. There is no `Indeterminate`. Nonnil PC and decision authorization still require
 an appropriately bound `Valid` judgment; neither other status is a substitute.
-The older finite `d28.qnt` and `retention.qnt` oracles imposed the stronger
+The older finite `engine.qnt` and `retention.qnt` oracles imposed the stronger
 restriction that `Invalid` also be correct; their historical results retain that
 scope rather than silently becoming false-negative coverage. The additive
 [PERMISSIVE_VALIDITY.md](PERMISSIVE_VALIDITY.md) wrapper exercises false negatives

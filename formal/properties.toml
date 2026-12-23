@@ -180,7 +180,7 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 "Mutations" = "zebra-crosslink/peer-networking/formal/seed_networking/mutations/cases.toml"
 "Peer selection" = "zebra-crosslink/peer-networking/src/discovery.rs"
 "Zebra sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
-"Tenderlink exchange" = "tenderlink/src/d28/runtime.rs"
+"Tenderlink exchange" = "tenderlink/src/engine/runtime.rs"
 "Shared transport" = "tenderlink/src/transport.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/lib.rs"
 "Trace tests" = "tenderlink/src/transport/trace_contract.rs"
@@ -1068,8 +1068,8 @@ inspect = ["BFT runner#spawn_tenderlink", "BFT runner#drop_bft", "BFT runner#sto
            "Tenderlink runtime#b4_stop_blocks_a_vote_already_queued_for_transport"]
 
 [property.artifacts]
-"Tenderlink engine" = "tenderlink/src/d28.rs"
-"Tenderlink runtime" = "tenderlink/src/d28/runtime.rs"
+"Tenderlink engine" = "tenderlink/src/engine.rs"
+"Tenderlink runtime" = "tenderlink/src/engine/runtime.rs"
 "Decision database" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
@@ -1802,10 +1802,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -1876,10 +1876,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -1952,10 +1952,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2029,10 +2029,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Lean transitions" = "tenderlink/formal/unbounded_protocol.lean"
 
@@ -2103,10 +2103,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2180,10 +2180,10 @@ inspect = ["Replay#project", "Checks#faults",
 "Checks" = "formal/consensus/choices/check.py"
 "Replay" = "formal/consensus/choices/replay.py"
 "Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2260,13 +2260,13 @@ inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
-"Configuration" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Configuration" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
 "Replay" = "formal/consensus/voting/check.py"
 "Power" = "formal/consensus/power.py"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2362,13 +2362,13 @@ inspect = ["Engine#attach", "Core#receive_inner", "Probe#table", "Probe#observe_
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
 "Voting predicates" = "formal/consensus/spec/Voting.tla"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
 "Replay" = "formal/consensus/voting/check.py"
 "Power" = "formal/consensus/power.py"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property.obligations]]
@@ -2379,7 +2379,7 @@ title = "Vote table bound"
 requirement = """
 At the current height and round, the active table may hold at most one prevote
 and one precommit per roster member, including votes for nil."""
-source = "tenderlink/src/d28.rs"
+source = "tenderlink/src/engine.rs"
 
 [[property]]
 id = "TL-L001"
@@ -2449,15 +2449,15 @@ inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_reques
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
-"Service argument" = "tenderlink/D28-PROOF.md"
+"Service argument" = "tenderlink/PROOF.md"
 "Vote spec" = "formal/consensus/spec/Voting.tla"
 "Frame replay" = "formal/consensus/voting/TallyReplay.tla"
 "Checks" = "formal/consensus/catchup/check.py"
-"Guided service" = "tenderlink/src/d28/gossip/receiver.rs"
-"Planner" = "tenderlink/src/d28/gossip.rs"
-"Runtime" = "tenderlink/src/d28/runtime.rs"
-"Runtime tests" = "tenderlink/src/d28/runtime/catchup.rs"
-"Core" = "tenderlink/src/d28/core.rs"
+"Guided service" = "tenderlink/src/engine/gossip/receiver.rs"
+"Planner" = "tenderlink/src/engine/gossip.rs"
+"Runtime" = "tenderlink/src/engine/runtime.rs"
+"Runtime tests" = "tenderlink/src/engine/runtime/catchup.rs"
+"Core" = "tenderlink/src/engine/core.rs"
 
 [[property]]
 id = "TL-A001"
@@ -2583,8 +2583,8 @@ inspect = ["Probe#observe_signed", "Probe#observe_decision", "Choices#project",
 "Checks" = "formal/consensus/agreement/check.py"
 "Decoder" = "formal/consensus/agreement/history.py"
 "Choices" = "formal/consensus/choices/replay.py"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine tests" = "tenderlink/src/d28/tests/agreement.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine tests" = "tenderlink/src/engine/tests/agreement.rs"
 "Proof" = "tenderlink/formal/signed_replay.lean"
 "Kernel" = "tenderlink/formal/unbounded_protocol.lean"
 "Weighted quorums" = "tenderlink/formal/unbounded.lean"
@@ -2659,9 +2659,9 @@ inspect = ["Probe#observe_height",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
-"Engine" = "tenderlink/src/d28.rs"
+"Engine" = "tenderlink/src/engine.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2736,9 +2736,9 @@ inspect = ["Probe#observe_entry",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2809,10 +2809,10 @@ inspect = ["Probe#observe_timers",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Power" = "formal/consensus/power.py"
-"Core" = "tenderlink/src/d28/core.rs"
+"Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2885,10 +2885,10 @@ inspect = ["Probe#observe_signed",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
-"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
-"Host timing" = "tenderlink/D28-PROOF.md"
-"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
+"Clock tests" = "tenderlink/src/engine/tests/rounds.rs"
+"Host timing" = "tenderlink/PROOF.md"
+"Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -2959,11 +2959,11 @@ inspect = ["Probe#observe_timers",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Power" = "formal/consensus/power.py"
-"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
-"Core" = "tenderlink/src/d28/core.rs"
+"Clock tests" = "tenderlink/src/engine/tests/rounds.rs"
+"Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
@@ -3036,13 +3036,13 @@ inspect = ["Probe#observe_entry",
 "Checks" = "formal/consensus/rounds/check.py"
 "Observations" = "formal/consensus/rounds/observations.py"
 "Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
-"Probe" = "tenderlink/src/d28/observe.rs"
+"Probe" = "tenderlink/src/engine/observe.rs"
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Power" = "formal/consensus/power.py"
-"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Engine tests" = "tenderlink/src/engine/tests.rs"
 "Receive-time argument" = "tenderlink/formal/RX_TIMEOUT.md"
-"Engine" = "tenderlink/src/d28.rs"
-"Core" = "tenderlink/src/d28/core.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Core" = "tenderlink/src/engine/core.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
@@ -3154,23 +3154,23 @@ inspect = ["Engine#start", "Engine#init_inner", "Rust crash tests#retirement", "
 [property.artifacts]
 "Signing predicates" = "formal/consensus/spec/Signing.tla"
 "Checks" = "formal/consensus/signing/check.py"
-"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Probes" = "tenderlink/src/d28/observe.rs"
-"Recovery" = "tenderlink/src/d28/core.rs"
-"Store" = "tenderlink/src/d28/durable.rs"
+"Rust crash tests" = "tenderlink/src/engine/tests/signing.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Probes" = "tenderlink/src/engine/observe.rs"
+"Recovery" = "tenderlink/src/engine/core.rs"
+"Store" = "tenderlink/src/engine/durable.rs"
 "Signing argument" = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 "Lean durability" = "tenderlink/formal/durability_unbounded.lean"
-"Signing image" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Signing image" = "zebra-crosslink/zebra-state/src/new_network/signing_image.rs"
 "Finalizer recovery" = "FINALIZER_RECOVERY.md"
-"Tenderlink model" = "tenderlink/formal/d28.qnt"
+"Tenderlink model" = "tenderlink/formal/engine.qnt"
 
 [[property.obligations]]
 id = "P-059"
 category = "Durability"
 title = "Exclusive authority"
 requirement = "Only one active signing authority controls a validator key."
-source = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+source = "zebra-crosslink/zebra-state/src/new_network/signing_image.rs"
 
 [[property.obligations]]
 id = "P-060"
@@ -3286,9 +3286,9 @@ inspect = ["Zebra store#replace_regions", "Zebra store#crashed",
 [property.artifacts]
 "Checkpoint predicate" = "formal/consensus/spec/Checkpoint.tla"
 "Checks" = "formal/consensus/checkpoint/check.py"
-"Store contract" = "tenderlink/src/d28/atomic.rs"
+"Store contract" = "tenderlink/src/engine/atomic.rs"
 "Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
-"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/signing_image.rs"
 
 [[property]]
 id = "P-067"
@@ -3349,8 +3349,8 @@ inspect = ["Zebra store#check_image_validation", "Tenderlink store#open_mode",
 
 [property.artifacts]
 "Image predicate" = "formal/consensus/spec/ImageValidation.tla"
-"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
-"Tenderlink store" = "tenderlink/src/d28/durable.rs"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/signing_image.rs"
+"Tenderlink store" = "tenderlink/src/engine/durable.rs"
 "Checks" = "formal/consensus/image_validation/check.py"
 "Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
 
@@ -3411,10 +3411,10 @@ inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust cra
 [property.artifacts]
 "Signing predicates" = "formal/consensus/spec/Signing.tla"
 "Checks" = "formal/consensus/signing/check.py"
-"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
-"Store" = "tenderlink/src/d28/durable.rs"
-"Engine" = "tenderlink/src/d28.rs"
-"Probes" = "tenderlink/src/d28/observe.rs"
+"Rust crash tests" = "tenderlink/src/engine/tests/signing.rs"
+"Store" = "tenderlink/src/engine/durable.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Probes" = "tenderlink/src/engine/observe.rs"
 "Storage argument" = "tenderlink/formal/STORAGE_LAYOUT.md"
 
 [[property]]
@@ -3534,13 +3534,13 @@ inspect = ["Engine#commit_with_header", "Engine#slot_referenced", "Core#recover_
 
 [property.artifacts]
 "Retention predicates" = "formal/consensus/spec/Retention.tla"
-"Engine" = "tenderlink/src/d28.rs"
-"Store" = "tenderlink/src/d28/durable.rs"
-"Core" = "tenderlink/src/d28/core.rs"
-"Recovery" = "tenderlink/src/d28/recovery.rs"
-"Probes" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/engine.rs"
+"Store" = "tenderlink/src/engine/durable.rs"
+"Core" = "tenderlink/src/engine/core.rs"
+"Recovery" = "tenderlink/src/engine/recovery.rs"
+"Probes" = "tenderlink/src/engine/observe.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/retention.rs"
-"Tests" = "tenderlink/src/d28/tests/retention.rs"
+"Tests" = "tenderlink/src/engine/tests/retention.rs"
 "Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Checks" = "formal/consensus/retention/check.py"
 "Lean" = "tenderlink/formal/retention_unbounded_pool.lean"
@@ -3926,7 +3926,7 @@ category = "Proposals"
 title = "Proposer eligibility"
 origin = "Tenderlink"
 requirement = "Only the designated proposer can supply a round’s proposal."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-023"
@@ -3934,7 +3934,7 @@ category = "Proposals"
 title = "Active proposal"
 origin = "Tenderlink"
 requirement = "At most one proposal is active for the current height and round."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-024"
@@ -3942,7 +3942,7 @@ category = "Proposals"
 title = "Exact justification"
 origin = "Tenderlink"
 requirement = "A replacement header cannot inherit another header’s evidence."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-032"
@@ -3950,7 +3950,7 @@ category = "Voting"
 title = "Lock provenance"
 origin = "Tenderlink"
 requirement = "A historical prevote quorum backs each lock and each valid value."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-033"
@@ -3958,7 +3958,7 @@ category = "Voting"
 title = "Round ordering"
 origin = "Tenderlink"
 requirement = "Lock round ≤ valid round ≤ current round when both roles exist."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-040"
@@ -3966,7 +3966,7 @@ category = "Decisions"
 title = "Late certificate"
 origin = "Tenderlink"
 requirement = "A certificate from an earlier round can still finalize its block."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-041"
@@ -3974,7 +3974,7 @@ category = "Decisions"
 title = "Pending decision"
 origin = "Tenderlink"
 requirement = "Keep the certified ID while awaiting its body or verdict."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-042"
@@ -3982,7 +3982,7 @@ category = "Decisions"
 title = "Local preference"
 origin = "Tenderlink"
 requirement = "A node can finalize a valid certified block it opposed."
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 
 [[candidate]]
 id = "P-043"
@@ -4038,7 +4038,7 @@ category = "Rounds"
 title = "Entry evidence"
 origin = "Tenderlink"
 requirement = "Later rounds require a precommit quorum or a jump witness."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-057"
@@ -4046,7 +4046,7 @@ category = "Rounds"
 title = "Timeout safety"
 origin = "Tenderlink"
 requirement = "A timeout cannot substitute for evidence needed to vote for a block."
-source = "tenderlink/formal/d28.qnt"
+source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
 id = "P-058"
@@ -4184,7 +4184,7 @@ requirement = """
 At a fixed height, honest validators eventually decide under explicit roster, communication,
 processing, clock and available honest voting-weight assumptions. State the required
 availability duration separately from the Byzantine weight bound used for safety."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-082", "P-083", "P-084", "P-085"]
 limitation = """
 Each supporting lemma needs its own argument. A working example of catch-up or a bounded
@@ -4200,7 +4200,7 @@ origin = "Tenderlink"
 requirement = """
 Under explicit timing and availability assumptions, enough honest voting weight eventually
 shares a round long enough to exchange the required evidence before its deadlines."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["TL-L001", "P-089"]
 limitation = "The required honest round overlap and its duration remain bookmarked."
 
@@ -4213,7 +4213,7 @@ requirement = """
 For a fixed roster of N validators, every validator has a proposer turn within any N
 consecutive rounds. Separately, under explicit availability and overlap assumptions,
 eventually an honest available proposer gets a sufficiently long shared round."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 limitation = "Agreed obligations; rotation and conditional shared-round progress need separate evidence."
 
 [[candidate]]
@@ -4226,7 +4226,7 @@ A timely honest proposer eventually learns a valid value and enough round eviden
 honest quorum to accept it without violating a lock. Retain locks until protocol evidence
 permits changing votes. Establish eventual availability of the evidence an honest proposer
 needs to resolve conflicting locks."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089"]
 review_with = ["TL-S004", "TL-S007"]
 
@@ -4241,7 +4241,7 @@ suitable proposal in time to vote. Bound and measure the entire receipt-to-engin
 and its stages, including queues, admission, validation and result polling. Preserve hard
 voting deadlines while validation is outstanding. Check that fixed implementation cutoffs
 do not defeat round timeouts that grow with the round."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
 review_with = ["P-078", "TL-S006"]
 limitation = """
@@ -4260,7 +4260,7 @@ historical catch-up and the handover between the two without gaps. Proactively a
 decisions as untrusted hints and use periodic status to recover missed announcements.
 Request and verify the required evidence. Keep recent live repair bounded and hand over
 to historical recovery without gaps."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
 
 [[candidate]]
@@ -4309,7 +4309,7 @@ and verify its exact commitment before resuming."""
 limitation = """
 Agreed requirements pending implementation and verification. Release of undecided bodies
 across arbitrarily many rounds with no decision remains bookmarked."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
 
 [[candidate]]
@@ -4331,7 +4331,7 @@ unavailable evidence from invalid evidence."""
 limitation = """
 Agreed requirements pending implementation and verification. Reconstruction from individual
 votes across multiple peers remains undecided."""
-source = "tenderlink/D28-PROOF.md"
+source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
 review_with = ["P-088"]
 
@@ -4444,7 +4444,7 @@ state and finality state. Recovery must honor permanent protocol stops."""
 limitation = """
 Agreed requirements pending modelling, implementation and verification. Class shares and
 resource limits remain open."""
-source = "tenderlink/src/d28/gossip/receiver.rs"
+source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [[candidate]]
@@ -4499,7 +4499,7 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
-"Guided delivery service premise" = "tenderlink/D28-PROOF.md"
+"Guided delivery service premise" = "tenderlink/PROOF.md"
 "Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
 "Prospective roster cache regression" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 

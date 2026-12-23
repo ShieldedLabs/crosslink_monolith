@@ -46,7 +46,7 @@ transport layer**, not STP, execution of Rust, or a simulation of live nodes.
 The source boundary is the weighted fixed-height proof in
 `designs/D28-weightedpacketjump/proof.md` (lines 1–117) from the supplied
 `tendermint_reduced_proof` checkout, particularly WA1–WA5, L3, and L3w;
-`tenderlink/src/d28/core.rs:580–744` supplies the decision, prevote, nonnil-PC,
+`tenderlink/src/engine/core.rs:580–744` supplies the decision, prevote, nonnil-PC,
 and nil-PC guards. `Config::quorum` supplies the strict weighted threshold.
 
 All nondeterministically available IDs are treated as valid. Agreement does

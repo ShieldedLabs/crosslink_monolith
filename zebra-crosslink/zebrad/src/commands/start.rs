@@ -746,7 +746,7 @@ impl StartCmd {
                 public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
-                image_path: zebra_state::new_network::d28_image::image_path_for_seed(&crate::seed::path(&config)?),
+                image_path: zebra_state::new_network::signing_image::image_path_for_seed(&crate::seed::path(&config)?),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {

@@ -10,7 +10,7 @@ use zerocopy_derive::*;
 use zcash_primitives::bft::*;
 use zcash_primitives::transaction::TxId;
 /// The step an `EXPECT_BFT_STEP` names.
-pub use tenderlink::d28::Step as BftStep;
+pub use tenderlink::engine::Step as BftStep;
 /// For writers of expectations that turn on the quorum.
 pub use tenderlink::decision_threshold;
 
@@ -19,13 +19,13 @@ pub use tenderlink::decision_threshold;
 pub struct BftView {
     pub height: BftHeight64,
     pub round: u32,
-    pub step: tenderlink::d28::Step,
+    pub step: tenderlink::engine::Step,
     pub roster: Vec<tenderlink::SortedRosterMember>,
-    pub d28: tenderlink::d28::runtime::EngineView,
+    pub d28: tenderlink::engine::runtime::EngineView,
 }
 
 fn engine_view() -> Option<BftView> {
-    let d28 = tenderlink::d28::runtime::engine_view()?;
+    let d28 = tenderlink::engine::runtime::engine_view()?;
     // u64 to u32: a chain round has 31 bits.
     Some(BftView { height: BftHeight64(d28.height), round: d28.round as u32, step: d28.step, roster: d28.roster.clone(), d28 })
 }
@@ -152,7 +152,7 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
     if n == 0 {
         return None;
     }
-    // As `tenderlink::d28::Config::proposer` rotates.
+    // As `tenderlink::engine::Config::proposer` rotates.
     Some(roster[((height % n + u64::from(round) % n) % n) as usize].pub_key.0)
 }
 
@@ -1957,15 +1957,15 @@ pub(crate) async fn handle_instr(
                     let config = &view.d28.config;
                     let mut namespace = config.domain();
                     namespace[0] ^= 1;
-                    signs_under.config = tenderlink::d28::Config::crosslink(namespace, config.members().to_vec(), config.max_body(), config.rho(), config.timeouts())
+                    signs_under.config = tenderlink::engine::Config::crosslink(namespace, config.members().to_vec(), config.max_body(), config.rho(), config.timeouts())
                         .map_err(|err| format!("no D28 configuration under another namespace: {err:?}"))?;
                 }
-                let kind = if is_precommit { tenderlink::d28::VoteKind::Precommit } else { tenderlink::d28::VoteKind::Prevote };
+                let kind = if is_precommit { tenderlink::engine::VoteKind::Precommit } else { tenderlink::engine::VoteKind::Prevote };
                 if let (false, 0, Some(id)) = (is_precommit, bits & TF_BFT_WRONG_NAMESPACE, value_id) {
                     TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().push((height, u64::from(round), id, finalizer));
                 }
                 // usize to u32: a roster index.
-                tenderlink::d28::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
+                tenderlink::engine::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
                     .map_err(|err| format!("the vote cannot be signed: {err}"))
             });
             match packet {
@@ -2006,7 +2006,7 @@ pub(crate) async fn handle_instr(
                     // usize to u32: a roster index, or none, which signs as no member.
                     let packet = match valid_round.and_then(|valid_round| proposal_packet_with_polka(internal_handle, &view, &key, height, u64::from(round), valid_round, &value, signer as u32)) {
                         Some(packet) => packet,
-                        None => tenderlink::d28::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32)
+                        None => tenderlink::engine::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32)
                             .map(|(packet, _)| packet)
                             .map_err(|err| format!("the proposal cannot be signed: {err}")),
                     };
@@ -2055,11 +2055,11 @@ pub(crate) async fn handle_instr(
             Err(err) => test_check_outcome(false, false, &format!("BFT step: {err}")),
             Ok(view) => {
                 let actual_step = match view.step {
-                    tenderlink::d28::Step::Propose => 0,
-                    tenderlink::d28::Step::Prevote => 1,
-                    tenderlink::d28::Step::Precommit => 2,
+                    tenderlink::engine::Step::Propose => 0,
+                    tenderlink::engine::Step::Prevote => 1,
+                    tenderlink::engine::Step::Precommit => 2,
                     // Named by no EXPECT_BFT_STEP, so only any step matches them.
-                    tenderlink::d28::Step::PreRound | tenderlink::d28::Step::Decided => TF_BFT_ANY_STEP - 1,
+                    tenderlink::engine::Step::PreRound | tenderlink::engine::Step::Decided => TF_BFT_ANY_STEP - 1,
                 };
                 let holds = view.height == BftHeight64(height) && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 test_check(flags, holds, &format!(
@@ -2076,7 +2076,7 @@ pub(crate) async fn handle_instr(
                 Ok(view) => {
                     let node_i = view_at_height(&view, height).and_then(|at| node_roster_index(internal_handle, &at));
                     let node_proposes = node_proposes(internal_handle, &view, height, round);
-                    use tenderlink::d28::{runtime::SentConsensus, VoteKind};
+                    use tenderlink::engine::{runtime::SentConsensus, VoteKind};
                     let sent = TEST_BFT_SENT.lock().unwrap().iter().any(|sent| match *sent {
                         SentConsensus::Vote(vote) => {
                             let vote_kind = match vote.kind {
@@ -2803,7 +2803,7 @@ static TEST_BFT_PEERS: Mutex<Vec<HarnessBftPeer>> = Mutex::new(Vec::new());
 
 /// The votes and proposal chunks the node has sent any synthetic finalizer during the test, each
 /// once. The node resends what a peer's status asks for on every tick, so most arrive many times.
-static TEST_BFT_SENT: Mutex<Vec<tenderlink::d28::runtime::SentConsensus>> = Mutex::new(Vec::new());
+static TEST_BFT_SENT: Mutex<Vec<tenderlink::engine::runtime::SentConsensus>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
 static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
 /// Every prevote for a value BFT_RECV_VOTE delivered under the right namespace: height, round,
@@ -2826,7 +2826,7 @@ fn proposal_packet_with_polka(
     value: &[u8],
     signer: u32,
 ) -> Option<Result<Vec<u8>, String>> {
-    use tenderlink::d28::{runtime::SentConsensus, CertKind, Frame, Group, Header, Message, Proposal, ProposalContent, Vote, VoteContent, VoteKind, Votes};
+    use tenderlink::engine::{runtime::SentConsensus, CertKind, Frame, Group, Header, Message, Proposal, ProposalContent, Vote, VoteContent, VoteKind, Votes};
     let config = &view.d28.config;
     let id = config.body_id(value);
     let prevote = |signer: u32| VoteContent { height, round: valid_round, kind: VoteKind::Prevote, id: Some(id), signer };
@@ -2859,7 +2859,7 @@ fn proposal_packet_with_polka(
             .map_err(|err| format!("the proposal cannot be signed: {err:?}"))?;
         let groups = [Group { kind: CertKind::Polka { round: valid_round, id }, votes: Votes::Dense(&votes) }];
         let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body: value }), groups: &groups };
-        tenderlink::d28::wire::encode_frame(frame, None, view.d28.limits).map_err(|err| format!("the proposal cannot be encoded: {err:?}"))
+        tenderlink::engine::wire::encode_frame(frame, None, view.d28.limits).map_err(|err| format!("the proposal cannot be encoded: {err:?}"))
     })();
     Some(packet)
 }
@@ -2915,7 +2915,7 @@ fn node_proposal_id(internal_handle: &NodeHandle, view: &BftView, height: u64, r
         return None;
     }
     TEST_BFT_SENT.lock().unwrap().iter().find_map(|sent| match *sent {
-        tenderlink::d28::runtime::SentConsensus::Proposal(proposal) if (proposal.height, proposal.round) == (height, u64::from(round)) => Some(proposal.id),
+        tenderlink::engine::runtime::SentConsensus::Proposal(proposal) if (proposal.height, proposal.round) == (height, u64::from(round)) => Some(proposal.id),
         _ => None,
     })
 }
@@ -2984,7 +2984,7 @@ fn bft_peer_index(peers: &mut Vec<HarnessBftPeer>, k: u16) -> usize {
 /// moves to a new height, and a real peer's next hello, which it sends every second, tells it
 /// again; so the harness sends one ahead of everything a synthetic finalizer sends.
 fn bft_hello(peer: &HarnessBftPeer) {
-    let _ = peer.link.inbound.send(tenderlink::d28::runtime::hello_packet(&synthetic_finalizer_key(peer.index), &peer.link.handshake_hash));
+    let _ = peer.link.inbound.send(tenderlink::engine::runtime::hello_packet(&synthetic_finalizer_key(peer.index), &peer.link.handshake_hash));
 }
 
 /// A status's sequence number, which a peer's must rise by.
@@ -2997,7 +2997,7 @@ static TEST_BFT_STATUS_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomi
 fn bft_connect_and_ask() {
     let Ok(view) = bft_engine_view() else { return };
     let sequence = TEST_BFT_STATUS_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let Ok(status) = tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view.d28, view.d28.height, view.d28.round, sequence) else { return };
+    let Ok(status) = tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view.d28, view.d28.height, view.d28.round, sequence) else { return };
     let mut peers = TEST_BFT_PEERS.lock().unwrap();
     for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
         if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
@@ -3258,15 +3258,15 @@ async fn sync_settle() {
 
 /// Records what the node has sent the synthetic finalizers since the last call.
 fn record_bft_sent() {
-    use tenderlink::d28::{runtime::SentConsensus, VoteKind};
+    use tenderlink::engine::{runtime::SentConsensus, VoteKind};
     // A frame is read under its height's limits, which the engine publishes with its first pass.
-    let Some(limits) = tenderlink::d28::runtime::engine_view().map(|view| view.limits) else { return };
+    let Some(limits) = tenderlink::engine::runtime::engine_view().map(|view| view.limits) else { return };
     let mut votes = Vec::new();
     {
         let mut sent = TEST_BFT_SENT.lock().unwrap();
         for peer in TEST_BFT_PEERS.lock().unwrap().iter() {
             while let Ok(packet) = peer.link.outbound.try_recv() {
-                for item in tenderlink::d28::runtime::sent_consensus(&packet, limits) {
+                for item in tenderlink::engine::runtime::sent_consensus(&packet, limits) {
                     if !sent.contains(&item) {
                         if let SentConsensus::Vote(vote) = item {
                             if vote.kind != VoteKind::Enter {

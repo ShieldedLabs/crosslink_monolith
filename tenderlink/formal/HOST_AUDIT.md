@@ -116,7 +116,7 @@ weights. Merely adding a runtime config hash comparison does not repair the host
 * There is one `BftRunner` in the ordinary sync loop
   (`new_network.rs:2489`). `spawn_tenderlink` consumes `self.launch.take()`
   (`BFT:3288`); later ticks do not manufacture another launch.
-* The signing image is `D28ImageFile` (`new_network/d28_image.rs`), opened in
+* The signing image is `D28ImageFile` (`new_network/signing_image.rs`), opened in
   `spawn_tenderlink` for the key's public bytes and the runtime's size limits. A
   replacement first writes and syncs a checksummed journal of the changed ranges,
   then writes those ranges into the image in place and syncs it. Loading finds the
@@ -125,10 +125,10 @@ weights. Merely adding a runtime config hash comparison does not repair the host
   journal or image for another key or size is corrupt, not fresh.
 * The node takes the tenderlink WAL's lock when it starts, and the image lives
   under that lock. This is not a physical-key lock.
-* The core checks intent/lock durability before signing (`tenderlink/src/d28.rs:
+* The core checks intent/lock durability before signing (`tenderlink/src/engine.rs:
   1193–1197,1567–1570`), deactivates on storage/corrupt/exhaustion failures
   (`:984–1012`), and runtime propagates those failures rather than retrying a
-  mixed working image (`tenderlink/src/d28/runtime.rs:1688–1695,1863–1875`).
+  mixed working image (`tenderlink/src/engine/runtime.rs:1688–1695,1863–1875`).
   The task logs and ends on error (`BFT:3392–3396`); there is no automatic
   fail-open fresh-engine restart in this path.
 * Runtime waits while saved signing height exceeds the reconstructed host height,
@@ -141,7 +141,7 @@ weights. Merely adding a runtime config hash comparison does not repair the host
   reconstruct a shorter prefix, but the saved-height wait above prevents that
   alone from becoming fresh signing authority. These are source checks, not a
   proof that arbitrary callers of the public chain lock obey the contract.
-* Emission-mode changes only change output policy (`d28.rs:939–944`). Recovery
+* Emission-mode changes only change output policy (`engine.rs:939–944`). Recovery
   chooses that policy before replay (`core.rs:903–918`); changing Guided versus
   Reference does not reset the authority image.
 
@@ -153,12 +153,12 @@ database. Shutdown removes that database
 `zebra-crosslink/zebrad/src/commands/start.rs:327–349` reads or creates
 `secret.seed` under the configured cache directory, with no ephemeral branch. The
 tenderlink WAL and D28's image sit beside the seed
-(`d28_image::image_path_for_wal`). Nothing the state holds is part of the signing
+(`signing_image::image_path_for_wal`). Nothing the state holds is part of the signing
 history, so an ephemeral state restores and starts like a persistent one, and the
 same seed on a new state finds its image.
 
 Either D28 file counts as signing history, whatever it holds
-(`d28_image::exists`): a damaged image is not a fresh key. D28 starts only above
+(`signing_image::exists`): a damaged image is not a fresh key. D28 starts only above
 the old WAL's highest record and above `IMPORT_SIGNING_FLOOR`. Below those heights
 it is held back, not refused, and `tick` starts it once the decided chain passes
 them. If the WAL cannot be read, D28 does not start.
@@ -171,12 +171,12 @@ seed.
 ### Key ownership beyond one instance and legacy compatibility
 
 `Engine` owns a `SigningKey`, not an uncloneable key-global lease
-(`d28.rs:885–925`; runtime itself clones it at `:1778,1784`). Public
+(`engine.rs:885–925`; runtime itself clones it at `:1778,1784`). Public
 `Vote::{sign,try_sign}` signs its caller's chosen semantic vote without consulting
-any authority store (`d28.rs:276–306`). This is a low-level cryptographic API, not
+any authority store (`engine.rs:276–306`). This is a low-level cryptographic API, not
 a durable signing policy. Two independent stores do not become one authority just
 because each satisfies `AtomicBlockStore`'s single-writer contract
-(`tenderlink/src/d28/atomic.rs:25–50`). No ordinary duplicate launch in one node
+(`tenderlink/src/engine/atomic.rs:25–50`). No ordinary duplicate launch in one node
 was found; independent processes/stores remain a deployment contract.
 
 The production host reviewed here has no legacy-versus-D28 runtime selector:
@@ -184,7 +184,7 @@ The production host reviewed here has no legacy-versus-D28 runtime selector:
 height (`BFT:3301–3306`). Old decided blocks remain readable. The public legacy
 `entry_point` still exists (`tenderlink/src/lib.rs:3477–3506`) and takes independent
 WAL callbacks/records; its vote output intentionally has the same chain signature
-scope as D28 (`lib.rs:1230–1235,2190–2197`; `d28/chain.rs:17–34`). Its API is not a
+scope as D28 (`lib.rs:1230–1235,2190–2197`; `engine/chain.rs:17–34`). Its API is not a
 reverse D28-image migration or a global ownership guard. Arbitrary binary
 downgrades/custom adapters are not certified here. Coordinated handoff beyond all
 old intents, or explicit state-preserving migration, remains necessary.
@@ -198,9 +198,9 @@ The node also retains a finalizer-key copy for its wallet
   856–857,889–893`.
 * Reward conversion: fixed tagged **86-byte** message, `bft.rs:988–1009`.
 * D28 connection hello: domain-derived **32-byte** message,
-  `tenderlink/src/d28/runtime.rs:788–799` (only this boundary, not STP internals).
+  `tenderlink/src/engine/runtime.rs:788–799` (only this boundary, not STP internals).
 * D28 proposal header: a digest incorporating `D28/prop/v1`, config, height and
-  proposal content (`d28.rs:350–385`).
+  proposal content (`engine.rs:350–385`).
 
 No chain-vote alias was found in those uses: chain PV/PC signs 76 bytes or those
 bytes plus 32 namespace bytes; the distinct fixed-length messages differ, and
@@ -209,7 +209,7 @@ not an exhaustive cross-protocol cryptographic proof or a key-isolation claim.
 
 `namespace_for_bft_height` hashes slashforks plus the strict-upgrade branch ID,
 **not** network magic, genesis, state path, port or process (`BFT:827–854`). D28
-chain PV/PC also omit the full Config hash (`d28/chain.rs:1–7`). Independent
+chain PV/PC also omit the full Config hash (`engine/chain.rs:1–7`). Independent
 networks/test deployments reusing one physical key and identical namespace rules
 therefore do not automatically have disjoint signing authority. Require distinct
 keys or an explicitly distinct chain domain. A different DB lock, port or roster

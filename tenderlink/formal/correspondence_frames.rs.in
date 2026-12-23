@@ -111,7 +111,7 @@ fn flatten(c: &Config, f: Frame<'_>) -> Vec<Vote> {
     }
     out
 }
-// Set-based specification corresponding to d28.qnt tupleSigners and jumpRound.
+// Set-based specification corresponding to engine.qnt tupleSigners and jumpRound.
 fn tuple_weight(c: &Config, accepted: &[Vote], v: VoteContent) -> u64 {
     (0..c.members.len()).filter(|s| accepted.iter().any(|x|
         x.content.signer as usize == *s && (x.content.round, x.content.kind, x.content.id) == (v.round, v.kind, v.id)))
@@ -190,7 +190,7 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     (rejected_group, jumped)
 }
 // This tests the timeout evidence selector, NOT receive_inner's drive/timeout
-// interleaving. In particular it does not close d28.qnt's missing RX-union step.
+// interleaving. In particular it does not close engine.qnt's missing RX-union step.
 fn timeout_matches(e: &mut Engine, f: Frame<'_>, accepted: &[Vote]) {
     e.index_timeout(f);
     let expected: Vec<_> = (0..4).map(|signer| e.pc[signer].or_else(|| accepted.iter()

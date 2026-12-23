@@ -92,8 +92,8 @@ by application validity, since agreement does not require that restriction.
 ## Durable authorization is not signature production
 
 A literal mapping of every durable lock to an **already produced** PC is wrong
-at Rust's pre-signature crash cut. `src/d28/core.rs:694–710` stages the PC intent
-and lock before materialization; `src/d28.rs:1193–1197` checkpoints that image
+at Rust's pre-signature crash cut. `src/engine/core.rs:694–710` stages the PC intent
+and lock before materialization; `src/engine.rs:1193–1197` checkpoints that image
 before invoking the signer. There can be a durable lock/PC authorization with no
 PC signature bytes yet. Conversely, a speculative workspace may be discarded.
 
@@ -126,7 +126,7 @@ storage** or an extra persistent journal granted to the implementation.
 checkpoint, construct that finite same-key continuation against the current
 global ghost history; prove signing uses only successfully committed authority;
 prove failed barriers stop signing/publication and recovery restores the correct
-whole authority. `commit(d)` at `src/d28.rs:1002–1003` only calls
+whole authority. `commit(d)` at `src/engine.rs:1002–1003` only calls
 `write_descriptor`; it is **not** the durable linearization point for buffered
 stores. Successful `checkpoint`/`flush` at `:984–991` is the relevant interface.
 A proof of the wrapper is not proof that Rust, its synchronous materialization
@@ -164,12 +164,12 @@ Source baseline: `8e27c651f2f5e62a3b6d6bdad14cc30acd4d6f36`. Hashes are in
 
 | Proof interface | Rust / existing formal source |
 |---|---|
-| Strict weighted quorum and fixed roster | `src/d28.rs:116–145,223–227`; `kernel.qnt:10–27` |
-| PV unlocked/same-lock/older-polka rule | `src/d28/core.rs:308–363,639–670`; `kernel.qnt:57–74` |
-| Nonnil PC plus lock; nil retains lock | `src/d28/core.rs:672–727`; `kernel.qnt:75–84` |
-| Monotone round, preserve lock | `src/d28.rs:1409–1455`; `kernel.qnt:85–89` |
-| Successful authority barrier before signing | `src/d28.rs:600–610,984–1012,1173–1241` |
-| Reconciliation before ordinary guards | `src/d28/core.rs:920–1065`; `src/d28/recovery.rs` |
+| Strict weighted quorum and fixed roster | `src/engine.rs:116–145,223–227`; `kernel.qnt:10–27` |
+| PV unlocked/same-lock/older-polka rule | `src/engine/core.rs:308–363,639–670`; `kernel.qnt:57–74` |
+| Nonnil PC plus lock; nil retains lock | `src/engine/core.rs:672–727`; `kernel.qnt:75–84` |
+| Monotone round, preserve lock | `src/engine.rs:1409–1455`; `kernel.qnt:85–89` |
+| Successful authority barrier before signing | `src/engine.rs:600–610,984–1012,1173–1241` |
+| Reconciliation before ordinary guards | `src/engine/core.rs:920–1065`; `src/engine/recovery.rs` |
 
 The mapping is reviewed prose, not a formal Rust refinement. The theorem does not
 prove physical region/row bounds, certificate retention/carrying, parser or

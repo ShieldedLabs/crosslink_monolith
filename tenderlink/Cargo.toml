@@ -8,8 +8,8 @@ seed-simulation = []
 bench = ["dep:serde", "dep:serde_json", "tokio/io-util"]
 
 [[bin]]
-name = "d28_bench"
-path = "src/bin/d28_bench.rs"
+name = "tenderlink_bench"
+path = "src/bin/tenderlink_bench.rs"
 required-features = ["bench"]
 
 [profile.dev]

@@ -2,7 +2,7 @@
 
 This is an additive follow-up to `DETAIL_REFINEMENT.md`. Historical artifacts,
 including unsuccessful attempts, are not replaced. The baseline is
-`7864220dc101683fea8203b50399764fe64e9058`; `d28.qnt`, the original candidate and
+`7864220dc101683fea8203b50399764fe64e9058`; `engine.qnt`, the original candidate and
 its original arbitrary-state generator remain unchanged.
 
 ## Completed obligations

@@ -15,10 +15,10 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SOURCES = {
-    "d28": ROOT / "tenderlink/src/d28.rs",
-    "chain": ROOT / "tenderlink/src/d28/chain.rs",
+    "engine": ROOT / "tenderlink/src/engine.rs",
+    "chain": ROOT / "tenderlink/src/engine/chain.rs",
     "bft": ROOT / "librustzcash/zcash_primitives/src/bft.rs",
-    "core": ROOT / "tenderlink/src/d28/core.rs",
+    "core": ROOT / "tenderlink/src/engine/core.rs",
 }
 
 
@@ -58,33 +58,33 @@ def generate(out):
                         "sha256": hashlib.sha256(snippet.encode()).hexdigest()})
         return snippet
 
-    methods = [take("d28", m) for m in (
+    methods = [take("engine", m) for m in (
         "pub fn quorum(", "pub fn witness(", "fn check_round(", "fn valid_id(")]
     # Keep the entire constructor validation/checked arithmetic prefix exactly.
-    build = take("d28", "fn build(")
+    build = take("engine", "fn build(")
     build = build[:build.index("        let mut h = blake3::Hasher::new();")]
     constructor_prefix_sha256 = hashlib.sha256(build.encode()).hexdigest()
     build += "        Ok(Self { members, total, crosslink })\n    }"
     methods.append(build)
     pieces = {
-        "STATUS": take("d28", "pub enum Status {"),
-        "STEP": take("d28", "pub enum Step {"),
+        "STATUS": take("engine", "pub enum Status {"),
+        "STEP": take("engine", "pub enum Step {"),
         "PV_CHOICE": take("core", "let choice = self.d().slot.and_then(|s|") + ");",
         "PC_BRANCH": take("core", "if matches!(step, Step::Prevote | Step::Precommit)"),
-        "HEADER_ROUND": take_snippet("d28", "p.valid_round.is_none_or(|r| r < p.round)"),
-        "MEMBER": take("d28", "pub struct Member {"),
-        "TIMEOUTS": take("d28", "pub struct Timeouts {"),
-        "TIMEOUT_AT": take("d28", "fn at(self, kind: usize, r: Round)"),
-        "VOTE_KIND": take("d28", "pub enum VoteKind {"),
-        "VOTE_CONTENT": take("d28", "pub struct VoteContent {"),
+        "HEADER_ROUND": take_snippet("engine", "p.valid_round.is_none_or(|r| r < p.round)"),
+        "MEMBER": take("engine", "pub struct Member {"),
+        "TIMEOUTS": take("engine", "pub struct Timeouts {"),
+        "TIMEOUT_AT": take("engine", "fn at(self, kind: usize, r: Round)"),
+        "VOTE_KIND": take("engine", "pub enum VoteKind {"),
+        "VOTE_CONTENT": take("engine", "pub struct VoteContent {"),
         "CONFIG_METHODS": "\n".join(methods),
         "CHAIN_VOTE_BYTES": take("chain", "pub(super) fn vote_bytes("),
         "CHAIN_SERIALIZE": take("bft", "pub fn to_bytes(&self) -> [u8; 76]"),
         "CHAIN_DESERIALIZE": take("bft", "pub fn from_bytes(bytes: &[u8; 76]) -> Vote"),
-        "CERT_KIND": take("d28", "pub enum CertKind {"),
-        "VOTES": take("d28", "pub enum Votes<'a> {"),
-        "VOTES_IMPL": take("d28", "impl<'a> Votes<'a> {"),
-        "GROUP": take("d28", "pub struct Group<'a> {"),
+        "CERT_KIND": take("engine", "pub enum CertKind {"),
+        "VOTES": take("engine", "pub enum Votes<'a> {"),
+        "VOTES_IMPL": take("engine", "impl<'a> Votes<'a> {"),
+        "GROUP": take("engine", "pub struct Group<'a> {"),
         "GROUP_VALID": take("core", "fn group_valid_with_outer("),
         "MAX_ROUND": take_snippet("chain", "pub const MAX_ROUND: Round = 0x7fff_ffff;"),
         "ROUND_INCREMENT": take_snippet("core", "r.checked_add(1).ok_or(Error::Exhausted)?", 2),

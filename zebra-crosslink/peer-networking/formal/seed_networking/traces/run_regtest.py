@@ -13,7 +13,7 @@ from check_trace import check
 
 ZEBRA = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ZEBRA / "dilated_regtest"))
-import d28_network as regtest
+import bft_network as regtest
 
 
 def capture(root, binary):

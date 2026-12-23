@@ -76,7 +76,7 @@ def main() -> None:
     write_new_or_identical(folded_path, folded)
     formal = Path(__file__).parent
     pins = {str(p.relative_to(formal)): digest(p.read_bytes()) for p in [
-        formal / "d28.qnt", formal / "kernel.qnt", formal / "correspondence.qnt",
+        formal / "engine.qnt", formal / "kernel.qnt", formal / "correspondence.qnt",
         formal / "detail_refinement.qnt", Path(__file__),
     ]}
     receipt = {

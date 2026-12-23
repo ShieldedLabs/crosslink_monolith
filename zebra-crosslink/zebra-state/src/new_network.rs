@@ -48,7 +48,7 @@ mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
 pub mod flyclient;
-pub mod d28_image;
+pub mod signing_image;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
 use serialized_blocks::SerializedBlocks;

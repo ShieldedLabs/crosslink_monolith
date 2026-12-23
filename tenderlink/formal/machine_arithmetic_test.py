@@ -28,9 +28,9 @@ class ExtractionIntegrity(unittest.TestCase):
             generated = DRIVER["generate"](Path(tmp))
             text = generated.read_text()
             self.assertNotIn("/* EXTRACT:", text)
-            for key, marker in (("d28", "pub fn quorum("),
-                                ("d28", "pub fn witness("),
-                                ("d28", "fn at(self, kind: usize, r: Round)"),
+            for key, marker in (("engine", "pub fn quorum("),
+                                ("engine", "pub fn witness("),
+                                ("engine", "fn at(self, kind: usize, r: Round)"),
                                 ("chain", "pub(super) fn vote_bytes("),
                                 ("core", "fn group_valid_with_outer("),
                                 ("bft", "pub fn to_bytes(&self) -> [u8; 76]"),

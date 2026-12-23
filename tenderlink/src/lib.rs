@@ -357,7 +357,7 @@ pub fn attach_synthetic_bft_peer(index: u16) -> SyntheticBftPeer {
     SyntheticBftPeer { address, handshake_hash, inbound: inbound_tx, outbound: outbound_rx, alive }
 }
 
-/// Set by a test that reads [`d28::runtime::engine_view`].
+/// Set by a test that reads [`engine::runtime::engine_view`].
 pub static PUBLISH_ENGINE_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Engine-loop passes finished, ticking or not. Three passes after an input arrives, the engine
@@ -383,5 +383,5 @@ pub const PROPOSAL_MAX_SIZE: usize = 1 << 20;
 pub use shielded_transport_pigeon::{stp, native_sockets};
 pub mod transport;
 /// The consensus engine: a weighted Tendermint core that works in bounded memory.
-pub mod d28;
+pub mod engine;
 pub mod helpers;
