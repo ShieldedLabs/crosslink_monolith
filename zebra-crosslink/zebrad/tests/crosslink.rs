@@ -795,6 +795,52 @@ fn crosslink_fat_pointer_on_the_heartwood_activation_block_is_refused_control() 
     fat_pointer_on_the_heartwood_activation_block_scene(function_name!(), true);
 }
 
+/// A copy of a mined block that cites a TFC the node does not hold has the mined block's hash,
+/// which leaves the pointer out (#417). The copy cannot resolve its pointer history, so it waits
+/// for the TFC; the mined block, served by another peer afterwards, must still commit. On the
+/// bonded roster, with the BFT genesis decided; the copy cites the TFC after it. The control
+/// serves only the mined block.
+fn fat_pointer_copy_citing_an_unknown_tfc_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0);
+    push_decided_pos(&mut tf, &bft0, 0);
+    let unknown = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+
+    let mined = gen.next_block(&miner);
+    let copy = Arc::new(Block {
+        fat_pointer_to_tfc: unknown.0.fat_ptr.clone(),
+        ..mined.as_ref().clone()
+    });
+    assert_eq!(copy.hash(), mined.hash());
+
+    if !control {
+        tf.push_instr_recv_pow(&copy, 0, ANY_OUTCOME);
+    }
+    tf.push_instr_recv_pow(&mined, 1, 0);
+    tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_pow_tip(&mined.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+/// Fails until the node holds a block's copies apart: the commit queue and the block download
+/// both go by block hash, so the deferred copy keeps its place and the mined block is never
+/// requested, and the chain stays at the parent. Run it with `--run-ignored only`.
+#[test]
+#[ignore]
+fn crosslink_fat_pointer_copy_citing_an_unknown_tfc_does_not_hold_back_the_mined_block() {
+    fat_pointer_copy_citing_an_unknown_tfc_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_fat_pointer_copy_citing_an_unknown_tfc_does_not_hold_back_the_mined_block_control() {
+    fat_pointer_copy_citing_an_unknown_tfc_scene(function_name!(), true);
+}
+
 /// Pins block hashes: the regtest genesis, and the ten blocks of finality diagram scene 1, the
 /// last four of which cite TFCs. A block's hash covers its fat pointer only through the
 /// commitment in its header. Needs no node.
