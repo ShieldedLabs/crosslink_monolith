@@ -205,8 +205,6 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. |
 | `state.network_checkpoint`, default height 125,202 and hash `000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120` | default none, written as `height = 0`, `hash = ""` | Delete a copied old value. It names a block of the old chain. |
 
-`CHANGELOG.md` names some new keys as `crosslink.lightwallet_server_*` and `crosslink.stp_*`. The code has no such keys. Use the names in this file.
-
 ### New keys
 
 | Key | Meaning | Default |
@@ -271,7 +269,7 @@ public = false
 |---|---|---|
 | `zebrad migrate-seed` | deleted | Set `state.seed_file` to the seed's path. |
 | `zebrad fixup-db-stake`, flag `--fixup-db-stake` | deleted | Delete the call. |
-| flag `--headless` | deleted; the parser refuses it | Delete the flag. `zebrad` always runs without a window. `CHANGELOG.md` says it is accepted; the code has no such flag. |
+| flag `--headless` | deleted; the parser refuses it | Delete the flag. `zebrad` always runs without a window. |
 | Window, built-in wallet, faucet in `zebrad` | separate program `crosslink-wallet` | Run `crosslink-wallet` beside the node. |
 | `export-chain` prints counts of TFCs decided after round 0 | those lines are deleted | Stop parsing them. |
 
