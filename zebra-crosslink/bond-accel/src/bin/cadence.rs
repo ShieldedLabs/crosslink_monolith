@@ -27,13 +27,13 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let blocks: u32 = arg("--blocks").map_or(200_000, |s| s.parse().expect("a number"));
-    let period: u32 = arg("--period").map_or(10_368, |s| s.parse().expect("a number"));
+    let period: u32 = arg("--period").map_or(24_192, |s| s.parse().expect("a number"));
     let weighted = args.iter().any(|a| a == "--time-weighted");
     println!("| preset | actions | policy | rule | worst difference, zats | worst relative | at a bond of, zats | roster diffs |");
     println!("|---|---|---|---|---|---|---|---|");
     for base in Spec::long_presets(blocks) {
         for quantized in [false, true] {
-            let spec = Spec { staking_days: quantized.then_some((period, period / 3)), ..base.clone() };
+            let spec = Spec { staking_days: quantized.then_some((period, period / 7)), ..base.clone() };
             let per_block = spec.generate();
             let per_period = lumped(&per_block, period);
             for (name, policy) in [("node", Policy::NODE), ("banks-always", Policy { bank_earns: BankEarns::Always, ..Policy::NODE })] {

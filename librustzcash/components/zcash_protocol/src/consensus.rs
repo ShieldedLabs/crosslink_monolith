@@ -390,13 +390,13 @@ impl Parameters for MainNetwork {
     }
 }
 
-/// The height at which [`NetworkUpgrade::Crosslink`] activates on the test network. It is the first
-/// height at which a block may carry a staking action: `zcash_primitives`' Crosslink parameters read
-/// their staking height from here.
+/// The height at which [`NetworkUpgrade::Crosslink`] activates on the test network. Every Crosslink
+/// consensus rule holds from it, and it is the first height at which a block may carry a staking
+/// action: `zcash_primitives`' Crosslink parameters read their activation height from here.
 // A build uses either every @Nightly line or every @Featurenet line. The featurenet height is two
 // of its staking periods.
 pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 150; // @Nightly
-// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 20_736; // @Featurenet
+// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 48_384; // @Featurenet
 
 /// Marker struct for the test network.
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
@@ -518,7 +518,7 @@ pub enum NetworkUpgrade {
     Nu7,
     /// The NU8 network upgrade.
     Nu8,
-    /// The Crosslink network upgrade, which adds staking.
+    /// The Crosslink network upgrade, which adds staking and trailing finality.
     Crosslink,
     /// The NuTachyon network upgrade.
     #[cfg(zcash_unstable = "nutachyon")]

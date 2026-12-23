@@ -5,7 +5,6 @@ use std::path::Path;
 use indexmap::IndexMap;
 use network_trace::finality::{Event, FinalityTrace, State};
 use tokio::sync::watch;
-use zcash_primitives::bft::BftBootstrap;
 
 use zebra_chain::block;
 
@@ -405,14 +404,13 @@ impl WriteBlockWorkerTask {
         }
     }
 
-    /// Rule L3. Return whether L1 may run. A supplied BFT chain has no activation boundary.
+    /// Rule L3. Return whether L1 may run. A supplied BFT chain has no finality height.
     fn ensure_initial_fin(&self, best_height: block::Height) -> bool {
-        let BftBootstrap::FromChain { roster_height, activation_height, .. } =
-            self.finalized_state.network().crosslink_parameters().bootstrap
-        else {
+        let bootstrap = self.finalized_state.network().crosslink_parameters().bootstrap;
+        let (Some(roster_height), Some(finality_height)) = (bootstrap.roster_height(), bootstrap.finality_height()) else {
             return true;
         };
-        if best_height.0 < activation_height {
+        if best_height.0 < finality_height {
             return false;
         }
 
@@ -421,7 +419,7 @@ impl WriteBlockWorkerTask {
             // already committed the best chain's roster block to Zebra's database.
             let db = &self.finalized_state.db;
             let height = block::Height(roster_height);
-            let hash = db.hash(height).expect("the roster block is beyond the reorg limit at activation");
+            let hash = db.hash(height).expect("the roster block is beyond the reorg limit at the finality height");
             // Do not publish an activated tip or start BFT without its durable floor.
             fin::advance(db, height, hash).expect("activation requires a durable initial fin");
         }

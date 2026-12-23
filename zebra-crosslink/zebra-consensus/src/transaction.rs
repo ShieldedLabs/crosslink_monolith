@@ -1316,8 +1316,8 @@ fn check_staking_target_capability(tx: &Transaction, network: &Network) -> Resul
 /// Checks that staking actions are only performed from `h0` on, and within the allowed staking
 /// window.
 ///
-/// No staking action of any kind is valid below the bootstrap's `staking_height` (`h0`), the
-/// first staking day. From there, staking actions are only valid when
+/// No staking action of any kind is valid below the Crosslink activation height (`h0`), the
+/// start of the first staking day. From there, staking actions are only valid when
 /// `block_height % staking.period < staking.day_window`, using the network's staking calendar.
 /// For example, with period 100 and day window 10, staking is allowed on blocks 0-9, 100-109,
 /// 200-209, etc.
@@ -1337,11 +1337,11 @@ fn check_staking_day_window(
         None => return Ok(()),
     };
 
-    if let Some(staking_height) = params.bootstrap.staking_height() {
-        if height.0 < staking_height {
+    if let Some(activation_height) = params.bootstrap.activation_height() {
+        if height.0 < activation_height {
             return Err(TransactionError::StakingActionBeforeActivation {
                 block_height: height.0,
-                staking_height,
+                activation_height,
             });
         }
     }

@@ -688,9 +688,9 @@ struct DTestnetParameters {
 #[serde(deny_unknown_fields)]
 struct DCrosslinkParameters {
     bc_confirmation_depth_sigma: Option<u64>,
-    bootstrap_staking_height: Option<u32>,
-    bootstrap_roster_height: Option<u32>,
     bootstrap_activation_height: Option<u32>,
+    bootstrap_roster_offset: Option<u32>,
+    bootstrap_finality_offset: Option<u32>,
     staking_period: Option<u32>,
     staking_day_window: Option<u32>,
     staking_action_delay: Option<u32>,
@@ -700,22 +700,17 @@ struct DCrosslinkParameters {
 impl DCrosslinkParameters {
     fn to_parameters(&self) -> ZcashCrosslinkParameters {
         let prototype = PROTOTYPE_PARAMETERS;
-        let (prototype_staking_height, prototype_roster_height, prototype_activation_height) = match prototype.bootstrap {
-            BftBootstrap::FromChain { staking_height, roster_height, activation_height } => {
-                (staking_height, roster_height, activation_height)
-            }
-            BftBootstrap::Supplied => unreachable!("the prototype bootstraps BFT from the chain"),
+        let BftBootstrap::FromChain { activation_height, roster_offset, finality_offset } = prototype.bootstrap else {
+            unreachable!("the prototype bootstraps BFT from the chain")
         };
         ZcashCrosslinkParameters {
             bc_confirmation_depth_sigma: self
                 .bc_confirmation_depth_sigma
                 .unwrap_or(prototype.bc_confirmation_depth_sigma),
             bootstrap: BftBootstrap::FromChain {
-                staking_height: self.bootstrap_staking_height.unwrap_or(prototype_staking_height),
-                roster_height: self.bootstrap_roster_height.unwrap_or(prototype_roster_height),
-                activation_height: self
-                    .bootstrap_activation_height
-                    .unwrap_or(prototype_activation_height),
+                activation_height: self.bootstrap_activation_height.unwrap_or(activation_height),
+                roster_offset: self.bootstrap_roster_offset.unwrap_or(roster_offset),
+                finality_offset: self.bootstrap_finality_offset.unwrap_or(finality_offset),
             },
             staking: StakingParameters {
                 period: self.staking_period.unwrap_or(prototype.staking.period),
@@ -732,11 +727,17 @@ impl From<ZcashCrosslinkParameters> for DCrosslinkParameters {
         // Written out only when shrunk, so configs saved before the calendar was configurable
         // serialize exactly as they did.
         let staking = (params.staking != PROTOTYPE_PARAMETERS.staking).then_some(params.staking);
+        let (activation_height, roster_offset, finality_offset) = match params.bootstrap {
+            BftBootstrap::FromChain { activation_height, roster_offset, finality_offset } => {
+                (Some(activation_height), Some(roster_offset), Some(finality_offset))
+            }
+            BftBootstrap::Supplied => (None, None, None),
+        };
         Self {
             bc_confirmation_depth_sigma: Some(params.bc_confirmation_depth_sigma),
-            bootstrap_staking_height: params.bootstrap.staking_height(),
-            bootstrap_roster_height: params.bootstrap.roster_height(),
-            bootstrap_activation_height: params.bootstrap.activation_height(),
+            bootstrap_activation_height: activation_height,
+            bootstrap_roster_offset: roster_offset,
+            bootstrap_finality_offset: finality_offset,
             staking_period: staking.map(|s| s.period),
             staking_day_window: staking.map(|s| s.day_window),
             staking_action_delay: staking.map(|s| s.action_delay),
@@ -1053,6 +1054,16 @@ fn seed_metric_label(host: &str) -> &'static str {
     default_seed_endpoint(host).unwrap_or("custom")
 }
 
+/// Schedules the Crosslink upgrade at the height a `[crosslink]` section starts from, unless
+/// `heights` names a height for it.
+fn schedule_crosslink(heights: &mut ConfiguredActivationHeights, crosslink: Option<&DCrosslinkParameters>) {
+    if let Some(crosslink) = crosslink {
+        // Height 0 is genesis's alone, so a bootstrap that starts there activates at the next block.
+        let start = crosslink.to_parameters().bootstrap.activation_height().map(|height| height.max(1));
+        heights.crosslink = heights.crosslink.or(start);
+    }
+}
+
 fn build_configured_testnet<'de, D>(
     params: DTestnetParameters,
     initial_testnet_peers: &IndexSet<String>,
@@ -1137,7 +1148,14 @@ where
     }
 
     // Retain default Testnet activation heights unless there's an empty [testnet_parameters.activation_heights] section.
-    if let Some(activation_heights) = activation_heights {
+    let activation_heights = activation_heights.or_else(|| {
+        crosslink.is_some().then(|| ConfiguredActivationHeights {
+            crosslink: None,
+            ..testnet::Parameters::default().activation_heights().into()
+        })
+    });
+    if let Some(mut activation_heights) = activation_heights {
+        schedule_crosslink(&mut activation_heights, crosslink.as_ref());
         params_builder = params_builder
             .with_activation_heights(activation_heights)
             .map_err(de::Error::custom)?
@@ -1243,8 +1261,11 @@ fn build_regtest_params(params: DTestnetParameters) -> Result<RegtestParameters,
         ..
     } = params;
 
+    let mut activation_heights = activation_heights.unwrap_or_default();
+    schedule_crosslink(&mut activation_heights, crosslink.as_ref());
+
     Ok(RegtestParameters {
-        activation_heights: activation_heights.unwrap_or_default(),
+        activation_heights,
         nsm_reissuance_height,
         funding_streams: merge_funding_streams(
             funding_streams,

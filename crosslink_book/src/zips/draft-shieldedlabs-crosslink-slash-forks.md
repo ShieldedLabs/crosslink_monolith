@@ -239,7 +239,7 @@ included rule that are equal are one rule.
 
 | Constant | Value |
 |---|---|
-| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$. Crosslink test network: 17,280 blocks (five days at 25-second blocks). Mainnet: $2P - D$ for the Mainnet staking calendar. |
+| $\mathsf{SLASH\_WINDOW} ⦂ \mathbb{N}$ | $2P - D$, which is 44,928 blocks (13 days at 25-second blocks). |
 | $\mathsf{MAX\_TERMINATED} ⦂ \mathbb{N}$ | Crosslink test network: 4,096. Mainnet: no more than a TFC of the maximum size can carry. |
 
 Below, $W = \mathsf{SLASH\_WINDOW}$.
@@ -320,8 +320,8 @@ proof-of-work blocks MAY name the new TFCs.
 For example, let $r = (A = 72{,}576, \beta = 500, F = \{T\})$ be the only rule. The TFC at height
 500 carries $r$ and has $\mathrm{sfah} = 72{,}576$. The TFCs at heights 501 and above carry no rule
 and have $\mathrm{sfah} = 72{,}576$. A proof-of-work block at height 72,575 that names the TFC at
-height 501 is invalid, and one at height 72,576 is valid. A later rule $r' = (93{,}312, 800, F')$ is
-carried by the TFC at height 800, whose $\mathrm{sfah}$ is 93,312.
+height 501 is invalid, and one at height 72,576 is valid. A later rule $r' = (96{,}768, 800, F')$ is
+carried by the TFC at height 800, whose $\mathrm{sfah}$ is 96,768.
 
 ## Excluding terminated finalizers
 
@@ -426,21 +426,20 @@ persists. A reorganization above $A$ does not change $S(r)$.
 
 ### Worked example
 
-On the Crosslink test network, $P = 10{,}368$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 17{,}280$.
-Let $T$ be terminated and $A = 7P = 72{,}576$. The window is $[55{,}296, 72{,}576)$ and its interior
-is 55,297 to 72,575. Staking day 5 is 51,840 to 55,295, day 6 is 62,208 to 65,663, and day 7 begins
-at $A$.
+The calendar gives $P = 24{,}192$, $D = 3{,}456$, $\delta = 3{,}457$ and $W = 44{,}928$. Let $T$ be
+terminated and $A = 5P = 120{,}960$. The window is $[76{,}032, 120{,}960)$ and its interior is 76,033
+to 120,959. Staking day 3 is 72,576 to 76,031, day 4 is 96,768 to 100,223, and day 5 begins at $A$.
 
 | Bond | History | Burned | Why |
 |---|---|---|---|
 | B1 | Active on $T$ since before the window. | Yes | Active on $T$ in $E_{A-1}$. |
-| B2 | On $T$, unbonded at 62,300. | Yes | Unbond in the interior. Its earliest withdrawal is at $62{,}300 + 3{,}457 = 65{,}757$, outside a staking day, so the next chance is block 72,576, after the burn. |
-| B3 | On $T$, redelegated to $U$ at 60,000. | Yes | A redelegate from $T$ in the interior. |
-| B4 | On $T$, redelegated to $U$ at 55,296. | No | Block 55,296 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
-| B5 | On $U$, redelegated to $T$ at 70,000. | Yes | Active on $T$ in $E_{A-1}$. |
-| B6 | On $T$, unbonded at 55,295. | No | Unbonding at the end of 55,296, so not delegated to $T$ in the window. It withdraws from 62,208, before $A$. |
+| B2 | On $T$, unbonded at 96,800. | Yes | Unbond in the interior. Its earliest withdrawal is at $96{,}800 + 3{,}457 = 100{,}257$, outside a staking day, so the next chance is block 120,960, after the burn. |
+| B3 | On $T$, redelegated to $U$ at 90,000. | Yes | A redelegate from $T$ in the interior. |
+| B4 | On $T$, redelegated to $U$ at 76,032. | No | Block 76,032 is $A - W$, not in the interior, and the bond is on $U$ at its end. |
+| B5 | On $U$, redelegated to $T$ at 110,000. | Yes | Active on $T$ in $E_{A-1}$. |
+| B6 | On $T$, unbonded at 76,031. | No | Unbonding at the end of 76,032, so not delegated to $T$ in the window. It withdraws from 96,768, before $A$. |
 | B7 | On $U$ throughout. | No | Never on $T$. |
-| B8 | Created on $T$ in block 72,576. | No | Created after the burn. |
+| B8 | Created on $T$ in block 120,960. | No | Created after the burn. |
 
 ### Staking actions near the window
 
@@ -575,7 +574,7 @@ delegators redelegate before the window opens, and the finalizer loses its stake
 not to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator
 who stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that
 users will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This
-is why a rule has few inputs and why a window of about five days at 25-second blocks gives
+is why a rule has few inputs and why a window of 13 days at 25-second blocks gives
 delegators time to read a proposal and act.
 
 The scenarios differ in how clear the failure is. In an outright stall, BFT stops with identifiable

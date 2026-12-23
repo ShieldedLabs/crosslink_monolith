@@ -1377,10 +1377,10 @@ pub fn admit_fat_pointer(
     let child_is_null = *child_fat_pointer == FatPointerToTFC::null();
 
     // PERMANENT, from the block's own height: where BFT is bootstrapped from the chain it does
-    // not exist at or below the activation height, so a pointer there can never resolve to a
+    // not exist at or below the finality height, so a pointer there can never resolve to a
     // legitimate block (see `BftBootstrap`).
-    if let Some(activation_height) = params.bootstrap.activation_height() {
-        if !child_is_null && pow_block_height.0 <= activation_height {
+    if let Some(finality_height) = params.bootstrap.finality_height() {
+        if !child_is_null && pow_block_height.0 <= finality_height {
             return Some(CrosslinkVerdict::Reject);
         }
     }
@@ -2177,13 +2177,11 @@ impl BftRules {
     /// is the first real decision, and its previous-block pointer is this one.
     ///
     /// None until the chain has the headers (the caller only asks once the tip is at or past the
-    /// activation height, where h1 is finalized-by-depth, so the headers are the same on every
+    /// finality height, where h1 is finalized-by-depth, so the headers are the same on every
     /// node).
     fn build_bootstrap_genesis(&self, read_state: &ReadState) -> Option<(TFC, FatPointerToTFC)> {
         let params = &self.params;
-        let BftBootstrap::FromChain { roster_height, .. } = params.bootstrap else {
-            return None;
-        };
+        let roster_height = params.bootstrap.roster_height()?;
         // h1 is the snapshot, so the carried headers are the sigma blocks above it:
         // h1+1 ..= h1+sigma (see TFC).
         let mut headers: Vec<BcBlockHeader> = Vec::with_capacity(params.bc_confirmation_depth_sigma as usize);
@@ -3013,13 +3011,13 @@ impl BftRunner {
             self.start_from_tip(block_writer);
         }
 
-        // Crosslink bootstrap: the first accepted PoW block at the activation height (h2)
+        // Crosslink bootstrap: the first accepted PoW block at the finality height (h2)
         // finalizes h1 through a deterministic genesis decision, and BFT starts at height 1 with
-        // h1's roster. A network whose BFT is supplied has no activation height and never
+        // h1's roster. A network whose BFT is supplied has no finality height and never
         // bootstraps.
         self.finish_bootstrap(block_writer);
-        if let (Some(_), Some(activation_height)) = (self.launch.as_ref(), self.rules.params.bootstrap.activation_height()) {
-            if read_state.best_tip().is_some_and(|(tip, _)| tip.0 >= activation_height) {
+        if let (Some(_), Some(finality_height)) = (self.launch.as_ref(), self.rules.params.bootstrap.finality_height()) {
+            if read_state.best_tip().is_some_and(|(tip, _)| tip.0 >= finality_height) {
                 self.bootstrap(read_state, block_writer);
             }
         }
@@ -3698,7 +3696,7 @@ impl BftRunner {
 
     /// Replay the persisted chain into the store, and start tenderlink at its next height if it
     /// holds anything, at startup only. An empty store means no genesis is stored: BFT genesis is
-    /// built once the PoW chain is at or above the activation height (see `tick`), which may
+    /// built once the PoW chain is at or above the finality height (see `tick`), which may
     /// already be the case. Each stored decision goes through `store_decision` as
     /// `Source::Stored`. Hold output until every stored snapshot and roster is available.
     ///
@@ -3712,20 +3710,20 @@ impl BftRunner {
         // (`HeldBlocks`), so it is never all in memory.
         let stored = |height: BftHeight| block_writer.finalized_state.db.bft_decision(height);
 
-        // A tip past the activation height does not mean genesis was stored. Genesis is decided
+        // A tip past the finality height does not mean genesis was stored. Genesis is decided
         // at the start of a tick and the same tick's commit loop can carry the tip past
-        // activation. On bootstrap networks the first tick can derive genesis
+        // that height. On bootstrap networks the first tick can derive genesis
         // from the headers above h1. A gap below later rows instead suspends
         // participation until a matching repair can replay the stored suffix.
         if stored(BftHeight(0)).is_none() {
-            if let (Some(activation_height), Some((tip, _))) =
-                (self.rules.params.bootstrap.activation_height(), read_state.best_tip())
+            if let (Some(finality_height), Some((tip, _))) =
+                (self.rules.params.bootstrap.finality_height(), read_state.best_tip())
             {
-                if tip.0 >= activation_height {
+                if tip.0 >= finality_height {
                     tracing::info!(
-                        "crosslink restore: tip {} is at or above the BFT activation height {} and no \
+                        "crosslink restore: tip {} is at or above the BFT finality height {} and no \
                          BFT chain is stored; BFT genesis will be derived from the chain on the first tick",
-                        tip.0, activation_height,
+                        tip.0, finality_height,
                     );
                 }
             }
@@ -3860,7 +3858,8 @@ impl BftRunner {
     /// Decide genesis (finalizing h1 on the PoW side and taking h1's aggregated stakes as the
     /// roster for height 1) and start tenderlink at height 1.
     fn bootstrap(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
-        let BftBootstrap::FromChain { roster_height, activation_height, .. } = self.rules.params.bootstrap else {
+        let bootstrap = self.rules.params.bootstrap;
+        let (Some(roster_height), Some(finality_height)) = (bootstrap.roster_height(), bootstrap.finality_height()) else {
             return;
         };
         // Genesis is decided exactly once. `apply_decision` asserts the block it is given validates
@@ -3884,7 +3883,7 @@ impl BftRunner {
         };
         tracing::info!(
             "crosslink bootstrap: PoW reached height {}; deciding BFT genesis {} which finalizes height {}",
-            activation_height, genesis.blake3_hash(), roster_height,
+            finality_height, genesis.blake3_hash(), roster_height,
         );
         match self.store_decision(Source::Tenderlink, &genesis, &fat_pointer, None, read_state, block_writer) {
             Ok(_) => {
@@ -3896,7 +3895,7 @@ impl BftRunner {
     }
 
     /// Start tenderlink once the bootstrap genesis decision has committed. Genesis finalizes a
-    /// block every chain at the activation height holds, so this normally succeeds on the tick
+    /// block every chain at the finality height holds, so this normally succeeds on the tick
     /// that decided it.
     fn finish_bootstrap(&mut self, block_writer: &mut WriteBlockWorkerTask) {
         if self.pending_bootstrap.is_none() {
@@ -4942,9 +4941,9 @@ mod tests {
 
     fn host_bootstrap() -> BftBootstrap {
         BftBootstrap::FromChain {
-            staking_height: 0,
-            roster_height: 1,
-            activation_height: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
+            activation_height: 0,
+            roster_offset: 1,
+            finality_offset: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
         }
     }
 
@@ -4954,7 +4953,7 @@ mod tests {
             let _init = zebra_test::init();
             let bootstrap = host_bootstrap();
             // The fixture opens a checkpointed database with no fin row or BFT decisions.
-            let fixture = HostFixture::with_bootstrap(bootstrap.activation_height().unwrap() + 1, bootstrap);
+            let fixture = HostFixture::with_bootstrap(bootstrap.finality_height().unwrap() + 1, bootstrap);
             let db = &fixture.writer.finalized_state.db;
             let roster = (Height(1), host_pow_block(1).hash());
             assert_eq!(db.crosslink_fin(), Some(roster));
@@ -4973,7 +4972,7 @@ mod tests {
     fn signing_image_stays_locked_until_cancelled_task_exits() {
         isolated_host_test("signing_image_stays_locked_until_cancelled_task_exits", || {
             let _init = zebra_test::init();
-            let mut f = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            let mut f = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
             f.aggregate(1, Some(host_stakes(10)));
             let (genesis, pointer) = f.runner.rules.build_bootstrap_genesis(&f.read).unwrap();
             f.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
@@ -5024,7 +5023,7 @@ mod tests {
         isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_tenderlink_starts", || {
             let _init = zebra_test::init();
             for (signing_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
-                let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+                let mut fixture = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
                 fixture.aggregate(1, Some(host_stakes(10)));
                 let (genesis, pointer) = fixture.runner.rules.build_bootstrap_genesis(&fixture.read).unwrap();
                 fixture.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
@@ -5104,7 +5103,7 @@ mod tests {
     fn host_integration_bootstrap_parks_until_aggregate_arrives() {
         isolated_host_test("host_integration_bootstrap_parks_until_aggregate_arrives", || {
             let _init = zebra_test::init();
-            let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            let mut fixture = HostFixture::with_bootstrap(host_bootstrap().finality_height().unwrap(), host_bootstrap());
             fixture.aggregate(1, None);
             fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::default(),
                 &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());

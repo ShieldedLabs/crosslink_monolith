@@ -70,7 +70,7 @@ pub enum NetworkUpgrade {
     /// The Zcash protocol after the NU8 upgrade.
     #[serde(rename = "NU8")]
     Nu8,
-    /// The Zcash protocol after the Crosslink upgrade, which adds staking.
+    /// The Zcash protocol after the Crosslink upgrade, which adds staking and trailing finality.
     Crosslink,
 
     #[cfg(zcash_unstable = "zfuture")]

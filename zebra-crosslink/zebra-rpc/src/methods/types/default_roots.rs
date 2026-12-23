@@ -52,8 +52,9 @@ pub struct DefaultRoots {
     #[getter(copy)]
     pub(crate) block_commitments_hash: ChainHistoryBlockTxAuthCommitmentHash,
 
-    /// The Crosslink extension digest, in display order. It stands where ZIP 244 has its zero
-    /// terminator, so pools recomputing the commitment need it.
+    /// The terminator of the block commitment, in display order, which pools recomputing the
+    /// commitment need: the Crosslink extension digest from that upgrade on, and ZIP 244's zeroes
+    /// below it.
     #[serde(rename = "fatpointerdigest")]
     #[serde(with = "hex")]
     #[getter(copy)]
@@ -96,7 +97,11 @@ impl DefaultRoots {
             }))
             .collect();
 
-        let fat_pointer_digest = block::fat_pointer_history::crosslink(&history_root);
+        let fat_pointer_digest = if net.crosslink_is_active(height) {
+            block::fat_pointer_history::crosslink(&history_root)
+        } else {
+            [0; 32]
+        };
         let display_order = |mut digest: [u8; 32]| {
             digest.reverse();
             digest

@@ -49,8 +49,9 @@ def check(rows):
             if len(leaves) != int(count) or root("PoW", leaves) != claimed:
                 raise ValueError("wrong PoW root")
             crosslink = H(b"ZcashCLHistoryV1", bytes.fromhex(claimed), ZERO)
-            expected = H(b"ZcashBlockCommit", bytes.fromhex(hist), bytes.fromhex(auth), crosslink)
-            if expected.hex() != commitment:
+            # Below the upgrade's activation height a branch has no certificates and ends in zeros, as in ZIP 244.
+            ends = [crosslink] if leaves else [crosslink, ZERO]
+            if commitment not in [H(b"ZcashBlockCommit", bytes.fromhex(hist), bytes.fromhex(auth), end).hex() for end in ends]:
                 raise ValueError("wrong outer block commitment")
             if block in pow_tree and pow_tree[block] != leaves:
                 raise ValueError("same block changed its history")

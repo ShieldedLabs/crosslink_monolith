@@ -3127,10 +3127,6 @@ async fn trusted_chain_sync_handles_forks_correctly() -> Result<()> {
         let height = block.coinbase_height().unwrap();
         let auth_root = block.auth_data_root();
         let hist_root = chain_info.chain_history_root.unwrap_or_default();
-        let no_citations = {
-            use zebra_chain::block::fat_pointer_history::{crosslink, History, Layer};
-            crosslink(&History::new(Layer::Pow).root())
-        };
         let header = Arc::make_mut(&mut block.header);
 
         header.commitment_bytes = match NetworkUpgrade::current(&net, height) {
@@ -3139,7 +3135,7 @@ async fn trusted_chain_sync_handles_forks_correctly() -> Result<()> {
             | NetworkUpgrade::Nu6
             | NetworkUpgrade::Nu6_1
             | NetworkUpgrade::Nu7 => {
-                ChainHistoryBlockTxAuthCommitmentHash::from_commitments(&hist_root, &auth_root, &no_citations)
+                ChainHistoryBlockTxAuthCommitmentHash::from_commitments(&hist_root, &auth_root, &[0; 32])
                     .bytes_in_serialized_order()
             }
             _ => Err(eyre!(

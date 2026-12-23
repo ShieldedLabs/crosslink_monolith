@@ -459,8 +459,8 @@ pub struct ConfiguredActivationHeights {
     /// Activation height for `NU8` network upgrade.
     #[serde(rename = "NU8")]
     pub nu8: Option<u32>,
-    /// Activation height for the `Crosslink` network upgrade. Without it, the network accepts no
-    /// staking action.
+    /// Activation height for the `Crosslink` network upgrade. Without it, no Crosslink consensus
+    /// rule ever holds on the network.
     pub crosslink: Option<u32>,
     /// Activation height for `ZFuture` network upgrade.
     #[serde(rename = "ZFuture")]
@@ -472,19 +472,22 @@ impl ConfiguredActivationHeights {
     /// Converts a [`ConfiguredActivationHeights`] to one that uses the default values for Regtest where
     /// no activation heights are specified.
     ///
-    /// Regtest without any configured heights follows the Crosslink testnet: every upgrade through
-    /// NU8 activates at height 1, and Crosslink at `staking_height`, or with them if that is
-    /// `None`.
-    fn for_regtest(self, staking_height: Option<u32>) -> Self {
-        if self == Self::default() {
+    /// Regtest that specifies no height of a Zcash upgrade follows the Crosslink testnet: every
+    /// upgrade through NU8 activates at height 1, and Crosslink at its own height if specified, else
+    /// at `crosslink_height`. A Regtest that specifies some of Zcash's heights has Crosslink only if
+    /// it specifies Crosslink's too.
+    fn for_regtest(self, crosslink_height: u32) -> Self {
+        let crosslink = self.crosslink;
+        let zcash = Self { crosslink: None, ..self };
+        if zcash == Self::default() {
             return Self {
                 nu8: Some(1),
-                crosslink: Some(staking_height.unwrap_or(1).max(1)),
-                ..Self::default()
+                crosslink: crosslink.or(Some(crosslink_height)),
+                ..zcash
             }
             .fill_regtest();
         }
-        self.fill_regtest()
+        Self { crosslink, ..zcash }.fill_regtest()
     }
 
     /// Gives each upgrade through NU6.3 without a height that of the upgrade before it.
@@ -1133,6 +1136,23 @@ impl ParametersBuilder {
         }
     }
 
+    /// Checks that the `Crosslink` upgrade, on a network that has one, activates at the height the
+    /// Crosslink parameters start from.
+    fn check_crosslink_activation(&self) -> Result<(), ParametersBuilderError> {
+        let upgrade_height = self
+            .activation_heights
+            .iter()
+            .find(|(_, upgrade)| **upgrade == NetworkUpgrade::Crosslink)
+            .map(|(height, _)| height.0);
+
+        match (upgrade_height, self.crosslink.bootstrap.activation_height()) {
+            (Some(upgrade), Some(bootstrap)) if upgrade != bootstrap.max(1) => {
+                Err(ParametersBuilderError::InvalidCrosslinkActivation)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Converts the builder to a [`Parameters`] struct
     fn finish(self) -> Parameters {
         let Self {
@@ -1193,6 +1213,7 @@ impl ParametersBuilder {
     /// Effective funding stream ranges must not overlap, and non-deferred recipients must use
     /// P2SH or P2PKH addresses.
     pub fn to_network(self) -> Result<Network, ParametersBuilderError> {
+        self.check_crosslink_activation()?;
         self.check_nsm_reissuance_height()?;
         let mut network = self.to_network_unchecked();
         self.validate_halving_interval(&network)?;
@@ -1386,8 +1407,8 @@ impl Parameters {
         }: RegtestParameters,
     ) -> Result<Self, ParametersBuilderError> {
         let crosslink = crosslink.unwrap_or(PROTOTYPE_PARAMETERS);
-        let activation_heights =
-            activation_heights.for_regtest(crosslink.bootstrap.staking_height());
+        // Height 0 is genesis's alone, so a bootstrap that starts there activates at the next block.
+        let crosslink_height = crosslink.bootstrap.activation_height().unwrap_or(1).max(1);
         let mut parameters = Self::build()
             .with_genesis_hash(REGTEST_GENESIS_HASH)?
             // This value is chosen to match zcashd, see: <https://github.com/zcash/zcash/blob/master/src/chainparams.cpp#L654>
@@ -1402,12 +1423,13 @@ impl Parameters {
             .disable_temporary_orchard_disabling_soft_fork()
             // Removes default Testnet activation heights if not configured,
             // most network upgrades are disabled by default for Regtest in zcashd
-            .with_activation_heights(activation_heights)?
+            .with_activation_heights(activation_heights.for_regtest(crosslink_height))?
             .with_halving_interval(PRE_BLOSSOM_REGTEST_HALVING_INTERVAL)?
             .with_funding_streams(funding_streams.unwrap_or_default())
             .with_lockbox_disbursements(lockbox_disbursements.unwrap_or_default())
             .with_checkpoints(checkpoints.unwrap_or_default())?
             .with_crosslink_parameters(crosslink)?;
+        parameters.check_crosslink_activation()?;
 
         if Some(true) == extend_funding_stream_addresses_as_required {
             parameters = parameters.extend_funding_streams()?;
@@ -1689,13 +1711,19 @@ impl Network {
     }
 
     /// The first height whose block subsidy carries a staking share (see
-    /// [`super::subsidy::pos_subsidy`]): `h2`, where BFT starts, or the height of the Crosslink
-    /// upgrade when BFT is supplied from outside. `None` on a network without that upgrade, such
-    /// as Mainnet, where the whole subsidy after the funding streams is the miner's.
+    /// [`super::subsidy::pos_subsidy`]): the height at which BFT finality starts, or the height of the
+    /// Crosslink upgrade when BFT is supplied from outside. `None` on a network without that upgrade,
+    /// where the whole subsidy after the funding streams is the miner's.
     pub fn pos_issuance_start_height(&self) -> Option<Height> {
         let upgrade = NetworkUpgrade::Crosslink.activation_height(self)?;
-        let bft_start = self.crosslink_parameters().bootstrap.activation_height().unwrap_or(0);
-        Some(upgrade.max(Height(bft_start)))
+        let finality = self.crosslink_parameters().bootstrap.finality_height().unwrap_or(0);
+        Some(upgrade.max(Height(finality)))
+    }
+
+    /// Whether the Crosslink upgrade is active at `height`. Below it, the chain's rules are those of
+    /// the Zcash upgrades alone.
+    pub fn crosslink_is_active(&self, height: Height) -> bool {
+        NetworkUpgrade::current(self, height) >= NetworkUpgrade::Crosslink
     }
 
     /// Returns slow start interval for this network

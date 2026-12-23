@@ -1051,14 +1051,14 @@ async fn mempool_rejects_oversized_staking_amount() {
         }),
     );
 
-    // Use the first enabled staking height, so the activation and window rules do not reject it first.
-    let staking_height = network
+    // Use the activation height, so the activation and window rules do not reject it first.
+    let activation_height = network
         .crosslink_parameters()
         .bootstrap
-        .staking_height()
+        .activation_height()
         .expect("regtest bootstraps BFT from the chain");
     let result = verifier
-        .oneshot(MempoolRequest { transaction: transaction.into(), height: Height(staking_height) })
+        .oneshot(MempoolRequest { transaction: transaction.into(), height: Height(activation_height) })
         .await;
 
     assert!(

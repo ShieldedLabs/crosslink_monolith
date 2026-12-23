@@ -108,6 +108,28 @@ The proofs were **445,680 bytes** for height 10 and **445,264 bytes** for
 height 11. The ordered parent was **462,498 bytes**. Every output matched
 the [v3 reference](measurements/blake3/full.sha256) byte for byte.
 
+## Risk: a prover slower than the block target time
+
+Proving has a real-time requirement: the recursive proof for one
+certificate must take comfortably less than the block target time of
+25 seconds. A prover that takes longer uses every core and falls further
+behind with each block. Its proofs are less useful the staler they are,
+and one machine in that state has no way to catch up by itself. The times
+above are for one or two votes. A recursive proof over the whole history
+is unbuilt, so its time is unknown.
+
+A slow prover cannot stall the chain or its finality. Nodes check the
+signatures that certificates carry, a TFC's hash commits to its parent's
+signatures through a digest, and no consensus rule reads a proof. Anyone
+can check a proof against its public statement, so one prover that keeps
+up is enough for everyone. Flat proofs of different votes are independent,
+so several machines can work off a backlog of them in parallel, and
+[`merge`](MERGE.md) joins two to eight. Sharing proofs between nodes, and
+a node's fallback to fetching signatures when it lacks a current proof,
+are plans and unbuilt: every node fetches the signatures. One possible
+response to a slow prover is to turn proving off when it takes more than
+n seconds for m blocks in a row. It is unbuilt, and nobody has adopted it.
+
 ## Measurement scope
 
 The [Intel Core i7-13700HX](measurements/whir-tiles/x64-host.txt) ran in a Linux

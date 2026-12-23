@@ -635,7 +635,7 @@ inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
            "Local finality#advance", "BFT bootstrap#bootstrap",
            "Binary scenario#crosslink_fin_at_activation_survives_restart",
            "BFT bootstrap#host_integration_restores_missing_fin_past_activation",
-           "Parameters#roster_height", "Parameters#activation_height"]
+           "Parameters#roster_height", "Parameters#finality_height"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

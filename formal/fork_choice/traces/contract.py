@@ -29,17 +29,18 @@ def activation_contract(trace, log):
     """Obtain bootstrap heights from the independent binary test instructions."""
     output, rows, commits = check_admissions(trace, log)
     settings = re.findall(
-        r"^ +P +SET_PARAMS \(\d+ FromChain \{ staking_height: \d+, roster_height: (\d+), "
-        r"activation_height: (\d+) \}, roster \d+\)$", output, re.M)
+        r"^ +P +SET_PARAMS \(\d+ FromChain \{ activation_height: (\d+), roster_offset: (\d+), "
+        r"finality_offset: (\d+) \}, roster \d+\)$", output, re.M)
     if len(settings) != 1:
         raise ValueError("expected one FromChain bootstrap configuration")
-    h1, h2 = map(int, settings[0])
-    # This scene loads a single chain up to activation without any pointers.
+    h0, roster_offset, finality_offset = map(int, settings[0])
+    h1, h2 = h0 + roster_offset, h0 + finality_offset
+    # This scene loads a single chain up to h2 without any pointers.
     if len(commits) != h2 or any(
         row[2] != str(i) or row[4] != rows[i-1][3] or row[5:7] != row[2:4] or row[-1] != "-"
         for i, row in enumerate(rows[1:], 1)
     ):
-        raise ValueError("expected an unbroken sequence of selected tips through activation")
+        raise ValueError("expected an unbroken sequence of selected tips through h2")
     print(f"Matched {len(commits)} admissions, h1={h1}, h2={h2}.")
     return h1, h2
 

@@ -1112,7 +1112,7 @@ pub const POS_SUBSIDY_NUMERATOR: u64 = 50;
 pub const POS_SUBSIDY_DENOMINATOR: u64 = 100;
 
 /// `PosSubsidy(height)`: the part of the block subsidy that is carved out of the miner subsidy
-/// from the Crosslink activation height on and paid to stakers and finalizers on every block.
+/// from the height at which BFT finality starts and paid to stakers and finalizers on every block.
 ///
 /// Issuance is conserved: `block_subsidy = founders + funding_streams + miner_subsidy +
 /// pos_subsidy` at every height. The miner never gets the staking share, so a coinbase claiming
@@ -1121,7 +1121,7 @@ pub const POS_SUBSIDY_DENOMINATOR: u64 = 100;
 /// Only the subsidy is shared, the NSM's reissuance included. The staking share takes no part of
 /// the transaction fees.
 ///
-/// Zero before the activation height, and on networks without one (Mainnet).
+/// Zero below that height, and on networks without one (Mainnet).
 pub fn pos_subsidy(
     height: Height,
     network: &Network,

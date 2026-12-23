@@ -8,12 +8,13 @@ from replay import snapshot_rows
 
 def readings(data):
     """Check the requested block against its own checked header, including on re-admission."""
-    settings = re.findall(r" P +SET_PARAMS \((\d+) (Supplied|FromChain \{[^}]*activation_height: \d+ \})",
+    settings = re.findall(r" P +SET_PARAMS \((\d+) (Supplied|FromChain \{[^}]*finality_offset: \d+ \})",
                           data["log"])
     if not settings or len(set(settings)) != 1:
         raise ValueError("missing or inconsistent bootstrap parameters")
     depth, bootstrap = settings[0]
-    activation = 0 if bootstrap == "Supplied" else int(bootstrap.split()[-2])
+    upgrade, _, offset = [0, 0, 0] if bootstrap == "Supplied" else map(int, re.findall(r"\d+", bootstrap))
+    activation = upgrade + offset
     snapshots = iter(snapshot_rows(data["BFT_SNAPSHOT_TRACE"]))
     events = transitions(data["CITATION_TRACE"], data["BFT_FINALITY_TRACE"])
     inputs, paths, observations = {}, {}, []

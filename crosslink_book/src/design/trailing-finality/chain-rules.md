@@ -44,7 +44,7 @@ context of any particular child, because the rule has to hold whichever descenda
 
 Beside Zcash's rules, a block $H$ with parent $P$ is valid when
 
-- if its height is at most the activation height $h_2$, its fat pointer is null (the Activation
+- if its height is at most $h_2$, the height at which the BFT chain starts, its fat pointer is null (the Activation
   rule);
 - if its fat pointer is not null, the pointer is valid for a decided TFC (the Valid Context rule);
 - the TFC it names is at least as late in the BFT chain as the one $P$ names, with the null

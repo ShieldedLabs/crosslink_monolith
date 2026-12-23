@@ -562,9 +562,13 @@ impl Block {
                                         &history_tree_root,
                                         &auth_data_root,
                                         // Every generated block cites nothing.
-                                        &fat_pointer_history::crosslink(
-                                            &History::new(Layer::Pow).root(),
-                                        ),
+                                        &if current.network.crosslink_is_active(current_height) {
+                                            fat_pointer_history::crosslink(
+                                                &History::new(Layer::Pow).root(),
+                                            )
+                                        } else {
+                                            [0; 32]
+                                        },
                                     );
                                 let block_header = Arc::make_mut(&mut block.header);
                                 block_header.commitment_bytes =

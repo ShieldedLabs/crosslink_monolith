@@ -1840,7 +1840,7 @@ fn configured_slashfork_scene(configured: bool) {
     test_bytes(tf.write_to_bytes());
 }
 
-/// With BFT bootstrapped from the chain, a PoW block at or below the activation height may not point
+/// With BFT bootstrapped from the chain, a PoW block at or below the finality height may not point
 /// at a TFC. Every other scenario supplies BFT directly (`HARNESS_PARAMETERS`) and so never
 /// meets this rule; this one runs the prototype's bootstrap so the rule itself stays tested.
 #[test]
@@ -1861,11 +1861,11 @@ fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
     }
 
     // The TFC the PoW block points at is never loaded: on a network that bootstraps BFT
-    // from the chain there is no TFC before the activation height, and none is needed for
+    // from the chain there is no TFC before the finality height, and none is needed for
     // a rule that refuses any pointer at or below it.
     let bft = next_pos(pos_h, fat_ptr, &pow[1..4]);
 
-    // Height 5 points at that TFC, far below the prototype's activation height.
+    // Height 5 points at that TFC, far below the prototype's finality height.
     pow.push(gen.next_block(&miner_addr));
     point_tip_at_bft(&mut gen, &bft.0.fat_ptr);
     tf.push_instr_load_pow(&gen.tip, SHOULD_FAIL);
@@ -2824,12 +2824,17 @@ impl BlockGen {
             }
             _ => {
                 let auth_data_root: merkle::AuthDataRoot = transactions.iter().collect();
+                let terminator = if network.crosslink_is_active(height) {
+                    zebra_chain::block::fat_pointer_history::crosslink(pointer_root)
+                } else {
+                    [0; 32]
+                };
                 zebra_chain::block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                     &history_tree
                         .hash()
                         .expect("history tree is non-empty after the Heartwood activation block"),
                     &auth_data_root,
-                    &zebra_chain::block::fat_pointer_history::crosslink(pointer_root),
+                    &terminator,
                 )
                 .bytes_in_serialized_order()
             }
@@ -4862,7 +4867,7 @@ fn crosslink_fin_at_activation_survives_restart() {
     set_test_name(function_name!());
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let bootstrap = BFT_ROUNDS_PARAMETERS.bootstrap;
-    let activation = bootstrap.activation_height().unwrap();
+    let activation = bootstrap.finality_height().unwrap();
     let scene = bft_rounds_scene_loading_to(&mut tf, &[true], activation - 1);
     let roster = scene.pow_at(bootstrap.roster_height().unwrap()).hash();
     tf.push_instr_expect_finalized_tip(None, 0);
@@ -5460,7 +5465,7 @@ fn crosslink_staking_burns_precede_actions() {
 
     set_test_name(function_name!());
     // Regtest subsidy reaches zero before TOML's first allowed activation
-    // (10,368). Supply the rule directly for this short staking calendar.
+    // on the seven-day calendar (24,192). Supply the rule directly for this short staking calendar.
     let staking = zcash_primitives::bft::StakingParameters { period: 14, day_window: 3, action_delay: 4 };
     let activation = 3 * staking.period;
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking, ..HARNESS_PARAMETERS };
@@ -5815,7 +5820,7 @@ const BFT_ROUNDS_ACTIVATION: u32 = 10 + REORG_LIMIT + 1;
 /// Crosslink parameters whose bootstrap a scenario can reach: the roster is the stakes at height
 /// 10, and BFT starts at the first height more than the reorganization limit above it.
 const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
-    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 10, activation_height: BFT_ROUNDS_ACTIVATION },
+    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { activation_height: 0, roster_offset: 10, finality_offset: BFT_ROUNDS_ACTIVATION },
     ..HARNESS_PARAMETERS
 };
 
@@ -5997,7 +6002,7 @@ impl BftRoundsScene {
 
     /// The BFT genesis the node decides at activation, finalizing the roster height.
     fn genesis(&self) -> TFC {
-        let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else { unreachable!() };
+        let roster_height = BFT_ROUNDS_PARAMETERS.bootstrap.roster_height().unwrap();
         bft_proposal(&BFT_ROUNDS_PARAMETERS, 0, FatPointerToTFC::null(), 0, &self.tail_above(roster_height))
     }
 
@@ -6078,10 +6083,10 @@ fn crosslink_bft_round_decides_the_nodes_proposal() {
 /// #422: a node syncing from empty, behind a peer that holds decided BFT heights, runs
 /// tenderlink from the head of what it fetched, not from height 1.
 ///
-/// The peer answers the node's first BFT_REQ while PoW is still below the activation height. Those
-/// decisions wait for the BFT genesis, which the node derives only at activation, and the peer has
+/// The peer answers the node's first BFT_REQ while PoW is still below the finality height. Those
+/// decisions wait for the BFT genesis, which the node derives only at that height, and the peer has
 /// nothing more to send, so no BFT answer arrives for longer than the catch-up evidence lasts
-/// (`BFT_EVIDENCE_WINDOW`). Then PoW reaches activation, the node decides the genesis, and the
+/// (`BFT_EVIDENCE_WINDOW`). Then PoW reaches it, the node decides the genesis, and the
 /// fetched decisions are stored. A live tenderlink would otherwise re-decide every stored height
 /// from its peers' rounds, which on the featurenet took hours.
 ///
@@ -7235,12 +7240,12 @@ const TWELVE_SEATS_LENGTH: usize = TWELVE_SEATS_ACTIVATION as usize + 1;
 /// the roster height, 20, and BFT starts at the first height more than
 /// the reorganization limit above it.
 const TWELVE_SEATS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
-    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 20, activation_height: TWELVE_SEATS_ACTIVATION },
+    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { activation_height: 0, roster_offset: 20, finality_offset: TWELVE_SEATS_ACTIVATION },
     active_roster_max_n: 12,
     ..HARNESS_PARAMETERS
 };
 
-/// Each seat's stake. Rewards start at the BFT activation height, so every snapshot below it holds
+/// Each seat's stake. Rewards start at the finality height, so every snapshot below it holds
 /// exactly this much per seat.
 const SEAT_STAKE: u64 = 100_000_000;
 
@@ -8129,7 +8134,7 @@ fn crosslink_load_pos_refuses_a_genesis_that_is_not_the_chains() {
     let miner = TestKey::new(b"crosslink test miner").address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    // Short of the activation height, so the node has not derived genesis itself yet.
+    // Short of the finality height, so the node has not derived genesis itself yet.
     let mut pow = Vec::new();
     while gen.tip.coinbase_height().expect("generated blocks have a height").0 < 40 {
         let block = gen.next_block(&miner);

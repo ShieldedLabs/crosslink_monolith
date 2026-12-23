@@ -15,11 +15,12 @@ def snapshot_contract(trace, log, scene):
     restarts = re.findall(r"^RESTART at instruction \d+: (\w+)$", output, re.M)
     if scene == "bootstrap":
         params = re.findall(
-            r"^ +P +SET_PARAMS \(\d+ FromChain \{ staking_height: \d+, roster_height: (\d+), "
-            r"activation_height: (\d+) \}, roster \d+\)$", output, re.M)
+            r"^ +P +SET_PARAMS \(\d+ FromChain \{ activation_height: (\d+), roster_offset: (\d+), "
+            r"finality_offset: (\d+) \}, roster \d+\)$", output, re.M)
         if len(params) != 1 or restarts or "EXPECT_BFT_STEP (2.0 " not in output:
             raise ValueError("missing chain-derived genesis or first Tenderlink decision")
-        h1, h2 = map(int, params[0])
+        h0, roster_offset, finality_offset = map(int, params[0])
+        h1, h2 = h0 + roster_offset, h0 + finality_offset
         blocks = {int(height): child for height, child, _ in edges}
         if (len(edges) != h2 or set(blocks) != set(range(1, h2 + 1))
                 or [r["event"] for r in rows] != ["Applied", "Applied"]

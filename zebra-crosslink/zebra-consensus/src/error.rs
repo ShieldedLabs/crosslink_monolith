@@ -449,12 +449,12 @@ pub enum TransactionError {
     },
 
     #[error(
-        "staking action before staking activation: block {block_height} is below the first staking day at {staking_height}"
+        "staking action before Crosslink: block {block_height} is below its activation height {activation_height}"
     )]
     #[non_exhaustive]
     StakingActionBeforeActivation {
         block_height: u32,
-        staking_height: u32,
+        activation_height: u32,
     },
 
     #[error("coinbase transaction MUST NOT have a staking action")]

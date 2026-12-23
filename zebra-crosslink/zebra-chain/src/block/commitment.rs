@@ -309,7 +309,7 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     /// the *previous* block.
     /// `auth_data_root` is the root of the Merkle tree of authorizing data
     /// commmitments of each transaction in the *current* block.
-    /// `terminator` stands where ZIP 244 has 32 zero bytes: Crosslink's is
+    /// `terminator` is ZIP 244's 32 zero bytes below the Crosslink upgrade. From it on, it is
     /// [`fat_pointer_history::crosslink`](block::fat_pointer_history::crosslink) of the block's
     /// certificate history root.
     ///

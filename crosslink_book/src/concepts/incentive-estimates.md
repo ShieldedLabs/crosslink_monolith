@@ -127,7 +127,7 @@ Each row compares one choice with its alternative. A positive amount means the p
 | `pick-diligent` rather than `pick-careless` | Before a _Pending Slash Fork_ | The whole 100 `ZEC` if the chosen finalizer is slashed. Each percentage point of yearly slash risk costs 1 `ZEC` per year on average, or about 8% of the yearly return. | Unknown | Direct for the choice, Social for whether a slash happens |
 | `redelegate` to a voting finalizer rather than `stay` | _Thin Quorum_ | No income depends on it. A one-week _Stall_ would lock a withdrawing 100 `ZEC` bond for 7 days. Multiplied by a 0.015% pivot chance, the expected lock avoided is about 0.1 `ZEC` × days. | Strategic | Threshold |
 | No choice available | _Stall_ | 0. Returns continue at 0.032 `ZEC` per day on a 100 `ZEC` bond. | Certain | None |
-| No choice available | _Stall_ | A missed withdrawal locks 100 `ZEC` until the next staking day, three days later on the Crosslink test network | Length unknown | None |
+| No choice available | _Stall_ | A missed withdrawal locks 100 `ZEC` until the next staking day, seven days later | Length unknown | None |
 | `redelegate` before the burn window opens rather than `stay` | _Pending Slash Fork_ | +100 `ZEC` if the fork activates and succeeds | Unknown | Direct for the choice, Social for whether a slash happens |
 
 ### Wallets

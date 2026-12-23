@@ -1744,11 +1744,11 @@ const TF_BOOTSTRAP_FROM_CHAIN: u8 = 1;
 fn params_to_bytes(bootstrap: BftBootstrap, staking: StakingParameters, node_config: &str) -> Vec<u8> {
     let mut bytes = match bootstrap {
         BftBootstrap::Supplied => vec![TF_BOOTSTRAP_SUPPLIED],
-        BftBootstrap::FromChain { staking_height, roster_height, activation_height } => {
+        BftBootstrap::FromChain { activation_height, roster_offset, finality_offset } => {
             let mut bytes = vec![TF_BOOTSTRAP_FROM_CHAIN];
-            bytes.extend_from_slice(&staking_height.to_le_bytes());
-            bytes.extend_from_slice(&roster_height.to_le_bytes());
-            bytes.extend_from_slice(&activation_height.to_le_bytes());
+            for height in [activation_height, activation_height + roster_offset, activation_height + finality_offset] {
+                bytes.extend_from_slice(&height.to_le_bytes());
+            }
             bytes
         }
     };
@@ -1778,14 +1778,18 @@ fn params_from_bytes(bytes: &[u8], version: u8) -> Option<(BftBootstrap, Staking
 fn bootstrap_from_bytes(bytes: &[u8]) -> Option<(BftBootstrap, &[u8])> {
     match bytes {
         [TF_BOOTSTRAP_SUPPLIED, rest @ ..] => Some((BftBootstrap::Supplied, rest)),
-        [TF_BOOTSTRAP_FROM_CHAIN, s0, s1, s2, s3, r0, r1, r2, r3, a0, a1, a2, a3, rest @ ..] => Some((
-            BftBootstrap::FromChain {
-                staking_height: u32::from_le_bytes([*s0, *s1, *s2, *s3]),
-                roster_height: u32::from_le_bytes([*r0, *r1, *r2, *r3]),
-                activation_height: u32::from_le_bytes([*a0, *a1, *a2, *a3]),
-            },
-            rest,
-        )),
+        [TF_BOOTSTRAP_FROM_CHAIN, a0, a1, a2, a3, r0, r1, r2, r3, f0, f1, f2, f3, rest @ ..] => {
+            // The file holds the three heights themselves.
+            let activation_height = u32::from_le_bytes([*a0, *a1, *a2, *a3]);
+            Some((
+                BftBootstrap::FromChain {
+                    activation_height,
+                    roster_offset: u32::from_le_bytes([*r0, *r1, *r2, *r3]).checked_sub(activation_height)?,
+                    finality_offset: u32::from_le_bytes([*f0, *f1, *f2, *f3]).checked_sub(activation_height)?,
+                },
+                rest,
+            ))
+        }
         _ => None,
     }
 }
@@ -3374,15 +3378,15 @@ fn bft_engine_running() -> bool {
     zebra_state::new_network::bft::bft_chain().read().unwrap().is_activated
 }
 
-/// BFT starts on the sync loop's tick after the activation block commits, so it can trail the
-/// instruction that loaded that block. With a bootstrap configured and PoW at its activation
+/// BFT starts on the sync loop's tick after the finality height's block commits, so it can trail the
+/// instruction that loaded that block. With a bootstrap configured and PoW at its finality
 /// height, waits for it to start; the bound is for a node that never starts it, which the
-/// instruction then reports. Below the activation height BFT is not due, so nothing waits: a wait
+/// instruction then reports. Below the finality height BFT is not due, so nothing waits: a wait
 /// there would only let the clock driver move the clock for the instruction. Nor does anything
 /// wait while an import's signing floor holds tenderlink back: it starts only once the file's TFCs above
 /// the decided chain have loaded, which no wait brings.
 async fn bft_await_start(internal_handle: &NodeHandle) {
-    let Some(activation_height) = internal_handle.params.bootstrap.activation_height() else {
+    let Some(finality_height) = internal_handle.params.bootstrap.finality_height() else {
         return;
     };
     if bft_engine_running() {
@@ -3406,7 +3410,7 @@ async fn bft_await_start(internal_handle: &NodeHandle) {
 
 fn bft_engine_view() -> Result<BftView, String> {
     if !bft_engine_running() {
-        return Err("BFT is not running (it starts at a FromChain bootstrap's activation height)".to_string());
+        return Err("BFT is not running (it starts at a FromChain bootstrap's finality height)".to_string());
     }
     let view = engine_view().ok_or_else(|| "the BFT engine has not ticked yet; ADVANCE_TIME makes it".to_string())?;
     let mut seen = TEST_BFT_HEIGHT_VIEWS.lock().unwrap();
@@ -3467,7 +3471,7 @@ pub const SYNTHETIC_FINALIZERS_MAX_N: u16 = 64;
 /// waits for the engine to take them in. Answers whether the peer is still connected, and why not.
 async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
     if !bft_engine_running() {
-        return (false, "BFT is not running (it starts at a FromChain bootstrap's activation height)".to_string());
+        return (false, "BFT is not running (it starts at a FromChain bootstrap's finality height)".to_string());
     }
     let Ok(link_index) = u16::try_from(k) else {
         return (false, format!("synthetic finalizer index {k} does not fit in 16 bits"));
@@ -4753,7 +4757,7 @@ mod tests {
 
     #[test]
     fn set_params_round_trips_the_staking_calendar_and_node_config() {
-        for bootstrap in [BftBootstrap::Supplied, BftBootstrap::FromChain { staking_height: 0, roster_height: 5, activation_height: 300 }] {
+        for bootstrap in [BftBootstrap::Supplied, BftBootstrap::FromChain { activation_height: 0, roster_offset: 5, finality_offset: 300 }] {
             for staking in [PROTOTYPE_STAKING, SHORT] {
                 for node_config in ["", "[state]\nnetwork_checkpoint = \"10:00\"\n"] {
                     assert_eq!(

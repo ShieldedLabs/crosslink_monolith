@@ -2624,7 +2624,7 @@ impl Chain {
         let parent_pools = self.chain_value_pools;
         self.update_chain_tip_with(&(*chain_value_pool_change, height, size))?;
 
-        // PoS issuance is paid by EVERY block (zero before the Crosslink activation height):
+        // PoS issuance is paid by EVERY block (zero below the height at which BFT finality starts):
         // the staking share goes 90/10 to bonds and their finalizers' banks.
         //
         // VARIABLE REWARD DISABLED. It paid only a block that advanced finality promptly, as

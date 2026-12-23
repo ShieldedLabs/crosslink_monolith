@@ -516,30 +516,32 @@ impl std::error::Error for InvalidTFC {}
 
 /// How BFT comes into existence on a network.
 ///
-/// On a real network BFT does not run from genesis. Three PoW heights define how it comes up, so
-/// that no node needs an operator-supplied starting roster:
+/// On a real network BFT does not run from genesis. The Crosslink network upgrade's activation
+/// height and two offsets from it define how it comes up, so that no node needs an
+/// operator-supplied starting roster:
 ///
-/// - `h0` (`staking_height`): the first block that may carry a staking action. Blocks below it
-///   must not carry any.
-/// - `h1` (`roster_height`): the block whose aggregated stakes become the roster that votes on BFT
-///   height 0.
-/// - `h2` (`activation_height`): when a node accepts any PoW block at this height it walks back
-///   that chain to its `h1` ancestor, finalizes it, and starts BFT with `h1`'s roster.
+/// - `h0`, the upgrade's activation height: the first block that may carry a staking action.
+///   Below it the chain's rules are those of the upgrade before Crosslink.
+/// - `h1`, the roster height, `h0 + roster_offset`: the block whose aggregated stakes become the
+///   roster that votes on BFT height 0.
+/// - `h2`, the finality height, `h0 + finality_offset`: when a node accepts any PoW block at this
+///   height it walks back that chain to its `h1` ancestor, finalizes it, and starts BFT with
+///   `h1`'s roster.
 ///
 /// Every PoW block at or below `h2` must carry a nil fat pointer; only blocks above `h2` may point
-/// at a TFC. `h0 <= h1`, and `h2 - h1` must exceed the reorg limit, so by the time any `h2`
-/// block is accepted the `h1` ancestor is the same on every chain and its stakes are already in
-/// the finalized state; [`ZcashCrosslinkParameters::bootstrap_is_valid`] checks this.
+/// at a TFC. `h2 - h1` must exceed the reorg limit, so by the time any `h2` block is accepted the
+/// `h1` ancestor is the same on every chain and its stakes are already in the finalized state;
+/// [`ZcashCrosslinkParameters::bootstrap_is_valid`] checks this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BftBootstrap {
     /// BFT is created from the chain, as described above.
     FromChain {
         /// `h0`
-        staking_height: u32,
-        /// `h1`
-        roster_height: u32,
-        /// `h2`
         activation_height: u32,
+        /// `h1 - h0`
+        roster_offset: u32,
+        /// `h2 - h0`
+        finality_offset: u32,
     },
     /// TFCs are supplied from outside from genesis, so there is no bootstrap: staking
     /// actions and fat pointers are legal at any height. Only the test-format harness does this.
@@ -548,9 +550,9 @@ pub enum BftBootstrap {
 
 impl BftBootstrap {
     /// `h0`, or `None` when BFT is supplied rather than bootstrapped.
-    pub const fn staking_height(&self) -> Option<u32> {
+    pub const fn activation_height(&self) -> Option<u32> {
         match *self {
-            BftBootstrap::FromChain { staking_height, .. } => Some(staking_height),
+            BftBootstrap::FromChain { activation_height, .. } => Some(activation_height),
             BftBootstrap::Supplied => None,
         }
     }
@@ -558,15 +560,15 @@ impl BftBootstrap {
     /// `h1`, or `None` when BFT is supplied rather than bootstrapped.
     pub const fn roster_height(&self) -> Option<u32> {
         match *self {
-            BftBootstrap::FromChain { roster_height, .. } => Some(roster_height),
+            BftBootstrap::FromChain { activation_height, roster_offset, .. } => Some(activation_height + roster_offset),
             BftBootstrap::Supplied => None,
         }
     }
 
     /// `h2`, or `None` when BFT is supplied rather than bootstrapped.
-    pub const fn activation_height(&self) -> Option<u32> {
+    pub const fn finality_height(&self) -> Option<u32> {
         match *self {
-            BftBootstrap::FromChain { activation_height, .. } => Some(activation_height),
+            BftBootstrap::FromChain { activation_height, finality_offset, .. } => Some(activation_height + finality_offset),
             BftBootstrap::Supplied => None,
         }
     }
@@ -690,21 +692,21 @@ const _: () = assert!(
 );
 
 impl ZcashCrosslinkParameters {
-    /// Whether a chain-built bootstrap is consistent: `h0` is the start of a staking day on this
-    /// network's calendar, the roster block is not before it, and `h1` is beyond reorg reach
-    /// before any `h2` block can be accepted. Always true for [`BftBootstrap::Supplied`].
+    /// Whether a chain-built bootstrap is consistent: Crosslink activates at the start of a staking
+    /// day on this network's calendar, `h1` is beyond reorg reach before any `h2` block can be
+    /// accepted, and `h2` is a height. Always true for [`BftBootstrap::Supplied`].
     ///
     /// A `const` assertion on `PROTOTYPE_PARAMETERS` checks this while compiling, so raising
-    /// `MAX_BLOCK_REORG_HEIGHT` past the bootstrap gap stops the workspace building until the
-    /// bootstrap heights move with it.
+    /// `MAX_BLOCK_REORG_HEIGHT` past the difference of the offsets stops the workspace building
+    /// until the offsets move with it.
     pub const fn bootstrap_is_valid(&self) -> bool {
         match self.bootstrap {
-            BftBootstrap::FromChain { staking_height, roster_height, activation_height } => {
-                staking_height % self.staking.period == 0
-                    && staking_height <= roster_height
-                    && activation_height > roster_height
-                    && activation_height - roster_height
+            BftBootstrap::FromChain { activation_height, roster_offset, finality_offset } => {
+                activation_height % self.staking.period == 0
+                    && finality_offset > roster_offset
+                    && finality_offset - roster_offset
                         > zcash_protocol::consensus::MAX_BLOCK_REORG_HEIGHT
+                    && activation_height.checked_add(finality_offset).is_some()
             }
             BftBootstrap::Supplied => true,
         }
@@ -719,25 +721,23 @@ impl ZcashCrosslinkParameters {
 
 /// Crosslink parameters chosed for prototyping / testing
 ///
-/// `h0` opens staking, the stake at `h1` picks the first voting roster, and `h2` starts BFT, as
-/// [`BftBootstrap`] describes.
+/// Staking opens at the Crosslink upgrade's activation height, the stake at the roster height picks
+/// the first voting roster, and BFT starts at the finality height, as [`BftBootstrap`] describes.
 ///
 /// <div class="warning">No verification has been done on the security or performance of these parameters.</div>
 pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameters {
     bc_confirmation_depth_sigma: 4,
     bootstrap: BftBootstrap::FromChain {
-        // The nightly calendar is too short for the derived heights, whose roster and activation
-        // heights fall within the reorg limit of each other. The @Nightly heights are the shortest
-        // that leave one staking period to mine and shield the coinbase that funds the first
-        // bonds, one more, with its staking day at its start, to bond and publish hot keys, and
-        // then the first gap wider than the reorg limit. A build uses either every @Nightly line
-        // or every @Featurenet line.
-        staking_height: zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT,
-        roster_height: 300, // @Nightly
-        activation_height: 1_301, // @Nightly
-        // roster_height: 3 * crate::transaction::STAKING_PERIOD // @Featurenet
-        //     + crate::transaction::STAKING_DAY_WINDOW,
-        // activation_height: 7 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet
+        activation_height: zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT,
+        // The nightly calendar is too short for offsets derived from it, which fall within the
+        // reorg limit of each other. The @Nightly heights are the shortest that leave one staking
+        // period to mine and shield the coinbase that funds the first bonds, one more, with its
+        // staking day at its start, to bond and publish hot keys, and then the first gap wider
+        // than the reorg limit. A build uses either every @Nightly line or every @Featurenet line.
+        roster_offset: 150, // @Nightly
+        finality_offset: 1_151, // @Nightly
+        // roster_offset: crate::transaction::STAKING_PERIOD + crate::transaction::STAKING_DAY_WINDOW, // @Featurenet
+        // finality_offset: 3 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet
     },
     staking: PROTOTYPE_STAKING,
     active_roster_max_n: 100,
@@ -745,7 +745,7 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
 const _: () = assert!(PROTOTYPE_PARAMETERS.active_roster_is_valid(), "the prototype roster cap must fit a fat pointer");
 const _: () = assert!(
     PROTOTYPE_PARAMETERS.bootstrap_is_valid(),
-    "h0 must start a staking day, h1 must not precede it, and the roster block must be below the reorg limit when any activation-height block is accepted"
+    "the activation height must start a staking day, and the finality offset must exceed the roster offset by more than the reorg limit"
 );
 
 /// How far finality may lag behind the chain and still earn PoS issuance, measured in PoW

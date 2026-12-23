@@ -191,7 +191,7 @@ Stakers also choose a slash fork, which is covered under [Users](#users).
 | **Censorship** | Staking actions are recognizable on chain, so they can be targeted. Stakers may be unable to `redelegate` or `unbond`, and so stay exposed to a slash they tried to avoid. |
 | **Unfinalized Rollback** | A staking action can be undone and need resubmitting. A `create`, `unbond`, or `withdraw` may then miss its staking day. |
 | **Finality Conflict** | The same bond exists on both branches and may be handled differently on each. |
-| **Pending Slash Fork** | The burn covers every bond delegated to a named finalizer at the end of any block in a window before the activation height, about five days on the Crosslink test network, which is the shortest window in which no such bond can have withdrawn by then. `redelegate` therefore helps only if it happens before that window opens, and a bond that left earlier by unbond and withdrawal is not burned. |
+| **Pending Slash Fork** | The burn covers every bond delegated to a named finalizer at the end of any block in a window before the activation height, 13 days long, which is the shortest window in which no such bond can have withdrawn by then. `redelegate` therefore helps only if it happens before that window opens, and a bond that left earlier by unbond and withdrawal is not burned. |
 
 ## Users
 
@@ -239,7 +239,7 @@ These observations follow from the tables above. They are hypotheses for the mod
   - _Stall_ with _Pending Slash Fork_, because this is the expected path to a slash.
   - _Censorship_ with _Pending Slash Fork_, because stakers may be kept from leaving before the burn.
 - **Some outcomes cannot be scored.** After a _Finality Conflict_ or a contested slash fork there are two ledgers, each with its own `ZEC`. Comparing them needs market values, which assumption 1 excludes.
-- **Roles act on different time scales.** Miners act every block and finalizers every voting round. Most staker moves come once per staking period, which is 10,368 blocks, or three days, on the Crosslink test network. Slash forks take as long as people need to coordinate. A model has to choose a time step or nest several.
+- **Roles act on different time scales.** Miners act every block and finalizers every voting round. Most staker moves come once per staking period, which is 24,192 blocks, or seven days. Slash forks take as long as people need to coordinate. A model has to choose a time step or nest several.
 
 ### Players
 

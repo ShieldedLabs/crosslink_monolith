@@ -36,7 +36,7 @@ pub(super) fn begin(block: &SemanticallyVerifiedBlock, chain: &Chain, schedule: 
                 .map(move |key| format!("{}:{}", r.pow_activation_height.0, blake3::hash(&key.0)))));
             row = format!("Rules {} {} {} {} {} {} {burns}\n",
                           p.staking.period, p.staking.day_window, p.staking.action_delay, p.active_roster_max_n,
-                          p.bootstrap.staking_height().unwrap_or(0), p.bootstrap.activation_height().unwrap_or(0));
+                          p.bootstrap.activation_height().unwrap_or(0), p.bootstrap.finality_height().unwrap_or(0));
         }
         let actions = list(block.block.transactions.iter().zip(block.transaction_hashes.iter()).enumerate()
             .filter(|(_, (tx, _))| tx.staking_action().is_some())

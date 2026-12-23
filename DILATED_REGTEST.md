@@ -4,8 +4,8 @@ A two-node Crosslink regtest run under 90x time dilation, as a system test of a 
 funds a wallet, bonds stake to both finalizers, bootstraps BFT from the chain and checks that
 BFT keeps deciding while PoW runs. It exercises the node, the in-node wallet, the light-wallet
 server, tenderlink and the finality rules together, which no unit test does. Its node templates
-pin a short 150-block staking period and the 150/300/1301 bootstrap heights, rather than using the
-real-network three-day calendar, and disable the shipped slashfork schedule so the system test
+pin a short 150-block staking period and an activation height of 150, with the first roster at 300 and BFT starting at 1301, rather than using the
+real-network seven-day calendar, and disable the shipped slashfork schedule so the system test
 remains practical.
 
     zebra-crosslink/dilated_regtest/run.sh [TARGET]
@@ -27,13 +27,13 @@ clock stops its nodes and fails.
    this tree) and moves 0.5 ZEC to the user account through `requestfaucetdonation`.
 3. Bonds 0.1 ZEC to each node's finalizer address through `wallet_staking_action`, taking the
    addresses from each node's own `finalizer address:` startup line, and mines each
-   transaction in. The bonds go in on the first staking day, at or above the staking height
+   transaction in. The bonds go in on the first staking day, at or above the activation height
    (150); staking actions are illegal below it. Both bonds must be in the chain before the
-   bootstrap roster height (300),
+   roster height (300),
    because BFT height 1's roster is the set of stakes at that height and an empty roster means
    BFT never starts.
 4. Mines through `generate` until node 0's tip reaches the restart height, halfway between the
-   activation height and `TARGET`: in batches of up to 100 blocks below the activation height,
+   height where BFT starts and `TARGET`: in batches of up to 100 blocks below that height,
    and above it four blocks at a time, each four waiting for BFT's next decision. BFT decides
    about once in 2.4 seconds of real time however fast blocks arrive, so blocks mined faster
    leave finality behind. It prints a sample of both nodes every 24 blocks.
@@ -45,7 +45,7 @@ clock stops its nodes and fails.
 ## What it checks
 
 - Both nodes reach `TARGET` and agree on the tip within two blocks.
-- Node 0 logged the bootstrap at the activation height (1301) and neither node reported an
+- Node 0 logged the bootstrap at the height where BFT starts (1301) and neither node reported an
   empty roster.
 - No panic, and no `ERROR` line.
   every BFT block it builds.
@@ -82,7 +82,7 @@ round number, so a pause of three minutes has cost seven minutes of BFT recovery
 ## Towards a post-commit system test
 
 - A mining toggle RPC (setting `wallet::GUI_ENABLE_MINE`) lets the run use the internal miner
-  once stake is placed, cutting the time to activation; a release build cuts the
+  once stake is placed, cutting the time to BFT's start; a release build cuts the
   wallet's proving time further. The target is a full run in about two minutes.
 - A `generate` that returns as soon as the block is submitted, rather than after the template
   round trip, would give the same speedup without a new RPC.
