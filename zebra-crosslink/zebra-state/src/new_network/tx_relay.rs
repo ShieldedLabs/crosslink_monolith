@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use static_assertions::const_assert;
 use zebra_chain::block::MAX_BLOCK_BYTES;
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::transaction::{self, AuthDigest, Transaction, UnminedTxId, WtxId};
@@ -32,10 +33,12 @@ use super::{PACKET_TYPE_MEMPOOL_REQ, PACKET_TYPE_TX, PACKET_TYPE_TX_REQ, PACKET_
 pub const MAX_TX_IDS_PER_STATUS: usize = 256;
 /// Ids one `TX_REQ` asks for, and transactions one `TX` carries, at most.
 pub const MAX_TXS_PER_MESSAGE: usize = 64;
-/// A `TX` message's size cap. A transaction that alone exceeds it is never sent.
-pub const TX_MESSAGE_BUDGET: usize = 1 << 20;
+/// A `TX` message's size cap: room for the largest transaction alone, with the message's type
+/// byte, count and length prefix, so every transaction a block can hold can be sent.
+pub const TX_MESSAGE_BUDGET: usize = MAX_TX_BYTES + 3 + 4;
+const_assert!(TX_MESSAGE_BUDGET <= tenderlink::transport::MAX_MESSAGE_SIZE);
 /// The largest transaction: no block can hold a larger one, so no peer has a reason to send it.
-// MAX_BLOCK_BYTES is 100_000 in this fork, so it fits usize everywhere.
+// MAX_BLOCK_BYTES fits usize everywhere.
 pub const MAX_TX_BYTES: usize = MAX_BLOCK_BYTES as usize;
 
 const ID_KIND_LEGACY: u8 = 0;
@@ -550,11 +553,11 @@ mod tests {
     }
 
     proptest! {
-        // Each case builds and decodes up to a few MB of transactions.
+        // Each case builds and decodes up to tens of MB of transactions.
         #![proptest_config(ProptestConfig::with_cases(24))]
 
         #[test]
-        fn tx_messages_stay_within_their_budget_and_count_and_carry_every_sendable_tx_in_order(specs in proptest::collection::vec((any::<Index>(), prop_oneof![0..64usize, 0..6000usize]), 0..40)) {
+        fn tx_messages_stay_within_their_budget_and_count_and_carry_every_sendable_tx_in_order(specs in proptest::collection::vec((any::<Index>(), prop_oneof![4 => 0..64usize, 4 => 0..6000usize, 1 => 50_000..70_000usize]), 0..40)) {
             let txs: Vec<Transaction> = specs.iter().map(|(base, extra)| grown_tx(*base, *extra)).collect();
             let sizes: Vec<usize> = txs.iter().map(|tx| tx.zcash_serialize_to_vec().unwrap().len()).collect();
             let sendable: Vec<(&Transaction, usize)> = txs.iter().zip(sizes.iter().copied()).filter(|(_, size)| *size <= MAX_TX_BYTES).collect();

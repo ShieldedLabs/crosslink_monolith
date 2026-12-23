@@ -4,7 +4,8 @@ use arbitrary::v5_transactions;
 use chrono::DateTime;
 use color_eyre::eyre::Result;
 use lazy_static::lazy_static;
-use rand::{seq::IteratorRandom, thread_rng};
+use rand::{seq::IteratorRandom, thread_rng, Rng, RngCore, SeedableRng};
+use rand_chacha::ChaCha20Rng;
 
 use crate::{
     block::{Block, Height, MAX_BLOCK_BYTES},
@@ -213,48 +214,82 @@ fn zip243_deserialize_and_round_trip() {
     assert_eq!(&zebra_test::vectors::ZIP243_3[..], &data3[..]);
 }
 
+/// An output with a random value and a random script of `len` bytes.
+fn random_output(len: usize, rng: &mut ChaCha20Rng) -> transparent::Output {
+    let mut script = vec![0; len];
+    rng.fill_bytes(&mut script);
+    transparent::Output {
+        value: rng.gen_range(0..1_000_000_000i64).try_into().unwrap(),
+        lock_script: Script::new(&script),
+    }
+}
+
+/// Transparent transactions of random shape, about half of them sized within two bytes of the
+/// largest block, whole or cut short at a random byte. One parses to itself exactly when it is
+/// whole and no larger than a block. Past that size the error says so, and one cut short inside it
+/// does not blame its size.
 #[test]
-fn deserialize_large_transaction() {
+fn a_transaction_parses_only_up_to_the_largest_block() {
     let _init_guard = zebra_test::init();
 
-    // Create a dummy input and output.
+    let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok())
+        .unwrap_or_else(|| thread_rng().next_u64());
+    eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+
+    let limit = MAX_BLOCK_BYTES as usize;
     let input =
         transparent::Input::zcash_deserialize(&zebra_test::vectors::DUMMY_INPUT1[..]).unwrap();
-    let output =
-        transparent::Output::zcash_deserialize(&zebra_test::vectors::DUMMY_OUTPUT1[..]).unwrap();
+    let (mut parsed, mut parsed_at_limit, mut too_large, mut cut_short) = (0, 0, 0, 0);
 
-    // Serialize the input so that we can determine its serialized size.
-    let mut input_data = Vec::new();
-    input
-        .zcash_serialize(&mut input_data)
-        .expect("input should serialize");
+    for case in 0..300 {
+        let target = if rng.gen_bool(0.5) {
+            limit - 2 + rng.gen_range(0..5usize)
+        } else {
+            rng.gen_range(10_000..limit + 200_000)
+        };
+        let inputs = vec![input.clone(); rng.gen_range(1..10)];
+        let mut outputs = Vec::new();
+        let mut output_bytes = 0;
+        while output_bytes + 30_000 < target {
+            let len = rng.gen_range(0..10_000);
+            outputs.push(random_output(len, &mut rng));
+            output_bytes += len + 11;
+        }
+        // One output's script brings the transaction to the target exactly. Its length prefix takes
+        // three bytes at every length the script can have here.
+        let filler = rng.gen_range(0..=outputs.len());
+        outputs.insert(filler, random_output(1_000, &mut rng));
+        let lock_time = LockTime::Time(DateTime::from_timestamp(rng.gen_range(500_000_000..4_000_000_000), 0).unwrap());
+        let mut transaction = Transaction::V1 { inputs, outputs, lock_time };
+        let missing = target - transaction.zcash_serialize_to_vec().unwrap().len();
+        if let Transaction::V1 { outputs, .. } = &mut transaction {
+            outputs[filler] = random_output(1_000 + missing, &mut rng);
+        }
+        let bytes = transaction.zcash_serialize_to_vec().unwrap();
+        assert_eq!(bytes.len(), target);
 
-    // Calculate the number of inputs that fit into the transaction size limit.
-    let tx_inputs_num = MAX_BLOCK_BYTES as usize / input_data.len();
+        let given = if rng.gen_bool(0.3) { rng.gen_range(0..target) } else { target };
+        let what = format!("seed {seed}, case {case}: {given} of {target} bytes");
+        let result = Transaction::zcash_deserialize(&bytes[..given]);
+        if given == target && target <= limit {
+            assert!(result.expect(&what) == transaction, "{what}");
+            parsed += 1;
+            parsed_at_limit += usize::from(target == limit);
+        } else {
+            let error = result.expect_err(&what).to_string();
+            let blames_size = error.contains("transaction is larger than the largest block");
+            let is_past_limit = target > limit && given >= limit;
+            assert_eq!(blames_size, is_past_limit, "{what}: {error}");
+            too_large += usize::from(is_past_limit);
+            cut_short += usize::from(!is_past_limit);
+        }
+    }
 
-    // Set the precalculated amount of inputs and a single output.
-    let inputs = std::iter::repeat_n(input, tx_inputs_num).collect::<Vec<_>>();
-
-    // Create an oversized transaction. Adding the output and lock time causes
-    // the transaction to overflow the threshold.
-    let oversized_tx = Transaction::V1 {
-        inputs,
-        outputs: vec![output],
-        lock_time: LockTime::Time(DateTime::from_timestamp(61, 0).unwrap()),
-    };
-
-    // Serialize the transaction.
-    let mut tx_data = Vec::new();
-    oversized_tx
-        .zcash_serialize(&mut tx_data)
-        .expect("transaction should serialize");
-
-    // Check that the transaction is oversized.
-    assert!(tx_data.len() > MAX_BLOCK_BYTES as usize);
-
-    // The deserialization should fail because the transaction is too big.
-    Transaction::zcash_deserialize(&tx_data[..])
-        .expect_err("transaction should not deserialize due to its size");
+    eprintln!("{parsed} parsed, {parsed_at_limit} at the limit; {too_large} too large, {cut_short} cut short");
+    assert!(parsed >= 50 && parsed_at_limit >= 3 && too_large >= 20 && cut_short >= 30, "seed {seed}");
 }
 
 // Transaction V5 test vectors

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- A block may be 2,000,000 bytes, the Zcash limit, where it was 100,000. A transaction too large to
+  parse is reported as larger than the largest block. Merge only for a new chain
+  ([#168](https://github.com/ShieldedLabs/crosslink_monolith/issues/168),
+  [#457](https://github.com/ShieldedLabs/crosslink_monolith/issues/457)).
+- `state.slashforks` takes only `zfinv1` finalizer addresses in `terminated_finalizers`; a config
+  that lists 64-character hex keys no longer loads. `state.network_checkpoint` is unset by default.
 - D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
   moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two

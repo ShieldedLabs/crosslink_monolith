@@ -267,7 +267,8 @@ impl BlockHeight {
 pub const SPENDABLE_CONFIRMATIONS: u32 = 3;
 
 /// The most inputs a transaction spends from each pool. An Ironwood action is about 3,156 bytes,
-/// so 20 Ironwood spends plus 100 transparent inputs stay well under the 100,000-byte block limit.
+/// so 20 Ironwood spends plus 100 transparent inputs take under 100,000 bytes of a 2,000,000-byte
+/// block.
 pub const MAX_IRONWOOD_SPENDS: usize = 20;
 pub const MAX_TRANSPARENT_SPENDS: usize = 100;
 
@@ -6847,7 +6848,6 @@ mod tests {
             assert!(order.windows(2).all(|w| values[w[0]] >= values[w[1]]));
             assert!(order.windows(2).all(|w| values[w[0]] > values[w[1]] || w[0] < w[1]), "ties keep wallet order");
         }
-        assert!(MAX_IRONWOOD_SPENDS * 3_156 < 100_000 - 10_000);
     }
 
     /// Random wallets through the real Ironwood send path (`send_zats_no_insert`): notes of random
