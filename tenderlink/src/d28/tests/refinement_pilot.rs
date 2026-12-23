@@ -34,7 +34,10 @@ fn compare(e: &Engine<MemoryStore>, model: &State, out: &Out) {
         }
     );
     for (_, vote, _, _) in &out.sent {
-        if let Some(v) = vote.filter(|v| v.content.kind == VoteKind::Precommit) {
+        if let Some(v) = vote
+            .as_ref()
+            .filter(|v| v.content.kind == VoteKind::Precommit)
+        {
             assert_eq!(v.content.id, model.precommit.unwrap().then_some(value));
             if v.content.id.is_some() {
                 assert!(model.locked);
@@ -228,7 +231,9 @@ fn precommit_lock_write_cuts() {
             assert_eq!(d.intents[2].unwrap().id, Some(id));
         }
         for (_, v, _, _) in &out.sent {
-            if v.is_some_and(|v| v.content.kind == VoteKind::Precommit) {
+            if v.as_ref()
+                .is_some_and(|v| v.content.kind == VoteKind::Precommit)
+            {
                 assert_eq!(
                     e.store.own(VoteKind::Precommit).unwrap().content.id,
                     Some(id)
@@ -330,7 +335,7 @@ mod boundaries {
             if let Some(d) = self.inner.descriptor() {
                 self.log.borrow_mut().push(Event::Flush(
                     d.clone(),
-                    self.inner.own(VoteKind::Precommit).copied(),
+                    self.inner.own(VoteKind::Precommit).cloned(),
                 ));
             }
             Ok(())
@@ -391,7 +396,7 @@ mod boundaries {
         }
         fn send(&mut self, _: Target, f: Frame<'_>) {
             if let Some(v) = f.outer.filter(|v| v.content.kind == VoteKind::Precommit) {
-                self.0.borrow_mut().push(Event::Sent(*v));
+                self.0.borrow_mut().push(Event::Sent(v.clone()));
             }
         }
         fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
@@ -467,7 +472,7 @@ mod boundaries {
                             }
                         })
                         .expect("publication barrier before send");
-                    assert_eq!(*own, Some(*v));
+                    assert_eq!(own.as_ref(), Some(v));
                     assert_eq!(d.locked_id, v.content.id);
                     assert_eq!(signs, 1);
                 }

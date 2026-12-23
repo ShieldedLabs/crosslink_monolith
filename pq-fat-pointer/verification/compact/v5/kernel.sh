@@ -3,12 +3,19 @@
 set -euo pipefail
 here=$(realpath "$(dirname "$0")")
 mode=official
-if [[ ${1:-} == --leap ]]; then
-    mode=leap
+target=WideChecks
+audit=WideAudit
+assembly=workspace
+while [[ ${1:-} == --* ]]; do
+    case "$1" in
+        --leap) mode=leap ;;
+        --full) target=FullChecks; audit=FullAudit; assembly=full_workspace ;;
+        *) echo "Unknown option $1" >&2; exit 2 ;;
+    esac
     shift
-fi
+done
 if [[ $# != 1 || $1 != /* || $1 == *:* ]]; then
-    echo "usage: bash kernel.sh [--leap] NEW_ABSOLUTE_DIRECTORY" >&2
+    echo "usage: bash kernel.sh [--leap] [--full] NEW_ABSOLUTE_DIRECTORY" >&2
     exit 2
 fi
 mkdir -- "$1"
@@ -35,24 +42,27 @@ python3 "$here/equations.py" "$work/equations"
 python3 "$here/entry.py" "$work/entry"
 python3 "$here/exit.py" "$work/exit"
 python3 "$here/dispatch.py" "$work/dispatch"
-python3 "$here/workspace.py" "$work/formal"
+if [[ $target == FullChecks ]]; then
+    python3 "$here/getters.py" "$work/getters"
+    python3 "$here/equations/reduce/projection/regenerate.py" "$here/../../.." "$work/reduction" --links
+fi
+python3 "$here/$assembly.py" "$work/formal"
 cd "$work/formal"
-sha256sum *.lean Pilot/*.lean RustWhirLookup/*.lean RustWhirConfig/*.lean RustNonce/*.lean \
-    RustField/*.lean RustChecked/*.lean RustCheckedRows/*.lean RustCheckedFold/*.lean \
-    RustWalk/*.lean RustAdapters/*.lean RustActive/*.lean RustInstance/*.lean RustEquations/*.lean RustEntry/*.lean RustExit/*.lean RustDispatch/*.lean RustCheckedReads/*.lean \
-    RustCheckedDomain/*.lean RustCheckedVectors/*.lean RustCheckedClaims/*.lean \
-    RustSquare/*.lean Batch/*.lean \
-    lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
+{
+    find . -path './.lake' -prune -o -name '*.lean' -type f -print0 |
+        sort -z | xargs -0 sha256sum
+    sha256sum lakefile.toml lake-manifest.json *modules.txt lean-toolchain
+} > "$work/model.sha256"
 if [[ $mode == leap ]]; then
-    leap build --offline -j5 WideChecks | tee "$work/build.log"
-    exec leap --offline lean WideAudit.lean
+    leap build --offline -j5 "$target" | tee "$work/build.log"
+    exec leap --offline lean "$audit.lean"
 fi
 
 bin=$(dirname "$(elan which lean)")
 export PATH="$bin:$PATH"
 "$bin/lean" --version
 test ! -e .lake/build
-"$bin/lake" --no-cache build WideChecks | tee "$work/build.log"
+"$bin/lake" --no-cache build "$target" | tee "$work/build.log"
 "$bin/lake" env printenv LEAN_PATH > lean.path
 export LEAN_PATH
 # Put the actual olean roots first. The source directory also contains Pilot/.
@@ -68,8 +78,14 @@ done < modules.txt
 "$bin/lean" --run "$here/LevelRows.lean" > "$work/level-rows.txt"
 sed -n '/^const QUERY_ROWS:/,/^\];$/p' "$here/../../../engine/src/flat/v5/level_tests.rs" |
     sed '1d;$d' | diff -u "$work/level-rows.txt" -
-"$bin/lean" -t0 -o WideAudit.olean WideAudit.lean | tee "$work/audit.log"
-"$bin/leanchecker" --fresh -v WideAudit 2>&1 | tee "$work/replay.log"
-grep -Fxq 'replaying WideAudit with --fresh' "$work/replay.log"
+if [[ $audit == FullAudit ]]; then
+    diff -u "$here/declarations.txt" <("$bin/lean" -t0 WideAudit.lean) > "$work/wide.diff"
+fi
+"$bin/lean" -t0 -o "$audit.olean" "$audit.lean" | tee "$work/audit.log"
+if [[ $audit == FullAudit ]]; then
+    cmp "$here/full-declarations.txt" "$work/audit.log"
+fi
+"$bin/leanchecker" --fresh -v "$audit" 2>&1 | tee "$work/replay.log"
+grep -Fxq "replaying $audit with --fresh" "$work/replay.log"
 sha256sum --quiet -c "$work/model.sha256"
 echo "Fresh stock Lean v5 check and replay completed."

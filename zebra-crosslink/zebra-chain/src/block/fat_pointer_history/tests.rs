@@ -1,22 +1,24 @@
 use super::*;
-use crate::block::FatPointerSignature;
-use zcash_primitives::bft::{BftHeight64, TFCHash};
+use crate::block::Certificate;
+use zcash_primitives::bft::{scheme::TaggedSignature, BftHeight64, TFCHash};
 
-fn pointer(height: u32, signers: &[u8]) -> FatPointerToTFC {
-    let signatures = signers
+/// A pointer to the TFC at `height` that the roster seats `signers` signed: `None` unless the
+/// seats strictly increase and are below the certificate's 128.
+fn try_pointer(height: u32, signers: &[u8]) -> Option<FatPointerToTFC> {
+    let signed = signers
         .iter()
-        .map(|&i| FatPointerSignature {
-            pub_key: PubKeyID([i; 32]),
-            vote_signature: [i + 1; 64],
-        })
-        .collect::<Vec<_>>();
+        .map(|&i| (usize::from(i), TaggedSignature::ed25519([i + 1; 64])));
     let mut digest = [7; 32];
     digest[..4].copy_from_slice(&height.to_le_bytes());
-    FatPointerToTFC::from_parts(TFCHash(digest), BftHeight64(height.into()), 0, &signatures)
+    Some(FatPointerToTFC::from_parts(TFCHash(digest), BftHeight64(height.into()), 0, Certificate::from_signers(signed)?))
+}
+
+fn pointer(height: u32, signers: &[u8]) -> FatPointerToTFC {
+    try_pointer(height, signers).expect("increasing seats below 128")
 }
 
 fn leaf(pointer: &FatPointerToTFC) -> Option<Leaf> {
-    Leaf::from_pointer(pointer, (0..12).map(|i| PubKeyID([i; 32])))
+    Leaf::from_pointer(pointer)
 }
 
 #[test]
@@ -31,17 +33,24 @@ fn exact_vote_and_ordered_roster_positions() {
     assert_eq!(&expected.bytes()[46..76], &[0; 30]);
     assert_eq!(&expected.bytes()[76..], &fat_pointer_signatures_digest(&fp));
 
-    for invalid in [&[0, 0][..], &[3, 0], &[0, 12], &[]] {
-        assert!(leaf(&pointer(42, invalid)).is_none());
+    // A certificate names each seat once and in order, so a repeated or out-of-order seat has no
+    // pointer; one nobody signed has no leaf above the genesis TFC.
+    for invalid in [&[0, 0][..], &[3, 0], &[0, 128]] {
+        assert!(try_pointer(42, invalid).is_none());
     }
+    assert!(leaf(&pointer(42, &[])).is_none());
     let mut other = fp.clone();
     other.vote_for_block_without_finalizer_public_key[43] = 0;
     assert!(leaf(&other).is_none());
     other = fp.clone();
     other.vote_for_block_without_finalizer_public_key[40] ^= 1;
     assert_ne!(leaf(&other).unwrap().digest(), expected.digest());
-    other = fp.clone();
-    other.signatures[1].vote_signature[63] ^= 1;
+    other = pointer(42, &[0, 3, 9]);
+    let mut signatures = other.certificate.signatures().to_vec();
+    let mut changed = signatures[1].as_bytes().to_vec();
+    changed[63] ^= 1;
+    signatures[1] = TaggedSignature::from_bytes(&changed).unwrap();
+    other.certificate = Certificate::from_parts(*other.certificate.signer_bitmap(), signatures).unwrap();
     assert_ne!(leaf(&other).unwrap().digest(), expected.digest());
     assert!(leaf(&FatPointerToTFC::null()).is_none());
     assert!(leaf(&pointer(0, &[])).is_some());

@@ -60,8 +60,13 @@ it must not become a protocol requirement merely because the current engine emit
 
 The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
 why every failed vote-signing callback must deactivate the engine before another vote can be
-attempted. The standard runtime does not normally return an error after invoking its signer;
-this is an engine API failure case, not a demonstrated external attack on a running node.
+attempted. The regression injects an error after the signing closure succeeds. The standard
+permit wrapper returns success once that closure succeeds, and propagates failures within it.
+No external attack on a running node is demonstrated by this regression.
+
+The fixtures use a fixed Ed25519 signing configuration through the current hot-key API.
+The replay records the receive-refusal flags; key rotation, changing refusal policy,
+co-signature behavior and the secret-bearing key/watch object are outside this fixture.
 
 ## Run
 

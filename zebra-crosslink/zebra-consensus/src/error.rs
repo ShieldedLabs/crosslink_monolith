@@ -69,6 +69,13 @@ pub enum TransactionError {
     #[error("coinbase inputs MUST NOT exist in mempool")]
     CoinbaseInMempool,
 
+    #[error("transaction is {size} bytes, more than a block at height {height:?} may be ({limit} bytes), so no block can include it")]
+    TooLargeForBlock {
+        size: u64,
+        limit: u64,
+        height: zebra_chain::block::Height,
+    },
+
     #[error("non-coinbase transactions MUST NOT have coinbase inputs")]
     NonCoinbaseHasCoinbaseInput,
 
@@ -333,13 +340,13 @@ pub enum TransactionError {
     },
 
     #[error(
-        "staking action target finalizer address is not a valid capability: the embedded \
-         signature does not verify, or the key is small order, for pub key {pub_key}"
+        "staking action names a finalizer address whose work stamp fails on this chain: \
+         {address:?}"
     )]
     #[non_exhaustive]
     StakingActionInvalidFinalizerAddress {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
-        pub_key: PubKeyID,
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<([u8; 32], [u8; 16])>(), |(cold_key_hash, intent_secret)| zcash_primitives::bft::FinalizerAddress { cold_key_hash, intent_secret })"))]
+        address: zcash_primitives::bft::FinalizerAddress,
     },
 
     #[error(
@@ -383,10 +390,11 @@ pub enum TransactionError {
     #[error("staking action amount {amount_zats} is not a power of 10 zats")]
     StakingActionAmountNotPowerOf10 { amount_zats: u64 },
 
-    #[error("finalizer reward conversion is not authorized by finalizer {finalizer}: bad key or signature")]
-    StakingActionFinalizerAuthorizationInvalid {
+    #[error("hot-key certificate for {identity} is invalid: {reason}")]
+    StakingActionHotKeyCertificateInvalid {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
-        finalizer: PubKeyID,
+        identity: PubKeyID,
+        reason: String,
     },
 }
 
@@ -529,9 +537,10 @@ impl TransactionError {
             | SmallOrder
             | IronwoodProofSize
             | StakingActionBondKeyInvalid { .. }
-            // Signatures over standalone messages, not the sighash.
+            // A finalizer address's stamp, a hash of the address and the chain.
             | StakingActionInvalidFinalizerAddress { .. }
-            | StakingActionFinalizerAuthorizationInvalid { .. }
+            // A certificate's chain and cold signature, which no upgrade changes.
+            | StakingActionHotKeyCertificateInvalid { .. }
             // Structural rules on the transaction's own fields.
             | WrongVersion
             | NoInputs
@@ -569,6 +578,7 @@ impl TransactionError {
 
             // Chain tip, clock, upgrade schedule, staking schedule and bond state.
             LockedUntilAfterBlockHeight(_)
+            | TooLargeForBlock { .. }
             | LockedUntilAfterBlockTime(_)
             | ValidateMempoolLockTimeError(_)
             | MaximumExpiryHeight { .. }
@@ -678,7 +688,7 @@ impl TransactionError {
             | StakingActionSignatureInvalid { .. }
             | StakingActionAmountInvalid { .. }
             | StakingActionAmountNotPowerOf10 { .. }
-            | StakingActionFinalizerAuthorizationInvalid { .. }
+            | StakingActionHotKeyCertificateInvalid { .. }
             | BothVPubsNonZero
             | DisabledAddToSproutPool
             | NegativeOrchardValueBalance
@@ -770,11 +780,19 @@ pub enum BlockError {
         source: amount::Error,
     },
 
-    #[error("block {hash:?} carries a fat pointer with {signatures} signatures, more than the {cap} seats of the active roster")]
+    #[error("block {hash:?} carries a fat pointer whose signer bitmap names positions {positions:?}, past the {cap} seats of the active roster")]
     FatPointerExceedsActiveRoster {
         hash: zebra_chain::block::Hash,
-        signatures: usize,
+        positions: Vec<usize>,
         cap: usize,
+    },
+
+    #[error("block {hash:?} at height {height:?} is {size} bytes, more than the {limit} bytes a block there may be")]
+    TooLarge {
+        hash: zebra_chain::block::Hash,
+        height: zebra_chain::block::Height,
+        size: u64,
+        limit: u64,
     },
 
     #[error("unexpected error occurred: {0}")]
@@ -814,7 +832,8 @@ impl BlockError {
             | BadMerkleRoot { .. }
             | WrongTransactionConsensusBranchId
             | TooManyTransparentSignatureOperations { .. }
-            | FatPointerExceedsActiveRoster { .. } => 100,
+            | FatPointerExceedsActiveRoster { .. }
+            | TooLarge { .. } => 100,
             Transaction(err) => err.mempool_misbehavior_score(),
             _other => 0,
         }

@@ -80,6 +80,12 @@ pub struct VerifiedSet {
     /// fresh bond, so `bond_keys` doesn't stop two of them: each can fit the bank on its own while
     /// both together exceed it, and a template carrying both is then rejected.
     converting_finalizers: HashSet<zebra_chain::block::PubKeyID>,
+
+    /// The hot-key certificate held for each identity: its version and its transaction. A
+    /// certificate acts on no bond, so it is kept here rather than in `bond_keys`. One of a
+    /// higher version replaces it ([`zcash_primitives::bft::hot_key::supersedes`]), so a
+    /// certificate nobody will mine never keeps the identity's next one out.
+    hot_key_certificates: HashMap<zebra_chain::block::PubKeyID, (u64, transaction::Hash)>,
 }
 
 impl Drop for VerifiedSet {
@@ -150,13 +156,16 @@ impl VerifiedSet {
         self.ironwood_nullifiers.clear();
         self.bond_keys.clear();
         self.converting_finalizers.clear();
+        self.hot_key_certificates.clear();
         self.created_outputs.clear();
         self.transactions_serialized_size = 0;
         self.total_cost = 0;
         self.update_metrics();
     }
 
-    /// Insert a `transaction` into the set.
+    /// Insert a `transaction` into the set, and return the transactions it replaced: a hot-key
+    /// certificate of a lower version for the same identity, with the transactions that spend its
+    /// outputs.
     ///
     /// Returns an error if the `transaction` has spend conflicts with any other transaction
     /// already in the set, or acts on a bond another transaction in the set already acts on.
@@ -169,13 +178,16 @@ impl VerifiedSet {
         spent_mempool_outpoints: Vec<transparent::OutPoint>,
         pending_outputs: &mut PendingOutputs,
         height: Option<Height>,
-    ) -> Result<(), SameEffectsTipRejectionError> {
+    ) -> Result<Vec<VerifiedUnminedTx>, SameEffectsTipRejectionError> {
         if let Some(conflict) = self.conflict(&transaction.transaction) {
             return Err(conflict);
         }
 
         let staking_action = transaction.transaction.transaction.staking_action();
-        let bond_key = staking_action.map(|staking_action| staking_action.bond_key());
+        let certificate = staking_action.and_then(|staking_action| staking_action.hot_key_certificate());
+        let bond_key = staking_action
+            .filter(|_| certificate.is_none())
+            .map(|staking_action| staking_action.bond_key());
         let converting_finalizer = staking_action.and_then(|staking_action| staking_action.reward_bank_finalizer());
 
         // This likely only needs to check that the transaction hash of the outpoint is still in the mempool,
@@ -186,6 +198,28 @@ impl VerifiedSet {
                 return Err(SameEffectsTipRejectionError::MissingOutput);
             }
         }
+
+        // `conflict` let a certificate through only if it supersedes the one held for its
+        // identity, which goes, with whatever spends its outputs, unless this one is among those.
+        let replaced = certificate.and_then(|certificate| self.hot_key_certificates.get(&zebra_chain::block::PubKeyID(certificate.identity())));
+        let replaced = match replaced {
+            Some(&(_, replaced)) => {
+                let mut doomed = HashSet::from([replaced]);
+                let mut next = vec![replaced];
+                while let Some(tx) = next.pop() {
+                    for dependent in self.transaction_dependencies.direct_dependents(&tx) {
+                        if doomed.insert(dependent) {
+                            next.push(dependent);
+                        }
+                    }
+                }
+                if spent_mempool_outpoints.iter().any(|outpoint| doomed.contains(&outpoint.hash)) {
+                    return Err(SameEffectsTipRejectionError::BondActionConflict);
+                }
+                self.remove(&replaced)
+            }
+            None => Vec::new(),
+        };
 
         let tx_id = transaction.transaction.id.mined_id();
         self.transaction_dependencies
@@ -205,6 +239,10 @@ impl VerifiedSet {
         self.ironwood_nullifiers.extend(tx.ironwood_nullifiers());
         self.bond_keys.extend(bond_key);
         self.converting_finalizers.extend(converting_finalizer);
+        if let Some(certificate) = certificate {
+            self.hot_key_certificates
+                .insert(zebra_chain::block::PubKeyID(certificate.identity()), (certificate.key_version, tx_id));
+        }
 
         self.transactions_serialized_size += transaction.transaction.size;
         self.total_cost += transaction.cost();
@@ -214,7 +252,7 @@ impl VerifiedSet {
 
         self.update_metrics();
 
-        Ok(())
+        Ok(replaced)
     }
 
     /// Evict one transaction and any transactions that directly or indirectly depend on
@@ -356,6 +394,13 @@ impl VerifiedSet {
         }
 
         let staking_action = unmined_tx.transaction.staking_action()?;
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            return self
+                .hot_key_certificates
+                .get(&zebra_chain::block::PubKeyID(certificate.identity()))
+                .filter(|&&(held, _)| !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, Some(held)))
+                .map(|_| SameEffectsTipRejectionError::BondActionConflict);
+        }
         if self.bond_keys.contains(&staking_action.bond_key()) {
             return Some(SameEffectsTipRejectionError::BondActionConflict);
         }
@@ -411,6 +456,12 @@ impl VerifiedSet {
         Self::remove_from_set(&mut self.ironwood_nullifiers, ironwood_nullifiers);
 
         if let Some(staking_action) = tx.staking_action() {
+            if let Some(certificate) = staking_action.hot_key_certificate() {
+                let identity = zebra_chain::block::PubKeyID(certificate.identity());
+                if self.hot_key_certificates.get(&identity).is_some_and(|&(_, held)| held == unmined_tx.id.mined_id()) {
+                    self.hot_key_certificates.remove(&identity);
+                }
+            }
             self.bond_keys.remove(&staking_action.bond_key());
             if let Some(finalizer) = staking_action.reward_bank_finalizer() {
                 self.converting_finalizers.remove(&finalizer);

@@ -10,6 +10,17 @@ extern crate cosmo_compat as _;
 use crosslink_wallet::{gui, wallet};
 use wallet::{WalletRosterMember, WalletTx, WalletTxKind};
 
+/// The chain the mock node names, which finalizer addresses are checked against.
+const MOCK_CHAIN_ID: [u8; 32] = [0x4d; 32];
+/// Three finalizer addresses on [MOCK_CHAIN_ID]: each cold key hash, and the intent secret
+/// `bft::identity::grind_intent_secret` finds for it with the hash as the cold seed. Ground once
+/// here, not at start-up, where it would take a second.
+const MOCK_ADDRESSES: [([u8; 32], [u8; 16]); 3] = [
+    ([0xBB; 32], [75, 0, 14, 237, 239, 106, 139, 86, 106, 232, 204, 61, 211, 234, 149, 14]),
+    ([0xAA; 32], [48, 91, 56, 242, 0, 38, 67, 6, 53, 254, 53, 64, 192, 87, 152, 237]),
+    ([0x01; 32], [32, 216, 53, 180, 172, 211, 25, 49, 85, 153, 169, 98, 217, 12, 120, 8]),
+];
+
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     zebra_logging::init(std::io::stderr)?;
     // gui-mock diff <dir> <dir> compares two scripted runs' screenshots; gui-mock --scene empty
@@ -98,7 +109,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             WalletTx::with_fake_data(WalletTxKind::Stake, 10_000_000_000, 0, false, false, "", 0),
             WalletTx::with_fake_data(WalletTxKind::BeginUnstake, 10_000_000_000, 0, false, false, "", 0),
         ];
-        txs.repeat(27);
 
         let mut pending: Vec<_> = txs.iter().filter(|tx| !tx.h.is_in_block()).map(|tx| tx.clone()).collect();
         let mut mined:   Vec<_> = txs.iter().filter(|tx|  tx.h.is_in_block()).map(|tx| tx.clone()).collect();
@@ -121,14 +131,25 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ws.wallets_tip_h = 9001;
         }
         wallet_state.lock().unwrap().miner_txs = pending;
+        // Three of the finalizers have addresses, the node's own among them; the rest are known
+        // only by their identities.
+        let named: Vec<(wallet::PubKeyID, wallet::bft::FinalizerAddress)> = MOCK_ADDRESSES.iter().map(|&(cold_key_hash, intent_secret)| {
+            let address = wallet::bft::FinalizerAddress { cold_key_hash, intent_secret };
+            (address.checked_identity(&MOCK_CHAIN_ID).expect("a mock address whose stamp passes"), address)
+        }).collect();
+        {
+            let mut ws = wallet_state.lock().unwrap();
+            ws.chain = Some(wallet::NodeChain { network: zcash_protocol::consensus::NetworkType::Test, id: MOCK_CHAIN_ID });
+            ws.node.finalizer = Some(named[2].0);
+        }
         wallet_state.lock().unwrap().roster = vec![
-            WalletRosterMember{ pub_key: wallet::PubKeyID([0xAAu8; 32]), voting_power: 25540_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: wallet::PubKeyID([0xBBu8; 32]), voting_power: 111000_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: named[1].0, voting_power: 25540_000_000, txids: vec![], finalizer_address: Some(named[1].1) },
+            WalletRosterMember{ pub_key: named[0].0, voting_power: 111000_000_000, txids: vec![], finalizer_address: Some(named[0].1) },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0xCCu8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0xDDu8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0xEEu8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0xFFu8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: wallet::PubKeyID([0x01u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: named[2].0, voting_power: 250_000_000, txids: vec![], finalizer_address: Some(named[2].1) },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x11u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x22u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x33u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
@@ -139,31 +160,31 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x88u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
             WalletRosterMember{ pub_key: wallet::PubKeyID([0x99u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
         ];
-        let dummy_bond = |pk_byte: u8, finalizer_byte: u8| (wallet::ScanBond {
+        let dummy_bond = |pk_byte: u8, finalizer: wallet::PubKeyID| (wallet::ScanBond {
             pk: wallet::bft::BondKey([pk_byte; 32]),
             initial_val: 100_000_000,
             create_height: 0,
             create_txid: wallet::TxId::from_bytes([0; 32]),
-        }, wallet::PubKeyID([finalizer_byte; 32]), 100_000_000u64);
+        }, finalizer, 100_000_000u64);
         wallet_state.lock().unwrap().stake_positions_bonded = vec![
-            dummy_bond(0x1, 0xAA),
-            dummy_bond(0x2, 0xBB),
-            dummy_bond(0x3, 0xCC),
-            dummy_bond(0x4, 0xDD),
+            dummy_bond(0x1, named[1].0),
+            dummy_bond(0x2, named[0].0),
+            dummy_bond(0x3, wallet::PubKeyID([0xCC; 32])),
+            dummy_bond(0x4, wallet::PubKeyID([0xDD; 32])),
         ];
         // On the stalled chain the three show each wait: one ready to withdraw, one unstaked
         // after the last final block, and one unstaked too recently for the calendar.
         wallet_state.lock().unwrap().stake_positions_unbonded = if fake_chain == gui::FakeChain::Stalled {
             let tip = gui::FAKE_STALL_BASE + 8;
             vec![
-                (dummy_bond(0x5, 0).0, 30_000_000, (tip - 11_000) as u32),
-                (dummy_bond(0x6, 0).0, 20_000_000, (gui::FAKE_STALL_BASE - 3_600) as u32),
-                (dummy_bond(0x7, 0).0, 45_000_000, (tip - 100) as u32),
+                (dummy_bond(0x5, wallet::PubKeyID([0; 32])).0, 30_000_000, (tip - 11_000) as u32),
+                (dummy_bond(0x6, wallet::PubKeyID([0; 32])).0, 20_000_000, (gui::FAKE_STALL_BASE - 3_600) as u32),
+                (dummy_bond(0x7, wallet::PubKeyID([0; 32])).0, 45_000_000, (tip - 100) as u32),
             ]
         } else {
             vec![
-                (dummy_bond(0x5, 0).0, 30_000_000, 3),
-                (dummy_bond(0x6, 0).0, 20_000_000, 5),
+                (dummy_bond(0x5, wallet::PubKeyID([0; 32])).0, 30_000_000, 3),
+                (dummy_bond(0x6, wallet::PubKeyID([0; 32])).0, 20_000_000, 5),
             ]
         };
     }

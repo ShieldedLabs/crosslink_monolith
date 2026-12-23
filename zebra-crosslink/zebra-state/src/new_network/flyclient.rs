@@ -355,11 +355,12 @@ pub fn epochs(network: &Network, tip_height: u32) -> Vec<Epoch> {
     out
 }
 
-/// The witness needed to open the history root in this block commitment.
-/// Only the certificate history root is needed after its activation.
+/// The witness needed to open the history root in this block commitment: the opening of the
+/// block's fat pointer, which leaves out the signatures, or after its activation only the
+/// certificate history root.
 #[derive(Clone, Debug)]
 pub enum Opening {
-    Legacy(block::FatPointerToTFC),
+    Legacy(block::FatPointerOpening),
     History([u8; 32]),
 }
 
@@ -368,7 +369,7 @@ impl Opening {
         if block::fat_pointer_history::active(&db.network(), height) {
             Some(Self::History(db.pow_history_root(height)?))
         } else {
-            Some(Self::Legacy(block.fat_pointer_to_tfc.clone()))
+            Some(Self::Legacy(block::FatPointerOpening::at(&db.network(), height, &block.fat_pointer_to_tfc)))
         }
     }
 }
@@ -515,14 +516,16 @@ fn commits_to(network: &Network, header: &Header, opening: &Opening, height: u32
         Ok(ChainHistoryActivationReserved) => root.is_none(),
         Ok(ChainHistoryRoot(actual)) => root == Some(actual.into()),
         Ok(ChainHistoryBlockTxAuthCommitment(actual)) => root.is_some_and(|root| {
-            let null = block::FatPointerToTFC::null();
-            let (pointer, history) = match opening {
-                Opening::Legacy(pointer) => (pointer, None),
-                Opening::History(root) => (&null, Some(*root)),
-            };
-            block::block_commitments_at(
-                network, Height(height), &root.into(), &auth_data_root.into(), pointer, history,
-            ).is_ok_and(|expected| actual == expected)
+            let history_active = block::fat_pointer_history::active(network, Height(height));
+            match opening {
+                Opening::Legacy(pointer) => !history_active && actual == block::block_commitments_from_opening(
+                    network, Height(height), &root.into(), &auth_data_root.into(), pointer,
+                ),
+                Opening::History(history) => block::block_commitments_at(
+                    network, Height(height), &root.into(), &auth_data_root.into(),
+                    &block::FatPointerToTFC::null(), Some(*history),
+                ).is_ok_and(|expected| actual == expected),
+            }
         }),
         _ => false,
     }
@@ -663,8 +666,13 @@ impl<'a> Reader<'a> {
             let header = Header::zcash_deserialize(&mut bytes).ok()?;
             Some((header, Opening::History(bytes.try_into().ok()?)))
         } else {
-            let (header, citation) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
-            bytes.is_empty().then(|| ((*header).clone(), Opening::Legacy(citation)))
+            let header = Header::zcash_deserialize(&mut bytes).ok()?;
+            let opening = if header.logical_version() >= 5 {
+                block::FatPointerOpening::from_bytes(bytes.try_into().ok()?)
+            } else {
+                bytes.is_empty().then_some(block::FatPointerOpening::NULL)?
+            };
+            Some((header, Opening::Legacy(opening)))
         }
     }
     fn node(&mut self, upgrade: NetworkUpgrade) -> Option<Node> {
@@ -673,15 +681,13 @@ impl<'a> Reader<'a> {
     }
 }
 
-// Keep existing proofs byte-compatible. The length frames both the bare header
-// and its witness, which used to be decoded as part of the header.
+/// A header and the opening of its commitment, framed by one length: the certificate history
+/// root, or from version 5 the opening of the block's fat pointer.
 fn write_prefix(out: &mut Vec<u8>, header: &Header, opening: &Opening) {
     let mut bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
     match opening {
         Opening::History(root) => bytes.extend_from_slice(root),
-        Opening::Legacy(citation) if header.logical_version() >= 5 => {
-            citation.zcash_serialize(&mut bytes).expect("writing to a Vec does not fail");
-        }
+        Opening::Legacy(pointer) if header.logical_version() >= 5 => bytes.extend_from_slice(&pointer.to_bytes()),
         Opening::Legacy(_) => {}
     }
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -1356,9 +1362,9 @@ mod tests {
         let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
         let leaf = Node::from_block(&network, first.clone(), roots).unwrap();
 
-        let tip = Tip { height: 903_001, header: (*second.header).clone(), opening: Opening::Legacy(second.fat_pointer_to_tfc.clone()), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
+        let tip = Tip { height: 903_001, header: (*second.header).clone(), opening: Opening::Legacy(block::FatPointerOpening::at(&network, Height(903_001), &second.fat_pointer_to_tfc)), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
         assert!(tip_is_plausible(&network, &tip));
-        let sample = Sample { height: 903_000, header: (*first.header).clone(), opening: Opening::Legacy(first.fat_pointer_to_tfc.clone()), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
+        let sample = Sample { height: 903_000, header: (*first.header).clone(), opening: Opening::Legacy(block::FatPointerOpening::at(&network, Height(903_000), &first.fat_pointer_to_tfc)), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
         assert_eq!(verify(&network, &tip, &[0], &[sample.clone()]), Ok(tip.work()));
 
         // A header whose proof of work no longer holds is refused, as the sample and as the tip.
@@ -1373,5 +1379,34 @@ mod tests {
         assert!(!tip_is_plausible(&network, &forged_tip));
         // A sample from another chain's tree is refused too.
         assert!(verify(&network, &tip, &[0], &[Sample { height: 903_000, header: (*second.header).clone(), ..sample }]).is_err());
+    }
+
+    /// A tip's header travels with the opening of its block's fat pointer, not with the
+    /// signatures: the packet is as long whatever the certificate.
+    #[test]
+    fn a_tip_header_travels_with_its_pointer_opening() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        use zebra_test::vectors::{BLOCK_MAINNET_903000_BYTES, BLOCK_MAINNET_903001_BYTES};
+
+        let network = Network::Mainnet;
+        let first: Arc<Block> = BLOCK_MAINNET_903000_BYTES.zcash_deserialize_into().unwrap();
+        let second: Arc<Block> = BLOCK_MAINNET_903001_BYTES.zcash_deserialize_into().unwrap();
+        let no_root = Default::default();
+        let sapling = zebra_chain::sapling::tree::Root::try_from(**zebra_test::vectors::MAINNET_FINAL_SAPLING_ROOTS.get(&903_000).unwrap()).unwrap();
+        let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
+        let leaf = Node::from_block(&network, first, roots).unwrap();
+
+        let fat_pointer = zebra_chain::block::arbitrary::fat_pointer_with_signatures(3);
+        let mut header = (*second.header).clone();
+        header.version = 6;
+        let opening = block::FatPointerOpening::at(&network, Height(903_001), &fat_pointer);
+        let tip = Tip { height: 903_001, header, opening: Opening::Legacy(opening.clone()), auth_data_root: second.auth_data_root().into(), roots: vec![leaf] };
+        let packet = tip_packet(0, Some(&tip));
+        let read = read_tip(&network, &packet[1..]).expect("a well-formed tip").expect("a tip");
+        assert_eq!(read.header, tip.header);
+        let Opening::Legacy(read_opening) = &read.opening else { panic!("a legacy opening") };
+        assert_eq!(read_opening, &opening);
+        let unsigned = Tip { opening: Opening::Legacy(block::FatPointerOpening { digest: [0; 32], ..opening }), ..tip.clone() };
+        assert_eq!(tip_packet(0, Some(&unsigned)).len(), packet.len(), "the signatures do not travel");
     }
 }

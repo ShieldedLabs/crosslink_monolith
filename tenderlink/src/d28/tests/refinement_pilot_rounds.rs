@@ -94,7 +94,7 @@ fn act(
                 let vc=e.d().vc.expect("re-proposal case retained a real polka");
                 let group=e.group(vc.certificate);
                 assert!(matches!(group.kind,CertKind::Polka{round,id:body} if round==prior && body==id(p.value)));
-                (group.kind,group.votes.iter().copied().collect::<Vec<_>>())
+                (group.kind,group.votes.iter().cloned().collect::<Vec<_>>())
             });
             let groups: Vec<_> = proof
                 .as_ref()
@@ -146,11 +146,12 @@ fn act(
     let actual: Vec<_> = out.out.sent[before..]
         .iter()
         .filter_map(|(_, v, _, _)| {
-            v.filter(|v| {
-                v.content.round == m.round
-                    && matches!(v.content.kind, VoteKind::Prevote | VoteKind::Precommit)
-            })
-            .map(|v| (v.content.kind, v.content.id))
+            v.as_ref()
+                .filter(|v| {
+                    v.content.round == m.round
+                        && matches!(v.content.kind, VoteKind::Prevote | VoteKind::Precommit)
+                })
+                .map(|v| (v.content.kind, v.content.id))
         })
         .collect();
     assert_eq!(actual, expected, "ordered vote effects for {input:?}");

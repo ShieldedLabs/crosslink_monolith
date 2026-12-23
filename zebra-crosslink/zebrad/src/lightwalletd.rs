@@ -1290,7 +1290,14 @@ fn spawn_server(
                                                     version: env!("CARGO_PKG_VERSION").to_string(),
                                                     vendor: "Crosslink zebrad".to_string(),
                                                     taddr_support: true,
-                                                    chain_name: ctx.network.bip70_network_name(),
+                                                    // As lightwalletd names zcashd's chains. A wallet
+                                                    // writes and reads finalizer addresses in this
+                                                    // network's text form, so Regtest is not "test".
+                                                    chain_name: match ctx.network.kind() {
+                                                        zebra_chain::parameters::NetworkKind::Mainnet => "main",
+                                                        zebra_chain::parameters::NetworkKind::Testnet => "test",
+                                                        zebra_chain::parameters::NetworkKind::Regtest => "regtest",
+                                                    }.to_string(),
                                                     sapling_activation_height: ctx.network.sapling_activation_height().0 as u64,
                                                     consensus_branch_id: branch_id,
                                                     block_height: tip_height as u64,

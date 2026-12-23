@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use super::{fat_pointer_signatures_digest, FatPointerToTFC, PubKeyID};
+use super::{commitment::SIGNER_BITMAP_LEN, fat_pointer_signatures_digest, FatPointerToTFC};
 
 #[cfg(test)]
 mod tests;
@@ -74,46 +74,31 @@ impl Layer {
 
 /// The canonical opening of one occupied leaf. Bytes 0..44 are the exact vote
 /// template, including the precommit bit in the round word. Next come the
-/// little-endian seat bitmap and the ordered Ed25519 signature digest.
+/// little-endian seat bitmap, 32 bytes of which a certificate fills the first
+/// [`SIGNER_BITMAP_LEN`], and the ordered signature digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf([u8; 108]);
 
 impl Leaf {
-    /// Resolve signer identities against the *cited height's* ordered voting
-    /// roster. The caller separately validates the quorum and signatures.
-    pub fn from_pointer(
-        pointer: &FatPointerToTFC,
-        roster: impl IntoIterator<Item = PubKeyID>,
-    ) -> Option<Self> {
+    /// The leaf of a cited pointer. Its certificate names its signers by their seats in the
+    /// *cited height's* ordered voting roster. The caller separately validates the quorum and
+    /// signatures.
+    pub fn from_pointer(pointer: &FatPointerToTFC) -> Option<Self> {
         let mut bitmap = [0; 32];
-        let mut signers = pointer.signatures.iter().peekable();
-        for (seat, key) in roster.into_iter().enumerate() {
-            if seat >= 256 {
-                return None;
-            }
-            if signers.peek().is_some_and(|s| s.pub_key == key) {
-                bitmap[seat / 8] |= 1 << (seat % 8);
-                signers.next();
-            }
-        }
-        if signers.next().is_some() {
-            return None;
-        }
-        Self::from_cached_bitmap(pointer, bitmap)
-    }
-
-    /// Rebuild a previously checked leaf before the BFT roster has been restored.
-    /// This does not authenticate signers. Only a local backup of an admitted block
-    /// may supply the bitmap. Check the full pointer and the header commitment too.
-    pub fn from_cached_bitmap(pointer: &FatPointerToTFC, bitmap: Digest) -> Option<Self> {
-        if bitmap.iter().map(|b| b.count_ones() as usize).sum::<usize>() != pointer.signatures.len() {
-            return None;
-        }
+        bitmap[..SIGNER_BITMAP_LEN].copy_from_slice(pointer.certificate.signer_bitmap());
         let mut bytes = [0; 108];
         bytes[..44].copy_from_slice(&pointer.vote_for_block_without_finalizer_public_key);
         bytes[44..76].copy_from_slice(&bitmap);
         bytes[76..].copy_from_slice(&fat_pointer_signatures_digest(pointer));
         Self::from_bytes(bytes)
+    }
+
+    /// Rebuild a previously checked leaf from a local backup of an admitted block, whose
+    /// cached bitmap must be the pointer's. This does not authenticate signers. Check the full
+    /// pointer and the header commitment too.
+    pub fn from_cached_bitmap(pointer: &FatPointerToTFC, bitmap: Digest) -> Option<Self> {
+        let leaf = Self::from_pointer(pointer)?;
+        (leaf.bitmap() == bitmap).then_some(leaf)
     }
 
     /// Parse an opening. This checks its structure only.

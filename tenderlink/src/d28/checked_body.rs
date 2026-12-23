@@ -66,10 +66,7 @@ mod tests {
     use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     fn config(domain: u8, crosslink: bool) -> Config {
-        let members = vec![Member {
-            public_key: VerificationKeyBytes::from(&SigningKey::from([1; 32])).into(),
-            weight: 1,
-        }];
+        let members = vec![Member::single_ed25519(VerificationKeyBytes::from(&SigningKey::from([1; 32])).into(), 1)];
         let timeouts = Timeouts {
             propose: 30,
             prevote: 5,

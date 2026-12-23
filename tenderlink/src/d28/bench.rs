@@ -176,13 +176,7 @@ impl BenchConfig {
                 zcash_primitives::bft::TFCHash([1; 32]),
                 zcash_primitives::bft::BftHeight64(1),
                 0,
-                &vec![
-                    zcash_primitives::bft::FatPointerSignature {
-                        pub_key: PubKeyID([1; 32]),
-                        vote_signature: [0; 64]
-                    };
-                    self.nodes
-                ],
+                full_certificate(self.nodes),
             ),
             self.headers,
         )?;
@@ -429,7 +423,9 @@ fn key(index: usize) -> SigningKey {
 fn roster(nodes: usize) -> Vec<SortedRosterMember> {
     (0..nodes)
         .map(|i| SortedRosterMember {
-            pub_key: PubKeyID(VerificationKeyBytes::from(&key(i)).into()),
+            hot_key: super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
+            key_version: 0,
+            pub_key: PubKeyID(crate::d28::single_key_identity(&super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })
@@ -478,20 +474,13 @@ fn verify_pointer(
     if vote.height.0 != height || vote.value.0 != id.0 || !vote.typ {
         return false;
     }
-    let mut last = None;
-    let mut stake = 0;
-    for signature in &pointer.signatures {
-        let Some(index) = members.iter().position(|m| m.pub_key == signature.pub_key) else {
-            return false;
-        };
-        if last.is_some_and(|old| old >= index) {
-            return false;
-        }
-        last = Some(index);
-        stake += members[index].stake;
-    }
+    // The bitmap names positions in increasing order, so only a position past the roster is
+    // left to refuse, and validation refuses that.
+    let stake: u64 = pointer.certificate.positions().map(|i| members.get(i).map_or(0, |m| m.stake)).sum();
     stake >= crate::decision_threshold(members.len() as u64, true)
-        && pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(*namespace))
+        && pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(*namespace), |i| {
+            members.get(i).map(|m| (m.pub_key, &m.hot_key))
+        })
 }
 fn validate_body(
     value: &BlockValue,
@@ -1014,7 +1003,7 @@ impl Cohort {
                 zcash_primitives::bft::TFCHash(self.committed_id.0),
                 zcash_primitives::bft::BftHeight64(self.committed),
                 0,
-                &[],
+                zcash_primitives::bft::Certificate::EMPTY,
             ),
             next_roster: self.members.clone(),
             next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
@@ -1084,7 +1073,7 @@ impl Cohort {
             callback_lock_wait_ms: (check_start - at).max(0.0),
             export_host_check_ms,
             certificate_round: pointer.get_vote_template().round as u64,
-            certificate_signatures: pointer.signatures.len(),
+            certificate_signatures: pointer.certificate.len(),
             max_observed_round: self.rounds[node],
             rounds_entered: self.round_counts[node],
             barrier_wait_ms: None,
@@ -1632,37 +1621,53 @@ async fn run_inner(
     })
 }
 
+/// A certificate in which every one of `nodes` seats signed with the longest signature this build
+/// holds: the largest parent certificate a body must leave room for.
+pub(crate) fn full_certificate(nodes: usize) -> zcash_primitives::bft::Certificate {
+    let longest = zcash_primitives::bft::scheme::TaggedSignature::longest();
+    zcash_primitives::bft::Certificate::from_signers((0..nodes).map(|i| (i, longest.clone())))
+    .expect("a bench roster fits a certificate")
+}
+
+/// `pointer` with its first signature's first byte after the tag flipped.
+#[cfg(test)]
+pub(crate) fn with_first_signature_flipped(pointer: FatPointerToBftBlock) -> FatPointerToBftBlock {
+    let mut signatures = pointer.certificate.signatures().to_vec();
+    signatures[0].body_mut()[0] ^= 1;
+    let certificate = zcash_primitives::bft::Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures)
+        .expect("the same bitmap and count");
+    FatPointerToBftBlock { certificate, ..pointer }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcash_primitives::bft::{TFCHash, FatPointerSignature, Vote};
+    use zcash_primitives::bft::{TFCHash, Vote};
     pub(super) fn pointer(n: usize, signers: &[usize], height: u64, id: ValueId) -> FatPointerToBftBlock {
         pointer_with_namespace(n, signers, height, id, &NAMESPACE)
     }
     pub(super) fn pointer_with_namespace(
         n: usize, signers: &[usize], height: u64, id: ValueId, namespace: &[u8; 32],
     ) -> FatPointerToBftBlock {
-        let signatures: Vec<_> = signers
-            .iter()
-            .map(|&i| {
-                let vote = Vote {
-                    validator_address: roster(n)[i].pub_key,
-                    value: TFCHash(id.0),
-                    height: zcash_primitives::bft::BftHeight64(height),
-                    typ: true,
-                    round: 0,
-                };
-                FatPointerSignature {
-                    pub_key: vote.validator_address,
-                    vote_signature: crate::sign_with_namespace(
-                        &key(i),
-                        &vote.to_bytes(),
-                        &zcash_primitives::bft::VoteNamespace(*namespace),
-                    ),
-                }
-            })
-            .collect();
-        FatPointerToBftBlock::from_parts(TFCHash(id.0), zcash_primitives::bft::BftHeight64(height), 0, &signatures)
+        let signatures = signers.iter().map(|&i| {
+            let vote = Vote {
+                validator_address: roster(n)[i].pub_key,
+                value: TFCHash(id.0),
+                height: zcash_primitives::bft::BftHeight64(height),
+                typ: true,
+                round: 0,
+            };
+            let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(key(i))
+                .sign(
+                    zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT,
+                    &zcash_primitives::bft::VoteNamespace(*namespace).signed_vote_bytes(&vote.to_bytes()),
+                )
+                .expect("Ed25519 signs");
+            (i, (&signature).into())
+        });
+        let certificate = zcash_primitives::bft::Certificate::from_signers(signatures)
+            .expect("increasing signers inside the roster");
+        FatPointerToBftBlock::from_parts(TFCHash(id.0), zcash_primitives::bft::BftHeight64(height), 0, certificate)
     }
     #[test]
     fn payload_modes_bind_namespace_and_parent_certificates() {
@@ -1819,7 +1824,7 @@ mod tests {
         c.max_body = crate::PROPOSAL_MAX_SIZE;
         c.heights = 0;
         assert!(c.validate().is_err());
-        assert_eq!(payload_size(32).unwrap(), 187 * 32);
+        assert_eq!(payload_size(32).unwrap(), 185 * 32);
         c.heights = 1;
         c.headers = 2048;
         assert!(c.validate().is_ok());
@@ -1846,8 +1851,7 @@ mod tests {
         }
         let short = pointer(4, &[0, 1], 1, id);
         assert!(!verify_pointer(&short, &members, 1, id, &NAMESPACE));
-        let mut bad = pointer(4, &[0, 1, 2], 1, id);
-        bad.signatures[0].vote_signature[0] ^= 1;
+        let bad = with_first_signature_flipped(pointer(4, &[0, 1, 2], 1, id));
         assert!(!verify_pointer(&bad, &members, 1, id, &NAMESPACE));
         let body = mock_body(1, FatPointerToBftBlock::null(), 1).unwrap();
         assert!(validate_body(&body, 1, ValueId::NIL, &c, &members));
@@ -1948,10 +1952,7 @@ mod tests {
         };
         let config = Config::new(
             [42; 32],
-            (0..4).map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            }).collect(),
+            (0..4).map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1)).collect(),
             limits.max_body,
             10,
             Timeouts { propose: 100, prevote: 100, precommit: 100,
@@ -1985,8 +1986,8 @@ mod tests {
             descriptor.timers[0].remaining -= 1;
             store.write_progress_descriptor(&descriptor).unwrap();
             store.flush().unwrap();
-            store.write_region_row(0, 0, Some(vote)).unwrap();
-            store.write_own(VoteKind::Prevote, vote).unwrap();
+            store.write_region_row(0, 0, Some(vote.clone())).unwrap();
+            store.write_own(VoteKind::Prevote, vote.clone()).unwrap();
             store.flush_publication().unwrap();
         }
         assert_eq!(counts.writes.load(Ordering::Relaxed), 1 + 40);

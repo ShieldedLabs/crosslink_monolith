@@ -28,7 +28,7 @@ The term "Crosslink test network" in this ZIP is to be interpreted as defined in
 Finality. [^crosslink-finality]
 
 The terms "trailing finality certificate (TFC)", "BFT height", "snapshot", "fat pointer", "local
-finality", "BFT-final snapshot", "cold key", "hot key", "key rotation" and "activation stages"
+finality", "BFT-final snapshot", "cold key", "hot key", "hot-key certificate", "key version" and "activation stages"
 ($h_0$, $h_1$ and $h_2$) in this ZIP are to be interpreted as defined in Crosslink: Trailing
 Finality. [^crosslink-finality]
 
@@ -47,8 +47,9 @@ Finalizer
 : A participant that votes in bounded Tendermint. Its voting power is the stake delegated to it.
 
 Finalizer address
-: A finalizer's public identity together with that finalizer's own signature consenting to act as a
-  finalizer. A bond can be delegated only to a finalizer that has published one.
+: The hash of a finalizer's cold key together with an intent secret that only the finalizer's cold
+  seed gives, from which a chain derives the finalizer's identity. A bond is delegated to a
+  finalizer through one.
 
 Stake
 : A finalizer's stake is the sum of the values of the active bonds delegated to it, plus its lockbox
@@ -206,27 +207,30 @@ enough that a slash fork has time to reach the bonds it targets.
 
 ## Finalizers
 
-A finalizer is identified by a public key, as specified in the finalizer keys and signatures
-[^crosslink-finality-finalizer-keys-and-signatures]. A finalizer opts in by publishing a finalizer
-address, which carries the finalizer's own signature consenting to act as a finalizer. A bond can be
-delegated to a finalizer only through such an address. Consent is therefore a capability that a
-finalizer hands out: nobody can delegate to a key that no finalizer minted an address for, and a
-mistyped key cannot receive a bond.
+A finalizer is identified by its identity, which is derived from its cold key, as specified in the
+finalizer keys and signatures [^crosslink-finality-finalizer-keys-and-signatures]. A bond is
+delegated to a finalizer through its finalizer address. The identity commits to the address's
+intent secret, which only the finalizer's cold seed gives, so nobody else can make an address for
+an existing identity.
 
-A finalizer address is 96 bytes: the 32-byte finalizer key, then the 64-byte signature of that key
-over the 36-byte ASCII message `Zcash Crosslink Finalizer Address v1`. Signatures are Ed25519,
-verified by the rules of ZIP 215 [^zip-0215]. A key is small-order if the all-zero 64-byte signature
-verifies under it, which then holds for every message, so anyone could sign for it. The text form
-for humans is the prefix `zfinv1` followed by the 96 bytes in base64url (RFC 4648, section 5
-[^rfc4648]) without padding, 134 characters in all; the prefix keeps the text form disjoint from
-every address form of ZIP 316 [^zip-0316].
+A finalizer address is 48 bytes: the 32-byte hash $K$ of the finalizer's cold key, then its 16-byte
+intent secret $r$. On a chain whose genesis block hash is $g$, the address names the identity
+derived from $g$, $K$ and the commitment to $r$. Its work stamp is BLAKE3's key derivation
+[^BLAKE3], under the context string `Crosslink zfin v2`, of $g$, $K$ and $r$ in that order; the
+stamp passes if its first 20 bits are zero.
+
+The text form for humans is the version byte `0x02`, then $K$, then $r$, encoded in Bech32m as
+ZIP 316 [^zip-0316] extends it beyond 90 characters, with the human-readable part `zfin` on Mainnet,
+`zfintest` on the Crosslink test network and `zfinregtest` on Regtest. Software that reads the text
+form MUST refuse it unless the checksum is valid, the human-readable part is that of its network,
+the version byte is `0x02`, the payload is 49 bytes and the work stamp passes on its chain.
 
 TODO: Encoding of a finalizer address once finalizer identities are post-quantum cold keys.
 
-- **FA1.** The signature of a finalizer address MUST verify under its key over the address message.
-- **FA2.** The key of a finalizer address MUST NOT be small-order.
+- **FA1.** The work stamp of a finalizer address MUST pass on the chain.
 
-A staking action that carries a finalizer address is valid only if the address meets FA1 and FA2.
+A staking action that carries a finalizer address is valid only if the address meets FA1, and it
+names the identity that the address names on the chain.
 
 There is no registry of finalizers. A key is a finalizer at a block if it is the target of at least
 one active bond or has a non-zero lockbox balance in the chain state at that block; it stops being
@@ -281,11 +285,18 @@ The removals are:
   terminated finalizers [^crosslink-slash-forks-excluding-terminated-finalizers]).
 - A finalizer is counted only if its cold key has a hot key in force, as specified in the finalizer
   keys and signatures [^crosslink-finality-finalizer-keys-and-signatures].
+- A finalizer is counted only if it is among the first $2 \cdot \mathsf{ROSTER\_SIZE}$, by
+  $\succ_{B_n}$, of the finalizers with stake and a hot key in force at $B_n$.
 
 Finalizers past the first $\mathsf{ROSTER\_SIZE}$ are inactive: they vote nowhere and are not in the
 roster that certificates are checked against. The roster is a pure function of the finalized chain
 at the snapshot together with the slash fork rules in force, so every node that agrees on the
-snapshot agrees on the roster, wherever the snapshot lies relative to the node's local finality.
+snapshot agrees on the roster, wherever the snapshot lies relative to the node's local finality. A
+snapshot therefore needs the hot keys of only those first $2 \cdot \mathsf{ROSTER\_SIZE}$
+finalizers. While the slash forks in force at a height leave out at most $\mathsf{ROSTER\_SIZE}$ of
+them, the removal by rank leaves out no finalizer that would otherwise take a seat; slash forks that
+leave out more can leave the roster with fewer than $\mathsf{ROSTER\_SIZE}$ members while other
+finalizers qualify.
 
 Since the roster of a height is read from the TFC below it, a stall of the BFT chain freezes the
 roster: it changes only when a TFC is decided. Stake that moves during a stall affects the rewards
@@ -415,7 +426,7 @@ TODO: Is the account's bond secret derived from the seed and account number by a
 ## Staking actions
 
 A transaction carries at most one staking action, and a coinbase transaction carries none. There are
-five kinds. The bond's current transaction is the transaction that created the bond or last acted on
+six kinds. The bond's current transaction is the transaction that created the bond or last acted on
 it.
 
 A staking action $a$ in the transaction $T$ of the block at height $n$ is judged in the state
@@ -425,7 +436,7 @@ $\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}, \mat
 $.\mathsf{target}$, $.\mathsf{value}$, $.\mathsf{created}$, $.\mathsf{unbonded}$ and $.\mathsf{tx}$
 are its target finalizer, value, creation height, unbond height and current transaction; $\ell(f)$
 is the lockbox balance of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
-$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1 and FA2. $\mathsf{SIG}(a)$ holds iff
+$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff
 the bond signature of $a$ verifies over the signature hash of $T$ (see [Transaction
 digests](#transaction-digests)) under the bond key $k$ of $a$. $\mathsf{MAX\_MONEY}$ is the maximum
 amount of money of Zcash.
@@ -433,7 +444,7 @@ amount of money of Zcash.
 General rules, for every staking action $a$ with bond key $k$:
 
 - **G1.** $n \ge h_0$, specified in the activation stages [^crosslink-finality-activation-stages].
-  This holds for all five kinds.
+  This holds for all six kinds.
 - **G2.** $T$ is of the Crosslink transaction version and is not a coinbase transaction.
 - **G3.** $k$ is a valid bond key and $\mathsf{SIG}(a)$.
 - **G4.** $\mathsf{FA}(x)$ for every finalizer address $x$ in $a$.
@@ -543,8 +554,9 @@ withdrawn and no action acts on it again.
 
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
-- **LC1.** The finalizer's signature over the conversion message for $(k, \text{amount})$ verifies
-  under finalizer key $f$, and $f$ is not small-order.
+- **LC1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
+  under the hot key that $f$ last published, as the chain the block extends holds it after the hot-key
+  certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
 - **LC2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
 - **LC3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
@@ -559,6 +571,28 @@ as its current transaction. The finalizer's stake does not change: the amount wa
 lockbox and is now counted in a bond.
 
 A retarget does not reset the staking action delay.
+
+### Publish hot key
+
+The action carries a hot-key certificate (finalizer keys and signatures
+[^crosslink-finality-finalizer-keys-and-signatures]) and names no bond: it has no bond key and no
+bond signature, and any transaction may carry it. The certificate names the identity derived from
+the network's genesis block hash, the hash of its cold key and its intent commitment.
+
+Rules, in addition to G1, G2, G8 and G9:
+
+- **PK1.** The certificate names the network's genesis block, the Ed25519 part of its hot key is a
+  valid point not of small order, and its cold signature verifies under its cold key.
+- **PK2.** Its key version is greater than that of the hot key in force for its identity in
+  $\Sigma$, if there is one.
+- **PK3.** There is no staking day condition.
+- **PK4.** Its identity $f$ is a finalizer in $\Sigma$: some $k$ has
+  $\mathsf{bond}(k).\mathsf{state} = \mathsf{Active}$ and $\mathsf{bond}(k).\mathsf{target} = f$,
+  or $\ell(f) > 0$.
+
+Effects: the certificate's hot key and key version are in force for its identity from this block
+on. The voting roster of a BFT height whose snapshot is this block or a descendant of it names that
+hot key, until a later certificate replaces it.
 
 ### Transaction encoding
 
@@ -578,7 +612,7 @@ little-endian.
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert lockbox balance. 6: unbond. 7: withdraw. 8: retarget. |
+| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert lockbox balance. 6: unbond. 7: withdraw. 8: retarget. 9: publish hot key. |
 | varies | action body | | The body of the kind below. |
 
 The kinds 6, 7 and 8 are the kinds that act on an existing bond: each ends with the 32-byte
@@ -591,7 +625,7 @@ Create (kind 1):
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
-| 96 | target finalizer address | byte[96] | The finalizer's key, then its consent signature. |
+| 48 | target finalizer address | byte[48] | The finalizer's cold key hash $K$, then its intent secret $r$. |
 | 8 | amount | u64 | The amount in zatoshi. |
 
 Convert lockbox balance (kind 5):
@@ -601,12 +635,15 @@ Convert lockbox balance (kind 5):
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
-| 32 | finalizer key | byte[32] | The finalizer whose lockbox is converted, and the new bond's target. |
+| 32 | finalizer | byte[32] | The identity of the finalizer whose lockbox is converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
-| 64 | finalizer signature | byte[64] | The finalizer's signature over the conversion message. |
+| 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
-The conversion message is the 46-byte ASCII string `Zcash Crosslink Finalizer Reward Conversion v1`,
-then the 32-byte bond key, then the 8-byte amount.
+The conversion message is the 32-byte hash of the network's genesis block, the 32-byte finalizer
+identity, the 32-byte bond key and the 8-byte amount, signed under the context string
+`Crosslink/reward-conversion/v1`.
+
+TODO: The scheme tags and the signature length each gives (`librustzcash/zcash_primitives/src/bft/scheme.rs`).
 
 Unbond (kind 6):
 
@@ -631,9 +668,21 @@ Retarget (kind 8):
 |---|---|---|---|
 | 32 | bond key | byte[32] | The bond's key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
-| 96 | from finalizer address | byte[96] | The bond's current target. |
-| 96 | to finalizer address | byte[96] | The new target. |
+| 48 | from finalizer address | byte[48] | The bond's current target. |
+| 48 | to finalizer address | byte[48] | The new target. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
+
+Publish hot key (kind 9), the certificate:
+
+| Bytes | Name | Type | Meaning |
+|---|---|---|---|
+| 1 | format | byte | 1. |
+| 32 | chain | byte[32] | The hash of the network's genesis block. |
+| 8 | key version | u64 | The hot key's version. |
+| 1 + n | hot key | tagged public key | A scheme tag, then the $n$-byte hot public key of that scheme. |
+| 1 + n | cold key | tagged public key | A scheme tag, then the $n$-byte cold public key of that scheme. |
+| 32 | intent commitment | byte[32] | The commitment to the finalizer's intent secret. |
+| 1 + n | cold signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the cold key, under the context string `Crosslink/hot-key-cert/v1`, over every byte of the certificate before it. |
 
 A transaction of any other kind byte, including 2, 3 and 4, is invalid.
 
@@ -1047,8 +1096,9 @@ A wallet SHOULD proceed as follows.
 - To withdraw, read the bond's value, as the unbond fixed it, from the chain, build a withdrawal
   that names exactly that value, and send it once the delay since the unbond has passed and the
   chain has a BFT-final block above the unbond (see [Withdrawal finality](#withdrawal-finality)).
-- To convert lockbox balance, the finalizer's operator signs the conversion message for a bond key
-  and an amount, and a wallet sends it with the bond key's own signature.
+- To convert lockbox balance, the finalizer's current hot key signs the conversion message for the
+  network, the finalizer, a bond key and an amount, and a wallet sends it with the bond key's own
+  signature.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
   each action it sends. A second action on the bond in the same block names the first action's
   transaction, as the sequences under [Boundaries and sequences](#boundaries-and-sequences) allow.
@@ -1097,10 +1147,12 @@ its bonds from the chain.
 
 ## Rationale for finalizer addresses
 
-Finalizer addresses carry the finalizer's own signature so that stake can be delegated only to a
-finalizer that agreed to be one, and cannot be sent to a mistyped key whose holder nobody knows. The
-key of an address is not small-order so that nobody can sign for a finalizer and vote with the stake
-delegated to it.
+A finalizer address carries the intent secret, which only the finalizer's cold seed gives, so that
+stake can be delegated to an existing identity only through an address its finalizer handed out.
+The work stamp catches all but about one in $2^{20}$ of the corruptions that no checksum covers, in
+blocks, RPC and storage, and every address made for another chain, since the chain is hashed in. It
+proves work, not a key: anyone can grind a stamp for a made-up $K$, and stake delegated to it earns
+and can be unbonded, but holds no seat, as no cold key hashes to that $K$.
 
 ## Rationale for naming the current transaction
 
@@ -1338,7 +1390,7 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 
 [^zip-1016]: [ZIP 1016: Community and Coinholder Funding Model](https://zips.z.cash/zip-1016)
 
-[^rfc4648]: [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648)
+[^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
 
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
 

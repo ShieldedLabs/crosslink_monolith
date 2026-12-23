@@ -56,7 +56,7 @@ def coverage(data):
             raise ValueError("unknown or incomplete capture record")
         payload = data[at:at + size]
         at += size
-        if not counts and (kind != 0 or payload != b"P108 component replay v3: three emission modes"):
+        if not counts and (kind != 0 or payload != b"P108 component replay v4: three emission modes"):
             raise ValueError("missing capture version")
         counts[kind] += 1
         if kind == 0x61:

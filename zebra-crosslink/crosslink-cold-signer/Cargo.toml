@@ -1,0 +1,15 @@
+[package]
+name = "crosslink-cold-signer"
+version = "0.0.0"
+description = "Signs Crosslink cold sign requests with a finalizer's BLINCS cold key, offline: reads a request file, writes a response file. No node or network code."
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hex = { workspace = true }
+zcash_primitives = { workspace = true, features = ["cold-signing"] }
+zcash_protocol = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

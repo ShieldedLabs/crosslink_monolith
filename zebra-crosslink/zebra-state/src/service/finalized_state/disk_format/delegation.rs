@@ -5,7 +5,7 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID};
 use zcash_primitives::transaction::TxId;
 use zebra_chain::amount::{Amount, NonNegative};
 
@@ -307,19 +307,15 @@ impl IntoDisk for BondStatus {
     }
 }
 
-/// A [`FinalizerAddress`] is stored as its raw 96-byte wire form: the 32-byte public key, then
-/// the 64-byte signature over [`zcash_primitives::bft::FINALIZER_ADDRESS_MSG`]. Only addresses
-/// that passed [`FinalizerAddress::verify`] are ever written.
-const FINALIZER_ADDRESS_DISK_BYTES: usize = 96;
+/// A [`FinalizerAddress`] is stored as the 48 bytes a staking action carries: `K`, then `r`. Only
+/// addresses whose stamp passed on the database's chain are ever written.
+const FINALIZER_ADDRESS_DISK_BYTES: usize = FinalizerAddress::BYTES;
 
 impl IntoDisk for FinalizerAddress {
     type Bytes = [u8; FINALIZER_ADDRESS_DISK_BYTES];
 
     fn as_bytes(&self) -> Self::Bytes {
-        let mut bytes = [0u8; FINALIZER_ADDRESS_DISK_BYTES];
-        self.write(&mut bytes[..])
-            .expect("a finalizer address is exactly 96 bytes");
-        bytes
+        self.to_bytes()
     }
 }
 
@@ -335,22 +331,84 @@ impl FromDisk for FinalizerAddress {
     }
 }
 
-/// Aggregated stakes by finalizer, stored per finalized block hash.
+/// Aggregated stakes by finalizer, stored per finalized block hash, and the hot key in force at
+/// that block of each staked finalizer that has published one: the key itself for a finalizer whose
+/// key the snapshot keeps, its version alone for any other ([`SnapshotHotKey`]).
 ///
 /// This captures the bond aggregation at the moment a block is finalized,
-/// preserving information that would otherwise be lost as bond state changes.
+/// preserving information that would otherwise be lost as bond state changes. A roster is built
+/// from one of these alone, so the hot keys it names are those of its snapshot block: a new hot
+/// key takes effect at the first roster snapshot at or after the block that published it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>, pub Vec<(PubKeyID, SnapshotHotKey)>);
+
+/// A staked finalizer's hot key in a snapshot. The snapshot keeps the key of the first
+/// `2 * active_roster_max_n` finalizers with a usable hot key (`hot_key::hot_key_is_usable`), by
+/// stake and then identity, both descending, as a roster orders them, and the version alone of
+/// every other, so a snapshot holds at most `2 * active_roster_max_n` keys however many finalizers
+/// are staked.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>);
+pub enum SnapshotHotKey {
+    /// A kept finalizer's key and version: what its roster entry names.
+    Kept(PublishedHotKey),
+    /// The version of the key a finalizer whose key the snapshot does not keep has in force.
+    VersionOnly { key_version: u64 },
+}
+
+impl SnapshotHotKey {
+    pub fn key_version(&self) -> u64 {
+        match self {
+            SnapshotHotKey::Kept(published) => published.key_version,
+            SnapshotHotKey::VersionOnly { key_version } => *key_version,
+        }
+    }
+
+    /// The key, for a finalizer whose key the snapshot keeps.
+    pub fn kept(&self) -> Option<&PublishedHotKey> {
+        match self {
+            SnapshotHotKey::Kept(published) => Some(published),
+            SnapshotHotKey::VersionOnly { .. } => None,
+        }
+    }
+
+    /// A kept key's [`PublishedHotKey`] bytes; any other's version alone (u64
+    /// big-endian), which no key's bytes are as short as.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            SnapshotHotKey::Kept(published) => published.to_bytes(),
+            SnapshotHotKey::VersionOnly { key_version } => key_version.to_be_bytes().to_vec(),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<SnapshotHotKey> {
+        match <[u8; 8]>::try_from(bytes) {
+            Ok(version) => Some(SnapshotHotKey::VersionOnly { key_version: u64::from_be_bytes(version) }),
+            Err(_) => PublishedHotKey::from_bytes(bytes).map(SnapshotHotKey::Kept),
+        }
+    }
+}
 
 impl IntoDisk for AggregatedStakes {
     type Bytes = Vec<u8>;
 
+    /// The stakes: a u32 count, then each finalizer and its stake. Then, only when some finalizer
+    /// has a hot key, a u32 count and each finalizer with its [`SnapshotHotKey`]'s length (u16)
+    /// and bytes.
     fn as_bytes(&self) -> Self::Bytes {
         let mut bytes = Vec::with_capacity(4 + self.0.len() * 40);
         bytes.extend_from_slice(&(self.0.len() as u32).to_be_bytes());
         for (finalizer, stake) in &self.0 {
             bytes.extend_from_slice(&finalizer.0);
             bytes.extend_from_slice(&stake.to_be_bytes());
+        }
+        if !self.1.is_empty() {
+            bytes.extend_from_slice(&(self.1.len() as u32).to_be_bytes());
+            for (finalizer, hot_key) in &self.1 {
+                let hot_key = hot_key.to_bytes();
+                bytes.extend_from_slice(&finalizer.0);
+                bytes.extend_from_slice(&u16::try_from(hot_key.len()).expect("a tagged key is short").to_be_bytes());
+                bytes.extend_from_slice(&hot_key);
+            }
         }
         bytes
     }
@@ -364,9 +422,8 @@ impl FromDisk for AggregatedStakes {
             "AggregatedStakes needs at least 4 bytes for count"
         );
         let count = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        assert_eq!(
-            bytes.len(),
-            4 + count * 40,
+        assert!(
+            bytes.len() >= 4 + count * 40,
             "AggregatedStakes byte length mismatch"
         );
         let mut entries = Vec::with_capacity(count);
@@ -376,7 +433,75 @@ impl FromDisk for AggregatedStakes {
             let stake = u64::from_be_bytes(bytes[offset + 32..offset + 40].try_into().unwrap());
             entries.push((finalizer, stake));
         }
-        AggregatedStakes(entries)
+        let mut rest = &bytes[4 + count * 40..];
+        let mut hot_keys = Vec::new();
+        if !rest.is_empty() {
+            assert!(rest.len() >= 4, "AggregatedStakes hot-key section needs a count");
+            let count = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            rest = &rest[4..];
+            for _ in 0..count {
+                assert!(rest.len() >= 34, "AggregatedStakes hot-key entry is truncated");
+                let finalizer = PubKeyID(rest[..32].try_into().unwrap());
+                let len = u16::from_be_bytes(rest[32..34].try_into().unwrap()) as usize;
+                assert!(rest.len() >= 34 + len, "AggregatedStakes hot key is truncated");
+                let hot_key = SnapshotHotKey::from_bytes(&rest[34..34 + len]).expect("a stored hot key is valid");
+                hot_keys.push((finalizer, hot_key));
+                rest = &rest[34 + len..];
+            }
+            assert!(rest.is_empty(), "AggregatedStakes byte length mismatch");
+        }
+        AggregatedStakes(entries, hot_keys)
+    }
+}
+
+impl IntoDisk for PublishedHotKey {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.to_bytes()
+    }
+}
+
+impl FromDisk for PublishedHotKey {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        PublishedHotKey::from_bytes(bytes.as_ref()).expect("a stored hot key is valid")
+    }
+}
+
+/// An identity and one of its hot-key versions: the key of a stored certificate. On disk, the
+/// identity then the version (u64 big-endian), so an identity's certificates sort by version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
+pub struct HotKeyVersion(pub PubKeyID, pub u64);
+
+impl IntoDisk for HotKeyVersion {
+    type Bytes = [u8; 40];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        let mut bytes = [0; 40];
+        bytes[..32].copy_from_slice(&self.0 .0);
+        bytes[32..].copy_from_slice(&self.1.to_be_bytes());
+        bytes
+    }
+}
+
+impl FromDisk for HotKeyVersion {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        let bytes: [u8; 40] = bytes.as_ref().try_into().expect("a hot-key version key is 40 bytes");
+        HotKeyVersion(PubKeyID(bytes[..32].try_into().expect("32 bytes")), u64::from_be_bytes(bytes[32..].try_into().expect("8 bytes")))
+    }
+}
+
+impl IntoDisk for HotKeyCertificate {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.to_bytes()
+    }
+}
+
+impl FromDisk for HotKeyCertificate {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        HotKeyCertificate::from_bytes(bytes.as_ref()).expect("a stored certificate is valid")
     }
 }
 

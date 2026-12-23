@@ -1,0 +1,6 @@
+# The localhost runs that decide many heights with hot keys time real STP traffic and signing, so
+# they take the whole machine: the rest of the suite's load does not count against their
+# timeouts.
+[[profile.default.overrides]]
+filter = 'test(/hot_keys_in_each_payload_mode/)'
+threads-required = "num-cpus"

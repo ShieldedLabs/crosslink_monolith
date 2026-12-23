@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 32;
+const DATABASE_FORMAT_VERSION: u64 = 35;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,8 +69,31 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
-/// - 32.2.0: Adds PoW certificate roots by height and the current frontier. The
-///   upgrade starts with an empty history, so older blocks need no backfill.
+/// - 35.1.0: Adds the `pow_certificate_history` column family: PoW certificate roots by height
+///   and the current frontier. The upgrade starts with an empty history, so older blocks need no
+///   backfill. Created empty when the database is opened.
+/// - 35.0.0: an `aggregated_stakes_by_hash` row keeps the key of the first
+///   `2 * active_roster_max_n` finalizers with a usable key in roster order, whatever slash forks
+///   the node is configured with, and only the version of every other one with a key. The bytes
+///   are laid out as in 34.0.0, but a 34.x row may hold different keys for the same block. No
+///   compatibility code: a 34.x database is not opened or converted, and the node starts a new one
+///   under `v35`, so it resyncs.
+/// - 34.0.0: an `aggregated_stakes_by_hash` row's hot-key section holds the key of each finalizer
+///   its snapshot seats and only the version of every other one with a key (an 8-byte entry). No
+///   compatibility code: a 33.x database is not opened or converted, and the node starts a new one
+///   under `v34`, so it resyncs.
+/// - 33.0.0: post-quantum finalizer keys. Finalizer addresses are 48-byte zfinv2 addresses, in
+///   stored staking actions and in the `finalizer_address_by_key` rows; a stored block's
+///   certificate is a signer bitmap and tagged signatures. No compatibility code: a 32.x database
+///   is not opened or converted, and the node starts a new one under `v33`, so it resyncs.
+/// - 32.3.0: Adds the `finalizer_hot_key_certificate_by_id_version` column family: every hot-key
+///   certificate a finalized block carried that came into force, by identity and version, so an
+///   exported equivocation bundle can carry the certificates of the keys that signed it. Created
+///   empty when the database is opened; no migration, since no earlier chain carries one.
+/// - 32.2.0: Adds the `finalizer_hot_key_by_id` column family: each identity's published hot key
+///   and its version. An `aggregated_stakes_by_hash` row may end with a section naming the hot
+///   key of each staked identity that has one; a row without it reads as before. Created empty
+///   when the database is opened; no migration, since no earlier chain carries a certificate.
 /// - 32.1.0: Adds the `flyclient_node_by_end_height` column family: every perfect subtree of the
 ///   ZIP 221 history trees, which FlyClient proofs of the chain's work are cut from. Databases
 ///   from 32.0.0 and earlier are backfilled from the finalized blocks (`AddFlyclientNodes`
@@ -87,9 +110,9 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   drops BFT because following Π_bft's decision needs a reorganization below its committed
 ///   tip, so a restart can tell that state from a decided snapshot that was only lost with the
 ///   non-finalized state. Created empty when the database is opened; no migration.
-/// - 31.3.0: Adds the `finalizer_address_by_key` column family: finalizer public key -> the
-///   first verified `FinalizerAddress` carried by a finalized Create target or Retarget from/to
-///   address. Databases from 31.2.0 and earlier are backfilled by scanning the finalized blocks'
+/// - 31.3.0: Adds the `finalizer_address_by_key` column family: identity -> the first
+///   `FinalizerAddress` whose stamp passes carried by a finalized Create target or Retarget
+///   from/to address. Databases from 31.2.0 and earlier are backfilled by scanning the finalized blocks'
 ///   staking actions (`AddFinalizerAddresses` format upgrade).
 /// - 31.0.0: Crosslink staking action signatures. The txid digest now zeroes a staking
 ///   action's signature fields, so every stored transaction carrying a staking action gets a
@@ -109,7 +132,7 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 2;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

@@ -363,16 +363,37 @@ impl FinalizerSigner for NodeFinalizer {
         }
     }
 
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
         let expected = self.finalizer()?;
         match self.link.control(ControlCmd::SignFinalizerRewardConversion { bond_key: bond_key.0, amount_zats }, CONTROL_TIMEOUT)? {
             ControlResult::FinalizerRewardConversionSignature { finalizer, signature } => {
                 if finalizer != expected {
                     return Err("the node signed as a different finalizer than it reported".into());
                 }
-                Ok(bft::TMSig(signature))
+                bft::scheme::TaggedSignature::from_bytes(&signature)
+                    .ok_or_else(|| "the node's conversion signature is no tagged signature".to_string())
             }
             _ => Err("the node answered SignFinalizerRewardConversion with something else".into()),
+        }
+    }
+
+    /// The node prepares the request, its own cold key signs it (PoC shortcut S5), and the node
+    /// completes it: the three steps any custody of the cold key goes through.
+    fn sign_hot_key_certificate(&self, key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
+        let request = match self.link.control(ControlCmd::PrepareHotKeyCertificate { key_version }, CONTROL_TIMEOUT)? {
+            ControlResult::ColdSignRequest(bytes) => bft::cold_sign::ColdSignRequest::from_bytes(&bytes)
+                .ok_or_else(|| "the node's cold sign request does not parse".to_string())?,
+            _ => return Err("the node answered PrepareHotKeyCertificate with something else".into()),
+        };
+        request.check().map_err(|error| format!("the node's cold sign request is refused: {error}"))?;
+        let response = match self.link.control(ControlCmd::SignColdRequestWithNodeKey(request.to_bytes()), CONTROL_TIMEOUT)? {
+            ControlResult::ColdSignResponse(bytes) => bytes,
+            _ => return Err("the node answered SignColdRequestWithNodeKey with something else".into()),
+        };
+        match self.link.control(ControlCmd::SubmitColdSigned(response), CONTROL_TIMEOUT)? {
+            ControlResult::HotKeyCertificate(bytes) => bft::hot_key::HotKeyCertificate::from_bytes(&bytes)
+                .ok_or_else(|| "the node's hot-key certificate does not parse".to_string()),
+            _ => Err("the node answered SubmitColdSigned with something else".into()),
         }
     }
 }

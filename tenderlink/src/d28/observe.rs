@@ -493,7 +493,7 @@ fn signing_context(d: &Descriptor) -> String {
 
 // Compare exact signed records without emitting signature bytes.
 fn signed_record(v: &Vote) -> String {
-    format!("{}:{}", choice::vote(ballot(v)), blake3::hash(&v.signature))
+    format!("{}:{}", choice::vote(ballot(v)), blake3::hash(v.signature.as_bytes()))
 }
 
 pub(super) fn write_error() {

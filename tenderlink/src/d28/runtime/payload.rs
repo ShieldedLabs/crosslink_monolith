@@ -703,7 +703,7 @@ impl Network {
         }
         match bytes.first() {
             Some(&wire::OUTLINED_TAG) => {
-                let Ok(evidence) = wire::decode_outlined(bytes, config.limits()) else {
+                let Ok(mut evidence) = wire::decode_outlined(bytes, config.limits()) else {
                     return Ok(false);
                 };
                 let Some(d) = engine.view() else {
@@ -712,6 +712,7 @@ impl Network {
                 if evidence.config != d.config {
                     return Ok(false);
                 }
+                evidence.keep_verified_cosigs(engine.c(), engine.keys().watch(), Some(d.height));
                 let Some(header) = evidence.header() else {
                     return evidence.with_body(&[], |f| {
                         complete(engine, f, events, &mut self.conflicts, config)

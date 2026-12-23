@@ -71,6 +71,7 @@ fn slash_window_heights(activation: Height, slash_analysis_window: u32) -> std::
 /// already burned. That holds on any calendar `StakingParameters::is_valid` accepts, with
 /// `activation` at the start of a staking day.
 pub fn slash_burn_set(
+    chain_id: &[u8; 32],
     bonds: &HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
     window_blocks: impl IntoIterator<Item = Arc<Block>>,
     slashed: &BTreeSet<PubKeyID>,
@@ -101,7 +102,7 @@ pub fn slash_burn_set(
             if let Some(StakingAction::RetargetDelegationBond { unique_pubkey, from_finalizer, .. }) =
                 tx.staking_action()
             {
-                if slashed.contains(&from_finalizer.pub_key) {
+                if slashed.contains(&from_finalizer.identity(chain_id)) {
                     burned.insert(*unique_pubkey);
                 }
             }
@@ -155,7 +156,7 @@ mod tests {
     }
 
     fn burn_set(bonds: &HashMap<BondKey, (DelegationBond, BondStatusInChain)>) -> BTreeSet<BondKey> {
-        slash_burn_set(bonds, std::iter::empty(), &BTreeSet::from([SLASHED]), Height(ACTIVATION), WINDOW)
+        slash_burn_set(&[0; 32], bonds, std::iter::empty(), &BTreeSet::from([SLASHED]), Height(ACTIVATION), WINDOW)
     }
 
     const WINDOW: u32 = zcash_primitives::bft::PROTOTYPE_STAKING.slash_analysis_window();
@@ -177,6 +178,7 @@ mod tests {
             &mut bonds,
             &mut vec![HashMap::new()],
             &mut HashMap::new(),
+            &[0; 32],
             &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
@@ -204,6 +206,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(key, bond(SLASHED, 100), BondStatus::Unbonding { unbonded_at: loc(INSIDE) })],
+            std::iter::empty(),
             std::iter::empty(),
         );
 

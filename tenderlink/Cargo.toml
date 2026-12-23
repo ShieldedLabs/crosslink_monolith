@@ -22,6 +22,17 @@ codegen-units = 1        # easier to debug single unit
 split-debuginfo = "unpacked"  # produce separate .pdb files
 lto = false
 
+# ML-DSA-44, the hybrid hot key's post-quantum half: unoptimized, each signature takes
+# milliseconds.
+[profile.dev.package.fips204]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [dependencies]
 network-trace = { path = "../zebra-crosslink/network-trace" }
 zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }

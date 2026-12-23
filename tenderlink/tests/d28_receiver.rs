@@ -13,10 +13,7 @@ fn config() -> Config {
     Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            })
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,
@@ -88,12 +85,12 @@ impl Sink for Recorder {
         self.packets.push(Packet {
             target,
             message: frame.message,
-            outer: frame.outer.copied(),
-            proposal: frame.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: frame.outer.cloned(),
+            proposal: frame.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: frame
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         });
     }
@@ -197,7 +194,7 @@ fn complete_evidence_still_needs_core_validation_and_external_validity() {
         let mut packet = complete.clone();
         match mutation {
             0 => packet.groups[0].1[0].signature[0] ^= 1,
-            1 => packet.groups[0].1[1] = packet.groups[0].1[0],
+            1 => packet.groups[0].1[1] = packet.groups[0].1[0].clone(),
             2 => {
                 packet.groups[0].1.pop(); // Two of four is not a quorum.
             }
@@ -216,7 +213,7 @@ fn complete_evidence_still_needs_core_validation_and_external_validity() {
                 .1
                 .resize(c.max_body() + 1, 0),
             7 => {
-                let vote = packet.groups[0].1[0];
+                let vote = packet.groups[0].1[0].clone();
                 packet.groups[0].1.resize(5, vote); // N+1 physical group rows.
             }
             _ => unreachable!(),
@@ -791,7 +788,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
         .unwrap();
     assert!(out.decisions.is_empty());
     assert!(out.packets.iter().all(|p| {
-        !p.outer
+        !p.outer.as_ref()
             .is_some_and(|v| v.content.kind == VoteKind::Precommit && v.content.id.is_some())
     }));
     let slot = receiver
@@ -807,7 +804,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
     receiver.validity(tag, Status::Valid, &mut out).unwrap();
     assert_eq!(receiver.view().unwrap().locked_id, Some(id));
     assert!(out.packets.iter().any(|p| {
-        p.outer
+        p.outer.as_ref()
             .is_some_and(|v| v.content.kind == VoteKind::Precommit && v.content.id == Some(id))
     }));
     assert!(

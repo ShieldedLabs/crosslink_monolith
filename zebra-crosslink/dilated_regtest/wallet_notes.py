@@ -383,7 +383,7 @@ def run(wallet, env):
     f = wait_for("the wallet's first sync pass", up, step=2, limit=180)
     ua = f["address"]
     fin = wait_for("the finalizer address line",
-                   lambda: (re.search(r" event=finalizer\.address [^\n]*?\baddress=(zfinv1[A-Za-z0-9_-]+)", node_log()) or [None, None])[1])
+                   lambda: (re.search(r" event=finalizer\.address [^\n]*?\baddress=(zfin[a-z]*1[02-9ac-hj-np-z]+)", node_log()) or [None, None])[1])
     say(f"wallet {ua[:24]}... finalizer {fin[:24]}...")
     for k in ("spendable_zats", "pending_zats", "committed_zats", "max_send_zats", "max_stake_zats",
               "eligible_note_count", "max_notes_per_tx"):

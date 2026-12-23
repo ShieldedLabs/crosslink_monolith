@@ -4,6 +4,28 @@ impl<S: Storage> Engine<S> {
     pub(super) fn group_valid(&self, g: Group<'_>) -> bool {
         self.group_valid_with_outer(g, None)
     }
+    /// Whether this node leaves a received vote uncounted for lacking its signer's newest hot
+    /// key's co-signature (`KeyWatch::refuses`). Only what arrives is refused: a group this node
+    /// already holds (recovery, its own regions) was admitted when it arrived and stays valid.
+    fn refused(&self, v: &Vote) -> bool {
+        self.c().members.get(v.content.signer as usize).is_some_and(|m| self.key.watch().refuses(m, v.content.height, v.cosig.as_ref()))
+    }
+    /// As [`Engine::refused`], for a received proposal header (`KeyWatch::refuses_proposal`).
+    fn refused_header(&self, h: &Header) -> bool {
+        self.c().members.get(h.content.signer as usize).is_some_and(|m| self.key.watch().refuses_proposal(m, h.content.height, h.cosig.as_ref()))
+    }
+    /// Whether group `group` of `f`, valid by the chain's rule, still holds its quorum without
+    /// the votes this node refused on arrival (`rx_refused`): only then does it stand here as the
+    /// certificate it claims to be. Called after `index_frame`.
+    fn group_holds_quorum_unrefused(&self, f: Frame<'_>, group: usize) -> bool {
+        let first = usize::from(f.outer.is_some());
+        let weight = (first..self.rx_positions.len())
+            .filter(|&position| self.rx_positions[position].0 == group)
+            .filter_map(|position| self.accepted_vote(f, position))
+            .map(|v| self.c().members[v.content.signer as usize].weight)
+            .sum();
+        self.group_ok[group] && self.c().quorum(weight)
+    }
     // Only a fully verified, current-frame outer vote may supply this shortcut.
     // Equality includes the signature bytes; group kind, distinctness and weight
     // are still checked independently. Recovery has no verified outer to reuse.
@@ -16,7 +38,7 @@ impl<S: Storage> Engine<S> {
         for (i, v) in g.votes.iter().enumerate() {
             let c = v.content;
             if c.height != self.d().height
-                || !(verified_outer == Some(v) || v.verify(self.c()))
+                || !(verified_outer == Some(v) || v.verify_noting(self.c(), self.key.watch()))
                 || g.votes.iter().take(i).any(|x| x.content.signer == c.signer)
             {
                 return false;
@@ -52,7 +74,7 @@ impl<S: Storage> Engine<S> {
         if position == 0 && f.outer.is_some() {
             return f.outer.filter(|_| self.outer_ok);
         }
-        if !self.group_ok[group] {
+        if !self.group_ok[group] || self.rx_refused[position] {
             return None;
         }
         match f.groups[group].votes {
@@ -65,6 +87,7 @@ impl<S: Storage> Engine<S> {
     }
     pub(super) fn clear_rx(&mut self) {
         self.rx_positions.clear();
+        self.rx_refused.clear();
         self.rx_weights.clear();
         self.outer_ok = false;
         self.group_ok.fill(false);
@@ -74,28 +97,35 @@ impl<S: Storage> Engine<S> {
     // physical coordinates make later accepted-vote reads O(1), even for Rows.
     pub(super) fn index_frame(&mut self, f: Frame<'_>) {
         self.clear_rx();
-        self.outer_ok = f
-            .outer
-            .is_some_and(|v| v.content.height == self.d().height && v.verify(self.c()));
+        self.outer_ok = f.outer.is_some_and(|v| {
+            v.content.height == self.d().height && v.verify_noting(self.c(), self.key.watch()) && !self.refused(v)
+        });
         if f.outer.is_some() {
             self.rx_positions.push((0, 0));
+            self.rx_refused.push(false);
         }
         for (group, g) in f.groups.iter().enumerate() {
-            self.group_ok[group] =
-                self.group_valid_with_outer(*g, f.outer.filter(|_| self.outer_ok));
-            match g.votes {
-                Votes::Dense(votes) => {
-                    self.rx_positions
-                        .extend((0..votes.len()).map(|row| (group, row)));
-                }
-                Votes::Rows(votes) => {
-                    self.rx_positions.extend(
-                        votes
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(row, v)| v.is_some().then_some((group, row))),
-                    );
-                }
+            let outer = f.outer.filter(|_| self.outer_ok);
+            self.group_ok[group] = self.group_valid_with_outer(*g, outer);
+            // Optimistic refusal, on arrival, vote by vote: a refused vote is left out as if it
+            // had not arrived, and the group's other votes still count, so a stale vote attached
+            // to honest ones cannot get them refused. Whether the group still stands as a
+            // certificate is `group_holds_quorum_unrefused`. A decision certificate is final by
+            // the chain's rule, which counts old-key votes until the roster names the new key:
+            // refusing one would only keep this node from a height every other node has decided,
+            // never undo it.
+            let refusing = self.group_ok[group] && !matches!(g.kind, CertKind::Decision { .. });
+            // Sparse Rows keep their physical row index.
+            let (dense, rows) = match g.votes {
+                Votes::Dense(votes) => (votes, &[][..]),
+                Votes::Rows(votes) => (&[][..], votes),
+            };
+            let present = dense.iter().map(Some).chain(rows.iter().map(Option::as_ref));
+            for (row, v) in present.enumerate() {
+                let Some(v) = v else { continue };
+                let refused = refusing && outer != Some(v) && self.refused(v);
+                self.rx_positions.push((group, row));
+                self.rx_refused.push(refused);
             }
         }
         self.rx_weights.resize(self.rx_positions.len(), 0);
@@ -155,7 +185,8 @@ impl<S: Storage> Engine<S> {
     }
     pub(super) fn timeout_vote(&self, f: Frame<'_>, signer: usize) -> Option<Vote> {
         self.pc[signer]
-            .or_else(|| self.selected[signer].and_then(|i| self.accepted_vote(f, i).copied()))
+            .clone()
+            .or_else(|| self.selected[signer].and_then(|i| self.accepted_vote(f, i).cloned()))
     }
     fn timeout_weight(&self, f: Frame<'_>) -> u64 {
         (0..self.c().members.len())
@@ -255,6 +286,16 @@ impl<S: Storage> Engine<S> {
             }
             None
         };
+        // Optimistic refusal of a proposal: an old-key header without the newest key's
+        // co-signature is left out of the frame, as if it had not arrived, so it is not installed,
+        // relayed or voted on; the frame's votes are still taken. A decision message's proposal
+        // is the decided block, which refusing could not undo, so it is never refused.
+        let (f, verified) = match f.proposal {
+            Some(p) if f.message != Message::Dec && self.refused_header(p.header) => {
+                (Frame { proposal: None, ..f }, None)
+            }
+            _ => (f, verified),
+        };
         self.index_frame(f);
         if f.message == Message::Dec {
             if let Some(verified) = verified {
@@ -291,7 +332,7 @@ impl<S: Storage> Engine<S> {
         }
         // Independent complete groups repair rows, but never own signing bytes.
         for position in 0..self.rx_positions.len() {
-            let Some(v) = self.accepted_vote(f, position).copied() else {
+            let Some(v) = self.accepted_vote(f, position).cloned() else {
                 continue;
             };
             if v.content.round != self.d().round || v.content.kind == VoteKind::Enter {
@@ -302,14 +343,19 @@ impl<S: Storage> Engine<S> {
                 continue;
             }
             let old = if v.content.kind == VoteKind::Prevote {
-                self.pv[signer]
+                self.pv[signer].clone()
             } else {
-                self.pc[signer]
+                self.pc[signer].clone()
             };
-            if old.is_none_or(|old| old.content == v.content) || {
+            if old.as_ref().is_none_or(|old| old.content == v.content) || {
                 let weight = self.rx_weight(f, position);
                 self.c().quorum(weight)
             } {
+                // The same vote again without the co-signature already held keeps that one.
+                let v = match old {
+                    Some(old) if old == v && v.cosig.is_none() => old,
+                    _ => v,
+                };
                 if v.content.kind == VoteKind::Prevote {
                     self.pv[signer] = Some(v);
                 } else {
@@ -368,7 +414,8 @@ impl<S: Storage> Engine<S> {
                     }
                     if p.header.content.valid_round.is_some_and(|vr| {
                         f.groups.iter().enumerate().any(|(i, g)| {
-                            g.kind == (CertKind::Polka { round: vr, id }) && self.group_ok[i]
+                            g.kind == (CertKind::Polka { round: vr, id })
+                                && self.group_holds_quorum_unrefused(f, i)
                         })
                     }) {
                         let mut d = self.d().clone();
@@ -992,18 +1039,18 @@ impl<S: Storage> Engine<S> {
         }
         Ok(())
     }
-    pub fn recover(store: S, key: SigningKey, sink: &mut impl Sink) -> Result<Self> {
+    pub fn recover(store: S, key: impl Into<HotKeys>, sink: &mut impl Sink) -> Result<Self> {
         Self::recover_with_emission(store, key, Emission::Reference, sink)
     }
     /// Recover with the emission policy selected BEFORE any recovery output,
     /// so a guided node never leaks a complete frame while restarting.
     pub fn recover_with_emission(
         store: S,
-        key: SigningKey,
+        key: impl Into<HotKeys>,
         emission: Emission,
         sink: &mut impl Sink,
     ) -> Result<Self> {
-        let mut e = Self::attach(store, key)?;
+        let mut e = Self::attach(store, key.into())?;
         e.emission = emission;
         let r = e.recover_inner(sink);
         e.finish(r)?;
@@ -1128,7 +1175,7 @@ impl<S: Storage> Engine<S> {
                 self.materialize(k, sink)?;
             }
             for k in [VoteKind::Prevote, VoteKind::Precommit] {
-                if let Some(v) = self.own_current(k).copied() {
+                if let Some(v) = self.own_current(k).cloned() {
                     if !v.verify(self.c()) || v.content.signer as usize != self.me {
                         return Err(Error::Corrupt);
                     }

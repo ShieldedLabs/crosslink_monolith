@@ -85,8 +85,8 @@ Buffered failures exercise both surviving images during that transition.
 
 A failed vote-signing callback also halts the engine, including errors after a signature may
 already have been produced. The local fix enforces this for every error variant. The standard
-runtime's participation permit checks before invoking the signer and does not normally fail
-afterward. A late-quorum regression uses only honest, non-equivocating peers: after an uncertain nil
+runtime's participation permit checks before invoking the signing closure, propagates its
+failures, and returns success once that closure succeeds. A late-quorum regression uses only honest, non-equivocating peers: after an uncertain nil
 signature at the timeout, the old engine signs a value from the late quorum. `SignOnce`
 rejects that actual trace. No live-node exploit or full regtest reproduction is claimed.
 
@@ -98,11 +98,14 @@ checks intermediate effects and recovery. Actual signing probes are additionally
 against the existing reviewed `Signing.tla::SignOnce` condition, with an independent completed
 signature count so a missing event cannot produce a positive result.
 
-The transparency fixture uses public synthetic input and fixture keys in all three emission modes.
+The transparency fixture uses public synthetic input and fixed Ed25519 fixture keys through the
+current hot-key API, in all three emission modes.
 It records canonical
 working images and all non-key engine fields after each input, actual installed images,
 wire sends, decisions, acquisition/retry requests and host queries. The exhaustive field
-pattern requires review when an engine field is added. Dirty/publication/poison flags are included; physical cache internals are excluded.
+pattern requires review when an engine field is added. Receive-refusal flags are included; the
+secret-bearing key/watch object is excluded. Key rotation, changing refusal policy and
+co-signature behavior are separate obligations. Dirty/publication/poison flags are included; physical cache internals are excluded.
 Equality with tracing on/off is evidence for this fixture, not an overhead measurement or
 universal transparency proof. A production replay must still avoid retaining private keys
 and supply a deterministic signer seam; that refactor is outside this pilot.

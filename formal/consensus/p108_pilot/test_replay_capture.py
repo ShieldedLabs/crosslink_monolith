@@ -10,7 +10,7 @@ def encode(rows):
 
 def rows():
     # Opaque dummy payloads test only framing/counts, never protocol semantics.
-    result = [(0, b"P108 component replay v3: three emission modes")]
+    result = [(0, b"P108 component replay v4: three emission modes")]
     for mode in range(3):
         for _ in range(10):
             result += [(0x60, b"image"), (0x61, bytes([mode, 1, 0, 0])),
@@ -47,7 +47,7 @@ class Completeness(unittest.TestCase):
                 coverage(damaged)
 
     def test_unknown_or_duplicate_version(self):
-        for extra in [(255, b"unknown"), (0, b"P108 component replay v3: three emission modes")]:
+        for extra in [(255, b"unknown"), (0, b"P108 component replay v4: three emission modes")]:
             with self.assertRaises(ValueError):
                 coverage(encode(rows() + [extra]))
 

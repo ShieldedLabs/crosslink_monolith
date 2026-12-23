@@ -15,7 +15,7 @@ use crate::d28::{
 };
 use crate::stp::ConnectionKey;
 use crate::transport::{SendCapacity, SendCapacitySnapshot};
-use ed25519_zebra::{SigningKey, VerificationKey};
+use crate::d28::HotKeys;
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha20Rng;
 use std::io;
@@ -160,8 +160,8 @@ fn retained_headers<S: Storage>(engine: &Engine<S>) -> Vec<(BodyKey, Header)> {
                 height: d.height,
                 id: header.content.id,
             };
-            if !headers.contains(&(key, *header)) {
-                headers.push((key, *header));
+            if !headers.contains(&(key, header.clone())) {
+                headers.push((key, header.clone()));
             }
         }
     }
@@ -204,7 +204,7 @@ fn authenticated<S: Storage>(
         .verify(
             &context(engine, r.height),
             &r.manifest,
-            &proposer.public_key,
+            proposer,
             config.max_body,
         )
         .is_ok()
@@ -456,22 +456,22 @@ impl MerkleState {
         engine: &Engine<S>,
         pending: &[Pending],
         config: &RuntimeConfig,
-        key: &SigningKey,
+        key: &HotKeys,
         leaf_bytes: usize,
         now: u64,
     ) -> io::Result<()> {
-        let public: [u8; 32] = VerificationKey::from(key).into();
         for (body_key, header) in retained_headers(engine) {
             // Only the original proposer can create a transport commitment.
             // Relays retain and forward the original authenticated commitment.
-            if engine
+            let Some(key_version) = engine
                 .c()
                 .members()
                 .get(header.content.signer as usize)
-                .is_none_or(|m| m.public_key != public)
-            {
+                .filter(|m| key.signs_as(m))
+                .map(|m| m.key_version)
+            else {
                 continue;
-            }
+            };
             if let Some(a) = self
                 .owned
                 .iter_mut()
@@ -486,6 +486,7 @@ impl MerkleState {
                     &context(engine, body_key.height),
                     &reference.manifest,
                     key,
+                    key_version,
                     config.max_body,
                 )
                 .map_err(error)?;
@@ -557,6 +558,7 @@ impl MerkleState {
                 &context(engine, body_key.height),
                 &reference.manifest,
                 key,
+                key_version,
                 config.max_body,
             )
             .map_err(error)?;
@@ -649,13 +651,13 @@ impl MerkleState {
                     continue;
                 }
                 let size =
-                    codec::have_size(a.auth.reference, config.max_body).map_err(core_error)?;
+                    codec::have_size(&a.auth, config.max_body).map_err(core_error)?;
                 if !admission.reserve(address, false, size) {
                     continue;
                 }
                 let bytes = codec::encode_have(
                     Have {
-                        auth: a.auth,
+                        auth: a.auth.clone(),
                         bitmap: a.bitmap().as_bytes(),
                     },
                     config.max_body,
@@ -785,7 +787,7 @@ impl MerkleState {
                 continue;
             };
             let a = &self.owned[ai];
-            let size = codec::leaf_size(a.auth.reference, leaf as u32, config.max_body)
+            let size = codec::leaf_size(&a.auth, leaf as u32, config.max_body)
                 .map_err(core_error)?;
             // Admission is before proof or encoded-body allocation, and includes
             // earlier allocations in this push as well as existing STP backlog.
@@ -801,7 +803,7 @@ impl MerkleState {
                 .validate(config.max_body)
                 .map_err(error)?;
             let data = &a.bytes()[layout.leaf_range(leaf).map_err(error)?];
-            let bytes = codec::encode_leaf(a.auth, leaf as u32, data, &proof, config.max_body)
+            let bytes = codec::encode_leaf(a.auth.clone(), leaf as u32, data, &proof, config.max_body)
                 .map_err(core_error)?;
             self.peers[pi].initial_turn = !self.peers[pi].initial_turn;
             let b = &mut self.peers[pi].bodies[bi];
@@ -852,7 +854,7 @@ impl PayloadState {
         &mut self,
         engine: &Engine<S>,
         peers: &[Peer],
-        key: &SigningKey,
+        key: &HotKeys,
         capacity: &[SendCapacitySnapshot; 2],
         config: &RuntimeConfig,
         now: u64,
@@ -963,19 +965,19 @@ impl Network {
                     let Ok(leaf) = codec::decode_leaf(bytes, config.max_body) else {
                         return Ok(false);
                     };
-                    (leaf.auth, Some(leaf), None)
+                    (leaf.auth.clone(), Some(leaf), None)
                 } else {
                     let Ok(have) = codec::decode_have(bytes, config.max_body) else {
                         return Ok(false);
                     };
-                    (have.auth, None, Some(have))
+                    (have.auth.clone(), None, Some(have))
                 };
                 // Exact immutable authentication already checked in an owned slot
                 // needs no second Ed25519 verification. Fresh headers/root binds
                 // always pass the full configured-proposer check.
                 let known_auth = self.payload.merkle.owned.iter().any(|a| a.auth == auth);
                 if !self.payload.in_scope(auth.reference.key())
-                    || (!known_auth && !authenticated(engine, auth, config))
+                    || (!known_auth && !authenticated(engine, auth.clone(), config))
                 {
                     return Ok(false);
                 }
@@ -1022,15 +1024,15 @@ impl Network {
                     .owned
                     .iter()
                     .find(|a| same_payload(a.auth.reference, auth.reference))
-                    .map(|a| a.auth.header);
+                    .map(|a| a.auth.header.clone());
                 let Some(ai) =
                     self.payload
                         .merkle
-                        .admit(auth, &self.payload.pending, config, now)?
+                        .admit(auth.clone(), &self.payload.pending, config, now)?
                 else {
                     return Ok(false);
                 };
-                let rebound = previous_header != Some(self.payload.merkle.owned[ai].auth.header);
+                let rebound = previous_header != Some(self.payload.merkle.owned[ai].auth.header.clone());
                 if let Some(have) = have {
                     let bitmap =
                         Bitmap::from_bytes(&auth.reference.manifest, have.bitmap, config.max_body)

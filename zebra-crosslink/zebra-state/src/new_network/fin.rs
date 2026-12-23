@@ -223,20 +223,17 @@ pub(crate) fn pointer_id(pointer: &FatPointerToTFC) -> String {
     format!("{}:{}:{}:{}", pointer.points_at_block_hash(), vote.height.0, vote.round, hex::encode(digest))
 }
 
-/// The pointer as seen independently of its leaf encoding. Replay joins the
-/// fingerprint sequence to the voted roster, then constructs the bitmap itself.
+/// The pointer as seen independently of its leaf encoding: its identity, the two digests its
+/// commitment binds, and the roster positions its certificate names.
 pub(crate) fn trace_certificate(pointer: &FatPointerToTFC) -> String {
     use zebra_chain::block::{fat_pointer_signatures_digest, fat_pointer_signers_digest};
     if *pointer == FatPointerToTFC::null() {
         return "- - - -".to_owned();
     }
-    let keys: Vec<_> = pointer.signatures.iter().map(|sig| sig.pub_key).collect();
-    let signers = if keys.is_empty() {
-        "-".to_owned()
-    } else {
-        keys.iter().map(|key| blake3::hash(&key.0).to_hex().to_string()).collect::<Vec<_>>().join(",")
-    };
-    format!("{} {} {} {signers}", pointer_id(pointer), hex::encode(fat_pointer_signers_digest(&keys)),
+    let positions: Vec<_> = pointer.certificate.positions().map(|position| position.to_string()).collect();
+    let signers = if positions.is_empty() { "-".to_owned() } else { positions.join(",") };
+    format!("{} {} {} {signers}", pointer_id(pointer),
+            hex::encode(fat_pointer_signers_digest(pointer.certificate.signer_bitmap())),
             hex::encode(fat_pointer_signatures_digest(pointer)))
 }
 

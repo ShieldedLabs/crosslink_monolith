@@ -129,6 +129,7 @@ fn state(e: &Engine<DurableStore<Backend>>, capture: &Capture) {
         group_ok,
         outer_ok,
         rx_positions,
+        rx_refused,
         rx_weights,
         acquiring,
         asking,
@@ -153,7 +154,12 @@ fn state(e: &Engine<DurableStore<Backend>>, capture: &Capture) {
         }
     }
     index(&mut scalar, (*me != usize::MAX).then_some(*me));
-    for rows in [replied.as_slice(), group_ok.as_slice(), asking.as_slice()] {
+    for rows in [
+        replied.as_slice(),
+        group_ok.as_slice(),
+        asking.as_slice(),
+        rx_refused.as_slice(),
+    ] {
         scalar.extend_from_slice(&u32::try_from(rows.len()).unwrap().to_le_bytes());
         scalar.extend(rows.iter().map(|v| u8::from(*v)));
     }
@@ -253,7 +259,7 @@ fn replay(emission: Emission, capture: Capture) {
 #[test]
 fn canonical_replay_capture_is_independent_of_tracing() {
     let capture = Capture::default();
-    capture.record(0, b"P108 component replay v3: three emission modes");
+    capture.record(0, b"P108 component replay v4: three emission modes");
     for emission in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
         replay(emission, capture.clone());
     }

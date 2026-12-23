@@ -7,14 +7,27 @@ type Result<T> = std::result::Result<T, ()>;
 enum VoteKind { Enter, Prevote, Precommit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Vote { content: VoteContent, authenticated: bool }
+// As in the engine, equality leaves out the co-signature, which a relay may drop. No vote here
+// carries one.
+#[derive(Clone, Copy, Debug)]
+struct Vote { content: VoteContent, authenticated: bool, cosig: Option<()> }
+impl PartialEq for Vote {
+    fn eq(&self, other: &Vote) -> bool { (self.content, self.authenticated) == (other.content, other.authenticated) }
+}
+impl Eq for Vote {}
 impl Vote {
     fn verify(&self, c: &Config) -> bool {
         self.authenticated && (self.content.signer as usize) < c.members.len()
             && (self.content.kind != VoteKind::Enter || self.content.id.is_none())
     }
+    // What the real check also notes (a measurement and evidence) changes no outcome here.
+    fn verify_noting(&self, c: &Config, _: &KeyWatch) -> bool { self.verify(c) }
 }
+// The node's view of hot-key rotations. This model has none, so no vote is refused (`refused`):
+// the specification below is that of a node whose decided chain carries no newer key.
+struct KeyWatch;
+struct Keys { watch: KeyWatch }
+impl Keys { fn watch(&self) -> &KeyWatch { &self.watch } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CertKind {
     Polka { round: Round, id: Id }, Decision { round: Round, id: Id },
@@ -42,12 +55,13 @@ impl Sink for Noop {}
 struct Engine {
     config: Config, descriptor: Descriptor, me: usize,
     pv: Vec<Option<Vote>>, pc: Vec<Option<Vote>>, own: [Option<Vote>; 3],
-    rx_positions: Vec<(usize, usize)>, rx_weights: Vec<u64>, selected: Vec<Option<usize>>,
-    outer_ok: bool, group_ok: Vec<bool>, staged: Vec<Vote>,
+    rx_positions: Vec<(usize, usize)>, rx_refused: Vec<bool>, rx_weights: Vec<u64>,
+    selected: Vec<Option<usize>>, outer_ok: bool, group_ok: Vec<bool>, staged: Vec<Vote>, key: Keys,
 }
 impl Engine {
     fn c(&self) -> &Config { &self.config }
     fn d(&self) -> &Descriptor { &self.descriptor }
+    fn refused(&self, _: &Vote) -> bool { false }
     fn own_current(&self, k: VoteKind) -> Option<&Vote> {
         self.own[k as usize].as_ref().filter(|v| v.content.round == self.d().round)
     }
@@ -76,7 +90,7 @@ impl Engine {
     @JUMP@
 }
 fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true }
+    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true, cosig: None }
 }
 fn independent_group(c: &Config, g: Group<'_>) -> bool {
     let vs: Vec<_> = g.votes.iter().collect();
@@ -140,8 +154,9 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     let mut e = Engine {
         config: c.clone(), descriptor: Descriptor { height: 7, round: 1 }, me: 0,
         pv: vec![Some(vote(0, 1, VoteKind::Prevote, None)), Some(vote(1, 1, VoteKind::Prevote, Some(2))), None, None],
-        pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+        pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_refused: Vec::new(), rx_weights: Vec::new(),
         selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+        key: Keys { watch: KeyWatch },
     };
     if signed { e.own[1] = Some(own); }
     let expected = flatten(&c, f);
@@ -186,7 +201,7 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     let rejected_group = groups.iter().any(|g| !g.votes.is_empty() && !independent_group(&c, *g));
     let jumped = target > 1;
     e.clear_rx();
-    assert!(e.rx_positions.is_empty() && e.rx_weights.is_empty());
+    assert!(e.rx_positions.is_empty() && e.rx_refused.is_empty() && e.rx_weights.is_empty());
     (rejected_group, jumped)
 }
 // This tests the timeout evidence selector, NOT receive_inner's drive/timeout
@@ -231,8 +246,9 @@ fn check_timeout_selection() -> usize {
             pv: vec![None; 4],
             pc: (0..4).map(|s| (retained & (1 << s) != 0)
                 .then_some(vote(s, round, VoteKind::Precommit, Some(2)))).collect(),
-            own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+            own: [None; 3], rx_positions: Vec::new(), rx_refused: Vec::new(), rx_weights: Vec::new(),
             selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+            key: Keys { watch: KeyWatch },
         };
         e.index_frame(f);
         timeout_matches(&mut e, f, &flatten(&c, f));

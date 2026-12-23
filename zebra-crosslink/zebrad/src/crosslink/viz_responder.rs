@@ -800,9 +800,7 @@ impl VizResponder {
         response.pow_peer_count = zebra_state::new_network::POW_PEERS.borrow().len();
         response.node_sync = node_sync_for_gui(*zebra_state::new_network::SYNC_SIGNAL.lock().unwrap());
         response.mempool_tx_strings = mempool_tx_strings.clone();
-        response.pos_tip_signers = internal.fat_pointer_to_tip().signatures.iter()
-            .map(|sig| sig.pub_key)
-            .collect();
+        response.pos_tip_signers = internal.signer_identities(&internal.fat_pointer_to_tip());
         response.bc_tip_roster = self.bc_tip_roster.clone();
         response.bc_tip_signers = self.bc_tip_signers.clone();
         response.instr_strings = LOADED_INSTR_STRINGS.lock().unwrap().clone();

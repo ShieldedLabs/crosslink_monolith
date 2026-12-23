@@ -9,7 +9,8 @@ use zebra_chain::{
     amount::{
         Amount, DeferredPoolBalanceChange, Error as AmountError, NegativeAllowed, NonNegative,
     },
-    block::{Block, Hash, Header, Height},
+    block::{max_block_bytes_at, Block, Hash, Header, Height},
+    serialization::ZcashSerialize as _,
     parameters::{
         subsidy::{
             founders_reward, founders_reward_address, funding_stream_values, FundingStreamReceiver,
@@ -149,21 +150,33 @@ pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error
     header.solution.check(header)
 }
 
-/// Returns `Ok(())` if the fat pointer `block` carries has no more signatures than `network`'s
-/// active roster has seats. Parsing bounds the count only by `FAT_POINTER_SIGNATURES_MAX`, having
-/// no network to read the roster cap from, so this is where the network's own cap applies, at
-/// every height.
+/// Returns `Ok(())` if the certificate of `block`'s fat pointer sets no bit at or past the last
+/// seat of `network`'s active roster (`Certificate::fits_active_roster`). Parsing bounds the bitmap
+/// only by its fixed 128 seats, having no network to read the roster cap from, so this is where
+/// the network's own cap applies, at every height.
 pub fn fat_pointer_fits_active_roster(block: &Block, network: &Network, hash: &Hash) -> Result<(), BlockError> {
     let params = network.crosslink_parameters();
-    let fat_pointer = &block.fat_pointer_to_tfc;
-    if fat_pointer.fits_active_roster(&params) {
+    if block.fat_pointer_to_tfc.certificate.fits_active_roster(&params) {
         Ok(())
     } else {
         Err(BlockError::FatPointerExceedsActiveRoster {
             hash: *hash,
-            signatures: fat_pointer.signatures.len(),
+            positions: block.fat_pointer_to_tfc.certificate.positions().collect(),
             cap: params.active_roster_max_n,
         })
+    }
+}
+
+/// Returns `Ok(())` if `block` is no larger, serialized, than a block at `height` may be
+/// ([`max_block_bytes_at`]): before FeaturenetUpgrade3 the featurenet's smaller limit, which a block
+/// that parses can still exceed.
+pub fn size_is_valid(block: &Block, network: &Network, height: Height, hash: &Hash) -> Result<(), BlockError> {
+    let size = block.zcash_serialized_size() as u64;
+    let limit = max_block_bytes_at(network, height);
+    if size <= limit {
+        Ok(())
+    } else {
+        Err(BlockError::TooLarge { hash: *hash, height, size, limit })
     }
 }
 

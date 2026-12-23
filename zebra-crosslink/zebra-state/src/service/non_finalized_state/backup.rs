@@ -495,10 +495,10 @@ mod atomic_backup_tests {
     use std::sync::Arc;
     use zebra_chain::{
         amount::Amount,
-        block::{Block, FatPointerSignature, PubKeyID},
+        block::Block,
         serialization::ZcashDeserializeInto,
     };
-    use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, TFCHash};
+    use zcash_primitives::bft::{scheme::TaggedSignature, BftHeight64, Certificate, FatPointerToTFC, TFCHash};
 
     #[test]
     fn backup_witness_binds_the_exact_pointer_and_rejects_corruption() {
@@ -513,10 +513,7 @@ mod atomic_backup_tests {
             TFCHash([7; 32]),
             BftHeight64(1),
             0,
-            &[FatPointerSignature {
-                pub_key: PubKeyID([3; 32]),
-                vote_signature: [9; 64],
-            }],
+            Certificate::from_signers([(0, TaggedSignature::ed25519([9; 64]))]).unwrap(),
         );
         block.fat_pointer_to_tfc = pointer.clone();
         let mut bitmap = [0; 32];
