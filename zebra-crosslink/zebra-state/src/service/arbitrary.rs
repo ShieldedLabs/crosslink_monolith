@@ -234,6 +234,14 @@ fn committing(
             };
             std::future::ready(result.map_err(BoxError::from)).boxed()
         }
+        Request::CommitContextuallyVerifiedBlock(block) => {
+            let hash = block.hash;
+            let result = block_writer
+                .handle_commit((*block).into())
+                .map(|()| Response::Committed(hash))
+                .map_err(CommitSemanticallyVerifiedError::from);
+            std::future::ready(result.map_err(BoxError::from)).boxed()
+        }
         request => state.call(request),
     }))
 }

@@ -71,7 +71,7 @@ fn block_with_fee(
         HEIGHT,
     ));
     let genesis = block::genesis::regtest_genesis_block();
-    let mut header = *genesis.header;
+    let mut header = (*genesis.header).clone();
     header.previous_block_hash = genesis.hash();
     let transactions = vec![coinbase, transaction];
     header.merkle_root = transactions.iter().map(|tx| tx.hash()).collect();

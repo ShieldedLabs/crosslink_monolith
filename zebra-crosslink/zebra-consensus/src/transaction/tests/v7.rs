@@ -76,6 +76,11 @@ type Utxos = HashMap<transparent::OutPoint, transparent::OrderedUtxo>;
 /// [`NU8_HEIGHT`].
 pub(crate) fn network() -> Network {
     test_networks::with_activations(ConfiguredActivationHeights {
+        nu5: Some(5),
+        nu6: Some(5),
+        nu6_1: Some(5),
+        nu6_2: Some(5),
+        nu6_3: Some(5),
         nu7: Some(5),
         nu8: Some(NU8_HEIGHT.0),
         ..Default::default()

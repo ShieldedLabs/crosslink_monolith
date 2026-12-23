@@ -282,21 +282,33 @@ impl Node {
             panic!("expected chain info")
         };
         let auth_root = block.auth_data_root();
+        let height = block.coinbase_height().expect("the block has a coinbase");
+        let terminator = if self.network.crosslink_is_active(height) {
+            zebra_chain::block::fat_pointer_history::crosslink(
+                &zebra_chain::block::fat_pointer_history::History::new(
+                    zebra_chain::block::fat_pointer_history::Layer::Pow,
+                )
+                .root(),
+            )
+        } else {
+            [0; 32]
+        };
         let header = Arc::make_mut(&mut Arc::make_mut(&mut block).header);
         header.previous_block_hash = info.tip_hash;
         header.time = info.cur_time.into();
         header.difficulty_threshold = info.expected_difficulty;
-        header.commitment_bytes =
+        header.commitment_bytes = if height == Height(1) {
+            block::CHAIN_HISTORY_ACTIVATION_RESERVED
+        } else {
             <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                 &info
                     .chain_history_root
                     .unwrap_or(block::CHAIN_HISTORY_ACTIVATION_RESERVED.into()),
                 &auth_root,
-                &zebra_chain::block::fat_pointer_history::crosslink(
-                    &zebra_chain::block::fat_pointer_history::History::new(zebra_chain::block::fat_pointer_history::Layer::Pow).root(),
-                ),
+                &terminator,
             ))
-            .into();
+        }
+        .into();
         block
     }
 
@@ -480,10 +492,22 @@ fn nu8_state_keeps_a_chain_of_v7_coinbases() {
             };
             let mut transactions = vec![coinbase.clone()];
 
-            // The first V7 coinbase has 99 confirmations at this height.
-            if height == NU8 + 99 {
+            // The first V7 coinbase is one block short of the current maturity rule.
+            if height == NU8 + zebra_chain::transparent::MIN_TRANSPARENT_COINBASE_MATURITY - 1 {
                 let created = &blocks[NU8 as usize].transactions[0];
+                let outpoint = transparent::OutPoint { hash: created.hash(), index: 0 };
+                let zs::ReadResponse::UnspentBestChainUtxo(Some(coin)) = node
+                    .read(zs::ReadRequest::UnspentBestChainUtxo(outpoint)).await else {
+                    panic!("the first V7 coinbase output is available")
+                };
+                assert_eq!((coin.height, coin.from_coinbase), (Height(NU8), true));
                 let early = spend(&network, height, created, SPENDS[0].2, true);
+                assert_eq!(early.spent_outpoints().collect::<Vec<_>>(), vec![outpoint]);
+                assert!(zs::check::transparent_coinbase_spend(
+                    outpoint,
+                    transparent::CoinbaseSpendRestriction::CheckCoinbaseMaturity { spend_height: Height(height) },
+                    &coin,
+                ).is_err());
                 let immature = "ImmatureTransparentCoinbaseSpend";
                 let error = node.mempool(height, &early).await.unwrap_err();
                 assert!(error.contains(immature), "{error}");
@@ -566,10 +590,18 @@ fn nu8_state_keeps_a_chain_of_v7_coinbases() {
     // Without the backup, the state only has its database. It accepts the next blocks again.
     let node = Node::open(&network, dir.path(), false);
     zebra_test::MULTI_THREADED_RUNTIME.block_on(async {
-        node.check_balances(FINALIZED_TIP, balances[FINALIZED_TIP as usize])
+        let zs::ReadResponse::Tip(Some((restored_tip, _))) = node.read(zs::ReadRequest::Tip).await else {
+            panic!("the database has a finalized tip")
+        };
+        let zs::ReadResponse::Tip(Some((finalized_tip, _))) = node.read(zs::ReadRequest::FinalizedTip).await else {
+            panic!("the database has a finalized tip")
+        };
+        assert_eq!(restored_tip, finalized_tip, "the backup-free reopen has no non-finalized blocks");
+        assert!(restored_tip.0 >= FINALIZED_TIP && restored_tip.0 < TIP);
+        node.check_balances(restored_tip.0, balances[restored_tip.0 as usize])
             .await;
-        node.check_coinbases(&blocks, &outputs, FINALIZED_TIP).await;
-        for height in FINALIZED_TIP + 1..=FINALIZED_TIP + 20 {
+        node.check_coinbases(&blocks, &outputs, restored_tip.0).await;
+        for height in restored_tip.0 + 1..=restored_tip.0 + 20 {
             let request = Request::Commit(blocks[height as usize].clone());
             node.verifier()(request).await.unwrap();
             node.check_balances(height, balances[height as usize]).await;

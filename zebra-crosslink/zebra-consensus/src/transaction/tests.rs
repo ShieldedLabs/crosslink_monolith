@@ -1058,7 +1058,7 @@ async fn mempool_rejects_oversized_staking_amount() {
         .activation_height()
         .expect("regtest bootstraps BFT from the chain");
     let result = verifier
-        .oneshot(MempoolRequest { transaction: transaction.into(), height: Height(activation_height) })
+        .oneshot(MempoolRequest { transaction: Arc::new(transaction).into(), height: Height(activation_height) })
         .await;
 
     assert!(
@@ -7337,7 +7337,7 @@ async fn mempool_request_checks_the_state_before_its_scripts() {
             .expect("verifier should ask the state about nullifiers and anchors")
     });
 
-    let verification = verifier.oneshot(MempoolRequest { transaction: tx.into(), height });
+    let verification = verifier.oneshot(MempoolRequest { transaction: Arc::new(tx).into(), height });
     tokio::pin!(verification);
 
     let early = timeout(std::time::Duration::from_secs(2), &mut verification).await;
@@ -7420,7 +7420,7 @@ async fn mempool_request_with_a_failing_script_is_a_script_failure_the_peer_is_h
             .respond(zebra_state::Response::ValidBestChainTipNullifiersAndAnchors);
     });
 
-    let result = timeout(test_timeout(), verifier.oneshot(MempoolRequest { transaction: tx.into(), height }))
+    let result = timeout(test_timeout(), verifier.oneshot(MempoolRequest { transaction: Arc::new(tx).into(), height }))
         .await
         .expect("the verification completes");
     assert_eq!(result, Err(TransactionError::Script(zebra_script::Error::ScriptInvalid)));

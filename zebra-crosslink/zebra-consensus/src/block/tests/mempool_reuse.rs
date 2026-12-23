@@ -119,7 +119,7 @@ fn block_with(
         height,
     ));
     let genesis = block::genesis::regtest_genesis_block();
-    let mut header = *genesis.header;
+    let mut header = (*genesis.header).clone();
     header.previous_block_hash = genesis.hash();
     let transactions: Vec<_> = std::iter::once(coinbase).chain(spends).collect();
     header.merkle_root = transactions.iter().map(|tx| tx.hash()).collect();

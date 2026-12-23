@@ -90,6 +90,12 @@ pub(crate) static KEY: LazyLock<PqSigningKey> =
 /// Returns a Regtest network that activates NU8, and every upgrade after Canopy, at [`NU8`].
 pub(crate) fn network() -> Network {
     test_networks::with_activations(ConfiguredActivationHeights {
+        nu5: Some(NU8.0),
+        nu6: Some(NU8.0),
+        nu6_1: Some(NU8.0),
+        nu6_2: Some(NU8.0),
+        nu6_3: Some(NU8.0),
+        nu7: Some(NU8.0),
         nu8: Some(NU8.0),
         ..Default::default()
     })
@@ -813,6 +819,11 @@ async fn a_valid_pq_spend_one_block_before_nu8_fails_without_a_script_error() {
     let spend = standard_pq_spend();
     let nu8_after = |nu7: Option<u32>| {
         test_networks::with_activations(ConfiguredActivationHeights {
+            nu5: Some(nu7.unwrap_or(NU8.0)),
+            nu6: Some(nu7.unwrap_or(NU8.0)),
+            nu6_1: Some(nu7.unwrap_or(NU8.0)),
+            nu6_2: Some(nu7.unwrap_or(NU8.0)),
+            nu6_3: Some(nu7.unwrap_or(NU8.0)),
             nu7,
             nu8: Some(NU8.0),
             ..Default::default()

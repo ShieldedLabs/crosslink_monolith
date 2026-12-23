@@ -129,7 +129,7 @@ fn block_with(network: &Network, transactions: Vec<Arc<Transaction>>) -> Arc<Blo
     // Regtest checks no proof of work, so the genesis block's header is valid at any height.
     let genesis = block::genesis::regtest_genesis_block();
     assert_eq!(genesis.hash(), network.genesis_hash());
-    let mut header = *genesis.header;
+    let mut header = (*genesis.header).clone();
     header.previous_block_hash = genesis.hash();
     header.merkle_root = transactions.iter().map(|tx| tx.hash()).collect();
 

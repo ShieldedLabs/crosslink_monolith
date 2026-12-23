@@ -506,21 +506,32 @@ fn nu8_state_value_pools_follow_v7_transactions() {
                 panic!("expected chain info")
             };
             let auth_root = block.auth_data_root();
+            let terminator = if network.crosslink_is_active(height) {
+                zebra_chain::block::fat_pointer_history::crosslink(
+                    &zebra_chain::block::fat_pointer_history::History::new(
+                        zebra_chain::block::fat_pointer_history::Layer::Pow,
+                    )
+                    .root(),
+                )
+            } else {
+                [0; 32]
+            };
             let header = Arc::make_mut(&mut Arc::make_mut(&mut block).header);
             header.previous_block_hash = info.tip_hash;
             header.time = info.cur_time.into();
             header.difficulty_threshold = info.expected_difficulty;
-            header.commitment_bytes =
+            header.commitment_bytes = if height == Height(1) {
+                block::CHAIN_HISTORY_ACTIVATION_RESERVED
+            } else {
                 <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                     &info
                         .chain_history_root
                         .unwrap_or(block::CHAIN_HISTORY_ACTIVATION_RESERVED.into()),
                     &auth_root,
-                    &zebra_chain::block::fat_pointer_history::crosslink(
-                        &zebra_chain::block::fat_pointer_history::History::new(zebra_chain::block::fat_pointer_history::Layer::Pow).root(),
-                    ),
+                    &terminator,
                 ))
-                .into();
+            }
+            .into();
 
             let transactions = BlockTxVerifier::new(&network, state.clone());
             let transactions = tower::buffer::Buffer::new(transactions, 1);
