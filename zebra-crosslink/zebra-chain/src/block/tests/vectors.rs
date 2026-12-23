@@ -1257,7 +1257,7 @@ fn nsm_seed_reissuance_and_funding_follow_the_parent() -> Result<(), Box<dyn std
     let before_seed = ValueBalance::zero();
     let header: Header = zebra_test::vectors::DUMMY_HEADER.zcash_deserialize_into()?;
     let make_block = |height, outputs| Block {
-        header: Arc::new(header),
+        header: Arc::new(header.clone()),
         fat_pointer_to_tfc: crate::block::FatPointerToTFC::null(),
         transactions: vec![Arc::new(Transaction::test_v1(
             vec![transparent::Input::Coinbase {

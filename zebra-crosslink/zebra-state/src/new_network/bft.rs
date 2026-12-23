@@ -4904,6 +4904,7 @@ mod tests {
         let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
         Parameters::build()
             .with_network_name("HostBoundaryTest").unwrap()
+            .with_slow_start_interval(Height::MIN)
             .with_genesis_hash(host_pow_block(0).hash()).unwrap()
             .with_activation_heights(ConfiguredActivationHeights {
                 sapling: Some(1), canopy: Some(last + 1), ..Default::default()
@@ -5516,6 +5517,7 @@ mod tests {
     #[test]
     fn a_tie_at_the_roster_cap_seats_the_larger_identity() {
         let network = zebra_chain::parameters::testnet::Parameters::build()
+            .with_slow_start_interval(Height::MIN)
             .with_crosslink_parameters(ZcashCrosslinkParameters { active_roster_max_n: 2, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS })
             .unwrap()
             .to_network()

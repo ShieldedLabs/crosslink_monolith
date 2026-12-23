@@ -19,6 +19,7 @@ fn spacing_uses_candidate_height_across_nu_boundary() {
     let candidate_block_height = Height(1_000_001);
 
     let network = Parameters::build()
+        .with_slow_start_interval(Height::MIN)
         .with_activation_heights(ConfiguredActivationHeights {
             before_overwinter: Some(1),
             sapling: Some(2),

@@ -156,7 +156,7 @@ fn v5_coinbase(height: Height) -> Arc<Transaction> {
 /// Returns a block with `transactions` and the header of the Regtest genesis block, apart from
 /// its Merkle root.
 fn block_with(transactions: Vec<Arc<Transaction>>) -> Arc<Block> {
-    let mut header = *regtest_genesis_block().header;
+    let mut header = (*regtest_genesis_block().header).clone();
     header.merkle_root = transactions.iter().map(|tx| tx.hash()).collect();
 
     Arc::new(Block {

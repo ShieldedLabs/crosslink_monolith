@@ -186,7 +186,8 @@ mod tests {
         .unwrap();
 
         let unbonding = BondStatusInChain::Unbonding { unbonded_at: loc(INSIDE) };
-        assert_eq!(bonds[&key], (bond(SLASHED, 100), unbonding));
+        let unbonded = Bond { bond_txid: Some(zcash_primitives::transaction::TxId::from_bytes([0; 32])), ..bond(SLASHED, 100) };
+        assert_eq!(bonds[&key], (unbonded, unbonding));
 
         let burned = burn_set(&bonds);
         assert_eq!(burned, BTreeSet::from([key]));

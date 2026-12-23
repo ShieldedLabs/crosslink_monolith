@@ -406,7 +406,7 @@ proptest! {
             prop_assert_eq!(read.zcash_serialize_to_vec().is_ok(), pointer.certificate.is_empty());
 
             let mut damaged = bytes.clone();
-            damaged[block.header.zcash_serialized_size() + changed] ^= 1 << bit;
+            damaged[block.header.zcash_serialized_size() + changed] ^= 1u8 << bit;
             if let Ok(read) = Block::zcash_deserialize_without_signatures(&damaged) {
                 prop_assert_eq!(read.zcash_serialize_without_signatures()?, damaged);
             }

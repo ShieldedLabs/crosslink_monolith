@@ -97,6 +97,7 @@ fn configured_network_state_paths_are_isolated() {
         testnet::Parameters::build()
             .with_network_magic(Magic([byte; 4]))
             .unwrap()
+            .with_slow_start_interval(zebra_chain::block::Height::MIN)
             .to_network()
             .unwrap()
     });

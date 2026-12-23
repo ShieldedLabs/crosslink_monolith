@@ -40,6 +40,7 @@ fn only_mainnet_mining_requires_sync_and_a_recent_tip() {
     let custom_testnet = testnet::Parameters::build()
         .with_network_name("MiningTestnet")
         .expect("custom network name is valid")
+        .with_slow_start_interval(Height::MIN)
         .to_network()
         .expect("custom Testnet parameters are valid");
     for network in [
@@ -68,6 +69,7 @@ fn only_mainnet_mining_requires_sync_and_a_recent_tip() {
     let regtest = Network::new_regtest(Default::default());
     let pow_disabled = testnet::Parameters::build()
         .with_disable_pow(true)
+        .with_slow_start_interval(Height::MIN)
         .to_network()
         .expect("PoW-disabled Testnet parameters are valid");
     for network in [regtest, pow_disabled] {

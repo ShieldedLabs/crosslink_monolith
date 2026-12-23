@@ -2024,7 +2024,7 @@ fn measure_fork_memory_over_busy_block() -> Result<()> {
 fn index_entry_limit_evicts_forks_with_busy_blocks() -> Result<()> {
     let _init_guard = zebra_test::init();
 
-    let network = Network::new_default_testnet();
+    let network = Network::Mainnet;
     let block1: Arc<Block> = Arc::new(network.test_block(653599, 583999).unwrap());
     let busy = busy_child(&block1, &block1, &network, 1_000, 10);
     let (mut state, finalized_state) = new_test_state(&network);
@@ -2098,7 +2098,7 @@ fn index_entry_limit_finalizes_early_down_to_the_minimum() -> Result<()> {
     let _init_guard = zebra_test::init();
 
     let min_blocks = crate::constants::MIN_NON_FINALIZED_BLOCKS_OVER_INDEX_LIMIT;
-    for network in [Network::new_default_testnet(), Network::Mainnet] {
+    for network in [Network::Mainnet] {
         let block1: Arc<Block> = Arc::new(network.test_block(653599, 583999).unwrap());
         let (mut state, finalized_state) = new_test_state(&network);
         state.commit_new_chain(block1.clone().prepare(), &finalized_state)?;

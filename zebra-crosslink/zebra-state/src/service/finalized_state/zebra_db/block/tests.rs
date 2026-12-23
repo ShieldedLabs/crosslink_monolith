@@ -28,9 +28,12 @@ fn transaction_read_ignores_blocks_above_its_chain_snapshot() {
 
     let _guard = zebra_test::init();
     let mut state = NonFinalizedState::new(&Mainnet, Default::default());
-    let finalized = FinalizedState::new(
+    // The batch below writes no note commitment trees, which the check at shutdown looks for.
+    let finalized = FinalizedState::new_with_debug(
         &Config::ephemeral(),
         &Mainnet,
+        true,
+        false,
     )
     .unwrap();
     finalized.set_finalized_value_pool(ValueBalance::<NonNegative>::fake_populated_pool());
