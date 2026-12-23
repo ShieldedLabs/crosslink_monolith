@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 35;
+const DATABASE_FORMAT_VERSION: u64 = 36;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,9 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 36.0.0: the column family of bonds is named `bond_by_key`. No compatibility code: a 35.x
+///   database is not opened or converted, and the node starts a new one under `v36`, so it
+///   resyncs.
 /// - 35.1.0: Adds the `pow_certificate_history` column family: PoW certificate roots by height
 ///   and the current frontier. The upgrade starts with an empty history, so older blocks need no
 ///   backfill. Created empty when the database is opened.
@@ -132,7 +135,7 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 0;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

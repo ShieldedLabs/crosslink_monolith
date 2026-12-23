@@ -8345,7 +8345,7 @@ enum HotKeyDefect {
 fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: bool) {
     set_test_name(name);
     const SEED: &[u8] = b"hot-key finalizer";
-    const UNSTAKED_SEED: &[u8] = b"unbonded hot-key finalizer";
+    const UNSTAKED_SEED: &[u8] = b"unstaked hot-key finalizer";
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
@@ -8372,7 +8372,7 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
             gen.next_upgrade(),
             &[b"bond to ", SEED].concat(),
             zebrad::crosslink::test_format::test_finalizer_address(SEED),
-            zebrad::crosslink::test_format::test_finalizer_address(b"retargeted hot-key finalizer"),
+            zebrad::crosslink::test_format::test_finalizer_address(b"redelegated hot-key finalizer"),
             &bond,
         );
         tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[redelegate]), 0);

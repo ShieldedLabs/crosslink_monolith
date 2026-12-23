@@ -3532,7 +3532,7 @@ fn replayed_redelegate(blocks_between: u32) -> Vec<u8> {
     while (g.height() + 1) % staking.period >= staking.day_window {
         mine(&mut g, &mut c, &[]);
     }
-    let seed = b"crosslink fuzz replayed retarget".to_vec();
+    let seed = b"crosslink fuzz replayed redelegate".to_vec();
     let (create, _) = fuzz_create(&g, &mut c, &seed, 0, false);
     let created = TxId::from(create.hash());
     assert!(mine(&mut g, &mut c, &[create]));

@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The name of the bond by key column family.
-pub const BOND_BY_KEY: &str = "delegation_bond_by_key";
+pub const BOND_BY_KEY: &str = "bond_by_key";
 
 /// The name of the bond status by key column family.
 pub const BOND_STATUS_BY_KEY: &str = "bond_status_by_key";

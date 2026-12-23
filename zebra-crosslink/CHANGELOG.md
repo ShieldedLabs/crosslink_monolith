@@ -20,12 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 35.1.0: finalizer addresses are 48-byte zfinv2 addresses, a
+- The state database format is 36.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
   stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
   snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
   key, in roster order and whatever slash forks the node is configured with, and the key versions
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
-  certificate history's roots by height and its frontier. A 34.x or older database is not opened
+  certificate history's roots by height and its frontier. A 35.x or older database is not opened
   or converted; the node starts a new one and resyncs.
 - A block may be 2,000,000 bytes, the Zcash limit, where it was 100,000. A transaction too large to
   parse is reported as larger than the largest block. Merge only for a new chain

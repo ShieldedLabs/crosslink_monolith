@@ -112,7 +112,7 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "tip_chain_value_pool",
     BLOCK_INFO,
     // Bonds
-    "delegation_bond_by_key",
+    "bond_by_key",
     "bond_status_by_key",
     "aggregated_stakes_by_hash",
     "finalizer_reward_by_key",
