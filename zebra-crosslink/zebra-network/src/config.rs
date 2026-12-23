@@ -655,15 +655,17 @@ impl DCrosslinkParameters {
         let BftBootstrap::FromChain { activation_height, roster_offset, finality_offset } = prototype.bootstrap else {
             unreachable!("the prototype bootstraps BFT from the chain")
         };
+        let bootstrap = BftBootstrap::FromChain {
+            activation_height: self.bootstrap_activation_height.unwrap_or(activation_height),
+            roster_offset: self.bootstrap_roster_offset.unwrap_or(roster_offset),
+            finality_offset: self.bootstrap_finality_offset.unwrap_or(finality_offset),
+        };
         ZcashCrosslinkParameters {
             bc_confirmation_depth_sigma: self
                 .bc_confirmation_depth_sigma
                 .unwrap_or(prototype.bc_confirmation_depth_sigma),
-            bootstrap: BftBootstrap::FromChain {
-                activation_height: self.bootstrap_activation_height.unwrap_or(activation_height),
-                roster_offset: self.bootstrap_roster_offset.unwrap_or(roster_offset),
-                finality_offset: self.bootstrap_finality_offset.unwrap_or(finality_offset),
-            },
+            bootstrap,
+            finality_wait: bootstrap.finality_wait(),
             staking: StakingParameters {
                 period: self.staking_period.unwrap_or(prototype.staking.period),
                 day_window: self.staking_day_window.unwrap_or(prototype.staking.day_window),

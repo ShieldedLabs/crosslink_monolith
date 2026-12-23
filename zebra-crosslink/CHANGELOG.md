@@ -29,11 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   or converted; the node starts a new one and resyncs.
 - A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
   A network must leave more than 1000 blocks between the height that picks the first roster and the
-  height where BFT starts. A custom test network with a smaller gap does not start. Merge only for a
-  new chain.
+  height where BFT starts. A custom test network with a smaller gap does not start. Nightly leaves
+  101, for testing: a reorganization there deeper than 100 blocks could change the first roster
+  after BFT has started. Merge only for a new chain.
 - Crosslink is one network upgrade, `Crosslink`, with consensus branch ID `0xc9c6a952`. Every
   Crosslink rule holds from its activation height, 150 on Nightly, and below it a block follows
-  Zcash's rules. The first roster and the start of BFT are offsets from that height, 150 and 1,151 on
+  Zcash's rules. The first roster and the start of BFT are offsets from that height, 150 and 251 on
   Nightly. In `[network.testnet_parameters.crosslink]`, delete `bootstrap_staking_height` and
   `bootstrap_roster_height`, set `bootstrap_activation_height` to the height where staking opens, and
   set `bootstrap_roster_offset` and `bootstrap_finality_offset`. Merge only for a new chain.

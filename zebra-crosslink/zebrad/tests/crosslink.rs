@@ -189,6 +189,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
 const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters =
     zcash_primitives::bft::ZcashCrosslinkParameters {
         bootstrap: PROTOTYPE_PARAMETERS.bootstrap,
+        finality_wait: PROTOTYPE_PARAMETERS.finality_wait,
         ..HARNESS_PARAMETERS
     };
 
