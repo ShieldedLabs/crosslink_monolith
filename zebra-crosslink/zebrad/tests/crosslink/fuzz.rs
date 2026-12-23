@@ -3671,6 +3671,62 @@ fn crosslink_fuzz_directed_first_bond_spend_names_its_finalized_create() {
 // replay of the chain says it holds, and mostly tries a random other amount first, which must be
 // refused.
 
+/// A bond that is made and unbonded before a test withdraws it.
+struct WithdrawnBond {
+    seed: Vec<u8>,
+    made_at: u32,
+    unbonded_at: u32,
+    amount: u64,
+    target: zcash_primitives::bft::FinalizerAddress,
+    /// Its latest action: the create, then the unbonding.
+    prior: Option<Arc<Transaction>>,
+}
+
+/// Extends `chain`, the blocks from height 1 on, to just below `end`, making and unbonding `bonds`
+/// at their heights.
+fn mine_bonds(gen: &mut BlockGen, chain: &mut Vec<Arc<Block>>, bonds: &mut [WithdrawnBond], end: u32) {
+    let key = TestKey::new(b"crosslink test miner");
+    while chain.len() as u32 + 1 < end {
+        let next_height = chain.len() as u32 + 1;
+        let upgrade = gen.next_upgrade();
+        let mut txs = Vec::new();
+        let making = bonds.iter().filter(|bond| bond.made_at == next_height).count();
+        if making != 0 {
+            let coins = gen.mature_coinbases_for(&key);
+            assert!(coins.len() >= making, "a staking period matures a coinbase for each bond");
+            for (bond, coin) in bonds.iter_mut().filter(|bond| bond.made_at == next_height).zip(coins) {
+                let create = staking_tx_create_bond_funded(upgrade, &bond.seed, bond.target, bond.amount, &key, coin);
+                bond.prior = Some(create.clone());
+                txs.push(create);
+            }
+        }
+        for bond in bonds.iter_mut().filter(|bond| bond.unbonded_at == next_height) {
+            let unbond = staking_tx_unbond(upgrade, &bond.seed, bond.prior.as_ref().expect("made a day earlier"));
+            bond.prior = Some(unbond.clone());
+            txs.push(unbond);
+        }
+        chain.push(gen.next_block_with_txs(&key.address(), &txs));
+    }
+}
+
+/// The staking state at the tip of `chain`, the blocks from height 1 on.
+fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Block>]) -> zebra_state::StakingReplay {
+    let mut replay = zebra_state::StakingReplay::new(&Default::default(), slash_analysis_window);
+    for (i, block) in chain.iter().enumerate() {
+        let block_at = |at: zebra_chain::block::Height| chain[at.0 as usize - 1].clone();
+        replay
+            .apply_block(network, zebra_chain::block::Height(i as u32 + 1), block, true, block_at)
+            .expect("the generated chain replays");
+    }
+    replay
+}
+
+/// What `replay` says the bond `seed` names holds.
+fn bond_holds(replay: &zebra_state::StakingReplay, seed: &[u8]) -> u64 {
+    let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(seed).1 .0);
+    u64::from(replay.delegation_bonds[&key].0.amount)
+}
+
 #[test]
 fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
     set_test_name(function_name!());
@@ -3690,36 +3746,25 @@ fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
     // next, at which every bond is older than the action delay.
     let n = 1 + c.below(6);
     let days = |c: &mut Choices, day: u32| day * staking.period + c.below(staking.day_window as usize) as u32;
-    let bonds: Vec<(Vec<u8>, u32, u32)> =
-        (0..n).map(|i| (format!("crosslink fuzz withdrawn bond {i}").into_bytes(), days(&mut c, 1), days(&mut c, 2))).collect();
-    let last_unbond = bonds.iter().map(|bond| bond.2).max().expect("there is a bond");
+    let mut bonds: Vec<WithdrawnBond> = (0..n)
+        .map(|i| WithdrawnBond {
+            seed: format!("crosslink fuzz withdrawn bond {i}").into_bytes(),
+            made_at: days(&mut c, 1),
+            unbonded_at: days(&mut c, 2),
+            amount: 10u64.pow(2 + c.below(7) as u32),
+            target: fuzz_finalizer(c.below(3)),
+            prior: None,
+        })
+        .collect();
+    let last_unbond = bonds.iter().map(|bond| bond.unbonded_at).max().expect("there is a bond");
     let rule = zcash_primitives::bft::WITHDRAWAL_FINALITY.expect("a withdrawal finality rule is selected");
-    let required = bonds.iter().map(|bond| staking.withdrawal_required_finalized(rule, bond.2)).max().expect("there is a bond");
+    let required = bonds.iter().map(|bond| staking.withdrawal_required_finalized(rule, bond.unbonded_at)).max().expect("there is a bond");
     // An unbonding late in its day matures late in the next one, but still in it.
     let withdraw_from = (3 * staking.period).max(required + sigma + 2).max(last_unbond + staking.action_delay);
-    let mut prior: Vec<Option<Arc<Transaction>>> = vec![None; n];
-    while gen.tip.coinbase_height().expect("generated blocks have a height").0 + 1 < withdraw_from - 1 {
-        let next_height = chain.len() as u32 + 1;
-        let upgrade = gen.next_upgrade();
-        let making: Vec<usize> = (0..n).filter(|&i| bonds[i].1 == next_height).collect();
-        let mut txs = Vec::new();
-        if !making.is_empty() {
-            let coins = gen.mature_coinbases_for(&key);
-            assert!(coins.len() >= making.len(), "a staking period matures a coinbase for each bond");
-            for (&i, coin) in making.iter().zip(coins) {
-                let amount = 10u64.pow(2 + c.below(7) as u32);
-                let create = staking_tx_create_bond_funded(upgrade, &bonds[i].0, fuzz_finalizer(c.below(3)), amount, &key, coin);
-                prior[i] = Some(create.clone());
-                txs.push(create);
-            }
-        }
-        for i in (0..n).filter(|&i| bonds[i].2 == next_height) {
-            let unbond = staking_tx_unbond(upgrade, &bonds[i].0, prior[i].as_ref().expect("made a day earlier"));
-            prior[i] = Some(unbond.clone());
-            txs.push(unbond);
-        }
-        chain.push(gen.next_block_with_txs(&miner, &txs));
-        tf.push_instr_load_pow(&gen.tip, 0);
+    let loaded = chain.len();
+    mine_bonds(&mut gen, &mut chain, &mut bonds, withdraw_from - 1);
+    for block in &chain[loaded..] {
+        tf.push_instr_load_pow(block, 0);
     }
 
     let tail = &chain[required as usize..(required + sigma) as usize];
@@ -3735,22 +3780,13 @@ fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
     }
     while !order.is_empty() {
         // An unbonding bond earns nothing, so what it holds does not depend on when it withdraws.
-        let mut replay = zebra_state::StakingReplay::new(&Default::default(), staking.slash_analysis_window());
-        for (i, block) in chain.iter().enumerate() {
-            let block_at = |at: zebra_chain::block::Height| chain[at.0 as usize - 1].clone();
-            replay
-                .apply_block(&network, zebra_chain::block::Height(i as u32 + 1), block, true, block_at)
-                .expect("the generated chain replays");
-        }
-        let holds = |i: usize| {
-            let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].0).1 .0);
-            u64::from(replay.delegation_bonds[&key].0.amount)
-        };
+        let replay = replay_staking(&network, staking.slash_analysis_window(), &chain);
+        let holds = |i: usize| bond_holds(&replay, &bonds[i].seed);
         // At least enough at once that they all fit in the day.
         let at_once = (n.div_ceil(2) + c.below(n)).min(order.len());
         let now: Vec<usize> = order.drain(..at_once).collect();
         let upgrade = gen.next_upgrade();
-        let withdraw = |i: usize, amount: u64| staking_tx_withdraw(upgrade, &bonds[i].0, amount, 0, prior[i].as_ref().expect("unbonded"));
+        let withdraw = |i: usize, amount: u64| staking_tx_withdraw(upgrade, &bonds[i].seed, amount, 0, bonds[i].prior.as_ref().expect("unbonded"));
         if !c.unusual(64) {
             let i = now[c.below(now.len())];
             let right = holds(i);
@@ -3770,13 +3806,192 @@ fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
         chain.push(point_tip_at_bft(&mut gen, &decision.0.fat_ptr));
         tf.push_instr_load_pow(&gen.tip, 0);
         for i in now {
-            let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].0).1 .0;
+            let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].seed).1 .0;
             tf.push_instr_expect_bond(key, TF_BOND_WITHDRAWN, TEST_STAKE_IGNORED, 0);
         }
     }
     push_staking_totals(&mut tf, &network, staking.slash_analysis_window(), &chain);
     tf.push_instr_expect_staking_replay_matches(0);
     test_bytes(tf.write_to_bytes());
+}
+
+// # Directed: withdrawals on two nodes that hold different TFCs (#513)
+//
+// Whether a block may withdraw a bond follows from the TFC its parent cites. One random chain, with
+// random TFCs finalizing blocks around the unbondings, runs on two nodes. Each node gets each TFC at
+// its own random time, always before the first block that cites it, so one often holds TFCs the
+// other lacks. Both must take and refuse the same withdrawals.
+
+/// The TFCs, citations and withdrawals of a two-node run, drawn before any block is built.
+struct WithdrawalPlan {
+    /// The height each TFC finalizes, increasing.
+    snapshots: Vec<u32>,
+    /// By step, the TFC its block cites.
+    cites: Vec<Option<usize>>,
+    /// By step, a bond to withdraw, and whether the block that does it is valid.
+    offers: Vec<Option<(usize, bool)>>,
+    /// By node and TFC, the step before whose block it arrives; the number of steps for never.
+    arrivals: [Vec<usize>; 2],
+}
+
+impl WithdrawalPlan {
+    fn draw(c: &mut Choices, required: &[u32], steps: usize) -> WithdrawalPlan {
+        let lo = required.iter().min().expect("there is a bond") - 3;
+        let hi = required.iter().max().expect("there is a bond") + 3;
+        let mut snapshots: Vec<u32> = (0..2 + c.below(7)).map(|_| lo + c.below((hi - lo + 1) as usize) as u32).collect();
+        snapshots.sort();
+        snapshots.dedup();
+
+        let (mut cites, mut offers) = (Vec::new(), Vec::new());
+        let mut cited = None;
+        let mut left: Vec<usize> = (0..required.len()).collect();
+        for step in 0..steps {
+            // The first block is a height too early to withdraw in.
+            offers.push((step > 0 && !left.is_empty() && c.below(4) != 0).then(|| {
+                let at = c.below(left.len());
+                let valid = cited.is_some_and(|tfc: usize| snapshots[tfc] >= required[left[at]]);
+                (if valid { left.swap_remove(at) } else { left[at] }, valid)
+            }));
+            if c.below(3) == 0 {
+                let next = cited.map_or(0, |tfc| tfc + 1) + c.below(2);
+                cited = Some(next.min(snapshots.len() - 1));
+            }
+            cites.push(cited);
+        }
+
+        let arrivals = [(); 2].map(|()| {
+            let mut earliest = 0;
+            (0..snapshots.len())
+                .map(|tfc| {
+                    let latest = cites.iter().position(|cite| *cite >= Some(tfc)).unwrap_or(steps);
+                    earliest += c.below(latest - earliest + 1);
+                    earliest
+                })
+                .collect()
+        });
+        WithdrawalPlan { snapshots, cites, offers, arrivals }
+    }
+
+    /// The withdrawals both nodes take while they hold different TFCs, and the ones both refuse
+    /// while just one of them holds a TFC that finalizes far enough.
+    fn told_apart(&self, required: &[u32]) -> (usize, usize) {
+        let held = |node: usize, step: usize| self.arrivals[node].iter().filter(|&&arrival| arrival <= step).count();
+        let (mut taken, mut refused) = (0, 0);
+        for (step, offer) in self.offers.iter().enumerate() {
+            let Some((bond, valid)) = *offer else { continue };
+            let [a, b] = [0, 1].map(|node| held(node, step));
+            let enough = |held: usize| self.snapshots[..held].iter().any(|&snapshot| snapshot >= required[bond]);
+            taken += usize::from(valid && a != b);
+            refused += usize::from(!valid && enough(a) != enough(b));
+        }
+        (taken, refused)
+    }
+}
+
+#[test]
+fn crosslink_fuzz_directed_nodes_holding_different_tfcs_judge_withdrawals_alike() {
+    let params = withdrawal_parameters();
+    let (staking, sigma) = (params.staking, params.bc_confirmation_depth_sigma as u32);
+    let network = regtest_network(&params);
+    let rule = zcash_primitives::bft::WITHDRAWAL_FINALITY.expect("a withdrawal finality rule is selected");
+    let mut c = directed_choices();
+    // Plans are redrawn until one is worth running, which can take more than 4096 bytes.
+    let id = (0..4).fold(0, |id, _| id << 16 | c.below(1 << 16) as u64);
+    let mut c = Choices::from_seed(id, 1 << 20);
+
+    // Every bond is the supplied finalizer's, so its signature alone certifies every TFC.
+    let signing_key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+    let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
+    let day = |c: &mut Choices, day: u32| day * staking.period + c.below(staking.day_window as usize) as u32;
+    let mut bonds: Vec<WithdrawnBond> = (0..2 + c.below(5))
+        .map(|i| WithdrawnBond {
+            seed: format!("crosslink fuzz two-node bond {i}").into_bytes(),
+            made_at: day(&mut c, 1),
+            unbonded_at: day(&mut c, 2),
+            amount: 10u64.pow(2 + c.below(7) as u32),
+            target,
+            prior: None,
+        })
+        .collect();
+    let required: Vec<u32> = bonds.iter().map(|bond| staking.withdrawal_required_finalized(rule, bond.unbonded_at)).collect();
+    // The first step's block is the last below the third staking day, by when every bond's action
+    // delay has passed.
+    let first = (3 * staking.period - 1).max(required.iter().max().expect("there is a bond") + 3 + sigma + 1);
+    let steps = 6 + c.below((3 * staking.period + staking.day_window - first).min(30) as usize - 5);
+    let plan = (0..2_000)
+        .map(|_| WithdrawalPlan::draw(&mut c, &required, steps))
+        .find(|plan| {
+            let (taken, refused) = plan.told_apart(&required);
+            taken >= 1 && refused >= 1
+        })
+        .expect("some plan has a withdrawal of each kind");
+
+    let mut start = TF::new(&params);
+    let mut gen = bonded_start(&mut start, network.clone());
+    let mut chain: Vec<Arc<Block>> =
+        generated_blocks(&start.write_to_bytes()).into_iter().map(|(_, _, block)| Arc::new(block)).collect();
+    mine_bonds(&mut gen, &mut chain, &mut bonds, first);
+    // An unbonding bond earns nothing, so what each holds stays the same until it is withdrawn.
+    let replay = replay_staking(&network, staking.slash_analysis_window(), &chain);
+
+    let (mut bft_height, mut parent) = (0, FatPointerToTFC::null());
+    let tfcs: Vec<TFCAndFatPointerToItWrap> = plan
+        .snapshots
+        .iter()
+        .map(|&snapshot| next_signed_pos_at_round(&mut bft_height, &mut parent, &chain[snapshot as usize..(snapshot + sigma) as usize], 0))
+        .collect();
+
+    // By step, the block that extends the chain, and a refused one offered before it.
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut blocks: Vec<(Option<Arc<Block>>, Arc<Block>)> = Vec::new();
+    for (cite, offer) in plan.cites.iter().zip(&plan.offers) {
+        let cite = cite.map_or_else(FatPointerToTFC::null, |tfc| tfcs[tfc].0.fat_ptr.clone());
+        let withdraw = offer.map(|(i, valid)| {
+            let bond = &bonds[i];
+            let prior = bond.prior.as_ref().expect("unbonded");
+            (staking_tx_withdraw(gen.next_upgrade(), &bond.seed, bond_holds(&replay, &bond.seed), 0, prior), valid)
+        });
+        blocks.push(match withdraw {
+            Some((tx, true)) => (None, cited_block(&mut gen, &miner, &[tx], &cite)),
+            Some((tx, false)) => {
+                let refused = cited_block(&mut gen.clone(), &miner, &[tx], &cite);
+                (Some(refused), cited_block(&mut gen, &miner, &[], &cite))
+            }
+            None => (None, cited_block(&mut gen, &miner, &[], &cite)),
+        });
+    }
+
+    let mut verdicts = Vec::new();
+    for (node, arrivals) in plan.arrivals.iter().enumerate() {
+        let mut tf = TF::new(&params);
+        for block in &chain {
+            tf.push_instr_load_pow(block, 0);
+        }
+        for (step, (refused, block)) in blocks.iter().enumerate() {
+            for (tfc, _) in tfcs.iter().zip(arrivals).filter(|(_, &arrival)| arrival == step) {
+                push_decided_pos(&mut tf, tfc, 0);
+            }
+            if let Some(refused) = refused {
+                tf.push_instr_load_pow(refused, SHOULD_FAIL);
+                tf.push_instr_expect_rejection_reason("withdrawal waits for finality", 0);
+            }
+            tf.push_instr_load_pow(block, 0);
+            if let Some((bond, true)) = plan.offers[step] {
+                let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[bond].seed).1 .0;
+                tf.push_instr_expect_bond(key, TF_BOND_WITHDRAWN, TEST_STAKE_IGNORED, 0);
+            }
+        }
+        tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+        tf.push_instr_expect_staking_replay_matches(0);
+
+        let file = fuzz_dir().join(format!("two-nodes-{id}-{node}.zeccltf"));
+        std::fs::write(&file, tf.write_to_bytes()).expect("the node's file writes");
+        let log = file.with_extension("log");
+        let verdict = run_child(&[("CROSSLINK_FUZZ_FILE", file.display().to_string())], &log);
+        eprintln!("node {node}, holding TFCs from steps {arrivals:?}: {verdict:?}, log {}", log.display());
+        verdicts.push(verdict);
+    }
+    assert_eq!(verdicts, [Verdict::Pass, Verdict::Pass], "both nodes judge every withdrawal by the chain it extends");
 }
 
 /// How often the generator emits each kind of instruction (LOAD_POW and SUBMIT_TX by doorway), with
