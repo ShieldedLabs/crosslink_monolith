@@ -3401,7 +3401,7 @@ async fn bft_await_start(internal_handle: &NodeHandle) {
         return;
     }
     let tip = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await;
-    if !matches!(tip, Ok(Ok(StateResponse::Tip(Some((height, _))))) if height.0 >= activation_height) {
+    if !matches!(tip, Ok(Ok(StateResponse::Tip(Some((height, _))))) if height.0 >= finality_height) {
         return;
     }
     let _ = tokio::time::timeout(NODE_ANSWER_WAIT, async {
