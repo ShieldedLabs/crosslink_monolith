@@ -160,6 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Require Tenderlink recovery after a vote-signing callback error, preserving its durable
+  signing choice.
 - Refresh prospective-finalizer connection protection when BFT advances across a slashfork
   boundary even if the best PoW tip is unchanged, and correct its height conversion.
 - Reject peer-set targets whose derived connection limits overflow or exceed startup channel

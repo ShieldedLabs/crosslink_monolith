@@ -620,6 +620,7 @@ pub trait Sink {
     /// Run the local signer only while the host permits participation. None denotes
     /// a proposal header. A paused host may return Stale before invoking a proposal
     /// signer. This also covers recovery, ENTER and timeout votes for nil.
+    /// A vote-signing error deactivates the engine; recover its durable state before retrying.
     fn with_signing_permit<T>(&self, _kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T>
     where
         Self: Sized,
@@ -1458,12 +1459,21 @@ impl<S: Storage> Engine<S> {
                 // The complete intent/lock/evidence image must precede signing,
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
-                let v = sink.with_signing_permit(Some(k), || {
+                let signed = sink.with_signing_permit(Some(k), || {
                     observe::signing_call(self.d(), intent);
                     let vote = Vote::try_sign(self.c(), &self.key, intent)?;
                     observe::signed_vote("Signed", &vote);
                     Ok(vote)
-                })?;
+                });
+                let v = match signed {
+                    Ok(v) => v,
+                    Err(error) => {
+                        // The callback may fail after signing. Its durable intent must
+                        // survive, and only recovery may finish that pending choice.
+                        self.active = false;
+                        return Err(error);
+                    }
+                };
                 self.store.write_own(k, v.clone())?;
                 self.observe_signed(&v);
                 v
