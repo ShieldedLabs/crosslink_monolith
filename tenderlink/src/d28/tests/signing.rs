@@ -120,7 +120,7 @@ impl Sink for Interrupt {
         if let Some(v) = f.outer {
             observe::signed_vote("Handoff", v);
             if v.content.kind == self.phase {
-                self.sent.push(*v);
+                self.sent.push(v.clone());
             }
         }
     }
@@ -253,7 +253,7 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
         assert!(saved.intents[VoteKind::Precommit.index()].is_none());
         assert!(store.own(VoteKind::Precommit).is_none());
     }
-    let stored_vote = store.own(phase).copied();
+    let stored_vote = store.own(phase).cloned();
     assert_eq!(stored_vote.is_some(), published || cut == Cut::VoteApplied);
     // Allow the recovered signer to finish any pending choice.
     let mut out = Interrupt {
@@ -278,16 +278,16 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
         assert!(v.verify(&c));
         // A nil quorum also replays this prevote when arming the prevote timer.
         if pair {
-            assert_eq!(out.sent, [*v, *v]);
+            assert_eq!(out.sent, [v.clone(), v.clone()]);
         } else {
-            assert_eq!(out.sent, [*v]);
+            assert_eq!(out.sent, [v.clone()]);
         }
         assert_eq!(out.calls.get(), usize::from(stored_vote.is_none()));
         if let Some(stored) = stored_vote {
             assert_eq!(*v, stored);
         }
         if published {
-            assert_eq!(out.sent, [sink.sent[0]]);
+            assert_eq!(out.sent, [sink.sent[0].clone()]);
             // Check retransmission on the periodic grid and in a targeted reply.
             record(|| "Periodic".into());
             recovered.elapse(c.rho, &mut out).unwrap();

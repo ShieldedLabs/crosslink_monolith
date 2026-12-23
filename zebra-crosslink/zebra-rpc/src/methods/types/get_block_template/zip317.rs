@@ -17,7 +17,7 @@ use chrono::{TimeZone, Utc};
 
 use zebra_chain::{
     amount::Amount,
-    block::{self, merkle, FatPointerToTFC, Height, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION},
+    block::{self, max_block_bytes_at, merkle, FatPointerToTFC, Height, ZCASH_BLOCK_VERSION},
     parameters::Network,
     serialization::ZcashSerialize,
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, VerifiedUnminedTx},
@@ -100,14 +100,14 @@ pub fn select_mempool_transactions(
     let mut selected_txs = Vec::new();
 
     // Set up limit tracking
-    let mut remaining_block_bytes: usize = MAX_BLOCK_BYTES.try_into().expect("fits in memory");
+    let mut remaining_block_bytes: usize = max_block_bytes_at(net, height).try_into().expect("fits in memory");
     let mut remaining_block_sigops = MAX_BLOCK_SIGOPS;
     let mut remaining_block_unpaid_actions: u32 = BLOCK_UNPAID_ACTION_LIMIT;
 
     // Adjust the limits based on the coinbase transaction, and on the header and
     // transaction count that surround the transactions in the serialized block.
     //
-    // `MAX_BLOCK_BYTES` limits the whole serialized block, so this space must be reserved
+    // The height's limit bounds the whole serialized block, so this space must be reserved
     // before budgeting transactions, or the assembled block could exceed the consensus size
     // limit (GHSA-95m2-vx53-v2jw).
     remaining_block_bytes = remaining_block_bytes
@@ -193,16 +193,16 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
         .collect()
 }
 
-/// Returns the number of bytes a block uses outside its transaction data: the block header,
-/// which on Crosslink also carries the fat pointer to the BFT chain, and the transaction count.
+/// Returns the number of bytes a block uses outside its transaction data: the block header, on
+/// Crosslink the fat pointer after it (its `bft_info` and its certificate with the signatures),
+/// and the transaction count.
 ///
-/// Transaction selection must leave this much of [`MAX_BLOCK_BYTES`] free. A block over that
-/// limit cannot be deserialized by any node, including the one that produced it, so it can be
-/// neither submitted nor gossiped.
+/// Transaction selection must leave this much of the height's limit ([`max_block_bytes_at`]) free.
+/// A block over that limit is refused by every node, including the one that produced it, so it
+/// can be neither submitted nor gossiped.
 ///
-/// The fat pointer's serialized size varies with the size of the finalizer roster, so it is
-/// measured here rather than assumed -- this replaces the fixed `Header::serialized_size()`
-/// reservation, which cannot see the fat pointer.
+/// The certificate's size varies with the number of signers and their schemes (a hybrid
+/// signature is about 2.5 KB), so it is measured here; the header's size is fixed.
 fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
     // the solution has a fixed size, and `Solution::for_proposal` is at
@@ -223,12 +223,11 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
 
     let header_bytes = header
         .zcash_serialize_to_vec()
-        .expect("header with a valid version serializes")
-        .len();
+        .expect("header with a valid version serializes");
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction
     // count never occupies more than three bytes.
-    header_bytes + fat_pointer.to_bytes().len() + 3
+    header_bytes.len() + fat_pointer.to_bytes().len() + 3
 }
 
 /// Returns a fee-weighted index and the total weight of `transactions`.

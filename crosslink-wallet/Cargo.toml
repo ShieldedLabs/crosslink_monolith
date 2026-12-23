@@ -24,6 +24,7 @@ bip39 = "2.2.0"
 
 ripemd = "0.1"
 sha2 = "0.10"
+hex = "0.4"
 
 zcash_primitives = { path = "../librustzcash/zcash_primitives", features = ["transparent-inputs"] }
 zcash_client_backend = { path = "../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic", "sync", "transparent-inputs"] }

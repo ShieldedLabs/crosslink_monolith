@@ -936,10 +936,12 @@ impl InputCtx {
     }
 
     fn get_from_clipboard(&self) -> Option<String> {
+        if !self.clipboard.available() { return script::CLIPBOARD.lock().unwrap().clone(); }
         return Some(self.clipboard.get()?);
     }
 
     fn send_to_clipboard(&self, text: &str) -> bool {
+        if !self.clipboard.available() { *script::CLIPBOARD.lock().unwrap() = Some(text.to_string()); return true; }
         return self.clipboard.set(text);
     }
 }

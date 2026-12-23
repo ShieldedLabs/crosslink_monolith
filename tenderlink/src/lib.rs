@@ -76,7 +76,7 @@ use rand::{seq::{IndexedRandom, SliceRandom}, Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
 use tokio::time::Instant;
-use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, FatPointerSignature, TFCAndFatPointerToIt, TFC, VoteNamespace };
+use zcash_primitives::bft::{ BftHeight64, Certificate, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, TFCAndFatPointerToIt, TFC, VoteNamespace };
 
 // The send tick and the peer gossip period are apparent durations: they are read through
 // `zebra_debug_time::real_duration` before they are waited on. The tick is what actually puts
@@ -115,7 +115,12 @@ pub struct NetworkStats {
 
 #[derive(Clone, Debug)]
 pub struct SortedRosterMember {
+    /// The finalizer's identity.
     pub pub_key: PubKeyID,
+    /// The hot key it signs with at this height: the one its identity's certificate in force at
+    /// the roster's snapshot names. A staked identity with none has no seat.
+    pub hot_key: zcash_primitives::bft::scheme::PublicKey,
+    pub key_version: u64,
     pub stake: u64,
     pub cumulative_stake: u64, // everyone in array prior to this point (used for determining proposer)
 }
@@ -408,31 +413,30 @@ impl Wal {
 }
 
 pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterMember]) -> FatPointerToTFC {
-    let vote_for_block_without_finalizer_public_key: [u8; 76 - 32];
+    let vote_for_block_without_finalizer_public_key: [u8; zcash_primitives::bft::BFT_INFO_SIZE];
     {
-        let mut sign_data = [0; 76 - 32];
+        let mut sign_data = [0; zcash_primitives::bft::BFT_INFO_SIZE];
         round_data.proposal_id.0.write_to(&mut sign_data[0..32]);
         round_data.height.write_to(&mut sign_data[32..]);
         (round_data.round | PRECOMMIT_ROUND_BIT).write_to(&mut sign_data[40..]);
         vote_for_block_without_finalizer_public_key = sign_data;
     }
 
-    FatPointerToTFC {
-        vote_for_block_without_finalizer_public_key,
-        signatures: round_data.msg_val_sigs
-            .iter()
-            .map(|x| &x[1])
-            .enumerate()
-            .filter_map(|(roster_i, (value_id, commit_signature))| {
-                if *value_id == round_data.proposal_id && *commit_signature != TMSig::NIL {
-                    Some(FatPointerSignature {
-                        pub_key: roster[roster_i].pub_key,
-                        vote_signature: commit_signature.0,
-                    })
-                } else { None }
-            })
-            .collect(),
-    }
+    // Only the active part of the roster votes, so a signer's index in it is its position in the
+    // certificate's bitmap.
+    let active_n = active_roster_len(roster, round_data.active_roster_max_n);
+    let signed = round_data.msg_val_sigs
+        .iter()
+        .take(active_n)
+        .map(|x| &x[1])
+        .enumerate()
+        .filter(|(_, (value_id, commit_signature))| *value_id == round_data.proposal_id && *commit_signature != TMSig::NIL)
+        // The legacy engine signs without a context, so its certificates verify under no hot
+        // key (PoC shortcut S9).
+        .map(|(roster_i, (_, commit_signature))| (roster_i, (&zcash_primitives::bft::scheme::Signature::Ed25519(commit_signature.0)).into()));
+    let certificate = Certificate::from_signers(signed)
+        .expect("increasing indices below the roster cap, which is at most the bitmap's seats");
+    FatPointerToTFC { vote_for_block_without_finalizer_public_key, certificate }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -4861,7 +4865,7 @@ fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync:
     let roster : Vec<SortedRosterMember> = bft_pks.iter().enumerate().map(|(i, pk)| {
         let stake = 2000 * (N - 1 - i) as u64;
         cumulative_stake += stake;
-        SortedRosterMember { pub_key: *pk, stake, cumulative_stake }
+        SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(pk.0), key_version: 0, pub_key: *pk, stake, cumulative_stake }
     }).collect();
     assert!(roster.is_sorted_by(|a,b| a.stake >= b.stake)); // descending
 
@@ -5043,7 +5047,7 @@ mod tests {
     fn dup_state() -> (TMState, [SortedRosterMember; 1]) {
         let key = SigningKey::from([7u8; 32]);
         let pub_key = PubKeyID(VerificationKeyBytes::from(&key).into());
-        let roster = [SortedRosterMember { pub_key, stake: 1, cumulative_stake: 1 }];
+        let roster = [SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(pub_key.0), key_version: 0, pub_key, stake: 1, cumulative_stake: 1 }];
         let mut state = TMState::init(
             key, pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
@@ -5226,6 +5230,8 @@ mod tests {
         let namespace = VoteNamespace([9; 32]);
         let keys: Vec<SigningKey> = (0..ROSTER_N).map(|i| { let mut b = [0u8; 32]; b[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes()); SigningKey::from(b) }).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(k).into()).0),
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let me = ROSTER_N / 2;
         let mut state = TMState::init(
@@ -5332,6 +5338,8 @@ mod tests {
 
     fn line28_round(round: u32, stakes: &[u64]) -> RoundData {
         let roster: Vec<SortedRosterMember> = stakes.iter().enumerate().map(|(i, &stake)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([i as u8 + 1; 32]).0),
+            key_version: 0,
             pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake: stakes[..=i].iter().sum() }).collect();
         let roster_n = active_roster_len(&roster, ROSTER_MAX_N);
         RoundData {
@@ -5451,6 +5459,8 @@ mod tests {
     fn line28_bft_update_prevote(cited_voters: &[usize]) -> (TMStep, (ValueId, TMSig)) {
         let keys: Vec<SigningKey> = (0..4).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let mut roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(k).into()).0),
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let mut state = TMState::init(
             keys[0].clone(), roster[0].pub_key, 0, ROSTER_MAX_N,
@@ -5522,6 +5532,8 @@ mod tests {
     fn split_finalizers() -> (Vec<SigningKey>, Vec<SortedRosterMember>, usize, [usize; 3]) {
         let keys: Vec<SigningKey> = (0..4).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(k).into()).0),
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let proposer = TMState::proposer_from_height_round(&HashKeys::default(), &roster, ROSTER_MAX_N, BftHeight64(0), 0).0.unwrap();
         (keys, roster, proposer, [(proposer + 1) % 4, (proposer + 2) % 4, (proposer + 3) % 4])
@@ -6015,6 +6027,8 @@ mod tests {
     fn equivocation_decisions(strict_quorum: bool) -> [Option<ValueId>; 2] {
         let keys: Vec<SigningKey> = (0..5).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(k).into()).0),
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let proposer = TMState::proposer_from_height_round(&HashKeys::default(), &roster, ROSTER_MAX_N, BftHeight64(0), 0).0.unwrap();
         let others: Vec<usize> = (1..5).map(|o| (proposer + o) % 5).collect();
@@ -6167,7 +6181,7 @@ mod tests {
             let mut cumulative_stake = 0;
             let roster: Vec<SortedRosterMember> = (0..n).map(|i| {
                 cumulative_stake += stakes[i];
-                SortedRosterMember { pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
+                SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(&keys[i]).into()).0), key_version: 0, pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
             }).collect();
             let total: u64 = stakes.iter().sum();
             let strict_quorum = rng.random_bool(0.5);
@@ -6462,7 +6476,10 @@ mod tests {
         let accepted = stored[0].clone();
         let mut rejected = accepted.clone();
         rejected.msg_val_sigs[0][1].1.0[0] ^= 1;
-        assert!(!round_data_to_fat_pointer(&rejected, &roster).validate_signatures(&accepted.vote_namespace));
+        fn member_at(roster: &[SortedRosterMember], position: usize) -> Option<(PubKeyID, &zcash_primitives::bft::scheme::PublicKey)> {
+            roster.get(position).map(|m| (m.pub_key, &m.hot_key))
+        }
+        assert!(!round_data_to_fat_pointer(&rejected, &roster).validate_signatures_with(&accepted.vote_namespace, |i| member_at(&roster, i)));
 
         // An observer does not add its own votes while submitting the fault-injected round.
         let mut node = engine_with_key(&SigningKey::from([99; 32]), &roster, accepted.height.0, accepted.vote_namespace, false);
@@ -6472,8 +6489,9 @@ mod tests {
             next_vote_namespace: accepted.vote_namespace, next_strict_quorum: false,
         };
         let namespace = accepted.vote_namespace;
+        let roster_keys = roster.clone();
         node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate| {
-            assert!(!candidate.validate_signatures(&namespace), "the host refuses the candidate");
+            assert!(!candidate.validate_signatures_with(&namespace, |i| member_at(&roster_keys, i)), "the host refuses the candidate");
             assert_eq!(candidate.get_vote_template().height, tip.height);
             assert_eq!(candidate.points_at_block_hash(), tip.certificate.points_at_block_hash());
             let published = tip.clone();
@@ -6710,7 +6728,7 @@ mod tests {
             let mut cumulative_stake = 0;
             let roster: Vec<SortedRosterMember> = (0..n).map(|i| {
                 cumulative_stake += stakes[i];
-                SortedRosterMember { pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
+                SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(&keys[i]).into()).0), key_version: 0, pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
             }).collect();
             let active_n = active_roster_len(&roster, ROSTER_MAX_N);
             let me = rng.random_range(0..keys.len());
@@ -6848,21 +6866,21 @@ mod tests {
     #[test]
     fn check_proposer_from_height_round() {
         let roster_ = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 2000, cumulative_stake: 2000 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 3000 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 4000 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0000, cumulative_stake: 4000 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([1;32]).0), key_version: 0, pub_key: PubKeyID([1;32]), stake: 2000, cumulative_stake: 2000 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([2;32]).0), key_version: 0, pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 3000 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([2;32]).0), key_version: 0, pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 4000 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([3;32]).0), key_version: 0, pub_key: PubKeyID([3;32]), stake: 0000, cumulative_stake: 4000 },
         ];
         let roster = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 2, cumulative_stake: 2 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 3 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 4 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 4 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([1;32]).0), key_version: 0, pub_key: PubKeyID([1;32]), stake: 2, cumulative_stake: 2 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([2;32]).0), key_version: 0, pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 3 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([2;32]).0), key_version: 0, pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 4 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([3;32]).0), key_version: 0, pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 4 },
         ];
         let roster0 = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 0, cumulative_stake: 0 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 0, cumulative_stake: 0 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([1;32]).0), key_version: 0, pub_key: PubKeyID([1;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([2;32]).0), key_version: 0, pub_key: PubKeyID([2;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([3;32]).0), key_version: 0, pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 0 },
         ];
         assert!((None, PubKeyID::NIL) == TMState::proposer_from_height_round(&HashKeys::default(), &[], ROSTER_MAX_N, BftHeight64(2), 1));
         for height in 0..8 {
@@ -6989,6 +7007,8 @@ mod tests {
     fn sim_finalizers(n: usize) -> (Vec<SigningKey>, Vec<SortedRosterMember>) {
         let keys: Vec<SigningKey> = (0..n).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID(VerificationKeyBytes::from(k).into()).0),
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         (keys, roster)
     }

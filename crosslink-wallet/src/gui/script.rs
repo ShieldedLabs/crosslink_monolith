@@ -21,6 +21,10 @@ use crate::gui::CursorIcon;
 /// the life of the process. A scripted run's exit code comes from this.
 pub static FAILURES: AtomicUsize = AtomicUsize::new(0);
 
+/// The clipboard of a window that has none of its own, as a scripted one: `clipboard` fills it,
+/// `expect_clipboard` reads it, and the GUI's copy and paste use it.
+pub static CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
+
 pub struct LoggedText {
     pub x: i32,
     pub y: i32,
@@ -924,6 +928,12 @@ impl ScriptWindow {
                 if found != (cmd == "expect") {
                     fail(&format!("line {}: {} {:?}", self.pc + 1, cmd, needle));
                 }
+            }
+            "clipboard" => *CLIPBOARD.lock().unwrap() = (!rest.is_empty()).then(|| rest.to_string()),
+            "expect_clipboard" => {
+                if !self.need_fresh() { return false; }
+                let got = CLIPBOARD.lock().unwrap().clone().unwrap_or_default();
+                if got != rest { fail(&format!("line {}: expect_clipboard {:?} but the clipboard holds {:?}", self.pc + 1, rest, got)); }
             }
             "expect_cursor" => {
                 if !self.need_fresh() { return false; }
@@ -4556,7 +4566,7 @@ mod tests {
             let tall: Vec<f32> = (0..=kinds).map(|_| g.n(30) as f32 + 6.0).collect();
             for _ in 0..g.n(40) {
                 let k = g.n(kinds + 1);
-                let text = if k == kinds { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { format!("text {} {}", g.n(1000), (b'a' + k as u8) as char) };
+                let text = if k == kinds { format!("Unknown (identity: {}…", "a".repeat(3 + g.n(20) as usize)) } else { format!("text {} {}", g.n(1000), (b'a' + k as u8) as char) };
                 first.drawn.push(Drawn { key: text_key(&text), name: text, b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 50.0, tall[k as usize]), ..Default::default() });
             }
             let worlds = g.n(6);
@@ -4593,7 +4603,7 @@ mod tests {
                     let side = |v: f32| (re - 1.0).abs() * v >= 4.0;
                     if (d.key.starts_with('B') && ((side(d.b[2] - d.b[0]) && !d.grows[0]) || (side(d.b[3] - d.b[1]) && !d.grows[1]))) || (d.key.starts_with('W') && world && side(h)) { want_unscaled += 1; }
                 }
-                let name = if d.name.ends_with('…') { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { d.name.clone() };
+                let name = if d.name.ends_with('…') { format!("Unknown (identity: {}…", "a".repeat(3 + g.n(20) as usize)) } else { d.name.clone() };
                 if d.key.starts_with('T') { assert_eq!(text_key(&name), d.key); }
                 cell.drawn.push(Drawn { key: d.key.clone(), name, b: at(x, y, w, h), grows: d.grows });
             }

@@ -809,9 +809,7 @@ fn move_restart(g: &mut FuzzGen, c: &mut Choices, may_schedule_upgrade: bool) {
 
 /// The finalizers bonds are made to: a few, so retargets and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
-    zcash_primitives::bft::FinalizerAddress::create(
-        &zebrad::crosslink::test_format::test_finalizer_key(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
-    )
+    fixture_finalizer(format!("crosslink fuzz finalizer {i}").as_bytes())
 }
 
 /// Expiry heights of retargets start here. A retarget has no spend to make it unique, so two
@@ -1064,7 +1062,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 /// active bond, unbonded every unbonding one, and finalizer rewards every bank. A generated input
 /// schedules no slashfork, so nothing is burned.
 fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u32, blocks: &[Arc<Block>]) {
-    let mut replay = zebra_state::StakingReplay::new(&Default::default(), slash_analysis_window);
+    let mut replay = zebra_state::StakingReplay::new(network.genesis_hash().0, &Default::default(), slash_analysis_window);
     for (i, block) in blocks.iter().enumerate() {
         let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize - 1].clone();
         // Every block pays issuance, as on the node (see staking_replay_matches).
@@ -1325,14 +1323,14 @@ struct BftFuzz {
 /// The TFC at `height` on `parent` carrying `headers`, at `version` and `do_not_include`, with
 /// SUPPLIED_FINALIZER's certificate; the genesis's is empty.
 fn bft_fuzz_block(parent: &FatPointerToTFC, height: u32, headers: &[Arc<Block>], version: u32, do_not_include: u64) -> TFCAndFatPointerToItWrap {
-    let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1, &[]).0.block;
+    let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1).0.block;
     block.version = version;
     block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
     if height == 0 {
-        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
+        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, Certificate::EMPTY));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
+    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &roster_of(&[seed.as_bytes()]), &[seed.as_bytes()], &VoteNamespace::NIL);
     TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr })
 }
 
@@ -1561,7 +1559,7 @@ impl EngineFuzz {
             .finalizers
             .iter()
             .map(|&k| u64::from(k))
-            .find(|&k| synthetic_finalizer_pub_key(k) == proposer)
+            .find(|&k| synthetic_finalizer_identity(k) == proposer)
             .expect("the proposer is on the roster")
     }
 
@@ -1585,7 +1583,7 @@ impl EngineFuzz {
         let total: u64 = members.iter().map(|&(_, stake)| stake).sum();
         let threshold = decision_threshold(total, false).max(decision_threshold(total, true));
         let k = self.scene.finalizers[c.below(self.scene.finalizers.len())];
-        let key = synthetic_finalizer_pub_key(k.into());
+        let key = synthetic_finalizer_identity(k.into());
         let stake: u64 = members.iter().filter(|&&(member, _)| member == key).map(|&(_, stake)| stake).sum();
         (total - stake >= threshold).then_some(k)
     }
@@ -1608,7 +1606,12 @@ impl EngineFuzz {
         // packets of a roster with the same members under another one, the stranger sitting in
         // the seat it claims: D28 signs only with the key of the member a vote names.
         let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
-            .map(|(i, key)| tenderlink::d28::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
+            .map(|(i, &(identity, _))| if i == signer as usize {
+                tenderlink::d28::Member::single_ed25519(stranger.0, 1)
+            } else {
+                let hot_key = fixture_hot_key(PubKeyID(identity)).expect("a scene's members are fixtures");
+                tenderlink::d28::Member { identity, hot_key, key_version: 0, weight: 1 }
+            })
             .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
@@ -1770,9 +1773,10 @@ impl EngineFuzz {
         };
         let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
+        let roster = self.scene.roster();
         let resigned_at = |round: u32, mask: usize| {
             let signers: Vec<&[u8]> = seeds.iter().enumerate().filter(|&(i, _)| mask & 1 << i != 0).map(|(_, &seed)| seed).collect();
-            signed_fat_pointer(&block, height, round, &signers, &VoteNamespace::NIL)
+            signed_fat_pointer(&block, height, round, &roster, &signers, &VoteNamespace::NIL)
         };
         let full = (1 << seeds.len()) - 1;
         let other_round = round + 1 + c.below(3) as u32;
@@ -1882,12 +1886,10 @@ impl EngineFuzz {
     fn bond(&mut self, c: &mut Choices) {
         let Some(coin) = self.coin() else { return self.extend(c) };
         let staking = BFT_ROUNDS_PARAMETERS.staking;
-        let target_seed = match c.below(1 + self.scene.finalizers.len()) {
-            0 => TEST_NODE_FINALIZER_SEED.to_string(),
-            k => synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()),
+        let target = match c.below(1 + self.scene.finalizers.len()) {
+            0 => node_finalizer(),
+            k => fixture_finalizer(synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()).as_bytes()),
         };
-        let signing_key = zebrad::crosslink::test_format::test_finalizer_key(target_seed.as_bytes()).0;
-        let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
         self.bonds_made += 1;
         let seed = format!("engine-bond-{}", self.bonds_made);
         let tx = staking_tx_create_bond_funded(self.scene.gen.next_upgrade(), seed.as_bytes(), target, 100_000_000, &self.key, coin.clone());
@@ -2259,7 +2261,7 @@ impl EngineFuzz {
     fn decided(&mut self, block: &TFC, snapshot: u32) {
         let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-        self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &VoteNamespace::NIL);
+        self.parent = signed_fat_pointer(block, self.height, self.round, &self.scene.roster(), &seeds, &VoteNamespace::NIL);
         self.snapshot = snapshot;
         // A decision is cited only while the writer can name it.
         if self.parent_known {
@@ -2390,7 +2392,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else {
         unreachable!("the BFT rounds scenes bootstrap from the chain")
     };
-    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
     // The scene loads only best-chain blocks, so they are the chain from genesis + 1 on.
     let bytes = tf.write_to_bytes();
     let mut main: Vec<Option<Arc<Block>>> = vec![None];
@@ -2401,7 +2403,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             main.push(Some(Arc::new(block)));
         }
     }
-    let replay = zebra_state::StakingReplay::new(&Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
+    let replay = zebra_state::StakingReplay::new(scene.gen.network.genesis_hash().0, &Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
     let mut f = EngineFuzz {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
@@ -2485,7 +2487,7 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
     push_decided_pos(&mut tf, &bft1, 0);
 
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let at_round = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &[seed.as_bytes()], &VoteNamespace::NIL);
+    let at_round = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &roster_of(&[seed.as_bytes()]), &[seed.as_bytes()], &VoteNamespace::NIL);
     let parent_round = node_round + 1 + c.below(3) as u32;
     let parents = at_round(parent_round);
     assert_ne!(parents, bft1.0.fat_ptr);
@@ -2507,9 +2509,12 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
             0 => bft1.0.fat_ptr.clone(),
             1 => at_round(parent_round + 1 + c.below(3) as u32),
             _ => {
-                let mut pointer = parents.clone();
-                pointer.signatures[0].vote_signature[c.below(64)] ^= 1 << c.below(8);
-                pointer
+                let mut signatures = parents.certificate.signatures().to_vec();
+                let body = signatures[0].body_mut();
+                let at = c.below(body.len());
+                body[at] ^= 1 << c.below(8);
+                let certificate = Certificate::from_parts(*parents.certificate.signer_bitmap(), signatures).expect("the same bitmap and count");
+                FatPointerToTFC { certificate, ..parents.clone() }
             }
         };
         assert_eq!(pointer.points_at_block_hash(), parents.points_at_block_hash());

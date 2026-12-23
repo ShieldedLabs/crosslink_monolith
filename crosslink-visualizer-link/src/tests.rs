@@ -1,5 +1,5 @@
 use super::*;
-use zcash_primitives::bft::{BftHeight, BftHeight64, ConflictingQuorum, FinalizerRecencyStatus, TFCHash, TMSig};
+use zcash_primitives::bft::{BftHeight, BftHeight64, ConflictingQuorum, FinalizerRecencyStatus, TFCHash};
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::TxId;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ fn full_response() -> ResponseFromZebra {
         pub_key: PubKeyID(h(16)),
         voting_power: 42,
         txids: vec![StakeTxId { txid: TxId::from_bytes(h(17)), zats: 7 }],
-        finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID(h(18)), sig: TMSig([0xab; 64]) }),
+        finalizer_address: Some(FinalizerAddress { cold_key_hash: h(18), intent_secret: [0xab; 16] }),
     });
     r.bft_recency.my_height = BftHeight64(77);
     r.bft_recency.finalizer_statuses.push((PubKeyID(h(19)), FinalizerRecencyStatus { highest_round_vote: 2, ..Default::default() }));
@@ -140,6 +140,9 @@ fn client_messages_roundtrip() {
         ClientMsg::Control(ControlCmd::ExportChainPrefix),
         ClientMsg::Control(ControlCmd::FinalizerPubKey),
         ClientMsg::Control(ControlCmd::SignFinalizerRewardConversion { bond_key: h(5), amount_zats: 12345 }),
+        ClientMsg::Control(ControlCmd::PrepareHotKeyCertificate { key_version: 3 }),
+        ClientMsg::Control(ControlCmd::SignColdRequestWithNodeKey(vec![1; 2800])),
+        ClientMsg::Control(ControlCmd::SubmitColdSigned(vec![2; 6739])),
     ];
     for (i, msg) in msgs.into_iter().enumerate() {
         let m = ToNode { id: i as u64 + 1, msg };
@@ -161,7 +164,10 @@ fn node_messages_roundtrip() {
         ControlResult::Done,
         ControlResult::ChainPrefix(vec![9; 1000]),
         ControlResult::FinalizerPubKey(PubKeyID(h(1))),
-        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: [7; 64] },
+        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: vec![3; 2485] },
+        ControlResult::HotKeyCertificate(vec![4; 8124]),
+        ControlResult::ColdSignRequest(vec![5; 2800]),
+        ControlResult::ColdSignResponse(vec![6; 6739]),
         ControlResult::Unauthorized,
         ControlResult::Failed("no".into()),
     ];

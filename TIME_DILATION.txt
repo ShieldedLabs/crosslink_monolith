@@ -167,16 +167,24 @@ deserializing, before the node's shortened calendar is available:
     [[state.slashforks]]
     pow_activation_height  = 20736
     bft_certificate_height = 30
-    terminated_finalizers  = ["12db8198060e969700d35e6a7bfacfb76cab2e5fe1423245241d799bd1f85221"]
+    terminated_finalizers  = ["c3b2aab1f3e09a0843a379be9f2df1f27bdaca61eae5171315fe4ea60ca23b58"]
 
-That finalizer, "F", is a throwaway that never runs — its key is the ed25519 key
-for the seed [0x42; 32], so a `zfinv1` address can be minted for it offline and
-staked to without any node holding it. `terminated_finalizers` takes either
-that finalizer's `zfinv1` address (preferred: it is checked, so a mistyped key
-is refused) or, as above, its legacy 64-character key hex in *display* order,
-which is the raw key byte-reversed. Every key a node prints is in display
-order too: RPCs, logs and the "My root public key is ..." banner. The `zfinv1`
-address carries the raw key.
+That finalizer, "F", is a throwaway that never runs, so it is staked to through
+an address made offline, without any node holding it. The example derives both
+from a finalizer key secret, as a node with that secret would, on the chain
+whose block 0 hash (`getblockhash 0`) it is given:
+
+    cargo run --profile release-iter -p zebrad --example finalizer_address -- \
+        0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f \
+        test 05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38
+    address  zfintest1qtse0m8vpuy268jmej6zulfsfyzldk7ksfnhtrg0sjp69krsy6s6vdm8ljmpnmak4329mapc9erzuzcafslqu
+    identity c3b2aab1f3e09a0843a379be9f2df1f27bdaca61eae5171315fe4ea60ca23b58
+
+Bonds A and B stake to the address; the rule names the identity. `terminated_finalizers`
+takes a finalizer's identity as 64 hex characters in *display* order, which is
+the raw identity byte-reversed, as every identity a node prints is: RPCs, logs
+and the "My root public key is ..." banner. A zfinv2 address names an identity
+only on a chain, so a slashfork rule does not take one.
 
 The run, at 50x with PoW off and one node mining, ~0.5 s/block:
 

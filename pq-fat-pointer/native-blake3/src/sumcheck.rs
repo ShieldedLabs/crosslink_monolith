@@ -6,9 +6,23 @@
 use crate::circuit::{TRIPLES, Triple, for_each_wire, for_each_wire_at, wires};
 use crate::{CARRY_BITS, USED_BITS, WORDS};
 use anyhow::{Result, ensure};
-use primitives::field::{F192 as F, F192Unreduced, powers};
-use primitives::multilinear::{eq_table_serial, poly_eval};
+use primitives::field::{F192 as F, F192Unreduced};
+#[cfg(test)]
+use primitives::field::powers;
+use primitives::multilinear::eq_table_serial;
 use rayon::prelude::*;
+
+fn reduction_weights(rho: F, count: usize) -> Vec<F> {
+    let mut weights = Vec::with_capacity(count);
+    let mut weight = F::ONE;
+    let mut remaining = count;
+    while remaining != 0 {
+        weights.push(weight);
+        weight *= rho;
+        remaining -= 1;
+    }
+    weights
+}
 
 pub struct Reduction {
     pub point: Vec<F>,
@@ -28,7 +42,7 @@ impl Reduction {
     pub fn new(rho: F, selector: Vec<F>) -> Self {
         Self {
             point: Vec::with_capacity(selector.len()),
-            weights: powers(rho, TRIPLES),
+            weights: reduction_weights(rho, TRIPLES),
             selector,
             claim: F::ZERO,
         }
@@ -41,7 +55,7 @@ impl Reduction {
             self.claim == coeff[0] + r * (coeff[1] + coeff[2]),
             "invalid sumcheck round"
         );
-        self.claim = poly_eval(&coeff, t);
+        self.claim = (coeff[2] * t + coeff[1]) * t + coeff[0];
         self.point.push(t);
         Ok(())
     }

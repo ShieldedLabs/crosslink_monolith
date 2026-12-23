@@ -2534,8 +2534,8 @@ where
         }
     }
 
-    if let Some(sa) = staking_action {
-        let _ = builder.put_staking_action(sa);
+    if let Some(sa) = &staking_action {
+        let _ = builder.put_staking_action(sa.clone());
     }
 
     Ok(BuildState {
@@ -2606,7 +2606,7 @@ where
         // The non-PCZT path always builds padded Orchard-pool bundles.
         BundlePadding::DEFAULT,
         expiry_height,
-        staking_action,
+        staking_action.clone(),
     )?;
 
     // Build the transaction with the specified fee rule
@@ -2659,9 +2659,11 @@ where
     // the wallet's history.
     let staking_signing_key = match staking_action {
         None => None,
+        // A hot-key certificate is signed by its cold key, not a bond key.
+        Some(action) if !action.is_bond_signed() => None,
         Some(action) => {
             let create = if action.bond_terms().is_some() {
-                Some(action)
+                Some(action.clone())
             } else {
                 match wallet_db.get_bond_create_action(action.unique_pubkey()) {
                     Ok(found) => found,

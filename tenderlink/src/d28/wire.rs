@@ -17,9 +17,10 @@
 
 use super::gossip::StatusSnapshot;
 use super::{
-    CertKind, Error, Frame, Header, Id, Message, Proposal, ProposalContent, Result, Step, Vote,
-    VoteContent, VoteKind, Votes,
+    CertKind, CoSig, Config, Error, Frame, Header, Id, Message, Proposal, ProposalContent, Result,
+    KeyWatch, Sig, Step, Vote, VoteContent, VoteKind, Votes,
 };
+use zcash_primitives::bft::scheme::{MAX_TAGGED_SIGNATURE_BYTES, Scheme};
 
 /// All records here belong to the BFT family, never the base packet family.
 pub const BFT_FAMILY: u8 = 0x80;
@@ -31,17 +32,32 @@ pub const OUTLINED_TAG: u8 = 0xB3;
 pub const BODY_REQUEST_TAG: u8 = 0xB4;
 pub const BODY_RESPONSE_TAG: u8 = 0xB5;
 pub const BODY_ACK_TAG: u8 = 0xB6;
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const BODY_CONTROL_BYTES: usize = 90;
 pub const BODY_RESPONSE_OVERHEAD: usize = BODY_CONTROL_BYTES + 8;
 /// Status has a fixed size, including zero-filled absent optional payloads.
 pub const STATUS_BYTES: usize = 144;
 
-const VOTE_BYTES: usize = 118;
-const HEADER_BYTES: usize = 125;
+// A vote or header is its content, its tagged signature, then a co-signature flag and, when set,
+// the co-signing key's version and its tagged signature. A signature's tag gives its length.
+const VOTE_CONTENT_BYTES: usize = 54;
+const HEADER_CONTENT_BYTES: usize = 61;
+const MAX_SIGNATURES_BYTES: usize = MAX_TAGGED_SIGNATURE_BYTES + 1 + 8 + MAX_TAGGED_SIGNATURE_BYTES;
+pub const MAX_VOTE_BYTES: usize = VOTE_CONTENT_BYTES + MAX_SIGNATURES_BYTES;
+pub const MAX_HEADER_BYTES: usize = HEADER_CONTENT_BYTES + MAX_SIGNATURES_BYTES;
 const GROUP_BYTES: usize = 42 + 8; // certificate descriptor + vote count
 const FRAME_BYTES: usize = 22; // tags, request, message, presence flags, group count
-const PROPOSAL_BYTES: usize = HEADER_BYTES + 8; // header + body length
+const MAX_PROPOSAL_BYTES: usize = MAX_HEADER_BYTES + 8; // header + body length
+
+fn signatures_size(signature: &Sig, cosig: &Option<CoSig>) -> usize {
+    signature.len() + 1 + cosig.as_ref().map_or(0, |c| 8 + c.signature.len())
+}
+pub fn vote_size(vote: &Vote) -> usize {
+    VOTE_CONTENT_BYTES + signatures_size(&vote.signature, &vote.cosig)
+}
+pub fn header_size(header: &Header) -> usize {
+    HEADER_CONTENT_BYTES + signatures_size(&header.signature, &header.cosig)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -55,10 +71,10 @@ impl Limits {
     pub fn max_frame_bytes(self) -> Result<usize> {
         let positions = self.max_positions()?;
         let metadata = positions
-            .checked_mul(GROUP_BYTES + VOTE_BYTES)
+            .checked_mul(GROUP_BYTES + MAX_VOTE_BYTES)
             .ok_or(Error::Exhausted)?;
         let bytes = FRAME_BYTES
-            .checked_add(PROPOSAL_BYTES)
+            .checked_add(MAX_PROPOSAL_BYTES)
             .and_then(|n| n.checked_add(metadata))
             .and_then(|n| n.checked_add(self.max_body))
             .ok_or(Error::Exhausted)?;
@@ -196,6 +212,10 @@ impl DecodedOutlined {
             self.metadata.votes.len(),
         )
     }
+    /// As [`DecodedFrame::keep_verified_cosigs`].
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+        self.metadata.keep_verified_cosigs(c, watch, height);
+    }
     pub fn with_body<R>(&self, body: &[u8], f: impl FnOnce(Frame<'_>) -> R) -> R {
         self.metadata.with_frame(|frame| {
             f(Frame {
@@ -326,6 +346,32 @@ pub fn decode_body_response(bytes: &[u8], limits: Limits) -> Result<(BodyRequest
 }
 
 impl DecodedFrame<'_> {
+    /// Drops each co-signature that does not verify under `c` ([`Vote::with_verified_cosig`]).
+    /// The runtime calls this on every frame it receives, before the engine sees it, so the
+    /// engine stores and relays only co-signatures that were checked.
+    ///
+    /// `height` is the engine's: a vote or header of another height is one the engine ignores,
+    /// and `c` is not its configuration (an Enter vote or a header signs `c`'s hash), so its
+    /// co-signature is dropped unchecked and uncounted rather than counted as a failed one, as a
+    /// previous height's replays arriving after a decision were.
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+        let checked = |vote: &Vote| {
+            if Some(vote.content.height) == height { vote.with_verified_cosig(c, watch) } else { vote.without_cosig() }
+        };
+        if let Some(vote) = &mut self.outer {
+            *vote = checked(vote);
+        }
+        if let Some((header, _)) = &mut self.proposal {
+            *header = if Some(header.content.height) == height {
+                header.with_verified_cosig(c, watch)
+            } else {
+                Header { cosig: None, ..header.clone() }
+            };
+        }
+        for vote in &mut self.votes {
+            *vote = checked(vote);
+        }
+    }
     /// Creates O(N) temporary group references, not another copy of the votes
     /// or body. Neither group references nor a `Frame` can escape the closure.
     pub fn with_frame<R>(&self, f: impl FnOnce(Frame<'_>) -> R) -> R {
@@ -461,14 +507,14 @@ fn encoded_size(frame: Frame<'_>, limits: Limits) -> Result<usize> {
     }
     let mut positions = usize::from(frame.outer.is_some());
     let mut size = FRAME_BYTES;
-    if frame.outer.is_some() {
-        add_size(&mut size, VOTE_BYTES)?;
+    if let Some(vote) = frame.outer {
+        add_size(&mut size, vote_size(vote))?;
     }
     if let Some(p) = frame.proposal {
         if p.body.len() > limits.max_body {
             return Err(Error::Invalid);
         }
-        add_size(&mut size, PROPOSAL_BYTES)?;
+        add_size(&mut size, header_size(p.header) + 8)?;
         add_size(&mut size, p.body.len())?;
     }
     for g in frame.groups {
@@ -481,10 +527,9 @@ fn encoded_size(frame: Frame<'_>, limits: Limits) -> Result<usize> {
             return Err(Error::Invalid);
         }
         add_size(&mut size, GROUP_BYTES)?;
-        add_size(
-            &mut size,
-            count.checked_mul(VOTE_BYTES).ok_or(Error::Exhausted)?,
-        )?;
+        for vote in g.votes.iter() {
+            add_size(&mut size, vote_size(vote))?;
+        }
     }
     if size > max_bytes {
         return Err(Error::Invalid);
@@ -599,6 +644,14 @@ fn vote_kind(kind: VoteKind) -> u8 {
         VoteKind::Precommit => 2,
     }
 }
+fn put_signatures(out: &mut Vec<u8>, signature: &Sig, cosig: &Option<CoSig>) {
+    out.extend_from_slice(signature.as_bytes());
+    out.push(u8::from(cosig.is_some()));
+    if let Some(cosig) = cosig {
+        put_u64(out, cosig.key_version);
+        out.extend_from_slice(cosig.signature.as_bytes());
+    }
+}
 fn put_vote(out: &mut Vec<u8>, vote: &Vote) {
     let v = vote.content;
     put_u64(out, v.height);
@@ -606,16 +659,22 @@ fn put_vote(out: &mut Vec<u8>, vote: &Vote) {
     out.push(vote_kind(v.kind));
     put_option_id(out, v.id);
     out.extend_from_slice(&v.signer.to_le_bytes());
-    out.extend_from_slice(&vote.signature);
+    put_signatures(out, &vote.signature, &vote.cosig);
 }
-fn put_header(out: &mut Vec<u8>, header: &Header) {
+pub(crate) fn put_header(out: &mut Vec<u8>, header: &Header) {
     let p = header.content;
     put_u64(out, p.height);
     put_u64(out, p.round);
     put_option_u64(out, p.valid_round);
     out.extend_from_slice(&p.id);
     out.extend_from_slice(&p.signer.to_le_bytes());
-    out.extend_from_slice(&header.signature);
+    put_signatures(out, &header.signature, &header.cosig);
+}
+/// The header at the start of `bytes`, and how many bytes it took.
+pub(crate) fn take_header(bytes: &[u8]) -> Result<(Header, usize)> {
+    let mut r = Reader::new(bytes);
+    let header = r.header()?;
+    Ok((header, bytes.len() - r.bytes.len()))
 }
 fn put_cert(out: &mut Vec<u8>, kind: CertKind) {
     let (tag, round, id, vote) = match kind {
@@ -706,28 +765,51 @@ impl<'a> Reader<'a> {
             _ => Err(Error::Invalid),
         }
     }
+    fn signature(&mut self) -> Result<Sig> {
+        let tag = *self.bytes.first().ok_or(Error::Invalid)?;
+        let len = Scheme::tagged_signature_len(tag).ok_or(Error::Invalid)?;
+        Sig::from_tagged(self.take(len)?).ok_or(Error::Invalid)
+    }
+    fn signatures(&mut self) -> Result<(Sig, Option<CoSig>)> {
+        let signature = self.signature()?;
+        let cosig = if self.boolean()? {
+            Some(CoSig {
+                key_version: self.u64()?,
+                signature: self.signature()?,
+            })
+        } else {
+            None
+        };
+        Ok((signature, cosig))
+    }
     fn vote(&mut self) -> Result<Vote> {
+        let content = VoteContent {
+            height: self.u64()?,
+            round: self.u64()?,
+            kind: self.vote_kind()?,
+            id: self.option_id()?,
+            signer: u32::from_le_bytes(self.array()?),
+        };
+        let (signature, cosig) = self.signatures()?;
         Ok(Vote {
-            content: VoteContent {
-                height: self.u64()?,
-                round: self.u64()?,
-                kind: self.vote_kind()?,
-                id: self.option_id()?,
-                signer: u32::from_le_bytes(self.array()?),
-            },
-            signature: self.array()?,
+            content,
+            signature,
+            cosig,
         })
     }
     fn header(&mut self) -> Result<Header> {
+        let content = ProposalContent {
+            height: self.u64()?,
+            round: self.u64()?,
+            valid_round: self.option_u64()?,
+            id: self.array()?,
+            signer: u32::from_le_bytes(self.array()?),
+        };
+        let (signature, cosig) = self.signatures()?;
         Ok(Header {
-            content: ProposalContent {
-                height: self.u64()?,
-                round: self.u64()?,
-                valid_round: self.option_u64()?,
-                id: self.array()?,
-                signer: u32::from_le_bytes(self.array()?),
-            },
-            signature: self.array()?,
+            content,
+            signature,
+            cosig,
         })
     }
     fn cert(&mut self) -> Result<CertKind> {
@@ -751,7 +833,11 @@ impl<'a> Reader<'a> {
     ) -> Result<(CertKind, usize, &'a [u8])> {
         let kind = self.cert()?;
         let count = self.count(max_members.min(remaining))?;
-        let size = count.checked_mul(VOTE_BYTES).ok_or(Error::Invalid)?;
+        let mut votes = Reader::new(self.bytes);
+        for _ in 0..count {
+            votes.vote()?;
+        }
+        let size = self.bytes.len() - votes.bytes.len();
         Ok((kind, count, self.take(size)?))
     }
 }
@@ -785,7 +871,8 @@ mod payload_tests {
                 id: [3; 32],
                 signer: 1,
             },
-            signature: [4; 64],
+            signature: Sig::ed25519([4; 64]),
+            cosig: None,
         };
         let frame = Frame {
             message: Message::Dec,

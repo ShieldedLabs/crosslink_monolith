@@ -1,0 +1,141 @@
+{
+  "handwritten": {
+    "RustWalk/FunsExternal.lean": "4765fc6791151e69727fa7b431d6d66ba2ed0a0365d0987a332d2164bbe2760a",
+    "RustWalk/TypesExternal.lean": "4adf16fa9a6a1c4fd93cfb29270616f7f9024b0286532985285a14607b201676"
+  },
+  "model": {
+    "RustWalk/Funs.lean": "38618daee18c6aeee2692e0d70690fc4b355f4ed2f9c9025f3eabddec7e548a4",
+    "RustWalk/Types.lean": "48c57c18336d0f4bf89cf84add4351d5094fd7583b44c5aa02d50ec151388563"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "c6d1944f39784ee3452964afa2eb1052cc57d024ab59bf2288b35b17e5129840",
+  "scope": "Pinned v5 first-pass callers with explicit imported methods",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustWalk",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::v5",
+      "--opaque",
+      "crate::typed"
+    ],
+    "inputs": {
+      "lib.rs": {
+        "full": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
+        "path": "compact/src/lib.rs",
+        "projection": "aa70bc8f1d4a132da2a75eaffe12f5c9cfa1533b592177a51055cf3afff4a589",
+        "retained": [
+          [
+            177,
+            180
+          ],
+          [
+            182,
+            182
+          ]
+        ]
+      },
+      "v5.rs": {
+        "full": "60fd3b1352356ad2b169c293a70e5034db857353c2957426f041845ed65fe7bf",
+        "path": "src/flat/v5.rs",
+        "projection": "7d766a057d1a9165a605f34b094b640265bafa44752c80914cfc3c41dbf278c7",
+        "retained": [
+          [
+            5,
+            6
+          ],
+          [
+            8,
+            8
+          ],
+          [
+            10,
+            10
+          ],
+          [
+            31,
+            31
+          ],
+          [
+            34,
+            36
+          ],
+          [
+            205,
+            211
+          ],
+          [
+            215,
+            217
+          ],
+          [
+            230,
+            241
+          ],
+          [
+            246,
+            246
+          ],
+          [
+            369,
+            378
+          ]
+        ]
+      },
+      "v5/binding.rs": {
+        "full": "0c2d94b2dc29c2eba57e9377cc70c80db2606f9b67ee5159a9fcc67cee0a94c3",
+        "path": "src/flat/v5/binding.rs",
+        "projection": "40247e2f78b781d3d90b1e14788127ad5c99577d0eec5bb9213490d06fdba043",
+        "retained": [
+          [
+            5,
+            6
+          ],
+          [
+            10,
+            10
+          ],
+          [
+            14,
+            30
+          ]
+        ]
+      }
+    },
+    "llbc": "28b2a053ea390aa77f71f4c3fda2f450d19ec8d05a75b54471a90ea1e1d81769",
+    "raw": {
+      "Funs.lean": "38618daee18c6aeee2692e0d70690fc4b355f4ed2f9c9025f3eabddec7e548a4",
+      "FunsExternal_Template.lean": "b7e355263f4d1ee278cfa530139177f2574cfbf78c56014b8c34786aaca2d227",
+      "Types.lean": "48c57c18336d0f4bf89cf84add4351d5094fd7583b44c5aa02d50ec151388563",
+      "TypesExternal_Template.lean": "5d6b4ad3e4bbe2ee2d72a377c54a55a080220a0340e7dba8421dcc8ab1a649c8"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_walk",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

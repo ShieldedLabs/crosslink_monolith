@@ -3,18 +3,41 @@
 //! remaining coordinates select a strip and a block within that strip.
 use super::super::gkr::{prove_layer, read_layer};
 use super::*;
+use crate::checked_eq::eq_table_checked;
 use native_blake3::engine::Triple;
 
-fn coefficients(ctx: &impl HashLayout, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
-    let point: Vec<F> = opening.point.iter().copied().map(from_scalar).collect();
-    let mut low = point[..6].to_vec();
-    low.extend(&point[8..8 + ctx.block_log()]);
-    let words = eq_table_serial(&point[6..8]);
-    let calls = eq_table_serial(&point[8 + ctx.block_log()..]);
-    let mut coeff = vec![F::ZERO; 1 << ctx.high_log()];
-    for i in 0..3 * ctx.groups() {
-        coeff[i] = calls[i % ctx.groups()] * words[i / ctx.groups()];
+fn packed_coefficients(calls: &[F], words: &[F], groups: usize, high_log: usize) -> Vec<F> {
+    let len = 1 << high_log;
+    let populated = 3 * groups;
+    assert!(populated <= len);
+    let mut coeff = Vec::with_capacity(len);
+    while coeff.len() < populated {
+        let i = coeff.len();
+        coeff.push(calls[i % groups] * words[i / groups]);
     }
+    while coeff.len() < len {
+        coeff.push(F::ZERO);
+    }
+    coeff
+}
+
+fn coefficients(
+    ctx: &impl HashLayout,
+    opening: &verifier::BlakeOpening,
+    table: impl Fn(&[F]) -> Vec<F>,
+) -> (Vec<F>, Vec<F>) {
+    let mut point = Vec::with_capacity(opening.point.len());
+    let mut i = 0;
+    while i < opening.point.len() {
+        point.push(from_scalar(opening.point[i]));
+        i += 1;
+    }
+    let pivot = 8 + ctx.block_log();
+    let mut low = point[..6].to_vec();
+    low.extend_from_slice(&point[8..pivot]);
+    let words = table(&point[6..8]);
+    let calls = table(&point[pivot..]);
+    let coeff = packed_coefficients(&calls, &words, ctx.groups(), ctx.high_log());
     (low, coeff)
 }
 
@@ -26,7 +49,7 @@ pub(super) fn prove(
     opening: &verifier::BlakeOpening,
     rows: &engine::BlockRows,
 ) -> (pcs::RingSwitchOpen, Option<Vec<Lane>>) {
-    let (mut low, coeff) = coefficients(ctx, opening);
+    let (mut low, coeff) = coefficients(ctx, opening, eq_table_serial);
     let lane_log = ctx.lane_log();
     let row_log = lane_log.unwrap_or_else(|| ctx.block_log());
     let subblocks = eq_table_serial(&low[6 + row_log..]);
@@ -62,33 +85,43 @@ pub(super) fn prove(
     (ring, lane_log.map(|_| lanes))
 }
 
+pub(super) fn packed_dot<T>(weights: &[F], values: &[T], read: impl Fn(&T) -> F) -> F {
+    let mut sum = F::ZERO;
+    let mut i = 0;
+    while i < weights.len() && i < values.len() {
+        sum += weights[i] * read(&values[i]);
+        i += 1;
+    }
+    sum
+}
+
+fn append_point(output: &mut Vec<verifier::E>, point: &[F]) {
+    let mut i = 0;
+    while i < point.len() {
+        output.push(to_scalar(&point[i]));
+        i += 1;
+    }
+}
+
 pub(super) fn verify(
     t: &mut Transcript<'_>,
     ctx: &impl HashLayout,
     opening: &verifier::BlakeOpening,
 ) -> Result<(Vec<verifier::E>, Vec<verifier::E>)> {
-    let (mut low, coeff) = coefficients(ctx, opening);
+    let (low, coeff) = coefficients(ctx, opening, eq_table_checked);
     let random = samples(t, 64);
-    let dot = |s: &[verifier::E]| -> F {
-        random
-            .iter()
-            .zip(s)
-            .map(|(&w, &b)| w * from_scalar(b))
-            .sum()
-    };
+    let dot = |s: &[verifier::E]| packed_dot(&random, s, |x| from_scalar(*x));
     let (point, claim) = read_layer(t, ctx.high_log(), dot(&opening.slices))?;
     let slices = t.next_scalars(64)?;
-    let weight: F = coeff
-        .iter()
-        .zip(eq_table_serial(&point))
-        .map(|(&a, b)| a * b)
-        .sum();
+    let weight = packed_dot(&coeff, &eq_table_checked(&point), |x| *x);
     ensure!(
         claim == weight * dot(&slices),
         "incorrect packed BLAKE3 opening"
     );
-    low.extend(point);
-    Ok((low.iter().map(to_scalar).collect(), slices))
+    let mut output = Vec::with_capacity(low.len() + point.len());
+    append_point(&mut output, &low);
+    append_point(&mut output, &point);
+    Ok((output, slices))
 }
 
 // Fold the low call coordinates first, leaving the 32 words separate.
@@ -246,6 +279,27 @@ pub(super) fn points(
     (claims, lanes)
 }
 
+fn opening_claims(
+    values: &[verifier::E],
+    low: &[F],
+    high_log: usize,
+) -> Vec<(Vec<verifier::E>, verifier::E)> {
+    let mut claims = Vec::with_capacity(values.len());
+    let mut i = 0;
+    while i < values.len() {
+        let mut point = Vec::with_capacity(low.len() + high_log);
+        append_point(&mut point, low);
+        let mut bit = 0;
+        while bit < high_log {
+            point.push(verifier::E::new(((i >> bit) & 1) as u64, 0, 0));
+            bit += 1;
+        }
+        claims.push((point, values[i]));
+        i += 1;
+    }
+    claims
+}
+
 pub(super) fn verify_points(
     t: &mut Transcript<'_>,
     ctx: &impl HashLayout,
@@ -253,26 +307,13 @@ pub(super) fn verify_points(
     value: F,
 ) -> Result<Vec<(Vec<verifier::E>, verifier::E)>> {
     let values = t.next_scalars(ctx.groups())?;
+    let pivot = 8 + ctx.block_log();
     let mut low = point[..6].to_vec();
-    low.extend(&point[8..8 + ctx.block_log()]);
-    let eq = eq_table_serial(&point[8 + ctx.block_log()..]);
-    let sum: F = values
-        .iter()
-        .zip(eq)
-        .map(|(&x, w)| w * from_scalar(x))
-        .sum();
+    low.extend_from_slice(&point[8..pivot]);
+    let eq = eq_table_checked(&point[pivot..]);
+    let sum = packed_dot(&eq, &values, |x| from_scalar(*x));
     ensure!(sum == value, "incorrect packed I/O opening");
-    Ok(values
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let mut p: Vec<_> = low.iter().map(to_scalar).collect();
-            for b in 0..ctx.high_log() {
-                p.push(verifier::E::new(((i >> b) & 1) as u64, 0, 0));
-            }
-            (p, v)
-        })
-        .collect())
+    Ok(opening_claims(&values, &low, ctx.high_log()))
 }
 
 #[test]

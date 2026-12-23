@@ -1,0 +1,6 @@
+9891eea94efc58f0c3fb499e1db83a37bac7c963c7c7fc0bb32c0afc577edf9f  engine/src/gkr.rs
+838d3ad524b38f83f1bb90ffdbeb2170faaf9a757c27625bb89e537920dfd027  engine/src/checked_eq.rs
+bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6  engine/upstream/crates/verifier/src/field.rs
+e6933d165246dff89eae27282664843747e0b87fcd38a83e0661c5589bc6fe88  engine/upstream/crates/prover/primitives/src/field/gf2_64.rs
+0aa9dcbef8b17a7c25bdd073dd4749d76e2585f0d88db50950465e503b2cdcef  engine/upstream/crates/prover/primitives/src/field/gf2_64x3.rs
+eb318534620fc505101fc2be3c757d63915e4868da113080bb40bf40287d0cc2  engine/upstream/crates/prover/primitives/src/field/neon.rs

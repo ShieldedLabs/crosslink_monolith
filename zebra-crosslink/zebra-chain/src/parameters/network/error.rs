@@ -97,7 +97,7 @@ pub enum ParametersBuilderError {
     #[non_exhaustive]
     InvalidStakingParameters,
 
-    #[error("the active roster cap needs at least one seat and at most FAT_POINTER_SIGNATURES_MAX")]
+    #[error("the active roster cap needs at least one seat and at most CERTIFICATE_SEATS (128), the seats of a certificate's signer bitmap")]
     #[non_exhaustive]
     InvalidActiveRoster,
 }

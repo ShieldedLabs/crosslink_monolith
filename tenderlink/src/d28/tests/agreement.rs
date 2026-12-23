@@ -39,7 +39,7 @@ impl Peer {
     }
 
     fn signed(&self, k: VoteKind) -> Vote {
-        *self.0.own_current(k).unwrap()
+        self.0.own_current(k).unwrap().clone()
     }
 
     fn learn(&mut self, votes: &[Vote]) {

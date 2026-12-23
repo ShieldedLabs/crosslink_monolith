@@ -18,10 +18,17 @@
 #
 # check and up take /tmp/xl-regtest.lock, which the regtests on this machine share; up keeps it
 # until down. NET4_LOCK=0 skips it. TIMEOUT (default 900 s) bounds check and the setup of up.
+#
+# Another script can source this one to build the same network with changes (pq4.sh does): OUT,
+# ZEBRAD and WALLET may be set first, setup, arm_watchdog and agreement are there to call, and
+# these functions, when defined, are called:
+#   node_config <toml> <n>   after node n's config is rendered, to edit it
+#   before_staking           in setup, once wallet 2 is paid, before mining to the staking height
+#   after_bonds              in setup, once the four bonds are mined
 set -u
 MODE=${1:-check}
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out/net4
-ZEBRAD=$ROOT/target/debug/zebrad
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=${OUT:-$HERE/out/net4}
+ZEBRAD=${ZEBRAD:-$ROOT/target/debug/zebrad}
 WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/debug/crosslink-wallet}
 LOCK=/tmp/xl-regtest.lock
 N=4; NODES="0 1 2 3"
@@ -93,6 +100,7 @@ start_node() {
   sed "s|@OUT@|$OUT|g; s|@N@|$n|g; s|@START@|$START|g; s|@MULT@|$MULT|; s|@MINE@|${MINE[$n]}|; s|@MINER@|${MINER[$n]}|;
        s|@P2P@|$(p2p_port $n)|; s|@RPC@|$(rpc_port $n)|; s|@BFT@|$((13301 + n))|; s|@NET@|$((13001 + n))|;
        s|@SEED@|${SEEDS[$n]}|; s|@PEERS@|$peers|" "$HERE/net4.toml.in" > "$OUT/node$n.toml"
+  hook node_config "$OUT/node$n.toml" "$n"
   # detach execs, so the recorded pid is the node itself.
   (cd "$ROOT" && detach "$ZEBRAD" -c "$OUT/node$n.toml" start > "$OUT/node$n.log" 2> "$OUT/node$n.err" < /dev/null) &
   echo $! > "$OUT/node$n.pid"; disown $!
@@ -104,6 +112,9 @@ start_wallet() {
     --seed-file "$OUT/w$n/wallet.seed" > "$OUT/wallet$n.log" 2> "$OUT/wallet$n.err" < /dev/null) &
   echo $! > "$OUT/wallet$n.pid"; disown $!
 }
+
+# Calls function $1, if a sourcing script defined it, with the rest as its arguments.
+hook() { if [ "$(type -t "$1")" = function ]; then "$@"; fi; }
 
 # Waits until wallet $1 can spend $2 zats. The internal miners move the chain meanwhile; no
 # generate calls here, since a wallet building a transaction must stay inside its expiry window.
@@ -146,7 +157,7 @@ setup() {
   START=$(date +%s)
   for n in $NODES; do start_node $n; done
   for n in $NODES; do
-    until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfinv1[A-Za-z0-9_-]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ] \
+    until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfin[a-z]*1[02-9ac-hj-np-z]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ] \
           && STP[$n]=$(node_stp $n) && [ -n "${STP[$n]}" ]; do
       logs $n | grep -q 'shutting down Zebra due to an error' && { echo "FAIL: node$n did not start; see $OUT/node$n.err"; exit 1; }
       [ "$(date +%s)" -lt "$DEADLINE" ] || { echo "FAIL: node$n printed no STP address"; exit 1; }
@@ -157,6 +168,7 @@ setup() {
   for n in $NODES; do start_wallet $n; done
   for n in $NODES; do
     until UA[$n]=$(wrpc $n wallet_spendable_funds | jq -r '.result.address // empty' 2>/dev/null) && [ -n "${UA[$n]}" ]; do
+      kill -0 "$(cat "$OUT/wallet$n.pid")" 2>/dev/null || { echo "FAIL: wallet$n exited; see $OUT/wallet$n.err"; exit 1; }
       [ "$(date +%s)" -lt "$DEADLINE" ] || { echo "FAIL: wallet$n never synced; see $OUT/wallet$n.err"; exit 1; }
       sleep 2
     done
@@ -176,6 +188,7 @@ setup() {
   say "send $SEND zats wallet0 -> wallet2: $SEND_TX"
   settle 2 $SEND || return 1
   settle 0 $((4 * BOND + 1000000)) || return 1
+  hook before_staking || return 1
   mine_to "$STAKING_HEIGHT"
   for n in $NODES; do
     cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{CreateNewDelegationBond:{amount_zats:$a,target_finalizer:$f}}')
@@ -187,6 +200,7 @@ setup() {
   done
   staked=$(tip 0)
   [ "$staked" -lt "$ROSTER_HEIGHT" ] || fail "bonds landed at height $staked, at or past the roster height $ROSTER_HEIGHT"
+  hook after_bonds || return 1
   say "positions: $(wrpc 0 wallet_staking_positions | jq -c '.result.active | map_values(length)')"
 
   #-- on past activation until BFT has finalized something
@@ -224,10 +238,33 @@ write_env() {
   } > "$OUT/net4.env"
 }
 
-check() {
+# A run's exit trap and watchdog: on exit stop what the run started, and after TIMEOUT fail it.
+arm_watchdog() {
   trap 'stop_pidfiles; drop_lock; kill ${WATCHDOG:-} 2>/dev/null' EXIT
   ( sleep "${TIMEOUT:-1500}"; kill -TERM $$ ) >/dev/null 2>&1 & WATCHDOG=$!
   trap 'echo "FAILED: timed out after ${TIMEOUT:-1500} s; logs in $OUT"; exit 1' TERM
+}
+
+# Every node's tip within $1 blocks of node 0's (and, given $2, its final height within $2 of its
+# tip), the same block at the lowest final height on all four, no panic and no ERROR line. Sets
+# T, F, H and ERR (each node's ERROR lines) for the report.
+agreement() {
+  local slack=$1 lag=${2:-} n lo
+  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
+  lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
+  for n in $NODES; do
+    [ $(( T[0] - T[n] )) -le "$slack" ] && [ $(( T[n] - T[0] )) -le "$slack" ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
+    [ -z "$lag" ] || [ $(( T[n] - F[n] )) -le "$lag" ] || fail "node$n final height ${F[$n]} lags its tip ${T[$n]} by more than $lag"
+    H[$n]=$(hash_at $n "$lo"); [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
+    logs $n | grep -q panicked && fail "node$n panicked"
+    ERR[$n]=$(logs $n | grep -c ' level=ERROR ')
+    [ "${ERR[$n]}" = 0 ] || { fail "node$n logged ${ERR[$n]} ERROR lines"; logs $n | grep ' level=ERROR ' | cut -c1-240 | sort | uniq -c | sort -rn | head -5; }
+  done
+  say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
+}
+
+check() {
+  arm_watchdog
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
   write_env
 
@@ -288,18 +325,7 @@ check() {
   say "node2 roster: $roster"
 
   #-- agreement
-  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
-  lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
-  for n in $NODES; do
-    [ $(( T[0] - T[n] )) -le 2 ] && [ $(( T[n] - T[0] )) -le 2 ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
-    [ $(( T[n] - F[n] )) -le 40 ] || fail "node$n final height ${F[$n]} lags its tip ${T[$n]} by more than 40"
-    H[$n]=$(hash_at $n "$lo")
-    [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
-    L=$(logs $n)
-    echo "$L" | grep -q panicked && fail "node$n panicked"
-    bad=$(echo "$L" | grep -c ' level=ERROR '); [ "$bad" = 0 ] || fail "node$n logged $bad ERROR lines"
-  done
-  say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
+  agreement 2 40
   if [ $FAIL = 0 ]; then echo "PASS: 4-node net to tip ${T[0]}, final ${F[0]}, in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi
   exit $FAIL
 }
@@ -314,6 +340,8 @@ up() {
   cat "$OUT/net4.env"
 }
 
+# Sourced, this file only defines.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 case "$MODE" in
   check) check;;
   up) up;;

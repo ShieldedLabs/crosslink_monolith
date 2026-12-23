@@ -1,0 +1,117 @@
+{
+  "handwritten": {
+    "RustDispatch/FunsExternal.lean": "a3e58f37543847b822f1e7e6b797fe1136662cfc4da45538a5b3da060024f582",
+    "RustDispatch/TypesExternal.lean": "4dd48ea55d0acdf66b6b7933d57c2c28a74560892939b5313c9d45b4e8430aa1"
+  },
+  "model": {
+    "RustDispatch/Funs.lean": "35864eaab716173468d0e41652acb2ff49bf2a38b0ea969e934ce3a94a493cf3",
+    "RustDispatch/Types.lean": "1bf9658ccc480709782e654945d0f6d1c71d9db21cae1cab5602f44205021794"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "1ad87f516188b8cf7463999de38fe0e4c02086705b28b911f7b4096914c87c35",
+  "run_declaration": {
+    "full": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+    "source": "upstream/crates/verifier/src/whir/checked.rs",
+    "specialized": [
+      162,
+      171
+    ]
+  },
+  "scope": "Pinned standalone WHIR entry and checked branch",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustDispatch",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::whir::verify_whir",
+      "--opaque",
+      "crate::typed",
+      "--opaque",
+      "crate::whir::checked"
+    ],
+    "inputs": {
+      "lib.rs": {
+        "projection": "2c4f07d6be5a87c2e8023a98b5b1dab5c609bcfbaa1fee01697711240fdf4c03"
+      },
+      "whir.rs": {
+        "basis_annotations": [
+          278,
+          330
+        ],
+        "full": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
+        "path": "upstream/crates/verifier/src/whir.rs",
+        "projection": "f0a6f3289bd5353445a272ac3908265dba21390087a0107cb92d1b20745aeb94",
+        "retained": [
+          [
+            15,
+            15
+          ],
+          [
+            43,
+            47
+          ],
+          [
+            258,
+            262
+          ],
+          [
+            271,
+            291
+          ],
+          [
+            322,
+            363
+          ]
+        ]
+      },
+      "whir/checked_host.rs": {
+        "basis_annotations": [
+          12
+        ],
+        "full": "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
+        "path": "upstream/crates/verifier/src/whir/checked_host.rs",
+        "projection": "87b814d32578fd020a0c2d5a6335bfca661c38fc42b8516c6cd32867051ca3c6",
+        "retained": [
+          [
+            10,
+            15
+          ]
+        ]
+      }
+    },
+    "llbc": "88f583d64d67aca1a624ebabe20a8f4eea609102018f7fe017d43e7ab0c40709",
+    "raw": {
+      "Funs.lean": "35864eaab716173468d0e41652acb2ff49bf2a38b0ea969e934ce3a94a493cf3",
+      "FunsExternal_Template.lean": "1cedc403b7a2dff8de52f9a875f943aff17ff788ee23617a34638fd665d6cf38",
+      "Types.lean": "1bf9658ccc480709782e654945d0f6d1c71d9db21cae1cab5602f44205021794",
+      "TypesExternal_Template.lean": "9c760e6990e08f34d7919e013cb7b6941856405e50a2a6de0c6909d9086bde7f"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_dispatch",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

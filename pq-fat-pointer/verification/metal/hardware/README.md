@@ -171,6 +171,28 @@ the staging copy (`1 copied blocks` in a trace).
 | Shaders | Compiled at build time by `engine/metal/build.rs` with `xcrun -sdk macosx metal -O2` (Apple metal 32023.404) and `metallib`, embedded with `include_bytes!`; no runtime compilation ran |
 | Rust | rustc 1.100.1, release profile with overflow checks and debug assertions on in this crate |
 
+## The recovered host, and forced failures
+
+**Rerun and fault injection against `dev` at `f4b2f0389`, which carries the host recovery of `ea2d2b06b`.** Everything above this section was measured at `e4003a047`, before that change.
+
+* **Rerun.** `fuzz --kernel all --cases 10000 --seed 20261224` and the production-shape cases match with no failure ([recovered-plain.tsv](results/recovered-plain.tsv), [recovered-large.tsv](results/recovered-large.tsv)). [`proofs.sh`](proofs.sh) at 1,024 signatures over ten heights passes: 40 comparisons, each byte for byte the CPU proof, verified, and tracing all six host calls ([recovered-proofs.tsv](results/recovered-proofs.tsv)).
+* **Forced failures on the device.** Every Metal allocation, copy, registration and command completion of the host goes through `engine/metal/src/checked.rs`. [`faults.sh`](faults.sh) builds a disposable copy in which each of those four functions can be told, by call index, to report failure; the checkout and production are not touched, and the copy's only source difference is that one file. [`faults.py`](faults.py) counts the calls of one proof, then proves again with one call failed, and with every call from an index on failed, under pools of 1 and 4 threads and under 16 threads with the GPU paths forced. Each faulted run must exit 0, report that its fault fired, write the bytes of the production engine's CPU-only proof, and be accepted by the production verifier in a separate process.
+
+| Signatures | Host calls in one proof (allocate, copy, register, completed) at 1 / 4 / 16 threads | Faulted proofs | Not identical or not verified | Fault did not fire |
+| ---: | --- | ---: | ---: | ---: |
+| 256 | 15, 136, 4, 62 / 15, 208, 4, 98 / 15, 496, 4, 242 | 321 ([faults-256.tsv](results/faults-256.tsv)) | 0 | 0 |
+| 1,024 | 15, 175, 6, 80 / 15, 295, 6, 140 / 15, 775, 6, 380 | 150 ([faults-1024.tsv](results/faults-1024.tsv)) | 0 | 0 |
+
+At 256 signatures every index of `allocate` and `register` and 40 evenly spaced indices of `copy` and `completed` were failed; at 1,024, twelve of each. The last column of each results file lists the GPU stages that still ran in that proof, so the recovery is seen to be partial where it should be: after most single failures the other kernels still dispatch, and with every completion or copy failed from the first call no GPU stage reports and the proof is the CPU's.
+
+What this does and does not show. A failed allocation or copy is work that truly did not run, and the proof still came out right, which exercises the CPU rebuild of that stage from intact inputs, including the NTT's refill of block 0 and the rebuild of the GPU's plane prefix. An injected completion failure reports failure for a command that did complete, so it exercises the same recovery code but not a GPU that left wrong data behind; no way to make the device fail a command on request was found. The call order between threads is not fixed, so an index names a different call site from run to run at 4 and 16 threads. Nothing here tests a device that fails without reporting it.
+
+```sh
+engine=$(bash faults.sh /absolute/new-build-directory)
+python3 -B faults.py "$engine" ../../../engine/target/release-lto/crosslink-engine \
+  ../../../statement/target/release/examples/fixture /absolute/new-run-directory 256 40
+```
+
 ## Reproduce
 
 On an Apple silicon Mac, from `pq-fat-pointer/verification/metal/hardware`,

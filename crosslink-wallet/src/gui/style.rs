@@ -55,6 +55,9 @@ pub const HISTORY_ROW_H: f32 = 64.0;
 pub const SCROLLBAR_W: f32 = 20.0;
 /// One finalizer in the roster.
 pub const ROSTER_ROW_H: f32 = 36.0;
+/// The lines of body text kept under a pasted address's field for why it is refused, there or
+/// not, so a reason of up to that many lines appears without moving anything.
+pub const REASON_LINES: f32 = 2.0;
 /// A progress line: how far a long job has come, as the node's sync. Grey, not blue, since
 /// nothing about it can be pressed.
 pub const PROGRESS_H: f32 = 4.0;

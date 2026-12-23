@@ -22,7 +22,7 @@ use tenderlink::{
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
 };
 use zcash_primitives::bft::{
-    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
+    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, Certificate, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
     ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
@@ -40,7 +40,7 @@ use zebra_chain::work::difficulty::CompactDifficulty;
 use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
-use crate::service::finalized_state::ZebraDb;
+use crate::service::finalized_state::{disk_format::AggregatedStakes, ZebraDb};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
@@ -124,7 +124,10 @@ impl BftChain {
             return None;
         }
         let roster = self.voting_rosters.get(index.index())?;
-        Leaf::from_pointer(pointer, roster.roster.iter().map(|seat| seat.pub_key))
+        if !pointer.certificate.positions().all(|position| position < roster.roster.len()) {
+            return None;
+        }
+        Leaf::from_pointer(pointer)
     }
 
     /// The root of a proposal is independent of the votes it will receive.
@@ -163,6 +166,18 @@ impl BftChain {
     /// null pointer's before genesis.
     pub fn tip_block_hash(&self) -> TFCHash {
         self.tip.as_ref().map_or_else(|| FatPointerToTFC::null().points_at_block_hash(), |tip| tip.block_hash)
+    }
+
+    /// The identities of `fat_pointer`'s signers, by this chain's roster at the BFT height it
+    /// names; empty when that height is not decided here. A certificate names its signers by
+    /// roster position, so it means nothing without its height's roster.
+    pub fn signer_identities(&self, fat_pointer: &FatPointerToTFC) -> Vec<PubKeyID> {
+        let height = fat_pointer.get_vote_template().height;
+        usize::try_from(height.0)
+            .ok()
+            .and_then(|height| self.voting_rosters.get(height))
+            .map(|voting| voting.signer_identities(&fat_pointer.certificate))
+            .unwrap_or_default()
     }
 
     /// Rule B1. Only a chain without a decided genesis has no snapshot.
@@ -218,8 +233,36 @@ impl PartialEq for VotingRoster {
         self.vote_namespace == other.vote_namespace
             && self.strict_quorum == other.strict_quorum
             && self.roster.len() == other.roster.len()
-            && self.roster.iter().zip(&other.roster).all(|(a, b)| (a.pub_key, a.stake) == (b.pub_key, b.stake))
+            && self.roster.iter().zip(&other.roster).all(|(a, b)| {
+                (a.pub_key, a.stake, a.key_version, &a.hot_key) == (b.pub_key, b.stake, b.key_version, &b.hot_key)
+            })
     }
+}
+
+impl VotingRoster {
+    /// The identity and hot key of the member at `position` of this roster: the member a
+    /// certificate's signer bitmap names by that bit.
+    pub fn member_at(&self, position: usize) -> Option<(PubKeyID, &tenderlink::d28::PublicKey)> {
+        self.roster.get(position).map(|member| (member.pub_key, &member.hot_key))
+    }
+
+    /// Whether every signature of `fat_pointer` verifies under the hot key of the member its bit
+    /// names; a bit past the roster's end fails.
+    pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
+        fat_pointer.validate_signatures_with(&self.vote_namespace, |position| self.member_at(position))
+    }
+
+    /// The identities of `certificate`'s signers; see [`signer_identities_in`].
+    pub fn signer_identities(&self, certificate: &Certificate) -> Vec<PubKeyID> {
+        signer_identities_in(&self.roster, certificate)
+    }
+}
+
+/// The identities of `certificate`'s signers by `roster`, the active roster of its height in
+/// roster order, for reports and displays: a bit past the roster's end, which no valid
+/// certificate has, names nobody and is left out.
+pub fn signer_identities_in(roster: &[SortedRosterMember], certificate: &Certificate) -> Vec<PubKeyID> {
+    certificate.positions().filter_map(|position| roster.get(position)).map(|member| member.pub_key).collect()
 }
 
 /// How many of the newest decided TFCs stay in memory. A block weighs about 15 KB, and
@@ -694,6 +737,45 @@ const D28_HOST_REQUEST_LIMIT: usize = 4;
 static D28_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT)));
 
+/// What the running D28 engine has sent and signed, for the `bft.pq_stats` line each decision
+/// logs (PoC: the post-quantum run measures bandwidth and signing through it).
+static D28_METRICS: LazyLock<Arc<tenderlink::d28::runtime::RuntimeMetrics>> = LazyLock::new(Default::default);
+
+/// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
+/// size, what the engine has sent and signed so far with `keys`, and whose votes it verified at
+/// that height.
+fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoster, keys: Option<&tenderlink::d28::HotKeys>) {
+    let signatures = fat_pointer.certificate.signatures();
+    let tags: Vec<String> = signatures.iter().map(|s| s.as_bytes()[0].to_string()).collect();
+    let sig_bytes: Vec<String> = signatures.iter().map(|s| s.as_bytes().len().to_string()).collect();
+    let signer_ids: Vec<String> = voting.signer_identities(&fat_pointer.certificate).iter().map(|id| hex::encode(&id.0[..4])).collect();
+    let m = D28_METRICS.snapshot();
+    let o = m.offered;
+    let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
+    let sent_messages = o.hello.messages + o.status.messages + o.bare_votes.messages + o.evidence.messages;
+    let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.as_ref().map_or((String::new(), 0, 0, 0, 0, 0), |k| {
+        (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
+    });
+    let (cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles) = keys.as_ref().map_or((0, 0, 0, 0, 0), |k| {
+        let watch = k.watch();
+        (watch.cosignatures_verified(), watch.cosignatures_stripped(), watch.votes_refused(), watch.proposals_refused(), watch.evidence_len())
+    });
+    // Whose votes at the certificate's own height this node verified, by identity and key version:
+    // a member left out of the certificate's quorum still shows here if its votes arrived.
+    let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(u64::from(height))).unwrap_or_default();
+    let mut voters: Vec<String> = verified_at.iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
+    voters.sort();
+    tracing::info!(
+        name: "bft.pq_stats", height, identity, signers = fat_pointer.certificate.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
+        sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate.serialized_size(),
+        sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
+        evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
+        received_bytes = m.received.bytes, received_messages = m.received.messages,
+        signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles,
+        verified_voters = voters.join(","),
+    );
+}
+
 /// D28's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
 /// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on D28's validator
 /// thread: it reads the BFT chain under its lock and the PoW chains through `read_state`.
@@ -800,7 +882,9 @@ pub struct BftLaunch {
     pub max_bft_addresses: usize,
     /// How this node sends its proposals' bodies (`state.bft_payload_mode`).
     pub payload_mode: tenderlink::d28::runtime::PayloadMode,
-    pub signing_key: ed25519_zebra::SigningKey,
+    /// The node's hot keys, which name its identity: D28 signs with the version its roster seat
+    /// names and co-signs with the newest.
+    pub hot_keys: tenderlink::d28::HotKeys,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
     /// alone.
@@ -812,6 +896,178 @@ pub struct BftLaunch {
     /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
+    /// The file each equivocation evidence bundle is appended to as D28 records it
+    /// (`KeyWatch::log_evidence_to`), so a restart loses none; `None` keeps them in memory only.
+    pub evidence_log: Option<std::path::PathBuf>,
+}
+
+/// The name of the cold key's salt state file, beside the node's seed
+/// ([`cold_salt_path_for_seed`]).
+pub const COLD_SALT_FILE_NAME: &str = "blincs.salt";
+
+/// Where a node whose seed is the file `seed` keeps its BLINCS cold key's salt state: beside the
+/// seed, which its cold key derives from.
+pub fn cold_salt_path_for_seed(seed: &std::path::Path) -> std::path::PathBuf {
+    seed.with_file_name(COLD_SALT_FILE_NAME)
+}
+
+/// How far above the hot-key version in force a node prepares a certificate
+/// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]); node policy, not consensus.
+pub const HOT_KEY_VERSION_STEP_MAX: u64 = 1024;
+
+/// A node's finalizer keys on one chain, from its secret (PoC shortcut S5: the cold key lives on
+/// the node). The secret's cold seed gives the BLINCS cold key and, on the chain, the intent
+/// secret and so the identity (`zcash_primitives::bft::identity`); its hot keys derive from the
+/// secret by version.
+#[derive(Clone)]
+pub struct NodeFinalizerKeys {
+    /// What D28 signs with: the identity's hot keys, by version.
+    pub hot_keys: tenderlink::d28::HotKeys,
+    /// What certifies the hot keys: the custody of the BLINCS cold key, which signs requests
+    /// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]) with its salt state file
+    /// re-initialised before each signature. Another custody can sign them instead.
+    pub cold_signer: Arc<zcash_primitives::bft::cold_sign::SeedColdSigner>,
+    /// The identity on `chain_id`, with the cold key's hash and the intent secret it commits to.
+    pub cold_identity: zcash_primitives::bft::identity::ColdIdentity,
+    /// The genesis block hash of the chain the identity is on, which certificates name.
+    pub chain_id: [u8; 32],
+}
+
+impl NodeFinalizerKeys {
+    /// The keys a node derives from `secret` on the chain `chain_id`, its cold key's salt state
+    /// in the file `cold_salt` ([`NodeFinalizerKeys::from_secret_counted`] with no counter).
+    pub fn from_secret(secret: &[u8; 32], chain_id: [u8; 32], cold_salt: std::path::PathBuf) -> NodeFinalizerKeys {
+        NodeFinalizerKeys::from_secret_counted(secret, chain_id, cold_salt, None)
+    }
+
+    /// The keys derived from `secret` on the chain `chain_id`: the cold key, the identity and hot
+    /// keys of the hybrid scheme ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`], the
+    /// only one a certificate may name) from version 0. The identity grinds the intent secret
+    /// (about a fifth of a second), unless `intent_counter` is the counter an earlier grind found
+    /// and its candidate passes the stamp (`ColdIdentity::from_intent_counter`).
+    pub fn from_secret_counted(
+        secret: &[u8; 32],
+        chain_id: [u8; 32],
+        cold_salt: std::path::PathBuf,
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        let cold_key = zcash_primitives::bft::scheme::ColdSecretKey::from_cold_seed(&zcash_primitives::bft::hot_key::node_cold_seed(secret));
+        NodeFinalizerKeys::from_cold_key(secret, cold_key, chain_id, cold_salt, intent_counter)
+    }
+
+    /// [`NodeFinalizerKeys::from_secret_counted`] with the cold key `secret` derives (from
+    /// `zcash_primitives::bft::hot_key::node_cold_seed`) given, so a test can make it without its
+    /// signing cache (`ColdSecretKey::from_cold_seed_and_public_key`).
+    pub fn from_cold_key(
+        secret: &[u8; 32],
+        cold_key: zcash_primitives::bft::scheme::ColdSecretKey,
+        chain_id: [u8; 32],
+        cold_salt: std::path::PathBuf,
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        use zcash_primitives::bft::{cold_sign::SeedColdSigner, hot_key, identity::ColdIdentity};
+        let cold_seed = hot_key::node_cold_seed(secret);
+        let taken = intent_counter
+            .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter));
+        let cold_identity = taken.unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));
+        // The identity hangs on the counter, so the operator sees which one the node took.
+        match (intent_counter, taken.is_some()) {
+            (Some(configured), true) => tracing::info!(name: "finalizer.intent_counter", configured, taken = true, counter = cold_identity.intent_counter),
+            (Some(configured), false) => tracing::warn!(name: "finalizer.intent_counter", configured, taken = false, counter = cold_identity.intent_counter,
+                "the configured intent counter's candidate fails the stamp on this chain, so the node ground its own"),
+            (None, _) => tracing::info!(name: "finalizer.intent_counter", taken = false, counter = cold_identity.intent_counter),
+        }
+        let cold_signer = SeedColdSigner::with_key(cold_seed, cold_key, cold_salt);
+        assert!(cold_signer.knows_identity(chain_id, cold_identity), "the identity was derived from this cold seed");
+        NodeFinalizerKeys {
+            hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_key::NODE_HOT_KEY_SCHEME, hot_key::node_hot_key_seed(secret), 0),
+            cold_signer: Arc::new(cold_signer),
+            cold_identity,
+            chain_id,
+        }
+    }
+
+    pub fn identity(&self) -> PubKeyID {
+        PubKeyID(self.hot_keys.identity())
+    }
+
+    /// The request for the certificate of this node's hot key of `key_version` on its chain,
+    /// for the cold key's custody to sign, wherever it is kept. Refused unless `key_version` is
+    /// above the version the decided chain carries for this identity (any, while it carries none)
+    /// and at most [`HOT_KEY_VERSION_STEP_MAX`] above it (0 while none): versions only rise, so a
+    /// control client naming one far above, `u64::MAX` at worst, would leave the identity no
+    /// version to rotate to.
+    pub fn prepare_hot_key_certificate(&self, key_version: u64) -> Result<zcash_primitives::bft::cold_sign::ColdSignRequest, String> {
+        use zcash_primitives::bft::{cold_sign::{ColdSignRequest, ColdSigner}, hot_key::UnsignedHotKeyCertificate};
+        let in_force = self.hot_keys.published();
+        if in_force.is_some_and(|in_force| key_version <= in_force)
+            || key_version > in_force.unwrap_or(0).saturating_add(HOT_KEY_VERSION_STEP_MAX)
+        {
+            return Err(match in_force {
+                Some(in_force) => format!(
+                    "version {key_version} is refused: version {in_force} is in force, and the node certifies only a version above it, at most {HOT_KEY_VERSION_STEP_MAX} above"
+                ),
+                None => format!(
+                    "version {key_version} is refused: no version is in force, and the node certifies only a version from 0 to {HOT_KEY_VERSION_STEP_MAX}"
+                ),
+            });
+        }
+        let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
+        Ok(ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
+            chain_id: self.chain_id,
+            key_version,
+            hot_key,
+            cold_key: self.cold_signer.cold_key(),
+            intent_commitment: self.cold_identity.intent_commitment,
+        }))
+    }
+
+    /// The certificate `response` completes for `request`, if the response answers it and the
+    /// certificate passes the checks consensus makes on its own and speaks for this node's
+    /// identity. Taking it changes nothing the node signs with: the key co-signs once a decided BFT
+    /// block carries the certificate's PoW block (`publish_decided_hot_keys`), and signs once a
+    /// roster names it.
+    pub fn submit_cold_signed(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+        response: &zcash_primitives::bft::cold_sign::ColdSignResponse,
+    ) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        use zcash_primitives::bft::cold_sign::ColdSigned;
+        let ColdSigned::HotKeyCertificate(certificate) = request.complete(response).map_err(|error| error.to_string())?;
+        certificate.check(&self.chain_id).map_err(|error| format!("the certificate is refused: {error}"))?;
+        if certificate.identity() != self.identity().0 {
+            return Err(format!("the certificate speaks for {}, not this node's {}", PubKeyID(certificate.identity()), self.identity()));
+        }
+        Ok(certificate)
+    }
+
+    /// The node's own cold key's response to `request` (PoC shortcut S5), given only for a request
+    /// this node prepares itself ([`NodeFinalizerKeys::prepare_hot_key_certificate`]): one that
+    /// certifies one of the node's own hot keys. Whoever can ask the node to sign can then have it
+    /// certify only keys the node holds, as with any custody that checks what it signs.
+    pub fn sign_own_cold_request(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+    ) -> Result<zcash_primitives::bft::cold_sign::ColdSignResponse, String> {
+        use zcash_primitives::bft::cold_sign::{ColdSignKind, ColdSigner};
+        let ColdSignKind::HotKeyCertificate(unsigned) = &request.kind;
+        if self.prepare_hot_key_certificate(unsigned.key_version).as_ref() != Ok(request) {
+            return Err(format!(
+                "the node's cold key signs only a request the node prepares, for one of its own hot keys; this one names another key as version {}",
+                unsigned.key_version
+            ));
+        }
+        self.cold_signer.sign_request(request).map_err(|error| error.to_string())
+    }
+
+    /// The certificate for this node's hot key of `key_version`, signed by the node's own cold key
+    /// (PoC shortcut S5): [`NodeFinalizerKeys::prepare_hot_key_certificate`],
+    /// [`NodeFinalizerKeys::sign_own_cold_request`], then [`NodeFinalizerKeys::submit_cold_signed`].
+    pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        let request = self.prepare_hot_key_certificate(key_version)?;
+        let response = self.sign_own_cold_request(&request)?;
+        self.submit_cold_signed(&request, &response)
+    }
 }
 
 pub struct BftNetwork {
@@ -1010,7 +1266,7 @@ pub fn roster_for_bft_height(
 ) -> (Vec<SortedRosterMember>, VotingRoster) {
     let watermark = roster_snapshot_height.map_or(BlockHeight64(0), BlockHeight64::from);
     let terminated = terminated_finalizers_at(slashforks, bft_height, watermark);
-    let roster = tenderlink_roster_from_internal(stakes, &terminated);
+    let roster = tenderlink_roster_for(stakes, &terminated);
     let strict_quorum = strict_quorum_at(network, roster_snapshot_height);
     let voting = VotingRoster {
         roster: roster[..roster.len().min(network.crosslink_parameters().active_roster_max_n)].to_vec(),
@@ -1021,8 +1277,8 @@ pub fn roster_for_bft_height(
 }
 
 /// Whether `fat_pointer` is a certificate for the block it names at `bft_height`, decided by
-/// `voting`: a precommit template at that height, signed by distinct members of the active roster
-/// in roster order whose stake reaches the height's quorum, each signature valid under the
+/// `voting`: a precommit template at that height, signed by the members of the active roster its
+/// signer bitmap names, whose stake reaches the height's quorum, each signature valid under the
 /// height's namespace. The nil roster decides only genesis, by construction, with no signatures
 /// at round 0.
 ///
@@ -1031,9 +1287,11 @@ pub fn roster_for_bft_height(
 /// requiring this node's round would refuse another honest node's certificate. The signatures
 /// bind whatever round the template names.
 ///
-/// Signer order is the order `round_data_to_fat_pointer` writes, so one pass with strictly
-/// increasing roster positions refuses duplicates, strangers and disorder together, and stops
-/// within the roster's length whatever the list holds.
+/// A bitmap names each position once, in roster order, so duplicates and disorder cannot be
+/// written; a bit at or past the active roster's end is refused. `voting` does not carry the
+/// network's roster cap, so that no bit is at or past the cap is the caller's check
+/// (`Certificate::fits_active_roster`): the consensus body check for a PoW block, and
+/// `CHECK_FITS_ROSTER`, `validate`'s previous-pointer check and `check_decided_height` in BFT.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
@@ -1042,36 +1300,43 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return bft_height == BftHeight64(0) && fat_pointer.signatures.is_empty() && vote.round == 0;
+        return bft_height == BftHeight64(0) && fat_pointer.certificate.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
-    let mut next = 0;
-    for signature in &fat_pointer.signatures {
-        let Some(offset) = active[next..].iter().position(|member| member.pub_key == signature.pub_key) else {
+    for position in fat_pointer.certificate.positions() {
+        let Some(member) = active.get(position) else {
             return false;
         };
-        signed_stake = signed_stake.saturating_add(active[next + offset].stake);
-        next += offset + 1;
+        signed_stake = signed_stake.saturating_add(member.stake);
     }
     if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
         return false;
     }
-    fat_pointer.validate_signatures(&voting.vote_namespace)
+    voting.signatures_are_valid(fat_pointer)
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
 /// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
 /// empty set to build the roster unfiltered.
-pub fn tenderlink_roster_from_internal(
+///
+/// Each member signs with the hot key its snapshot names. A member with none, or with one that no
+/// certificate may name (`hot_key_is_usable`: a hybrid key alone), has no seat (D7): nothing it
+/// signed could verify, or it would sign with a key the chain refuses.
+pub fn tenderlink_roster_for(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
 ) -> Vec<SortedRosterMember> {
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
-        .map(|v| SortedRosterMember {
-            pub_key: v.pub_key,
-            stake: v.voting_power,
-            cumulative_stake: 0,
+        .filter_map(|v| {
+            let published = v.hot_key.as_ref().filter(|published| zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key))?;
+            Some(SortedRosterMember {
+                hot_key: published.hot_key.clone(),
+                key_version: published.key_version,
+                pub_key: v.pub_key,
+                stake: v.voting_power,
+                cumulative_stake: 0,
+            })
         })
         .filter(|m| !terminated.contains(&m.pub_key))
         .collect();
@@ -1117,15 +1382,18 @@ fn decided_round_data(
     active_roster_max_n: usize,
 ) -> RoundData {
     let mut round_data = RoundData::EMPTY;
-    round_data.msg_val_sigs = roster
-        .iter()
-        .map(|v| {
-            fat_pointer
-                .signatures
-                .iter()
-                .find(|s| s.pub_key == v.pub_key)
-                .map(|s| s.vote_signature)
-                .unwrap_or([0u8; 64])
+    // A signer's bit is its index in the roster, whose active part leads it.
+    let mut by_position: Vec<Option<&zcash_primitives::bft::scheme::TaggedSignature>> = vec![None; roster.len()];
+    for (position, signature) in fat_pointer.certificate.iter() {
+        if let Some(slot) = by_position.get_mut(position) {
+            *slot = Some(signature);
+        }
+    }
+    round_data.msg_val_sigs = by_position
+        .into_iter()
+        .map(|signature| {
+            // The legacy engine's round data holds bare Ed25519 signatures (PoC shortcut S9).
+            signature.and_then(|s| s.as_bytes()[1..].try_into().ok()).unwrap_or([0u8; 64])
         })
         .map(|s| {
             [
@@ -1136,8 +1404,8 @@ fn decided_round_data(
         .collect();
     round_data.msg_nil_sigs = vec![[TMSig::NIL; 2]; roster.len()];
     round_data.roster = roster;
-    round_data.counts.precommits = fat_pointer.signatures.len() as u64;
-    round_data.counts.yes_precommits = fat_pointer.signatures.len() as u64;
+    round_data.counts.precommits = fat_pointer.certificate.len() as u64;
+    round_data.counts.yes_precommits = fat_pointer.certificate.len() as u64;
     round_data.proposal_valid_round = -1;
     round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
     round_data.proposal_id = ValueId::from(fat_pointer.points_at_block_hash());
@@ -1618,6 +1886,12 @@ pub(super) struct BftRunner {
     /// Held until BFT starts (a loaded chain, or the bootstrap genesis); `None` once tenderlink
     /// is spawned, or when this node runs no BFT at all.
     launch: Option<BftLaunch>,
+    /// The launch's hot keys, kept for as long as the node runs, so that their newest version
+    /// follows the decided chain before D28 starts and after (`publish_decided_hot_keys`).
+    hot_keys: Option<tenderlink::d28::HotKeys>,
+    /// How many verified co-signatures `bft.cosignatures_verified` last reported, so it reports
+    /// each time the count doubles.
+    cosignatures_logged: u64,
     /// A bootstrap genesis that has been decided but whose commit has not finished yet, so
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
@@ -1785,10 +2059,10 @@ impl BftRules {
             }
         }
 
-        if !new_block.previous_block_fat_ptr.fits_active_roster(&self.params) {
+        if !new_block.previous_block_fat_ptr.certificate.fits_active_roster(&self.params) {
             tracing::warn!(
-                "Block's previous block fat pointer has {} signatures, more than the {} seats of the active roster",
-                new_block.previous_block_fat_ptr.signatures.len(),
+                "Block's previous block fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
+                new_block.previous_block_fat_ptr.certificate.positions().collect::<Vec<_>>(),
                 self.params.active_roster_max_n,
             );
             return fail;
@@ -2057,7 +2331,7 @@ impl BftRules {
                 return None;
             }
         };
-        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, &[]);
+        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
         Some((block, fat_pointer))
     }
 }
@@ -2088,6 +2362,24 @@ fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Optio
 /// lowers it; `restore` replaces it with the chain it rebuilt, while tenderlink is not running.
 static DECIDED_TIP: LazyLock<tokio::sync::watch::Sender<Option<Arc<DecidedTip>>>> =
     LazyLock::new(|| tokio::sync::watch::channel(None).0);
+
+/// The finalizers who would vote if the next decision named our best PoW tip, each with the hot key
+/// that roster would seat it with, and that tip and BFT height. It holds every stake change and hot
+/// key already mined, so it shows a finalizer joining the roster before any decision seats it. The
+/// prospective BFT height also selects slashfork exclusions.
+static NEXT_ROSTER: Mutex<Option<((Hash, BftHeight64), Arc<[(PubKeyID, tenderlink::d28::PublicKey)]>)>> = Mutex::new(None);
+
+fn publish_next_roster(rules: &BftRules, read_state: &ReadState, block_writer: &WriteBlockWorkerTask) {
+    let Some((height, hash)) = read_state.best_tip() else { return };
+    let bft_height = next_height().next();
+    let key = (hash, bft_height);
+    if NEXT_ROSTER.lock().unwrap().as_ref().is_some_and(|(at, _)| *at == key) {
+        return;
+    }
+    let Ok(snapshot) = snapshot_roster(block_writer, hash) else { return };
+    let (_, voting) = roster_for_bft_height(&rules.network, rules.slashforks.rules(), &snapshot.stakes, bft_height, Some(height));
+    *NEXT_ROSTER.lock().unwrap() = Some((key, voting.roster.iter().map(|m| (m.pub_key, m.hot_key.clone())).collect()));
+}
 
 /// Notified at each published decided tip: how the STP visualizer feed learns of a new BFT
 /// decision without polling.
@@ -2383,6 +2675,121 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
+/// Warns, as BFT starts, when the hot key the best chain last published for this node's identity is
+/// not the one the node derives for that version: once a roster names that key the node would
+/// observe and sign nothing: a node started from another secret than the one that certified it,
+/// for one.
+fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &tenderlink::d28::HotKeys) {
+    let identity = PubKeyID(hot_keys.identity());
+    let Some(published) = read_state.published_hot_key(&identity) else {
+        return;
+    };
+    let derived = hot_keys.public_key(published.key_version);
+    if derived.as_ref() != Some(&published.hot_key) {
+        tracing::warn!(
+            name: "bft.hot_key_not_derived",
+            identity = %identity,
+            key_version = published.key_version,
+            published = ?published.hot_key.scheme(),
+            derived = ?derived.as_ref().map(|key| key.scheme()),
+            "the chain names a hot key for this node's identity that this node does not derive: it will sign nothing while a roster names it",
+        );
+    }
+}
+
+/// The newest hot key of each staked identity that the decided BFT chain carries: those in force
+/// at the newest PoW block whose header the decided tip holds (the top of the σ confirmations above
+/// its snapshot), from that block's stake aggregate. With no decided tip, those the finalized
+/// state holds. `None` when the tip's top block, or its aggregate, is not held here (a decision
+/// fetched or imported while PoW lags): the caller keeps the keys it had rather than switch to
+/// another set than its peers hold at the height (`ASSUME_DECIDED_TOP_HELD`).
+///
+/// Why the decided chain and not the best chain or the finalized state. The roster for BFT height
+/// `h` names the keys in force at the snapshot decision `h - 1` finalizes, so a key is co-signed
+/// with only between some node seeing its certificate and the decision that finalizes its block.
+/// The best chain differs between nodes in that window, so a co-signature one node makes another
+/// strips, and refusing by it would refuse the owner. The finalized state leaves no window at all:
+/// the decision that finalizes the certificate's block is the one whose roster names the key.
+/// What a decided block carries is the same on every node that decided it, and its headers were
+/// checked against PoW blocks that node held, so co-signing, checking co-signatures and refusing
+/// all read one set of keys from the window's second half: from the first decision whose headers
+/// reach the certificate's block to the one whose snapshot does.
+///
+/// With the keys, the first BFT height whose votes they check: the one above the decided tip.
+fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(u64, Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>)> {
+    let (from_height, carried) = {
+        let chain = BFT_CHAIN.read().unwrap();
+        let tip = chain.tip.as_ref();
+        let carried = tip
+            .and_then(|tip| decided_block(&chain, tip.height.index()))
+            .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)));
+        (tip.map_or(0, |tip| tip.height.0.saturating_add(1)), carried)
+    };
+    let Some(top) = carried else {
+        return Some((from_height, block_writer.finalized_state.db.all_finalizer_hot_keys()));
+    };
+    let aggregate = match block_writer.non_finalized_state.find_chain(|chain| chain.contains_block_hash(top)) {
+        Some(chain) => chain.aggregated_snapshot_at(top),
+        None => block_writer.finalized_state.db.aggregated_snapshot(&top),
+    };
+    aggregate.map(|AggregatedStakes(_, hot_keys)| {
+        (from_height, hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.kept()?.clone()))).collect())
+    })
+}
+
+/// Assumption, kept where this node decides a height itself (it validated the proposal, so it
+/// holds the PoW blocks its headers name) and otherwise only approximately: the decided tip's top
+/// block, and its stake aggregate, are held here. When they are not, `publish_decided_hot_keys`
+/// keeps the previous keys, and this node may co-sign, strip or refuse differently from its peers
+/// at that height until the block arrives (each a lost vote at most, never a validity change).
+const ASSUME_DECIDED_TOP_HELD: () = ();
+
+/// Tells this node's D28 runtime, through its keys' watch, the newest hot key of each identity
+/// that the decided chain carries (`decided_hot_keys`), which co-signatures are checked against
+/// and old-key votes refused by (PoC shortcut S7); makes this node's own newest hot key, which it
+/// co-signs with, the one that set holds for its identity (`own`); and logs the count of verified
+/// co-signatures each time it doubles.
+///
+/// Called as each decision is applied, before its tip is published to tenderlink, so the engine
+/// takes the next height with that height's keys on every node; and on every tick, which repeats
+/// it. Signing a certificate, or mining it, moves nothing.
+fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tenderlink::d28::HotKeys>, cosignatures_logged: &mut u64) {
+    // Without keys of its own the node runs no D28 runtime, so nothing co-signs or checks.
+    let Some(own) = own else { return };
+    let () = ASSUME_DECIDED_TOP_HELD;
+    let Some((from_height, hot_keys)) = decided_hot_keys(block_writer) else {
+        tracing::debug!("the decided tip's top PoW block or its stake aggregate is not held: the hot keys D28 co-signs and refuses by stay as they were");
+        return;
+    };
+    let published = hot_keys.iter().find(|(identity, _)| identity.0 == own.identity()).map(|(_, hot_key)| hot_key);
+    if let Some(before) = own.follow_published(published.map(|hot_key| (hot_key.key_version, &hot_key.hot_key))) {
+        let tip_height = block_writer.non_finalized_state.best_chain()
+            .map(|chain| chain.non_finalized_tip_height())
+            .or_else(|| block_writer.finalized_state.db.finalized_tip_height());
+        tracing::info!(
+            name: "bft.hot_key_newest",
+            identity = %PubKeyID(own.identity()),
+            before,
+            newest = own.newest(),
+            published = ?published.map(|hot_key| hot_key.key_version),
+            tip_height = tip_height.map_or(0, |height| height.0),
+            bft_height = BFT_CHAIN.read().unwrap().tip.as_ref().map_or(0, |tip| tip.height.0),
+            "this node's newest hot key, which it co-signs with while its roster names an older one, follows what the decided chain carries for its identity",
+        );
+    }
+    let watch = own.watch();
+    watch.set_published_hot_keys(
+        from_height,
+        hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
+    );
+    let verified = watch.cosignatures_verified();
+    if verified > 0 && verified >= 2 * *cosignatures_logged {
+        *cosignatures_logged = verified;
+        let stripped = watch.cosignatures_stripped();
+        tracing::info!(name: "bft.cosignatures_verified", count = verified, stripped, "co-signatures verified under published hot keys, and received ones dropped for not verifying");
+    }
+}
+
 /// The exact snapshot and its available aggregate, resolved together from the live writer.
 /// An empty aggregate or one with zero-power entries is known, unlike a missing aggregate.
 struct SnapshotRoster {
@@ -2395,6 +2802,13 @@ fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Optio
         .or_else(|| block_writer.finalized_state.db.height(snapshot))
 }
 
+/// Assumption: the slash forks in force for a roster leave out at most `active_roster_max_n` of
+/// the `2 * active_roster_max_n` finalizers whose key a snapshot row keeps (`snapshot_hot_keys`).
+/// The row is the same on every node, whatever slash forks it is configured with, and a roster
+/// built from it then seats only finalizers whose key it keeps, so it is exact. Slash forks that
+/// leave out more can leave a seat to a finalizer whose row holds its key's version alone, which
+/// then has no seat, and the roster is short of the one the full keys would give.
+const ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER: () = ();
 /// A dropped branch can contain several snapshots. The stored height belongs to just one.
 fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, dropped: (Height, Hash)) -> Option<Height> {
     snapshot_height(writer, snapshot).or_else(|| (snapshot == dropped.1).then_some(dropped.0))
@@ -2404,20 +2818,29 @@ fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, droppe
 /// thread writes either, so the result stays coherent through decision application. A cached
 /// `ReadState` advertising the hash is not sufficient authority for constructing a next roster.
 fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Result<SnapshotRoster, Refusal> {
+    let () = ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER;
     let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
         .find_chain(|chain| chain.contains_block_hash(snapshot))
     {
-        (chain.height_by_hash(snapshot), chain.aggregated_stakes_at(snapshot))
+        (chain.height_by_hash(snapshot), chain.aggregated_snapshot_at(snapshot))
     } else {
         let db = &block_writer.finalized_state.db;
-        (db.height(snapshot), db.aggregated_stakes(&snapshot))
+        (db.height(snapshot), db.aggregated_snapshot(&snapshot))
     };
     let height = height.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} is not held by the writer")))?;
-    let stakes = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
+    let AggregatedStakes(stakes, hot_keys) = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
     Ok(SnapshotRoster {
         final_snapshot: (height, snapshot),
         stakes: stakes.into_iter()
-            .map(|s| RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+            .map(|(pub_key, voting_power)| RosterMember {
+                pub_key,
+                voting_power,
+                txids: Vec::new(),
+                finalizer_address: None,
+                // A finalizer whose key the snapshot does not keep has its key's version alone there, and
+                // no seat in any roster built from it (`ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER`).
+                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).and_then(|(_, hot_key)| hot_key.kept().cloned()),
+            })
             .collect(),
     })
 }
@@ -2469,7 +2892,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 /// keeps running: stopping it would let anyone holding finalizer keys from the past, which cost
 /// nothing once unbonded, stop BFT on every node that sees such a quorum. `how` says where the
 /// other quorum was seen.
-fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, how: &str) {
+fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, other_signers: Vec<PubKeyID>, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
     if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
@@ -2483,7 +2906,7 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
         stored,
         other,
         seen_as: how.to_string(),
-        other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+        other_signers,
     };
     // Sync the evidence before publishing the conflict. A storage failure must
     // still leave the warning visible to the operator.
@@ -2527,7 +2950,8 @@ fn note_conflicting_quorum(bft_state: &TMState) {
         }
         let how = format!("tenderlink holds a quorum of precommits in round {} for", round.round);
         let certificate = tenderlink::round_data_to_fat_pointer(round, &round.roster);
-        report_conflicting_quorum(height, stored, &certificate, &how);
+        let signers = signer_identities_in(&round.roster, &certificate.certificate);
+        report_conflicting_quorum(height, stored, &certificate, signers, &how);
     }
 }
 
@@ -2579,6 +3003,8 @@ impl BftRunner {
                 params: read_state.network().crosslink_parameters(),
                 slashforks: config.slashfork_schedule.clone(),
             },
+            hot_keys: launch.as_ref().map(|launch| launch.hot_keys.clone()),
+            cosignatures_logged: 0,
             launch,
             pending_bootstrap: None,
             parked_decision: None,
@@ -2612,6 +3038,10 @@ impl BftRunner {
             runner.has_signing_image = super::d28_image::exists(image_path);
             runner.image_lock = Some(Arc::new(lock));
         }
+        // Before `restore` can start D28, and again once it has loaded the decided chain
+        // (`start_from_tip`): a node restarted mid-rotation co-signs with the key its decided chain
+        // carries from its first signature, not with the version its keys began with.
+        publish_decided_hot_keys(block_writer, runner.hot_keys.as_ref(), &mut runner.cosignatures_logged);
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
             // D28 back until the sync loop has heard from peers whether it is behind
@@ -2634,7 +3064,10 @@ impl BftRunner {
                     stored,
                     other,
                     seen_as: "a certificate kept before this start is for".to_string(),
-                    other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+                    // The certificate was checked against the decided chain's roster at its height.
+                    other_signers: chain.voting_rosters.get(BftHeight64::from(height).index())
+                        .map(|voting| voting.signer_identities(&certificate.certificate))
+                        .unwrap_or_default(),
                 };
                 reported.push_back((conflict, certificate));
             }
@@ -2681,11 +3114,11 @@ impl BftRunner {
         };
         let stored = decided_block(&chain, height.index()).map(|stored| stored.blake3_hash());
         drop(chain);
-        if !certificate_is_valid(fat_pointer, height, &voting) {
+        if !fat_pointer.certificate.fits_active_roster(&self.rules.params) || !certificate_is_valid(fat_pointer, height, &voting) {
             return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") };
         }
         let Some(stored) = stored else { return DecidedCheck::NotChecked };
-        report_conflicting_quorum(height, stored, fat_pointer, how);
+        report_conflicting_quorum(height, stored, fat_pointer, voting.signer_identities(&fat_pointer.certificate), how);
         DecidedCheck::Conflict
     }
 
@@ -2754,6 +3187,9 @@ impl BftRunner {
 
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
+        publish_next_roster(&self.rules, read_state, block_writer);
+
         // Tenderlink is not running but decisions are stored: held back while catching up or below
         // a height its key signed at before D28 or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
@@ -3241,7 +3677,7 @@ impl BftRunner {
                 let valid = if quorum {
                     certificate_is_valid(fat_pointer, height, &voting)
                 } else {
-                    fat_pointer.validate_signatures(&voting.vote_namespace)
+                    voting.signatures_are_valid(fat_pointer)
                 };
                 if !valid {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
@@ -3261,10 +3697,11 @@ impl BftRunner {
                     break 'admit Err(Refusal::not_yet(format!("the snapshot of BFT height {height} is not held yet")));
                 }
             }
-            if does(CHECK_FITS_ROSTER) && !fat_pointer.fits_active_roster(&self.rules.params) {
+            if does(CHECK_FITS_ROSTER) && !fat_pointer.certificate.fits_active_roster(&self.rules.params) {
                 break 'admit Err(Refusal::refused(format!(
-                    "the fat pointer has {} signatures, more than the {} seats of the active roster",
-                    fat_pointer.signatures.len(), self.rules.params.active_roster_max_n,
+                    "the fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
+                    fat_pointer.certificate.positions().collect::<Vec<_>>(),
+                    self.rules.params.active_roster_max_n,
                 )));
             }
             if does(CHECK_BLOCK_RULES) {
@@ -3321,7 +3758,7 @@ impl BftRunner {
                 if !certificate_is_valid(fat_pointer, height, &voting) {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
-            } else if source != Source::Stored && does(CHECK_SIGNATURES) && !fat_pointer.validate_signatures(&voting.vote_namespace) {
+            } else if source != Source::Stored && does(CHECK_SIGNATURES) && !voting.signatures_are_valid(fat_pointer) {
                 if does(FAULTS_ARE_BUGS) {
                     // Preserve the certificate and local context without accepting the decision.
                     // Tenderlink waits for a valid decided tip, as on a block-rule refusal.
@@ -3425,9 +3862,16 @@ impl BftRunner {
             chain.certificate_history = history;
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
+                Arc::clone(&voted), Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
             )
         };
+        // The keys the next height co-signs, checks and refuses by, before tenderlink can take the
+        // tip and start that height. While `restore` replays stored rows tenderlink is not running
+        // (`launch` is still held), and `start_from_tip` sets them once the chain is loaded; a
+        // stored row taken in later (`feed_stored`, with tenderlink running) sets them here.
+        if source != Source::Stored || self.launch.is_none() {
+            publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
+        }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
         // A repair may have filled a hole below many durable decisions.
@@ -3459,6 +3903,7 @@ impl BftRunner {
         let finalized_hash = tracing::field::display(tip.final_snapshot.hash);
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
+            log_pq_stats(block.height.0, &fat_pointer, &voted, self.hot_keys.as_ref());
         } else {
             tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         }
@@ -3621,6 +4066,7 @@ impl BftRunner {
             (tip.clone(), startup_rounds(db, &chain.voting_rosters, tip.height.next(), self.rules.params.active_roster_max_n))
         };
         let (tip, ingest) = started;
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
         // Tenderlink starts at the height after its newest round, so the tip's own must be read.
         if ingest.last().map(|round| round.height) != Some(tip.height) {
             tracing::warn!(
@@ -3761,10 +4207,16 @@ impl BftRunner {
         config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
+        config.metrics = Some(Arc::clone(&D28_METRICS));
+        launch.hot_keys.watch().log_evidence_to(launch.evidence_log.clone());
+        warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
+        config.next_roster = tenderlink::d28::runtime::NextRoster(Arc::new(|| {
+            NEXT_ROSTER.lock().unwrap().as_ref().map_or_else(|| Arc::from([]), |(_, roster)| Arc::clone(roster))
+        }));
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
-            ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
+            launch.hot_keys.identity(),
             tenderlink::d28::durable::Limits { max_members: config.max_members, max_body: config.max_body },
         ) {
             Ok(backend) => backend,
@@ -3847,7 +4299,7 @@ impl BftRunner {
         let image_lock = self.image_lock.clone().expect("a launch owns the signing image");
         let task = self.rt.spawn(async move {
             let _image_lock = image_lock;
-            if let Err(error) = tenderlink::d28::runtime::run(launch.signing_key, backend, config, host).await {
+            if let Err(error) = tenderlink::d28::runtime::run(launch.hot_keys, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
                     "D28 stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
@@ -3885,7 +4337,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
     use tenderlink::d28::{Status, Step};
     if let Some(config) = snapshot.engine_config {
         network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
-            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.public_key), m.weight)), false)
+            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.identity), m.weight)), false)
         });
     }
     let now_utc = chrono::Utc::now().timestamp();
@@ -3920,20 +4372,18 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         if let Some(stored) = stored.filter(|stored| stored.0 != pending.id) {
             if let Ok(round) = u32::try_from(pending.round) {
                 let signatures: Option<Vec<_>> = pending.certificate.votes.iter().map(|vote| {
-                    let member = active.get(vote.content.signer as usize)?;
-                    Some(zcash_primitives::bft::FatPointerSignature {
-                        pub_key: member.pub_key, vote_signature: vote.signature,
-                    })
+                    let signature = zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?;
+                    Some((vote.content.signer as usize, signature))
                 }).collect();
-                if let Some(signatures) = signatures {
+                if let Some(signatures) = signatures.and_then(Certificate::from_signers) {
                     let certificate = FatPointerToTFC::from_parts(
-                        TFCHash(pending.id), pending_height, round, &signatures,
+                        TFCHash(pending.id), pending_height, round, signatures,
                     );
                     let voting = VotingRoster {
                         roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace), strict_quorum: true,
                     };
                     if certificate_is_valid(&certificate, pending_height, &voting) {
-                        report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
+                        report_conflicting_quorum(pending_height, stored, &certificate, voting.signer_identities(&certificate.certificate), "D28 retains a decision quorum for");
                     }
                 }
             }
@@ -4021,9 +4471,19 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 mod tests {
     use super::*;
 
+    /// The hybrid hot key the test node signs with.
+    fn test_signing_key() -> zcash_primitives::bft::scheme::SecretKey {
+        test_hot_key(19)
+    }
+
+    /// A hybrid hot key derived from `seed`'s byte repeated, as a test finalizer's only key.
+    fn test_hot_key(seed: u8) -> zcash_primitives::bft::scheme::SecretKey {
+        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[seed; 32], 0)
+            .expect("hybrid keys derive from any seed")
+    }
+
     mod replay;
 
-    // Neutral fixture only: these tests never open storage, connect, or sign a vote.
     fn test_bft_launch() -> BftLaunch {
         // Each launch has a directory of its own, kept to the end of the test process, since a
         // runner holds its signing image locked.
@@ -4033,10 +4493,11 @@ mod tests {
         BftLaunch {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
-            signing_key: ed25519_zebra::SigningKey::from([19; 32]),
+            hot_keys: tenderlink::d28::HotKeys::single(test_signing_key()),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
+            evidence_log: None,
         }
     }
 
@@ -4046,12 +4507,12 @@ mod tests {
         use tenderlink::d28::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
             Timeouts, Vote, VoteContent, VoteKind, Votes};
         let keys = [SigningKey::from([1; 32]), SigningKey::from([2; 32])];
-        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(), weight,
+        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| {
+            Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight)
         }).collect();
         let roster: Vec<_> = members.iter().scan(0, |cumulative, member| {
             *cumulative += member.weight;
-            Some(SortedRosterMember { pub_key: PubKeyID(member.public_key), stake: member.weight,
+            Some(SortedRosterMember { hot_key: member.hot_key.clone(), key_version: 0, pub_key: PubKeyID(member.identity), stake: member.weight,
                 cumulative_stake: *cumulative })
         }).collect();
         let block = test_block(2);
@@ -4072,25 +4533,28 @@ mod tests {
                 .unwrap()).collect();
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
-            let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
+            let pointer = d28::chain::decision_fat_pointer(&config, 12, height, proposal, certificate).unwrap();
             let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace), strict_quorum: true };
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             voting.strict_quorum = false;
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
-            assert_eq!(pointer.signatures[1].vote_signature, votes[1].signature);
-            let mut unordered = pointer.clone();
-            unordered.signatures.reverse();
-            assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
+            assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(pointer.certificate.signatures()[0].as_bytes(), votes[0].signature.as_bytes());
+            assert_eq!(pointer.certificate.signatures()[1].as_bytes(), votes[1].signature.as_bytes());
+            // The same bits with the signatures swapped name each signature's signer wrongly.
+            let mut swapped = pointer.clone();
+            let reversed: Vec<_> = pointer.certificate.signatures().iter().rev().cloned().collect();
+            swapped.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), reversed).unwrap();
+            assert!(!certificate_is_valid(&swapped, BftHeight64(height), &voting));
             // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
             // This does not change either chain rule or the supplied namespace.
             let mut legacy = pointer.clone();
-            legacy.signatures.truncate(1);
+            legacy.certificate = Certificate::from_signers([(0, pointer.certificate.signatures()[0].clone())]).unwrap();
             assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
             voting.strict_quorum = true;
             assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
-            assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
+            assert!(d28::chain::decision_fat_pointer(&config, 12, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
             assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
         }
@@ -4146,6 +4610,36 @@ mod tests {
         ).expect("an ephemeral database opens")
     }
 
+    /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: a test hot
+    /// key's (`test_hot_key`, the signing key's among them) for its identity (`identity_of_key`),
+    /// which signs these tests' votes, and for any other identity a hybrid key derived from the
+    /// identity's own bytes, which no test signs with.
+    fn published_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
+        static SIGNERS: std::sync::OnceLock<Vec<zcash_primitives::bft::scheme::SecretKey>> = std::sync::OnceLock::new();
+        let signers = SIGNERS.get_or_init(|| (1..=32).map(test_hot_key).collect());
+        stakes
+            .iter()
+            .map(|&(identity, _)| {
+                let hot_key = if let Some(signer) = signers.iter().find(|signer| identity_of_key(signer) == identity) {
+                    signer.public_key()
+                } else {
+                    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &identity.0, 0)
+                        .expect("hybrid keys derive from any seed")
+                        .public_key()
+                };
+                (identity, zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key })
+            })
+            .collect()
+    }
+
+    /// [`published_hot_keys`] as a snapshot row holds them, every key kept.
+    fn kept_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, crate::service::finalized_state::disk_format::SnapshotHotKey)> {
+        published_hot_keys(stakes)
+            .into_iter()
+            .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Kept(published)))
+            .collect()
+    }
+
     #[test]
     fn pending_decision_warning_survives_reopen_until_decision_is_stored() {
         let _init = zebra_test::init();
@@ -4163,7 +4657,7 @@ mod tests {
         {
             let db = open().db;
             assert_eq!(db.crosslink_bft_dropped(), None);
-            let pointer = FatPointerToTFC::from_parts(id, BftHeight64(7), 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(id, BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_pending(&block, &pointer).unwrap();
             assert_eq!(db.bft_pending(), Some((BftHeight(7), id)));
         }
@@ -4176,10 +4670,10 @@ mod tests {
             assert_eq!(parked.fat_pointer.points_at_block_hash(), id);
             let mut other = test_block(3);
             other.height = BftHeight(7);
-            let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, &[]);
+            let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_decision(BftHeight(7), &other, &other_pointer).unwrap();
             assert_eq!(db.bft_pending(), Some((BftHeight(7), id)), "another TFC cannot clear the warning");
-            let pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(7), 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
             db.write_bft_decision(BftHeight(7), &block, &pointer).unwrap();
             assert_eq!(db.bft_pending(), None);
         }
@@ -4232,7 +4726,7 @@ mod tests {
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
-        use crate::service::finalized_state::disk_format::AggregatedStakes;
+
 
         let state = d28_test_state();
         if let Some(height) = height {
@@ -4241,7 +4735,7 @@ mod tests {
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes)).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -4256,7 +4750,7 @@ mod tests {
         block.height = BftHeight(u32::try_from(chain.blocks.len()).unwrap());
         block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
         let block_hash = block.blake3_hash();
-        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, &[]);
+        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, Certificate::EMPTY);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
             Some(snapshot.stakes), Some(snapshot.final_snapshot.0)))
@@ -4270,6 +4764,103 @@ mod tests {
         assert_eq!(dropped_snapshot_height(&writer, hash(1), dropped), Some(Height(10)));
         assert_eq!(dropped_snapshot_height(&writer, hash(2), dropped), Some(Height(13)));
         assert_eq!(dropped_snapshot_height(&writer, hash(3), dropped), None);
+    }
+
+    /// The salt state file these tests' cold keys sign with.
+    fn test_cold_salt() -> std::path::PathBuf {
+        std::env::temp_dir().join("zebra-state-test-blincs.salt")
+    }
+
+    /// A node's keys certify its hot keys, which are hybrid: the identity is the chain's identity
+    /// of a BLINCS cold key and intent secret derived from the same secret. Each certificate passes
+    /// the checks consensus makes, speaks for that identity and names the key D28 signs with for a
+    /// roster entry of that version; it becomes the newest only once published, not when signed.
+    /// The node's own cold key signs only requests the node prepares: a well-formed request for
+    /// the node's identity naming a hot key it does not hold is refused, though a custody holding
+    /// the cold seed, asked by its owner, would sign it.
+    #[test]
+    fn node_cold_key_signs_only_requests_for_its_own_hot_keys() {
+        use zcash_primitives::bft::{
+            cold_sign::{ColdSignKind, ColdSignRequest, ColdSigner},
+            scheme::{Scheme, SecretKey},
+        };
+        const SECRET: [u8; 32] = [0x35; 32];
+        const CHAIN: [u8; 32] = [0x36; 32];
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
+        let own = keys.prepare_hot_key_certificate(4).unwrap();
+        assert!(keys.sign_own_cold_request(&own).is_ok());
+
+        let ColdSignKind::HotKeyCertificate(mut foreign) = own.kind.clone();
+        foreign.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x37; 32], 4).unwrap().public_key();
+        let foreign = ColdSignRequest::hot_key_certificate(foreign);
+        assert_eq!(foreign.check(), Ok(()));
+        let refused = keys.sign_own_cold_request(&foreign).unwrap_err();
+        assert!(refused.contains("signs only a request the node prepares"), "{refused}");
+        assert!(keys.cold_signer.sign_request(&foreign).is_ok(), "the custody itself checks only the key and identity");
+    }
+
+    /// A node prepares a certificate only for a version above the one its decided chain carries,
+    /// at most `HOT_KEY_VERSION_STEP_MAX` above (from 0 while it carries none), whoever asks.
+    #[test]
+    fn node_prepares_only_versions_just_above_the_one_in_force() {
+        const SECRET: [u8; 32] = [0x38; 32];
+        const CHAIN: [u8; 32] = [0x39; 32];
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
+        let prepares = |version: u64| keys.prepare_hot_key_certificate(version).is_ok();
+        assert!(prepares(0) && prepares(HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(HOT_KEY_VERSION_STEP_MAX + 1) && !prepares(u64::MAX));
+
+        let three = keys.hot_keys.public_key(3).unwrap();
+        keys.hot_keys.follow_published(Some((3, &three)));
+        assert!(!prepares(0) && !prepares(3), "at or below the version in force");
+        assert!(prepares(4) && prepares(3 + HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(4 + HOT_KEY_VERSION_STEP_MAX) && !prepares(u64::MAX));
+        let refused = keys.prepare_hot_key_certificate(3).unwrap_err();
+        assert!(refused.contains("version 3 is in force"), "{refused}");
+    }
+
+    #[test]
+    fn node_keys_certify_hot_keys() {
+        use zcash_primitives::bft::{hot_key, identity, scheme::Scheme};
+        const SECRET: [u8; 32] = [0x31; 32];
+        const CHAIN: [u8; 32] = [0x32; 32];
+        assert_eq!(hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
+        let scheme = hot_key::NODE_HOT_KEY_SCHEME;
+        {
+            let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
+            let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_signer.key().public_key());
+            assert_eq!((keys.cold_identity, keys.identity()), (derived, PubKeyID(derived.identity)), "{scheme:?}");
+            // A kept counter gives the same keys; a wrong one is ground again.
+            for counter in [derived.intent_counter, derived.intent_counter + 1] {
+                let kept = NodeFinalizerKeys::from_secret_counted(&SECRET, CHAIN, test_cold_salt(), Some(counter));
+                assert_eq!(kept.cold_identity, derived, "{scheme:?}, counter {counter}");
+            }
+            for version in [0, 1] {
+                let certificate = keys.certify(version).unwrap();
+                assert_eq!(certificate.identity(), keys.identity().0);
+                assert_eq!(certificate.check(&CHAIN), Ok(()), "{scheme:?} version {version}");
+                assert_eq!(certificate.hot_key.scheme(), scheme);
+                // Signing the certificate leaves the newest where it was; the certificate carried
+                // by the decided chain moves it.
+                keys.hot_keys.follow_published(None);
+                assert_eq!(keys.hot_keys.newest(), 0, "{scheme:?}: newest before the certificate is mined");
+                keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
+                assert_eq!(keys.hot_keys.newest(), version, "{scheme:?}: newest once it is");
+                let member = tenderlink::d28::Member {
+                    identity: certificate.identity(),
+                    hot_key: certificate.hot_key.clone(),
+                    key_version: version,
+                    weight: 1,
+                };
+                assert!(keys.hot_keys.signs_as(&member), "{scheme:?} version {version}");
+            }
+        }
+        // The identity is the cold key's, never one named after a hot key.
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
+        assert!(!keys.hot_keys.signs_as(&tenderlink::d28::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
+        // Another chain, another identity.
+        let other = NodeFinalizerKeys::from_secret(&SECRET, [0x33; 32], test_cold_salt());
+        assert_ne!(other.identity(), keys.identity());
     }
 
     #[test]
@@ -4302,7 +4893,7 @@ mod tests {
         let _init_guard = zebra_test::init();
         let writer = snapshot_test_writer(Some(Height(10)), Some(Vec::new()));
         let mut chain = BftChain::new();
-        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
+        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, hot_key: published_hot_keys(&[(PubKeyID([9; 32]), 10)]).pop().map(|(_, key)| key), ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
         assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: hash(1), height: Some(Height(10)) });
@@ -4365,11 +4956,11 @@ mod tests {
         }
 
         fn aggregate(&self, height: u32, stakes: Option<Vec<(PubKeyID, u64)>>) {
-            use crate::service::finalized_state::disk_format::AggregatedStakes;
+
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes)).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }
@@ -4384,11 +4975,11 @@ mod tests {
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
             let block = self.block(height, snapshot);
-            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, &[]);
+            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, Certificate::EMPTY);
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
-                let key = test_bft_launch().signing_key;
-                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
+                let key = test_signing_key();
+                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, std::slice::from_ref(&key), &[0], &voting.vote_namespace);
                 assert!(certificate_is_valid(&pointer, BftHeight64(u64::from(height)), &voting));
             }
             (block, pointer)
@@ -4403,6 +4994,40 @@ mod tests {
             let genesis = self.decision(0, 0);
             assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
         }
+    }
+
+    #[test]
+    fn prospective_roster_refreshes_when_bft_height_changes() {
+        isolated_host_test("prospective_roster_refreshes_when_bft_height_changes", || {
+            let mut fixture = HostFixture::new(2);
+            let key = host_stakes(10)[0].0;
+            fixture.runner.rules.slashforks = Arc::new(
+                zebra_chain::parameters::SlashForkSchedule::new_without_shipped(vec![SlashForkConfig {
+                    bft_certificate_height: BftHeight64(3),
+                    pow_activation_height: BlockHeight64(150),
+                    terminated_finalizers: vec![key],
+                }]),
+            );
+            fixture.aggregate(1, Some(host_stakes(10)));
+            fixture.aggregate(2, Some(host_stakes(10)));
+            fixture.genesis();
+            assert_eq!(next_height().next(), BftHeight64(2));
+            let best = fixture.read.best_tip();
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.iter().any(|(identity, _)| *identity == key));
+
+            let decision = fixture.decision(1, 1);
+            assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Decided)));
+            assert_eq!(fixture.read.best_tip(), best, "only BFT height changes");
+            assert_eq!(next_height().next(), BftHeight64(3));
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(!NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.iter().any(|(identity, _)| *identity == key),
+                "prospective roster must apply the newly reached certificate height");
+            let cached = Arc::clone(&NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1);
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(Arc::ptr_eq(&cached, &NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1),
+                "unchanged PoW tip and BFT height reuse the cached roster");
+        });
     }
 
     impl Drop for HostFixture {
@@ -4481,7 +5106,7 @@ mod tests {
     }
 
     fn host_stakes(weight: u64) -> Vec<(PubKeyID, u64)> {
-        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into()), weight)]
+        vec![(identity_of_key(&test_signing_key()), weight)]
     }
 
     #[test]
@@ -4731,6 +5356,43 @@ mod tests {
         });
     }
 
+    /// A node restarted mid-rotation, its version-1 certificate in the state and no roster naming
+    /// it yet, co-signs with version 1 from the start: its newest key comes from the chain as the
+    /// runner is made, before D28 can start and sign, not from the control call it lost with the
+    /// restart. Each tick then follows the chain: the certificate gone, the newest falls back to
+    /// version 0; a version-2 certificate in its place, the newest is 2.
+    #[test]
+    fn host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it() {
+        isolated_host_test("host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it", || {
+            let _init = zebra_test::init();
+            const CHAIN: [u8; 32] = [0x34; 32];
+            let mut fixture = HostFixture::new(3);
+            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32], CHAIN, test_cold_salt());
+            let identity = keys.identity();
+            let publish = |fixture: &HostFixture, version: Option<u64>| {
+                let cf = fixture.writer.finalized_state.db.finalizer_hot_key_by_id_cf();
+                match version {
+                    Some(version) => cf.new_batch_for_writing().zs_insert(&identity, &keys.certify(version).unwrap().published()).write_batch(),
+                    None => cf.new_batch_for_writing().zs_delete(&identity).write_batch(),
+                }.unwrap();
+            };
+            publish(&fixture, Some(1));
+            let launch = BftLaunch { hot_keys: keys.hot_keys.clone(), ..test_bft_launch() };
+            assert_eq!(keys.hot_keys.newest(), 0, "signing certificates moves nothing");
+            fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
+                &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+            assert_eq!(keys.hot_keys.newest(), 1, "from the chain, before any tick");
+
+            publish(&fixture, None);
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 0, "the certificate gone, back to the key the identity began with");
+
+            publish(&fixture, Some(2));
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 2, "a higher version published");
+        });
+    }
+
     #[test]
     fn host_integration_bootstrap_parks_until_aggregate_arrives() {
         isolated_host_test("host_integration_bootstrap_parks_until_aggregate_arrives", || {
@@ -4811,6 +5473,82 @@ mod tests {
         });
     }
 
+    /// A non-finalized chain holds the hot keys of the identities it stakes alone, so a fork block
+    /// that bonds an identity whose key only the finalized state holds brings that key in: the
+    /// chain's snapshot row for the block is the one the finalized writer writes for it once it is
+    /// finalized.
+    #[test]
+    fn a_fork_block_bonding_a_keyed_unstaked_identity_has_the_row_the_finalized_writer_writes() {
+        use crate::{arbitrary::Prepare, service::{finalized_state::disk_format::SnapshotHotKey, non_finalized_state::NonFinalizedState}};
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, identity::grind_intent_secret, scheme::{Scheme, SecretKey}, BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::transaction::StakingAction;
+        use zebra_chain::transaction::{LockTime, Transaction};
+
+        let _init = zebra_test::init();
+        let network = host_network(BftBootstrap::Supplied);
+        let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network,
+            #[cfg(feature = "elasticsearch")] false).unwrap();
+        let mut trees = None;
+        for height in 0..=2 {
+            let block = crate::CheckpointVerifiedBlock::from(host_pow_block(height));
+            trees = Some(finalized.commit_finalized_direct(block.into(), trees.take(), "test").unwrap().1);
+        }
+
+        // An identity with a hot key in the finalized state and no stake.
+        let chain_id = network.genesis_hash().0;
+        let cold_key_hash = [0x81; 32];
+        let (_, intent_secret) = grind_intent_secret(&[0x80; 32], &chain_id, &cold_key_hash);
+        let address = FinalizerAddress { cold_key_hash, intent_secret };
+        let identity = address.identity(&chain_id);
+        let published = PublishedHotKey { key_version: 1, hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x82; 32], 0).unwrap().public_key() };
+        finalized.db.finalizer_hot_key_by_id_cf().new_batch_for_writing().zs_insert(&identity, &published).write_batch().unwrap();
+
+        // Two forks from the finalized tip: block 3, and block 3 with a bond to the identity, funded
+        // by block 1's mature coinbase.
+        let coinbase = &host_pow_block(1).transactions[0];
+        let (index, funding) = coinbase.outputs().iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
+        assert!(u64::from(funding.value) >= 1000);
+        let bond = Arc::new(Transaction::VCrosslink {
+            network_upgrade: zebra_chain::parameters::NetworkUpgrade::Nu6_3,
+            lock_time: LockTime::unlocked(),
+            expiry_height: Height(0),
+            inputs: vec![zebra_chain::transparent::Input::PrevOut {
+                outpoint: zebra_chain::transparent::OutPoint { hash: coinbase.hash(), index: u32::try_from(index).unwrap() },
+                unlock_script: zebra_chain::transparent::Script::new(&[]),
+                sequence: u32::MAX,
+            }],
+            outputs: Vec::new(),
+            sapling_shielded_data: None,
+            orchard_shielded_data: None,
+            ironwood_shielded_data: None,
+            staking_action: Some(StakingAction::CreateNewDelegationBond {
+                amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+            }),
+        });
+        let mut staking = zebra_chain::block::Block::clone(&host_pow_block(3));
+        staking.transactions.push(bond);
+        let root = staking.transactions.iter().map(|tx| tx.hash()).collect();
+        Arc::make_mut(&mut staking.header).merkle_root = root;
+        let staking = Arc::new(staking);
+        let mut non_finalized = NonFinalizedState::new(&network, Default::default());
+        non_finalized.commit_new_chain(host_pow_block(3).prepare(), &finalized.db).unwrap();
+        non_finalized.commit_new_chain(staking.clone().prepare(), &finalized.db).unwrap();
+
+        let chain = non_finalized.find_chain(|chain| chain.contains_block_hash(staking.hash())).unwrap();
+        let sorted = |AggregatedStakes(mut stakes, hot_keys): AggregatedStakes| {
+            stakes.sort();
+            AggregatedStakes(stakes, hot_keys)
+        };
+        let held = sorted(chain.aggregated_snapshot_at(staking.hash()).unwrap());
+        assert!(held.0.iter().any(|(staked, _)| *staked == identity), "the fork stakes the identity: {held:?}");
+        assert_eq!(held.1, [(identity, SnapshotHotKey::Kept(published))], "the fork's row keeps its key");
+
+        assert!(non_finalized.crosslink_finalize(staking.hash()).is_some());
+        let finalizable = non_finalized.finalize();
+        assert_eq!(finalized.commit_finalized_direct(finalizable, trees, "test").unwrap().0, staking.hash());
+        assert_eq!(finalized.db.aggregated_snapshot(&staking.hash()).map(sorted), Some(held));
+    }
+
     #[test]
     fn host_integration_stale_read_cannot_supply_writer_aggregate() {
         isolated_host_test("host_integration_stale_read_cannot_supply_writer_aggregate", || {
@@ -4881,7 +5619,12 @@ mod tests {
     #[test]
     fn roster_excludes_only_during_each_slash_fork_window() {
         let network = Network::new_regtest(Default::default());
-        let member = |id| RosterMember { pub_key: PubKeyID([id; 32]), voting_power: 10, ..Default::default() };
+        let member = |id| RosterMember {
+            pub_key: PubKeyID([id; 32]),
+            voting_power: 10,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(id).public_key() }),
+            ..Default::default()
+        };
         let stakes = [member(1), member(2), member(3)];
         let rule = |start, activation, ids: &[u8]| SlashForkConfig {
             bft_certificate_height: BftHeight64(start),
@@ -4918,7 +5661,12 @@ mod tests {
             zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
         ));
         let slashforks: &[SlashForkConfig] = &[];
-        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
+            ..Default::default()
+        };
         let final_at = |height: u32| Some(Height(height));
         let steps = vec![
             (vec![member(1, 10), member(2, 20), member(6, 0)], final_at(40)),
@@ -4936,7 +5684,7 @@ mod tests {
             let hash = Hash([height as u8; 32]);
             block.headers[0].prev_block = BlockHash(hash.0);
             let block_hash = block.blake3_hash();
-            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
+            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, Certificate::EMPTY);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
             apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, Some(stakes), snapshot_height);
@@ -4956,6 +5704,30 @@ mod tests {
         assert!(chain.voting_rosters[4].strict_quorum, "an unknown snapshot keeps watermark 50");
         assert_eq!(tip.roster_watermark, final_at(55));
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
+    }
+
+    /// The active roster is the first finalizers in roster order up to the network's cap, so of
+    /// two with equal stake on either side of the cap the larger identity takes the seat. The
+    /// control gives the smaller identity one zat more, and it takes the seat instead.
+    #[test]
+    fn a_tie_at_the_roster_cap_seats_the_larger_identity() {
+        let network = zebra_chain::parameters::testnet::Parameters::build()
+            .with_crosslink_parameters(ZcashCrosslinkParameters { active_roster_max_n: 2, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS })
+            .unwrap()
+            .to_network()
+            .unwrap();
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
+            ..Default::default()
+        };
+        let seated = |stakes: &[RosterMember]| -> Vec<u8> {
+            let (_, voting) = roster_for_bft_height(&network, &[], stakes, BftHeight64(1), None);
+            voting.roster.iter().map(|m| m.pub_key.0[0]).collect()
+        };
+        assert_eq!(seated(&[member(1, 30), member(2, 20), member(3, 20)]), [1, 3], "the tie goes to the larger identity");
+        assert_eq!(seated(&[member(1, 30), member(2, 21), member(3, 20)]), [1, 2], "control: more stake wins the seat");
     }
 
     /// While decided-chain PoW blocks stay missing, the wait is reported every
@@ -5020,48 +5792,90 @@ mod tests {
         Hash([n; 32])
     }
 
+    /// The identity of a test finalizer whose only key is `key`, named after it
+    /// (`tenderlink::d28::single_key_identity`).
+    fn identity_of_key(key: &zcash_primitives::bft::scheme::SecretKey) -> PubKeyID {
+        PubKeyID(tenderlink::d28::single_key_identity(&key.public_key()))
+    }
+
+    /// The stake of a test finalizer whose only key is `key`, with that key published as its
+    /// version 0.
+    fn keyed_stake(key: &zcash_primitives::bft::scheme::SecretKey, voting_power: u64) -> RosterMember {
+        let hot_key = key.public_key();
+        RosterMember {
+            pub_key: identity_of_key(key),
+            voting_power,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key }),
+            ..Default::default()
+        }
+    }
+
     /// Four finalizers of equal stake, in roster order, with their keys.
-    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember {
-                pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))),
-                voting_power: 10,
-                ..Default::default()
-            })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-        let keys = roster
-            .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
-            .collect();
-        (keys, VotingRoster { roster, vote_namespace, strict_quorum })
+    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<zcash_primitives::bft::scheme::SecretKey>, VotingRoster) {
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..4).map(|i| test_hot_key(i + 1)).collect();
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 10)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        (in_roster_order(keys, &roster), VotingRoster { roster, vote_namespace, strict_quorum })
     }
 
-    /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
-    /// order given) under `namespace`.
-    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
-        let signatures = signers
+    /// `keys`, each its finalizer's only key, in the order `roster` seats their finalizers.
+    fn in_roster_order(keys: Vec<zcash_primitives::bft::scheme::SecretKey>, roster: &[SortedRosterMember]) -> Vec<zcash_primitives::bft::scheme::SecretKey> {
+        let mut keys: Vec<Option<zcash_primitives::bft::scheme::SecretKey>> = keys.into_iter().map(Some).collect();
+        roster
             .iter()
-            .map(|&i| {
-                let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
-                let mut signed = pub_key.0.to_vec();
-                signed.extend_from_slice(&template);
-                if *namespace != VoteNamespace::NIL {
-                    signed.extend_from_slice(&namespace.0);
-                }
-                zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
+            .map(|member| {
+                let i = keys.iter().position(|key| key.as_ref().is_some_and(|key| identity_of_key(key) == member.pub_key)).unwrap();
+                keys[i].take().unwrap()
             })
-            .collect();
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+            .collect()
     }
 
-    fn template(height: u64, round_bits: u32) -> [u8; 44] {
-        let mut template = [7u8; 44];
+    /// The signature `key`'s finalizer makes over the 44-byte `template` under `namespace`.
+    fn signature_over(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], key: &zcash_primitives::bft::scheme::SecretKey, namespace: &VoteNamespace) -> zcash_primitives::bft::scheme::TaggedSignature {
+        let mut signed = identity_of_key(key).0.to_vec();
+        signed.extend_from_slice(&template);
+        signed.extend_from_slice(&namespace.0);
+        let signature = key.sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed).unwrap();
+        (&signature).into()
+    }
+
+    /// A certificate over the 44-byte `template`, signed under `namespace` by `signers`: strictly
+    /// increasing indices into `keys`, which are in roster order, so each is its signer's roster
+    /// position.
+    fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[zcash_primitives::bft::scheme::SecretKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
+        let signed = signers.iter().map(|&i| (i, signature_over(template, &keys[i], namespace)));
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(signed).unwrap() }
+    }
+
+    fn template(height: u64, round_bits: u32) -> [u8; zcash_primitives::bft::BFT_INFO_SIZE] {
+        let mut template = [7u8; zcash_primitives::bft::BFT_INFO_SIZE];
         template[32..40].copy_from_slice(&height.to_le_bytes());
         template[40..44].copy_from_slice(&round_bits.to_le_bytes());
         template
+    }
+
+    /// The history leaf of a cited TFC takes signers only from the voting roster of the TFC's
+    /// height: a pointer with a signer at the roster's last position gives a leaf, and the same
+    /// pointer with one more signer, at the position the roster's length names, gives none.
+    #[test]
+    fn history_leaf_refuses_a_signer_at_the_roster_length() {
+        let height = BftHeight64(5);
+        let namespace = namespace_for_bft_height(&[], height, true);
+        let (keys, voting) = four_finalizers(true, namespace);
+        let len = voting.roster.len();
+        let good = template(height.0, 2 | 0x8000_0000);
+        let mut chain = BftChain::new();
+        let last = certificate(good, &keys, &[0, 1, len - 1], &namespace);
+        chain.hash_to_height.insert(last.points_at_block_hash(), height);
+        let voting = Arc::new(voting);
+        chain.voting_rosters = vec![voting.clone(); height.index() + 1];
+
+        assert!(chain.history_leaf(&last).is_some(), "a signer at position {} of {len}", len - 1);
+        let mut past = last.clone();
+        let mut signed: Vec<_> = past.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        signed.push((len, signature_over(good, &test_hot_key(9), &namespace)));
+        past.certificate = Certificate::from_signers(signed).unwrap();
+        assert!(chain.history_leaf(&past).is_none(), "a signer at position {len} of {len}");
     }
 
     /// Every way a certificate can fail, each alone on an otherwise valid one, at a height that
@@ -5075,19 +5889,34 @@ mod tests {
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2], &namespace), BftHeight64(5), &voting));
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2, 3], &namespace), BftHeight64(5), &voting));
 
-        let stranger = ed25519_zebra::SigningKey::from([9; 32]);
-        let mut with_stranger = certificate(good, &keys, &[0, 1, 2], &namespace);
-        with_stranger.signatures.push(certificate(good, &[stranger], &[0], &namespace).signatures[0].clone());
+        // A fifth signer, at position 4 of a four-member roster: a bit past the roster's end.
+        let stranger = test_hot_key(9);
+        let mut past_the_roster = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signed: Vec<_> = past_the_roster.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        let mut at_the_last_bit = past_the_roster.clone();
+        let mut signed_last = signed.clone();
+        signed.push((4, signature_over(good, &stranger, &namespace)));
+        past_the_roster.certificate = Certificate::from_signers(signed).unwrap();
+        // The bitmap's last bit, 127, far past the roster.
+        signed_last.push((127, signature_over(good, &stranger, &namespace)));
+        at_the_last_bit.certificate = Certificate::from_signers(signed_last).unwrap();
         let mut bad_signature = certificate(good, &keys, &[0, 1, 2], &namespace);
-        bad_signature.signatures[1].vote_signature[0] ^= 1;
+        let mut signatures = bad_signature.certificate.signatures().to_vec();
+        signatures[1].body_mut()[0] ^= 1;
+        bad_signature.certificate = Certificate::from_parts(*bad_signature.certificate.signer_bitmap(), signatures).unwrap();
+        // The same bits with two signatures swapped: each names the other's signer.
+        let mut swapped = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signatures = swapped.certificate.signatures().to_vec();
+        signatures.swap(0, 1);
+        swapped.certificate = Certificate::from_parts(*swapped.certificate.signer_bitmap(), signatures).unwrap();
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 
         let cases: [(&str, FatPointerToTFC); 10] = [
             ("no signatures", certificate(good, &keys, &[], &namespace)),
-            ("a signer outside the roster", with_stranger),
-            ("a duplicate signer", certificate(good, &keys, &[0, 1, 1, 2], &namespace)),
-            ("signers out of roster order", certificate(good, &keys, &[2, 1, 0], &namespace)),
+            ("a bit past the roster's end", past_the_roster),
+            ("the bitmap's last bit", at_the_last_bit),
+            ("signatures under each other's bits", swapped),
             ("stake below the quorum", certificate(good, &keys, &[0, 1], &namespace)),
             ("the wrong height", certificate(template(6, 2 | 0x8000_0000), &keys, &[0, 1, 2], &namespace)),
             ("the commit bit clear", certificate(template(5, 2), &keys, &[0, 1, 2], &namespace)),
@@ -5111,7 +5940,7 @@ mod tests {
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
-        use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+        use rand::{Rng, RngCore, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
@@ -5126,28 +5955,25 @@ mod tests {
             let strict = rng.gen_bool(0.5);
             let namespace = namespace_for_bft_height(&[], BftHeight64(1), strict);
             let n = rng.gen_range(1..=12);
-            let keys: Vec<ed25519_zebra::SigningKey> = (0..n).map(|_| ed25519_zebra::SigningKey::from(rng.gen::<[u8; 32]>())).collect();
-            let key_id = |key: &ed25519_zebra::SigningKey| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key));
-            let stakes: Vec<RosterMember> = keys
-                .iter()
-                .map(|key| RosterMember { pub_key: PubKeyID(key_id(key)), voting_power: rng.gen_range(1..=1_000), ..Default::default() })
+            let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..n)
+                .map(|_| {
+                    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &rng.gen::<[u8; 32]>(), 0)
+                        .expect("hybrid keys derive from any seed")
+                })
                 .collect();
-            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-            let keys: Vec<ed25519_zebra::SigningKey> =
-                roster.iter().map(|member| keys.iter().find(|&key| key_id(key) == member.pub_key.0).unwrap().clone()).collect();
+            let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, rng.gen_range(1..=1_000))).collect();
+            let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+            let keys = in_roster_order(keys, &roster);
             let total: u64 = roster.iter().map(|member| member.stake).sum();
             let threshold = tenderlink::decision_threshold(total, strict);
             let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
 
-            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
-            // any order.
+            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers. A
+            // certificate names its signers by a bitmap, so they have no other order.
             let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
                 loop {
-                    let mut signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    let signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
                     if !quorum {
-                        if rng.gen_bool(0.2) {
-                            signers.shuffle(rng);
-                        }
                         return signers;
                     }
                     if signers.iter().map(|&i| voting.roster[i].stake).sum::<u64>() >= threshold {
@@ -5176,8 +6002,7 @@ mod tests {
                         if rng.gen_bool(0.5) {
                             let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.gen_range(0..3u32));
                             template[40..44].copy_from_slice(&round.to_le_bytes());
-                            let signers: Vec<usize> =
-                                parent.signatures.iter().map(|s| keys.iter().position(|key| key_id(key) == s.pub_key.0).unwrap()).collect();
+                            let signers: Vec<usize> = parent.certificate.positions().collect();
                             certificate(template, &keys, &signers, &namespace)
                         } else {
                             certificate(template, &keys, &random_signers(&mut rng, quorum), &namespace)
@@ -5226,16 +6051,10 @@ mod tests {
     /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.
     #[test]
     fn certificate_is_valid_counts_by_the_heights_quorum() {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember { pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))), voting_power: 1, ..Default::default() })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-        let keys: Vec<ed25519_zebra::SigningKey> = roster
-            .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
-            .collect();
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..12).map(|i| test_hot_key(i + 1)).collect();
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 1)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        let keys = in_roster_order(keys, &roster);
         let good = template(3, 0x8000_0000);
         for (strict_quorum, signers, valid) in [(false, 7, true), (true, 7, false), (true, 8, false), (true, 9, true)] {
             let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict_quorum);
@@ -5249,6 +6068,22 @@ mod tests {
         }
     }
 
+    /// The roster builder names every member's published hot key, and a member with none has no
+    /// seat.
+    #[test]
+    fn roster_names_each_hot_key_and_seats_no_keyless_member() {
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{Scheme, SecretKey}};
+        let published = PublishedHotKey { key_version: 3, hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[9; 32], 3).unwrap().public_key() };
+        let stakes = [
+            RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 2, hot_key: Some(published.clone()), ..Default::default() },
+            RosterMember { pub_key: PubKeyID([2; 32]), voting_power: 1, ..Default::default() },
+        ];
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].pub_key, PubKeyID([1; 32]));
+        assert_eq!((roster[0].hot_key.clone(), roster[0].key_version), (published.hot_key, 3));
+    }
+
     #[test]
     fn vr5_empty_roster_blocks_external_decisions() {
         isolated_host_test("vr5_empty_roster_blocks_external_decisions", || {
@@ -5259,7 +6094,7 @@ mod tests {
                 let genesis = fixture.decision(0, 0);
                 assert!(matches!(fixture.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
                 let next = fixture.block(1, 1);
-                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, &[]);
+                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, Certificate::EMPTY);
                 let refusal = fixture.store(source, &(next, pointer)).err().expect("an empty roster has no quorum");
                 assert!(refusal.why.contains("no stake"), "{source:?}: {}", refusal.why);
                 assert_eq!(decided_len(), 1);
@@ -5272,7 +6107,7 @@ mod tests {
         let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
         for height in [0, 1, 2] {
             let h = BftHeight64(height);
-            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, &[]);
+            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, Certificate::EMPTY);
             assert_eq!(certificate_is_valid(&pointer, h, &nil), height == 0, "BFT height {height}");
         }
     }
@@ -5281,9 +6116,9 @@ mod tests {
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
         let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
-        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, &[]);
+        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, Certificate::EMPTY);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
-        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
+        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, Certificate::EMPTY), BftHeight64(0), &nil));
         let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
         assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
     }

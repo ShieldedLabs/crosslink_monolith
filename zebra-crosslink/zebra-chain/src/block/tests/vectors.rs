@@ -557,18 +557,17 @@ fn time_check_fixed() {
     }
 }
 
-/// A pointer with one signature, for the fat pointer digest tests.
+/// A pointer with one signature, at position 0, for the fat pointer digest
+/// tests.
 fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
-    let mut vote_for_block_without_finalizer_public_key = [0; 44];
+    let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
     vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&[7; 32]);
     vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&3u64.to_le_bytes());
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([2; 64]);
     crate::block::FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
-        signatures: vec![crate::block::FatPointerSignature {
-            pub_key: crate::block::PubKeyID([1; 32]),
-            vote_signature: [2; 64],
-        }],
+        certificate: crate::block::Certificate::from_signers([(0, signature)]).expect("position 0"),
     }
 }
 
@@ -623,9 +622,54 @@ fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
     let mut height_changed = pointer.clone();
     height_changed.vote_for_block_without_finalizer_public_key[32] ^= 1;
     let mut signatures_changed = pointer.clone();
-    signatures_changed.signatures.clear();
+    signatures_changed.certificate = crate::block::Certificate::EMPTY;
     for changed in [height_changed, signatures_changed] {
         assert_ne!(fat_pointer_digest(&changed), fat_pointer_digest(&pointer));
+    }
+}
+
+/// A pointer's opening (its `bft_info`, signer bitmap and digest) gives the commitment the whole
+/// pointer gives, before and after FeaturenetUpgrade2 and FeaturenetUpgrade5, for the null
+/// pointer, a pointer with signatures, and a null `bft_info` with signatures; and the digest is
+/// `S` exactly where the block commits beside ZIP 244.
+#[test]
+fn a_pointer_opening_gives_the_commitment_the_whole_pointer_gives() {
+    use crate::{
+        block::{
+            block_commitments_at, block_commitments_from_opening, FatPointerOpening,
+            fat_pointer_signatures_digest, uses_bft_info_commitment, FatPointerToTFC,
+        },
+        parameters::testnet::{ConfiguredActivationHeights, RegtestParameters},
+    };
+
+    let _init_guard = zebra_test::init();
+
+    let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+        nu5: Some(1),
+        featurenet_upgrade_2: Some(10),
+        featurenet_upgrade_3: Some(10),
+        featurenet_upgrade_4: Some(10),
+        featurenet_upgrade_5: Some(20),
+        ..Default::default()
+    }));
+    let signed = sample_fat_pointer();
+    assert!(!signed.certificate.is_empty());
+    let null_named = FatPointerToTFC::null().bft_info().with_certificate(signed.certificate.clone());
+    let history = [3; 32].into();
+    let auth = [4; 32].into();
+    for pointer in [FatPointerToTFC::null(), signed, null_named] {
+        for height in [Height(5), Height(10), Height(19), Height(20), Height(21)] {
+            let opening = FatPointerOpening::at(&network, height, &pointer);
+            assert_eq!(FatPointerOpening::from_bytes(&opening.to_bytes()), opening);
+            assert_eq!(
+                Ok(block_commitments_from_opening(&network, height, &history, &auth, &opening)),
+                block_commitments_at(&network, height, &history, &auth, &pointer, None),
+                "{pointer} at {height:?}",
+            );
+            if uses_bft_info_commitment(&network, height, &pointer) {
+                assert_eq!(opening.digest, fat_pointer_signatures_digest(&pointer));
+            }
+        }
     }
 }
 

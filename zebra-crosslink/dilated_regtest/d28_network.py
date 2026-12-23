@@ -69,7 +69,7 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 STAKING, ROSTER, ACTIVATION = 150, 300, 450
 BOND = 10_000_000
-FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfinv1[A-Za-z0-9_-]+)")
+FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfin[a-z]*1[02-9ac-hj-np-z]+)")
 # The log carries the address twice, bare and as the end of a quoted field, in either order.
 WALLET_STP = re.compile(r'Crosslink STP address: ([^\s"]+)')
 # A node's transport key follows from its identity seed string alone (blake3, which the

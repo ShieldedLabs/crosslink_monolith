@@ -64,6 +64,12 @@ def field.K.Insts.CoreCmpPartialEqK : core.cmp.PartialEq field.K field.K := {
     Visibility: public -/
 @[global_simps, irreducible] def field.K.ZERO : field.K := 0#u64
 
+/-- [rust_nonce::field::{rust_nonce::field::K}::to_bytes]:
+    Source: 'field.rs', lines 85:4-87:5
+    Visibility: public -/
+def field.K.to_bytes (self : field.K) : Result (Array Std.U8 8#usize) := do
+  ok (core.num.U64.to_le_bytes self)
+
 /-- [rust_nonce::field::{impl core::cmp::PartialEq<rust_nonce::field::E> for rust_nonce::field::E}::eq]:
     Source: 'field.rs', lines 130:38-130:47
     Visibility: public -/
@@ -99,8 +105,90 @@ def require
   then ok (core.result.Result.Ok ())
   else ok (core.result.Result.Err error)
 
+/-- [rust_nonce::merkle::hash_pair]:
+    Source: 'merkle.rs', lines 6:0-12:1
+    Visibility: public -/
+def merkle.hash_pair
+  (left : Slice Std.U8) (right : Slice Std.U8) : Result hash.Digest := do
+  let left_word := Array.repeat 32#usize 0#u8
+  let right_word := Array.repeat 32#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut left_word)
+  let s1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s left
+  let (s2, to_slice_mut_back1) ← lift (Array.to_slice_mut right_word)
+  let s3 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s2 right
+  let left_word1 := to_slice_mut_back s1
+  let right_word1 := to_slice_mut_back1 s3
+  let a ← compact.whir_parent left_word1 right_word1
+  ok a
+
+/-- [rust_nonce::merkle::append_word]: loop 0:
+    Source: 'merkle.rs', lines 24:4-27:5 -/
+@[rust_loop]
+def merkle.append_word_loop
+  (bytes : alloc.vec.Vec Std.U8) (word : Array Std.U8 8#usize) (i : Std.Usize)
+  :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  if i < 8#usize
+  then
+    let i1 ← Array.index_usize word i
+    let bytes1 ← alloc.vec.Vec.push bytes i1
+    let i2 ← i + 1#usize
+    merkle.append_word_loop bytes1 word i2
+  else ok bytes
+partial_fixpoint
+
+/-- [rust_nonce::merkle::append_word]:
+    Source: 'merkle.rs', lines 22:0-28:1 -/
+@[reducible]
+def merkle.append_word
+  (bytes : alloc.vec.Vec Std.U8) (word : Array Std.U8 8#usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  merkle.append_word_loop bytes word 0#usize
+
+/-- [rust_nonce::merkle::leaf_bytes]: loop 0:
+    Source: 'merkle.rs', lines 33:4-36:5 -/
+@[rust_loop]
+def merkle.leaf_bytes_loop
+  (image : Slice field.K) (bytes : alloc.vec.Vec Std.U8) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  let i1 := Slice.len image
+  if i < i1
+  then
+    let k ← Slice.index_usize image i
+    let a ← field.K.to_bytes k
+    let bytes1 ← merkle.append_word bytes a
+    let i2 ← i + 1#usize
+    merkle.leaf_bytes_loop image bytes1 i2
+  else ok bytes
+partial_fixpoint
+
+/-- [rust_nonce::merkle::leaf_bytes]:
+    Source: 'merkle.rs', lines 30:0-38:1 -/
+def merkle.leaf_bytes
+  (image : Slice field.K) : Result (alloc.vec.Vec Std.U8) := do
+  let i := Slice.len image
+  let i1 ← i * 8#usize
+  let bytes := alloc.vec.Vec.with_capacity Std.U8 i1
+  merkle.leaf_bytes_loop image bytes 0#usize
+
+/-- [rust_nonce::merkle::hash_leaf]:
+    Source: 'merkle.rs', lines 14:0-20:1 -/
+def merkle.hash_leaf (image : Slice field.K) : Result hash.Digest := do
+  let bytes ← merkle.leaf_bytes image
+  let s := alloc.vec.Vec.deref bytes
+  let o ← compact.whir_leaf s
+  match o with
+  | none =>
+    let s1 := alloc.vec.Vec.deref bytes
+    let value ← proof_hash.leaf s1
+    ok value
+  | some value => ok value
+
 /-- [rust_nonce::merkle::{impl core::cmp::PartialEq<rust_nonce::merkle::MerklePath> for rust_nonce::merkle::MerklePath}::eq]:
-    Source: 'merkle.rs', lines 20:23-20:32
+    Source: 'merkle.rs', lines 41:23-41:32
     Visibility: public -/
 def merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath.eq
   (self : merkle.MerklePath) (other : merkle.MerklePath) : Result Bool := do
@@ -117,7 +205,7 @@ def merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath.eq
   else ok false
 
 /-- Trait implementation: [rust_nonce::merkle::{impl core::cmp::PartialEq<rust_nonce::merkle::MerklePath> for rust_nonce::merkle::MerklePath}]
-    Source: 'merkle.rs', lines 20:23-20:32 -/
+    Source: 'merkle.rs', lines 41:23-41:32 -/
 @[reducible]
 def merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath : core.cmp.PartialEq
   merkle.MerklePath merkle.MerklePath := {
@@ -133,36 +221,36 @@ def merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath : core.cmp.PartialEq
 @[global_simps, irreducible] def transcript.DS_POW_NONCE : Std.U64 := 4#u64
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::new]:
-    Source: 'transcript.rs', lines 29:4-34:5
+    Source: 'transcript.rs', lines 39:4-44:5
     Visibility: public -/
 def transcript.Sponge.new
   (fiat_shamir_iv : hash.Digest) (public_input : hash.Digest) :
   Result transcript.Sponge
   := do
-  let t ← proof_hash.Transcript.new fiat_shamir_iv public_input
-  ok { state := t, ground := none }
+  let tb ← compact.verifier_tape_init fiat_shamir_iv public_input
+  ok { state := tb, ground := none }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::observe]:
-    Source: 'transcript.rs', lines 36:4-39:5
+    Source: 'transcript.rs', lines 46:4-50:5
     Visibility: public -/
 def transcript.Sponge.observe
   (self : transcript.Sponge) (value : field.E) : Result transcript.Sponge := do
   let b := core.option.Option.is_none self.ground
   massert b
-  let t ←
-    proof_hash.Transcript.absorb self.state
-      (Array.make 3#usize [ value.c0, value.c1, value.c2 ])
-      transcript.DS_OBSERVE
-  ok { self with state := t }
+  let slot ←
+    compact.verifier_slot value.c0 value.c1 value.c2 transcript.DS_OBSERVE
+  let tb ← compact.verifier_tape_absorb self.state slot
+  ok { self with state := tb }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample::{impl core::ops::function::FnOnce<(), rust_nonce::field::E> for rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample::{closure}<'_0>}::call_once]:
-    Source: 'transcript.rs', lines 42:42-45:9 -/
+    Source: 'transcript.rs', lines 53:42-57:9 -/
 def
   transcript.Sponge.sample.closure.Insts.CoreOpsFunctionFnOnceTupleE.call_once
   (c : transcript.Sponge.sample.closure) (_ : Unit) :
   Result (field.E × transcript.Sponge.sample.closure)
   := do
-  let (a, t) ← proof_hash.Transcript.squeeze c
+  let (raw, tb) ← compact.verifier_tape_squeeze c
+  let a ← compact.verifier_words raw
   let a1 ← Array.index_usize a 0#usize
   let b ← Array.index_usize a 1#usize
   let c1 ← Array.index_usize a 2#usize
@@ -170,10 +258,10 @@ def
   let i ← lift (a1 ^^^ d)
   let i1 ← lift (b ^^^ d)
   let e ← field.E.new i i1 c1
-  ok (e, t)
+  ok (e, tb)
 
 /-- Trait implementation: [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample::{impl core::ops::function::FnOnce<(), rust_nonce::field::E> for rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample::{closure}<'_0>}]
-    Source: 'transcript.rs', lines 42:42-45:9 -/
+    Source: 'transcript.rs', lines 53:42-57:9 -/
 @[reducible]
 def transcript.Sponge.sample.closure.Insts.CoreOpsFunctionFnOnceTupleE :
   core.ops.function.FnOnce transcript.Sponge.sample.closure Unit field.E := {
@@ -182,7 +270,7 @@ def transcript.Sponge.sample.closure.Insts.CoreOpsFunctionFnOnceTupleE :
 }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample]:
-    Source: 'transcript.rs', lines 41:4-46:5
+    Source: 'transcript.rs', lines 52:4-58:5
     Visibility: public -/
 def transcript.Sponge.sample
   (self : transcript.Sponge) : Result (field.E × transcript.Sponge) := do
@@ -194,18 +282,18 @@ def transcript.Sponge.sample
   ok (e, { state := c, ground := o1 })
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::absorb_nonce]:
-    Source: 'transcript.rs', lines 48:4-54:5 -/
+    Source: 'transcript.rs', lines 60:4-68:5 -/
 def transcript.Sponge.absorb_nonce
   (self : transcript.Sponge) (nonce : field.E) :
   Result (Std.U64 × transcript.Sponge)
   := do
   let b := core.option.Option.is_none self.ground
   massert b
-  let t ←
-    proof_hash.Transcript.absorb self.state
-      (Array.make 3#usize [ nonce.c0, nonce.c1, nonce.c2 ])
-      transcript.DS_POW_NONCE
-  let (a, t1) ← proof_hash.Transcript.squeeze t
+  let slot ←
+    compact.verifier_slot nonce.c0 nonce.c1 nonce.c2 transcript.DS_POW_NONCE
+  let tb ← compact.verifier_tape_absorb self.state slot
+  let (raw, tb1) ← compact.verifier_tape_squeeze tb
+  let a ← compact.verifier_words raw
   let a1 ← Array.index_usize a 0#usize
   let b1 ← Array.index_usize a 1#usize
   let c ← Array.index_usize a 2#usize
@@ -213,10 +301,10 @@ def transcript.Sponge.absorb_nonce
   let i ← lift (a1 ^^^ d)
   let i1 ← lift (b1 ^^^ d)
   let e ← field.E.new i i1 c
-  ok (d, { state := t1, ground := (some e) })
+  ok (d, { state := tb1, ground := (some e) })
 
 /-- [rust_nonce::transcript::{impl core::default::Default for rust_nonce::transcript::Read}::default]:
-    Source: 'transcript.rs', lines 64:23-64:30
+    Source: 'transcript.rs', lines 78:23-78:30
     Visibility: public -/
 def transcript.Read.Insts.CoreDefaultDefault.default
   : Result transcript.Read := do
@@ -227,7 +315,7 @@ def transcript.Read.Insts.CoreDefaultDefault.default
   ok { scalars := v, openings := v1 }
 
 /-- Trait implementation: [rust_nonce::transcript::{impl core::default::Default for rust_nonce::transcript::Read}]
-    Source: 'transcript.rs', lines 64:23-64:30 -/
+    Source: 'transcript.rs', lines 78:23-78:30 -/
 @[reducible]
 def transcript.Read.Insts.CoreDefaultDefault : core.default.Default
   transcript.Read := {
@@ -235,7 +323,7 @@ def transcript.Read.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [rust_nonce::transcript::{impl core::cmp::PartialEq<rust_nonce::transcript::Read> for rust_nonce::transcript::Read}::eq]:
-    Source: 'transcript.rs', lines 64:32-64:41
+    Source: 'transcript.rs', lines 78:32-78:41
     Visibility: public -/
 def transcript.Read.Insts.CoreCmpPartialEqRead.eq
   (self : transcript.Read) (other : transcript.Read) : Result Bool := do
@@ -250,7 +338,7 @@ def transcript.Read.Insts.CoreCmpPartialEqRead.eq
   else ok false
 
 /-- Trait implementation: [rust_nonce::transcript::{impl core::cmp::PartialEq<rust_nonce::transcript::Read> for rust_nonce::transcript::Read}]
-    Source: 'transcript.rs', lines 64:32-64:41 -/
+    Source: 'transcript.rs', lines 78:32-78:41 -/
 @[reducible]
 def transcript.Read.Insts.CoreCmpPartialEqRead : core.cmp.PartialEq
   transcript.Read transcript.Read := {
@@ -258,7 +346,7 @@ def transcript.Read.Insts.CoreCmpPartialEqRead : core.cmp.PartialEq
 }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::new]:
-    Source: 'transcript.rs', lines 80:4-88:5
+    Source: 'transcript.rs', lines 94:4-102:5
     Visibility: public -/
 def transcript.Transcript.new
   (proof : Slice Std.U8) (fiat_shamir_iv : hash.Digest)
@@ -270,14 +358,14 @@ def transcript.Transcript.new
   ok { proof, sponge := s, path_bytes := 0#usize, read := r, checked }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::checked]:
-    Source: 'transcript.rs', lines 92:4-94:5
+    Source: 'transcript.rs', lines 106:4-108:5
     Visibility: public -/
 def transcript.Transcript.impl.checked
   (self : transcript.Transcript) : Result Bool := do
   ok self.checked
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::sample]:
-    Source: 'transcript.rs', lines 96:4-98:5
+    Source: 'transcript.rs', lines 110:4-112:5
     Visibility: public -/
 def transcript.Transcript.sample
   (self : transcript.Transcript) :
@@ -287,21 +375,21 @@ def transcript.Transcript.sample
   ok (e, { self with sponge := s })
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::path_bytes]:
-    Source: 'transcript.rs', lines 101:4-103:5
+    Source: 'transcript.rs', lines 115:4-117:5
     Visibility: public -/
 def transcript.Transcript.impl.path_bytes
   (self : transcript.Transcript) : Result Std.Usize := do
   ok self.path_bytes
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::scalars_read]:
-    Source: 'transcript.rs', lines 106:4-108:5
+    Source: 'transcript.rs', lines 120:4-122:5
     Visibility: public -/
 def transcript.Transcript.scalars_read
   (self : transcript.Transcript) : Result Std.Usize := do
   ok (alloc.vec.Vec.len self.read.scalars)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::samples]: loop 0:
-    Source: 'transcript.rs', lines 113:8-116:9
+    Source: 'transcript.rs', lines 127:8-130:9
     Visibility: public -/
 @[rust_loop]
 def transcript.Transcript.samples_loop
@@ -322,7 +410,7 @@ def transcript.Transcript.samples_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::samples]:
-    Source: 'transcript.rs', lines 110:4-118:5
+    Source: 'transcript.rs', lines 124:4-132:5
     Visibility: public -/
 def transcript.Transcript.samples
   (self : transcript.Transcript) (count : Std.Usize) :
@@ -335,7 +423,7 @@ def transcript.Transcript.samples
     { proof := s, sponge := s1, path_bytes := i, read := r, checked := b })
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::sibling]:
-    Source: 'transcript.rs', lines 120:4-125:5 -/
+    Source: 'transcript.rs', lines 134:4-139:5 -/
 def transcript.Transcript.sibling
   (self : transcript.Transcript) :
   Result ((core.result.Result hash.Digest TranscriptVerifierError) ×
@@ -359,7 +447,7 @@ def transcript.Transcript.sibling
     ok (r1, self)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::back]:
-    Source: 'transcript.rs', lines 128:4-133:5 -/
+    Source: 'transcript.rs', lines 142:4-147:5 -/
 def transcript.Transcript.back
   (self : transcript.Transcript) (n : Std.Usize) :
   Result ((core.result.Result (Slice Std.U8) TranscriptVerifierError) ×
@@ -381,7 +469,7 @@ def transcript.Transcript.back
     ok (r1, self)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next]:
-    Source: 'transcript.rs', lines 135:4-143:5 -/
+    Source: 'transcript.rs', lines 149:4-157:5 -/
 def transcript.Transcript.next
   (self : transcript.Transcript) :
   Result ((core.result.Result field.E TranscriptVerifierError) × transcript.Transcript)
@@ -403,7 +491,7 @@ def transcript.Transcript.next
     ok (r1, { self with proof := rest })
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next_digest]: loop 0:
-    Source: 'transcript.rs', lines 149:8-153:9
+    Source: 'transcript.rs', lines 163:8-167:9
     Visibility: public -/
 @[rust_loop]
 def transcript.Transcript.next_digest_loop
@@ -424,7 +512,7 @@ def transcript.Transcript.next_digest_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next_digest]:
-    Source: 'transcript.rs', lines 146:4-155:5
+    Source: 'transcript.rs', lines 160:4-169:5
     Visibility: public -/
 def transcript.Transcript.next_digest
   (self : transcript.Transcript) :
@@ -451,7 +539,7 @@ def transcript.Transcript.next_digest
     ok (r1, self)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next_scalar]:
-    Source: 'transcript.rs', lines 157:4-161:5
+    Source: 'transcript.rs', lines 171:4-175:5
     Visibility: public -/
 def transcript.Transcript.next_scalar
   (self : transcript.Transcript) :
@@ -470,7 +558,7 @@ def transcript.Transcript.next_scalar
     ok (r1, self1)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next_scalars]: loop 0:
-    Source: 'transcript.rs', lines 166:8-171:5
+    Source: 'transcript.rs', lines 180:8-185:5
     Visibility: public -/
 @[rust_loop]
 def transcript.Transcript.next_scalars_loop
@@ -498,7 +586,7 @@ def transcript.Transcript.next_scalars_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::next_scalars]:
-    Source: 'transcript.rs', lines 163:4-171:5
+    Source: 'transcript.rs', lines 177:4-185:5
     Visibility: public -/
 @[reducible]
 def transcript.Transcript.next_scalars
@@ -510,7 +598,7 @@ def transcript.Transcript.next_scalars
     count
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{impl core::ops::function::FnOnce<(u64,), u64> for rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{closure}<'a, '_1>}::call_once]:
-    Source: 'transcript.rs', lines 183:63-183:76 -/
+    Source: 'transcript.rs', lines 197:63-197:76 -/
 def
   transcript.Transcript.grind_check.closure.Insts.CoreOpsFunctionFnOnceTupleU64U64.call_once
   (c : transcript.Transcript.grind_check.closure) (tupled_args : Std.U64) :
@@ -519,7 +607,7 @@ def
   tupled_args - 1#u64
 
 /-- Trait implementation: [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{impl core::ops::function::FnOnce<(u64,), u64> for rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{closure}<'a, '_1>}]
-    Source: 'transcript.rs', lines 183:63-183:76 -/
+    Source: 'transcript.rs', lines 197:63-197:76 -/
 @[reducible]
 def
   transcript.Transcript.grind_check.closure.Insts.CoreOpsFunctionFnOnceTupleU64U64
@@ -530,7 +618,7 @@ def
 }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check]:
-    Source: 'transcript.rs', lines 175:4-187:5
+    Source: 'transcript.rs', lines 189:4-201:5
     Visibility: public -/
 def transcript.Transcript.grind_check
   (self : transcript.Transcript) (bits : Std.U32) :
@@ -582,7 +670,7 @@ def transcript.Transcript.grind_check
       ok (r1, self1)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_level]: loop 0:
-    Source: 'transcript.rs', lines 193:8-213:5 -/
+    Source: 'transcript.rs', lines 207:8-227:5 -/
 @[rust_loop]
 def transcript.Transcript.merkle_level_loop
   (self : transcript.Transcript) (nodes : Slice (Std.U64 × hash.Digest))
@@ -661,7 +749,7 @@ def transcript.Transcript.merkle_level_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_level]:
-    Source: 'transcript.rs', lines 190:4-213:5 -/
+    Source: 'transcript.rs', lines 204:4-227:5 -/
 def transcript.Transcript.merkle_level
   (self : transcript.Transcript) (nodes : Slice (Std.U64 × hash.Digest)) :
   Result ((core.result.Result (alloc.vec.Vec (Std.U64 × hash.Digest))
@@ -672,8 +760,365 @@ def transcript.Transcript.merkle_level
   let level := alloc.vec.Vec.with_capacity (Std.U64 × hash.Digest) i1
   transcript.Transcript.merkle_level_loop self nodes level 0#usize
 
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_nodes]: loop 0:
+    Source: 'transcript.rs', lines 438:8-442:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_nodes_loop
+  (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
+  (nodes : alloc.vec.Vec (Std.U64 × hash.Digest)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i1 := Slice.len leaves
+  if i < i1
+  then
+    let (position, leaf) ← Slice.index_usize leaves i
+    let s := alloc.vec.Vec.deref leaf
+    let d ← merkle.hash_leaf s
+    let nodes1 ← alloc.vec.Vec.push nodes (position, d)
+    let i2 ← i + 1#usize
+    transcript.Transcript.merkle_nodes_loop leaves nodes1 i2
+  else ok nodes
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_nodes]:
+    Source: 'transcript.rs', lines 435:4-444:5 -/
+def transcript.Transcript.merkle_nodes
+  (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K))) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i := Slice.len leaves
+  let nodes := alloc.vec.Vec.with_capacity (Std.U64 × hash.Digest) i
+  transcript.Transcript.merkle_nodes_loop leaves nodes 0#usize
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_rank]: loop 0:
+    Source: 'transcript.rs', lines 408:8-415:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_rank_loop
+  (positions : Slice Std.U64) (query : Std.U64) (lo : Std.Usize)
+  (hi : Std.Usize) :
+  Result Std.Usize
+  := do
+  if lo < hi
+  then
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let i2 ← Slice.index_usize positions mid
+    if i2 < query
+    then
+      let lo1 ← mid + 1#usize
+      transcript.Transcript.merkle_rank_loop positions query lo1 hi
+    else transcript.Transcript.merkle_rank_loop positions query lo mid
+  else ok lo
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_rank]:
+    Source: 'transcript.rs', lines 405:4-417:5 -/
+def transcript.Transcript.merkle_rank
+  (positions : Slice Std.U64) (query : Std.U64) : Result Std.Usize := do
+  let hi := Slice.len positions
+  transcript.Transcript.merkle_rank_loop positions query 0#usize hi
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_positions]: loop 0:
+    Source: 'transcript.rs', lines 422:8-431:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_positions_loop
+  (queries : Slice Std.U64) (positions : alloc.vec.Vec Std.U64) (i : Std.Usize)
+  :
+  Result (alloc.vec.Vec Std.U64)
+  := do
+  let i1 := Slice.len queries
+  if i < i1
+  then
+    let query ← Slice.index_usize queries i
+    let s := alloc.vec.Vec.deref positions
+    let rank ← transcript.Transcript.merkle_rank s query
+    let i2 := alloc.vec.Vec.len positions
+    let positions1 ←
+      if rank = i2
+      then alloc.vec.Vec.push positions query
+      else
+        do
+        let i3 ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+            positions rank
+        if i3 != query
+        then alloc.vec.Vec.insert positions rank query
+        else ok positions
+    let i3 ← i + 1#usize
+    transcript.Transcript.merkle_positions_loop queries positions1 i3
+  else ok positions
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_positions]:
+    Source: 'transcript.rs', lines 419:4-433:5 -/
+def transcript.Transcript.merkle_positions
+  (queries : Slice Std.U64) : Result (alloc.vec.Vec Std.U64) := do
+  let i := Slice.len queries
+  let positions := alloc.vec.Vec.with_capacity Std.U64 i
+  transcript.Transcript.merkle_positions_loop queries positions 0#usize
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_digest_eq]: loop 0:
+    Source: 'transcript.rs', lines 383:8-385:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_digest_eq_loop
+  (a : hash.Digest) (b : hash.Digest) (i : Std.Usize) : Result Std.Usize := do
+  if i < 32#usize
+  then
+    let i1 ← Array.index_usize a i
+    let i2 ← Array.index_usize b i
+    if i1 = i2
+    then
+      let i3 ← i + 1#usize
+      transcript.Transcript.merkle_digest_eq_loop a b i3
+    else ok i
+  else ok i
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_digest_eq]:
+    Source: 'transcript.rs', lines 381:4-387:5 -/
+def transcript.Transcript.merkle_digest_eq
+  (a : hash.Digest) (b : hash.Digest) : Result Bool := do
+  let i ← transcript.Transcript.merkle_digest_eq_loop a b 0#usize
+  ok (i = 32#usize)
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_root]: loop 0:
+    Source: 'transcript.rs', lines 394:8-400:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_root_loop
+  (nodes : Slice (Std.U64 × hash.Digest)) (root : hash.Digest) (i : Std.Usize)
+  :
+  Result Std.Usize
+  := do
+  let i1 := Slice.len nodes
+  if i < i1
+  then
+    let (_, node) ← Slice.index_usize nodes i
+    let b ← transcript.Transcript.merkle_digest_eq node root
+    if b
+    then
+      let i2 ← i + 1#usize
+      transcript.Transcript.merkle_root_loop nodes root i2
+    else ok i
+  else ok i
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_root]:
+    Source: 'transcript.rs', lines 389:4-402:5 -/
+def transcript.Transcript.merkle_root
+  (checked : Bool) (nodes : Slice (Std.U64 × hash.Digest))
+  (root : hash.Digest) :
+  Result (core.result.Result Unit TranscriptVerifierError)
+  := do
+  if checked
+  then
+    let i ← transcript.Transcript.merkle_root_loop nodes root 0#usize
+    let i1 := Slice.len nodes
+    require (i = i1) TranscriptVerifierError.MerkleRootMismatch
+  else ok (core.result.Result.Ok ())
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_parent_nodes]: loop 0:
+    Source: 'transcript.rs', lines 356:8-361:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_parent_nodes_loop
+  (paired : Slice (Std.U64 × hash.Digest))
+  (parents : alloc.vec.Vec (Std.U64 × hash.Digest)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i1 := Slice.len paired
+  if i < i1
+  then
+    let p ← Slice.index_usize paired i
+    let (left_index, _) := p
+    let (_, left) := p
+    let i2 ← i + 1#usize
+    let p1 ← Slice.index_usize paired i2
+    let (_, right) := p1
+    let i3 ← left_index >>> 1#i32
+    let s ← lift (Array.to_slice left)
+    let s1 ← lift (Array.to_slice right)
+    let d ← merkle.hash_pair s s1
+    let parents1 ← alloc.vec.Vec.push parents (i3, d)
+    let i4 ← i + 2#usize
+    transcript.Transcript.merkle_parent_nodes_loop paired parents1 i4
+  else ok parents
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_parent_nodes]:
+    Source: 'transcript.rs', lines 353:4-363:5 -/
+def transcript.Transcript.merkle_parent_nodes
+  (paired : Slice (Std.U64 × hash.Digest)) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i := Slice.len paired
+  let i1 ← i / 2#usize
+  let parents := alloc.vec.Vec.with_capacity (Std.U64 × hash.Digest) i1
+  transcript.Transcript.merkle_parent_nodes_loop paired parents 0#usize
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_climb]: loop 0:
+    Source: 'transcript.rs', lines 372:8-379:5 -/
+@[rust_loop]
+def transcript.Transcript.merkle_climb_loop
+  (self : transcript.Transcript)
+  (nodes : alloc.vec.Vec (Std.U64 × hash.Digest)) (height : Std.Usize)
+  (levels : alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))
+  (i : Std.Usize) :
+  Result ((core.result.Result ((alloc.vec.Vec (Std.U64 × hash.Digest)) ×
+    (alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))) TranscriptVerifierError) ×
+    transcript.Transcript)
+  := do
+  if i < height
+  then
+    let s := alloc.vec.Vec.deref nodes
+    let (r, self1) ← transcript.Transcript.merkle_level self s
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let s1 := alloc.vec.Vec.deref val
+      let nodes1 ← transcript.Transcript.merkle_parent_nodes s1
+      let levels1 ← alloc.vec.Vec.push levels val
+      let i1 ← i + 1#usize
+      transcript.Transcript.merkle_climb_loop self1 nodes1 height levels1 i1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((alloc.vec.Vec (Std.U64 × hash.Digest)) × (alloc.vec.Vec
+          (alloc.vec.Vec (Std.U64 × hash.Digest)))) (core.convert.FromSame
+          TranscriptVerifierError) residual
+      ok (r1, self1)
+  else ok (core.result.Result.Ok (nodes, levels), self)
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_climb]:
+    Source: 'transcript.rs', lines 365:4-379:5 -/
+def transcript.Transcript.merkle_climb
+  (self : transcript.Transcript)
+  (nodes : alloc.vec.Vec (Std.U64 × hash.Digest)) (height : Std.Usize) :
+  Result ((core.result.Result ((alloc.vec.Vec (Std.U64 × hash.Digest)) ×
+    (alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))) TranscriptVerifierError) ×
+    transcript.Transcript)
+  := do
+  let levels :=
+    alloc.vec.Vec.with_capacity (alloc.vec.Vec (Std.U64 × hash.Digest)) height
+  transcript.Transcript.merkle_climb_loop self nodes height levels 0#usize
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_find]: loop 0:
+    Source: 'transcript.rs', lines 307:8-314:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_find_loop
+  {T : Type _} (nodes : Slice (Std.U64 × T)) (index : Std.U64)
+  (lo : Std.Usize) (hi : Std.Usize) :
+  Result Std.Usize
+  := do
+  if lo < hi
+  then
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let (i2, _) ← Slice.index_usize nodes mid
+    if i2 < index
+    then
+      let lo1 ← mid + 1#usize
+      transcript.Transcript.merkle_find_loop nodes index lo1 hi
+    else transcript.Transcript.merkle_find_loop nodes index lo mid
+  else ok lo
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_find]:
+    Source: 'transcript.rs', lines 304:4-317:5 -/
+def transcript.Transcript.merkle_find
+  {T : Type _} (nodes : Slice (Std.U64 × T)) (index : Std.U64) :
+  Result T
+  := do
+  let hi := Slice.len nodes
+  let lo ← transcript.Transcript.merkle_find_loop nodes index 0#usize hi
+  let (i, t) ← Slice.index_usize nodes lo
+  massert (i = index)
+  ok t
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_path]: loop 0:
+    Source: 'transcript.rs', lines 327:8-330:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_path_loop
+  (query : Std.U64) (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest)))
+  (siblings : alloc.vec.Vec (Array Std.U8 32#usize)) (level : Std.Usize) :
+  Result (alloc.vec.Vec (Array Std.U8 32#usize))
+  := do
+  let i := Slice.len levels
+  if level < i
+  then
+    let v ← Slice.index_usize levels level
+    let s := alloc.vec.Vec.deref v
+    let i1 ← query >>> level
+    let i2 ← lift (i1 ^^^ 1#u64)
+    let d ← transcript.Transcript.merkle_find s i2
+    let siblings1 ← alloc.vec.Vec.push siblings d
+    let level1 ← level + 1#usize
+    transcript.Transcript.merkle_path_loop query levels siblings1 level1
+  else ok siblings
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_path]:
+    Source: 'transcript.rs', lines 319:4-332:5 -/
+def transcript.Transcript.merkle_path
+  (query : Std.U64) (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
+  (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest))) :
+  Result merkle.MerklePath
+  := do
+  let v ← transcript.Transcript.merkle_find leaves query
+  let leaf ← alloc.vec.CloneVec.clone field.K.Insts.CoreCloneClone v
+  let i := Slice.len levels
+  let siblings := alloc.vec.Vec.with_capacity (Array Std.U8 32#usize) i
+  let siblings1 ←
+    transcript.Transcript.merkle_path_loop query levels siblings 0#usize
+  ok { leaf_index := query, leaf, siblings := siblings1 }
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_paths]: loop 0:
+    Source: 'transcript.rs', lines 343:8-348:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_paths_loop
+  (queries : Slice Std.U64)
+  (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
+  (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest)))
+  (paths : alloc.vec.Vec merkle.MerklePath)
+  (rows : alloc.vec.Vec (alloc.vec.Vec field.K)) (i : Std.Usize) :
+  Result ((alloc.vec.Vec merkle.MerklePath) × (alloc.vec.Vec (alloc.vec.Vec
+    field.K)))
+  := do
+  let i1 := Slice.len queries
+  if i < i1
+  then
+    let i2 ← Slice.index_usize queries i
+    let path ← transcript.Transcript.merkle_path i2 leaves levels
+    let v ← alloc.vec.CloneVec.clone field.K.Insts.CoreCloneClone path.leaf
+    let rows1 ← alloc.vec.Vec.push rows v
+    let paths1 ← alloc.vec.Vec.push paths path
+    let i3 ← i + 1#usize
+    transcript.Transcript.merkle_paths_loop queries leaves levels paths1 rows1
+      i3
+  else ok (paths, rows)
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_paths]:
+    Source: 'transcript.rs', lines 334:4-351:5 -/
+def transcript.Transcript.merkle_paths
+  (self : transcript.Transcript) (queries : Slice Std.U64)
+  (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
+  (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest))) :
+  Result ((alloc.vec.Vec (alloc.vec.Vec field.K)) × transcript.Transcript)
+  := do
+  let i := Slice.len queries
+  let paths := alloc.vec.Vec.with_capacity merkle.MerklePath i
+  let i1 := Slice.len queries
+  let rows := alloc.vec.Vec.with_capacity (alloc.vec.Vec field.K) i1
+  let (paths1, rows1) ←
+    transcript.Transcript.merkle_paths_loop queries leaves levels paths rows
+      0#usize
+  let v ← alloc.vec.Vec.push self.read.openings paths1
+  ok (rows1, { self with read := { self.read with openings := v } })
+
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]: loop 0:
-    Source: 'transcript.rs', lines 288:8-294:9 -/
+    Source: 'transcript.rs', lines 274:8-280:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_words_loop
   (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
@@ -694,7 +1139,7 @@ def transcript.Transcript.merkle_words_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]:
-    Source: 'transcript.rs', lines 287:4-295:5 -/
+    Source: 'transcript.rs', lines 273:4-281:5 -/
 @[reducible]
 def transcript.Transcript.merkle_words
   (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
@@ -703,7 +1148,7 @@ def transcript.Transcript.merkle_words
   transcript.Transcript.merkle_words_loop leaf row
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]: loop 0:
-    Source: 'transcript.rs', lines 305:8-316:5 -/
+    Source: 'transcript.rs', lines 291:8-302:5 -/
 @[rust_loop]
 def transcript.Transcript.merkle_leaves_loop
   (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
@@ -744,7 +1189,7 @@ def transcript.Transcript.merkle_leaves_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]:
-    Source: 'transcript.rs', lines 297:4-316:5 -/
+    Source: 'transcript.rs', lines 283:4-302:5 -/
 def transcript.Transcript.merkle_leaves
   (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
   (row_words : Std.Usize) (leaf_words : Std.Usize) :
@@ -757,8 +1202,59 @@ def transcript.Transcript.merkle_leaves
   transcript.Transcript.merkle_leaves_loop self positions row_words leaf_words
     leaves 0#usize
 
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle]:
+    Source: 'transcript.rs', lines 232:4-247:5
+    Visibility: public -/
+def transcript.Transcript.merkle
+  (self : transcript.Transcript) (root : hash.Digest) (height : Std.Usize)
+  (queries : Slice Std.U64) (row_words : Std.Usize) (leaf_words : Std.Usize) :
+  Result ((core.result.Result (alloc.vec.Vec (alloc.vec.Vec field.K))
+    TranscriptVerifierError) × transcript.Transcript)
+  := do
+  let positions ← transcript.Transcript.merkle_positions queries
+  let (r, self1) ←
+    transcript.Transcript.merkle_leaves self positions row_words leaf_words
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let s := alloc.vec.Vec.deref val
+    let nodes ← transcript.Transcript.merkle_nodes s
+    let (r1, self2) ← transcript.Transcript.merkle_climb self1 nodes height
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let (nodes1, levels) := val1
+      let s1 := alloc.vec.Vec.deref nodes1
+      let r2 ← transcript.Transcript.merkle_root self2.checked s1 root
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let s2 := alloc.vec.Vec.deref val
+        let s3 := alloc.vec.Vec.deref levels
+        let (v, self3) ←
+          transcript.Transcript.merkle_paths self2 queries s2 s3
+        ok (core.result.Result.Ok v, self3)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r3 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (alloc.vec.Vec (alloc.vec.Vec field.K)) (core.convert.FromSame
+            TranscriptVerifierError) residual
+        ok (r3, self2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (alloc.vec.Vec (alloc.vec.Vec field.K)) (core.convert.FromSame
+          TranscriptVerifierError) residual
+      ok (r2, self2)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec (alloc.vec.Vec field.K)) (core.convert.FromSame
+        TranscriptVerifierError) residual
+    ok (r1, self1)
+
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::finish]:
-    Source: 'transcript.rs', lines 319:4-322:5
+    Source: 'transcript.rs', lines 447:4-450:5
     Visibility: public -/
 def transcript.Transcript.finish
   (self : transcript.Transcript) :

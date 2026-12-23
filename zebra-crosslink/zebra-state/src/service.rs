@@ -620,9 +620,10 @@ impl ReadStateService {
     /// Return the header of the block identified by `hash_or_height`, searching all
     /// non-finalized chains before falling back to the finalized state.
     ///
-    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block. Needed for
-    /// the crosslink fat-pointer gate, which must resolve a *parent* that may be on a side
-    /// chain rather than the best chain.
+    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block, for a caller
+    /// that needs only the header of a block that may be on a side chain rather than the best
+    /// chain. The header holds none of the fat pointer, which the block carries after it and
+    /// binds through the header's block commitments.
     pub fn any_chain_block_header(
         &self,
         hash_or_height: crate::HashOrHeight,
@@ -838,6 +839,32 @@ impl ReadStateService {
             .borrow_mapped(|non_finalized_state| non_finalized_state.best_chain().cloned())
     }
 
+    /// The certificate that put `identity`'s hot key of `key_version` in force, if this node holds
+    /// it: in a block of the best chain above the finalized tip, or in the finalized state, which
+    /// keeps only each identity's newest. For exporting evidence; consensus never reads
+    /// certificates back.
+    pub fn hot_key_certificate(
+        &self,
+        identity: zcash_primitives::bft::PubKeyID,
+        key_version: u64,
+    ) -> Option<zcash_primitives::bft::hot_key::HotKeyCertificate> {
+        let from_best_chain = self.latest_best_chain().and_then(|chain| {
+            chain
+                .blocks
+                .values()
+                .flat_map(|block| block.block.transactions.iter())
+                .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate())
+                .find(|certificate| certificate.identity() == identity.0 && certificate.key_version == key_version)
+                .cloned()
+        });
+        from_best_chain.or_else(|| self.db.finalizer_hot_key_certificate(identity, key_version))
+    }
+
+    /// The hot key `identity` last published on the best chain.
+    pub fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
+        check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)
+    }
+
     /// The chain a block at `height` on the best tip is validated against: the best chain, or
     /// with none, one seeded from the finalized tip, as committing the block would. If a slash
     /// activates at `height`, its burns are applied, because they land before the block's
@@ -864,6 +891,8 @@ impl ReadStateService {
                     self.db.finalized_value_pool(),
                     self.db.all_bonds(),
                     self.db.all_finalizer_rewards(),
+                    // Validation reads a key the chain holds none for from the finalized state.
+                    std::iter::empty(),
                 ));
                 (chain, finalized_tip_height)
             }
@@ -1051,7 +1080,9 @@ impl Service<Request> for StateService {
             | Request::BondInfo(_)
             | Request::BondInfoForBlock { .. }
             | Request::FinalizerRewardBalance(_)
-            | Request::FinalizerRewardBalances => {
+            | Request::FinalizerRewardBalances
+            | Request::PublishedHotKey(_)
+            | Request::IdentityStakedForBlock { .. } => {
                 // Redirect the request to the concurrent ReadStateService
                 let read_service = self.read_service.clone();
 
@@ -1734,6 +1765,17 @@ impl Service<ReadRequest> for ReadStateService {
                 Ok(ReadResponse::FinalizerRewardBalances(banks))
             }
 
+            ReadRequest::PublishedHotKey(identity) => {
+                let chain = state.latest_best_chain();
+                Ok(ReadResponse::PublishedHotKey(check::published_hot_key(&identity, chain.as_deref(), &state.db)))
+            }
+
+            // The chain the block extends carries every bond and bank the finalized state holds; an
+            // empty state has none.
+            ReadRequest::IdentityStakedForBlock { identity, height } => Ok(ReadResponse::IdentityStaked(
+                state.chain_for_block_at(height).is_some_and(|chain| check::delegation::has_stake(&identity, &chain, &state.db)),
+            )),
+
             // Snapshot first: the helper then reads the database, and a block committed between
             // the two would otherwise be in neither (see `read::delegation::finalizer_addresses`).
             ReadRequest::FinalizerAddresses(keys) => {
@@ -2007,6 +2049,7 @@ pub fn update_chain_tip_with_delegation_bond(
     delegation_bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::DelegationBond, non_finalized_state::BondStatusInChain)>,
     bond_retargets: &mut Vec<HashMap<finalized_state::disk_format::BondKey, PubKeyID>>,
     finalizer_rewards: &mut HashMap<PubKeyID, u64>,
+    chain_id: &[u8; 32],
     staking_action: &zcash_primitives::transaction::StakingAction,
     transaction_hash: &zebra_chain::transaction::Hash,
     transaction_location: finalized_state::disk_format::TransactionLocation,
@@ -2021,7 +2064,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // Note: amount validation should have been done during contextual validation
             let amount = zebra_chain::amount::Amount::try_from(staking_action.amount_zats())
                 .expect("bond amount should have been validated");
-            let target_finalizer = staking_action.target_finalizer_pk();
+            let target_finalizer = staking_action.target_finalizer(chain_id);
 
             let bond = finalized_state::disk_format::DelegationBond::new(
                 amount,
@@ -2083,7 +2126,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // block is applied the two must agree — the retarget chain is fully
             // derivable by replaying transactions in either direction.
             assert_eq!(
-                staking_action.from_finalizer_address().expect("retarget carries from").pub_key,
+                staking_action.from_finalizer_address().expect("retarget carries from").identity(chain_id),
                 old_target,
                 "retarget from_finalizer should have been validated against the bond's current target"
             );
@@ -2095,7 +2138,7 @@ pub fn update_chain_tip_with_delegation_bond(
             retargets_this_block.entry(bond_key).or_insert(old_target);
 
             // Update only target_finalizer (not created_at or amount)
-            let new_target = staking_action.target_finalizer_pk();
+            let new_target = staking_action.target_finalizer(chain_id);
             let (bond, _status) = delegation_bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain");
             bond.target_finalizer = new_target;
@@ -2104,7 +2147,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // The bank pays for the bond. Pool balances move through the transaction's
             // own value balance (finalizer_rewards -> staking_bonded), so only the
             // per-finalizer ledger and the bond set change here.
-            let finalizer = staking_action.target_finalizer_pk();
+            let finalizer = staking_action.target_finalizer(chain_id);
             let amount_zats = staking_action.amount_zats();
             let bank = finalizer_rewards.get_mut(&finalizer)
                 .expect("finalizer reward balance should have been validated");
@@ -2120,7 +2163,8 @@ pub fn update_chain_tip_with_delegation_bond(
                 "duplicate delegation bond should have been rejected during validation"
             );
         }
-        StakingActionKind::Null => {}
+        // A certificate touches no bond: `Chain` keeps hot keys itself.
+        StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
     }
 
     if staking_action.spends().is_some() {

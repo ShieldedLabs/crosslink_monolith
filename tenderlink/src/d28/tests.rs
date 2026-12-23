@@ -1,8 +1,20 @@
 use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 mod agreement;
 mod retention;
 mod rounds;
 mod signing;
+mod signer_errors;
+
+mod refinement_pilot;
+mod refinement_pilot_buffered;
+mod refinement_pilot_callbacks;
+mod refinement_pilot_cases;
+mod refinement_pilot_models;
+#[path = "../../../formal/consensus/p108_pilot/model_tests.rs"]
+mod refinement_pilot_reference;
+mod refinement_pilot_replay;
+mod refinement_pilot_rounds;
 
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))
@@ -13,10 +25,7 @@ fn config(weights: [u64; 4]) -> Config {
         [42; 32],
         k.iter()
             .enumerate()
-            .map(|(i, k)| Member {
-                public_key: VerificationKeyBytes::from(k).into(),
-                weight: weights[i],
-            })
+            .map(|(i, k)| Member::single_ed25519(VerificationKeyBytes::from(k).into(), weights[i]))
             .collect(),
         1024,
         10,
@@ -42,13 +51,13 @@ impl Sink for Out {
     fn send(&mut self, t: Target, f: Frame<'_>) {
         self.sent.push((
             t,
-            f.outer.copied(),
-            f.proposal.map(|p| *p.header),
+            f.outer.cloned(),
+            f.proposal.map(|p| p.header.clone()),
             f.message,
         ));
     }
     fn decided(&mut self, _h: u64, p: Proposal<'_>, _c: Group<'_>) {
-        self.decisions.push(*p.header);
+        self.decisions.push(p.header.clone());
     }
     fn acquire(&mut self, _: ProposalTag) {
         self.acquire += 1;
@@ -102,8 +111,64 @@ fn ordinary<'a>(
         groups,
     }
 }
+
+/// Signing may block for milliseconds, so on a worker of a multi-thread tokio runtime it hands the
+/// worker's other tasks to another thread: here a task on the only worker keeps running while
+/// another blocks 300 ms in `blocking_safe`. On a current-thread runtime it runs in place.
+#[test]
+fn blocking_work_on_a_runtime_worker_lets_the_worker_s_other_tasks_run() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_time().build().unwrap();
+    let ticks = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = {
+        let ticks = ticks.clone();
+        rt.spawn(async move {
+            loop {
+                ticks.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    };
+    let during = rt.block_on(async {
+        let ticks = ticks.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let before = ticks.load(Ordering::Relaxed);
+            super::keys::blocking_safe(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+            ticks.load(Ordering::Relaxed) - before
+        })
+        .await
+        .unwrap()
+    });
+    counter.abort();
+    assert!(during >= 5, "the worker's other task ran {during} times while one blocked");
+    let current = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let keys = HotKeys::from(SigningKey::from([9; 32]));
+    let sig = current.block_on(async { keys.sign(0, b"c", b"m") }).unwrap();
+    assert!(sig.verify(&keys.public_key(0).unwrap(), b"c", b"m"));
+}
+
+/// A vote or header carries its signatures by length, not in buffers as long as the longest
+/// signature (2,485 bytes, the hybrid's): an Ed25519 one inline, a longer one shared.
+#[test]
+fn a_vote_and_a_header_are_small_whatever_the_build_can_verify() {
+    assert!(std::mem::size_of::<Vote>() <= 256, "{}", std::mem::size_of::<Vote>());
+    assert!(std::mem::size_of::<Header>() <= 256, "{}", std::mem::size_of::<Header>());
+    let ed = Sig::ed25519([7; 64]);
+    assert_eq!(Sig::from_tagged(ed.as_bytes()), Some(ed.clone()));
+    let mut longest = zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes().to_vec();
+    let shared = Sig::from_tagged(&longest).unwrap();
+    assert_eq!(shared.len(), longest.len());
+    let mut changed = shared.clone();
+    changed[0] ^= 1;
+    longest[1] ^= 1;
+    assert_eq!(changed.as_bytes(), &longest[..], "a change to a copy is the copy's own");
+    assert_ne!(changed, shared);
+}
+
 mod barrier_errors {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     // A public Storage implementation, deliberately without DurableStore's
     // normalization/poisoning. A failed barrier is one-shot: retrying the same
@@ -488,7 +553,7 @@ fn signed_header_binds_every_field() {
     let h = header(&c, 3, Some(1), b"body");
     assert!(h.verify(&c));
     for changed in 0..5 {
-        let mut x = h;
+        let mut x = h.clone();
         match changed {
             0 => x.content.id[31] ^= 1,
             1 => x.content.height += 1,
@@ -659,7 +724,7 @@ fn malformed_group_does_not_poison_outer() {
     let c = config([1; 4]);
     let (mut e, mut o) = engine(&c, 0, 4, 0);
     let v = vote(&c, 1, 0, VoteKind::Prevote, None);
-    let bad = [v, v];
+    let bad = [v.clone(), v.clone()];
     let g = [Group {
         kind: CertKind::Row {
             round: 0,
@@ -1098,7 +1163,7 @@ fn complete_group_repairs_conflict_but_never_own_row() {
     )
     .unwrap();
     e.elapse(30, &mut o).unwrap();
-    let own = e.own_current(VoteKind::Prevote).copied().unwrap();
+    let own = e.own_current(VoteKind::Prevote).cloned().unwrap();
     let id = [9; 32];
     let votes = (0..4)
         .map(|s| vote(&c, s, 0, VoteKind::Prevote, Some(id)))
@@ -1109,8 +1174,8 @@ fn complete_group_repairs_conflict_but_never_own_row() {
     }];
     e.receive(ordinary(None, None, &groups), None, &mut o)
         .unwrap();
-    assert_eq!(e.pv[0].unwrap().content.id, Some(id));
-    assert_eq!(e.pv[3], Some(own));
+    assert_eq!(e.pv[0].as_ref().unwrap().content.id, Some(id));
+    assert_eq!(e.pv[3], Some(own.clone()));
     assert_eq!(e.own_current(VoteKind::Prevote), Some(&own));
 }
 #[test]
@@ -1227,7 +1292,7 @@ fn exact_alias_fresh_valid_dec_resolves_retained_bottom() {
 fn oversized_sparse_rows_rejected_before_scan() {
     let c = config([1; 4]);
     let (mut e, mut o) = engine(&c, 0, 4, 0);
-    let sparse = [None; 100];
+    let sparse: [Option<Vote>; 100] = std::array::from_fn(|_| None);
     let groups = [Group {
         kind: CertKind::Row {
             round: 0,
@@ -1362,10 +1427,10 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
         // Deliberate legal across-group duplicates, illegal within-group
         // duplicates, malformed signatures/heights, and valid matching rows.
         if case % 3 == 0 {
-            votes[1] = votes[0];
+            votes[1] = votes[0].clone();
         }
         if case % 4 == 0 {
-            votes[2] = votes[1];
+            votes[2] = votes[1].clone();
         }
         if case % 7 == 0 {
             votes[3].signature[0] ^= 1;
@@ -1373,34 +1438,34 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
         if case % 11 == 0 {
             votes[4].content.height += 1;
         }
-        let sparse = [Some(votes[3]), None, None, Some(votes[4])];
+        let sparse = [Some(votes[3].clone()), None, None, Some(votes[4].clone())];
         let row_kind = |v: Vote| CertKind::Row {
             round: v.content.round,
             kind: v.content.kind,
         };
         let groups = [
             Group {
-                kind: row_kind(votes[1]),
+                kind: row_kind(votes[1].clone()),
                 votes: Votes::Dense(&votes[1..3]),
             },
             Group {
                 kind: if case % 2 == 0 {
                     CertKind::Jump { round: 0 }
                 } else {
-                    row_kind(votes[3])
+                    row_kind(votes[3].clone())
                 },
                 votes: Votes::Rows(&sparse),
             },
         ];
         let f = ordinary(Some(&votes[0]), None, &groups);
         let accepted = (0..5)
-            .map(|i| slow_accepted(&e, f, i).copied())
+            .map(|i| slow_accepted(&e, f, i).cloned())
             .collect::<Vec<_>>();
         e.index_frame(f);
         assert_eq!(e.rx_positions.len(), 5);
         for (position, expected) in accepted.iter().enumerate() {
             assert_eq!(
-                e.accepted_vote(f, position).copied(),
+                e.accepted_vote(f, position).cloned(),
                 *expected,
                 "case={case} pos={position}"
             );
@@ -1418,7 +1483,7 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
         e.pc[0] = Some(vote(&c, 0, 0, VoteKind::Precommit, Some([8; 32])));
         e.index_timeout(f);
         for signer in 0..4 {
-            let expected = e.pc[signer].or_else(|| {
+            let expected = e.pc[signer].clone().or_else(|| {
                 accepted
                     .iter()
                     .flatten()
@@ -1427,7 +1492,7 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
                             && v.content.round == 0
                             && v.content.kind == VoteKind::Precommit
                     })
-                    .copied()
+                    .cloned()
             });
             assert_eq!(
                 e.timeout_vote(f, signer),
@@ -1454,10 +1519,10 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
                 &mut pc
             };
             let signer = v.content.signer as usize;
-            if row[signer].is_none_or(|old| old.content == v.content)
+            if row[signer].as_ref().is_none_or(|old| old.content == v.content)
                 || c.quorum(slow_weight(&e, &accepted, v.content))
             {
-                row[signer] = Some(*v);
+                row[signer] = Some(v.clone());
             }
         }
         e.receive(f, None, &mut out).unwrap();
@@ -1474,9 +1539,9 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
     let (mut e, mut out) = engine(&c, 3, 4, 100);
     let id = Some([7; 32]);
     let old = vote(&c, 1, 0, VoteKind::Prevote, None);
-    e.pv[1] = Some(old);
+    e.pv[1] = Some(old.clone());
     let outer = vote(&c, 0, 0, VoteKind::Prevote, id);
-    let repeated = [outer, vote(&c, 1, 0, VoteKind::Prevote, id)];
+    let repeated = [outer.clone(), vote(&c, 1, 0, VoteKind::Prevote, id)];
     let malformed = [
         vote(&c, 2, 0, VoteKind::Prevote, id),
         vote(&c, 3, 1, VoteKind::Prevote, id),
@@ -1505,9 +1570,9 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
     .unwrap();
     // Only weights 4+2 count, not repeated 4 and not the otherwise-valid vote
     // of signer 2 in the malformed group: six is not a quorum of ten.
-    assert_eq!(e.pv[1], Some(old));
+    assert_eq!(e.pv[1], Some(old.clone()));
     assert!(e.pv[2].is_none());
-    let extra = [None, None, Some(malformed[0]), None];
+    let extra = [None, None, Some(malformed[0].clone()), None];
     let groups = [
         groups[0],
         Group {
@@ -1521,9 +1586,9 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
         &mut out,
     )
     .unwrap();
-    assert_eq!(e.pv[1], Some(repeated[1])); // 4+2+1 is a strict quorum.
+    assert_eq!(e.pv[1], Some(repeated[1].clone())); // 4+2+1 is a strict quorum.
     // A later frame must not inherit that cached seven-weight tuple.
-    e.pv[1] = Some(old);
+    e.pv[1] = Some(old.clone());
     e.receive(
         ordinary(Some(&repeated[1]), None, &[]),
         None,
@@ -1576,9 +1641,9 @@ fn same_frame_jump_preserves_sparse_positions_and_sequential_conflict_choices() 
         e.group(e.d().entry.unwrap())
             .votes
             .iter()
-            .copied()
+            .cloned()
             .collect::<Vec<_>>(),
-        vec![pc]
+        vec![pc.clone()]
     );
     assert_eq!(e.pv[3], Some(last));
     assert_eq!(e.pc[3], Some(pc));
@@ -1610,12 +1675,12 @@ fn indexed_jump_matches_original_max_cut_and_ties() {
             })
             .collect::<Vec<_>>();
         if case % 3 == 0 {
-            votes[2] = votes[0];
+            votes[2] = votes[0].clone();
         }
         if case % 7 == 0 {
             votes[3].signature[0] ^= 1;
         }
-        let sparse = [None, Some(votes[1]), None, None];
+        let sparse = [None, Some(votes[1].clone()), None, None];
         let groups = (1..5)
             .map(|i| Group {
                 kind: if votes[i].content.kind == VoteKind::Enter {
@@ -1635,16 +1700,16 @@ fn indexed_jump_matches_original_max_cut_and_ties() {
             .collect::<Vec<_>>();
         let f = ordinary(Some(&votes[0]), None, &groups);
         let accepted = (0..5)
-            .filter_map(|i| slow_accepted(&e, f, i).copied())
+            .filter_map(|i| slow_accepted(&e, f, i).cloned())
             .collect::<Vec<_>>();
-        let mut selected: [Option<Vote>; 4] = [None; 4];
+        let mut selected: [Option<Vote>; 4] = std::array::from_fn(|_| None);
         for v in accepted {
             let x = v.content;
             let signer = x.signer as usize;
             if signer == e.me || x.round <= e.d().round {
                 continue;
             }
-            if selected[signer].is_none_or(|v| {
+            if selected[signer].as_ref().is_none_or(|v| {
                 let old = v.content;
                 (x.round, x.kind) > (old.round, old.kind)
                     || ((x.round, x.kind) == (old.round, old.kind) && x.id < old.id)
@@ -1660,7 +1725,7 @@ fn indexed_jump_matches_original_max_cut_and_ties() {
                 let weight = selected
                     .iter()
                     .enumerate()
-                    .filter(|(_, v)| v.is_some_and(|v| v.content.round >= *round))
+                    .filter(|(_, v)| v.as_ref().is_some_and(|v| v.content.round >= *round))
                     .map(|(s, _)| c.members[s].weight)
                     .sum();
                 c.witness(weight)
@@ -1677,7 +1742,7 @@ fn indexed_jump_matches_original_max_cut_and_ties() {
             let entry = e.group(e.d().entry.unwrap());
             assert_eq!(entry.kind, CertKind::Jump { round });
             assert_eq!(
-                entry.votes.iter().copied().collect::<Vec<_>>(),
+                entry.votes.iter().cloned().collect::<Vec<_>>(),
                 expected,
                 "case={case}"
             );
@@ -1693,7 +1758,7 @@ fn timeout_index_keeps_first_matching_vote_and_rx_scratch_is_not_evidence() {
     let first = vote(&c, 1, 0, VoteKind::Precommit, Some([1; 32]));
     let second = vote(&c, 1, 0, VoteKind::Precommit, None);
     let future = vote(&c, 2, 1, VoteKind::Precommit, None);
-    let sparse = [None, None, Some(second), None];
+    let sparse = [None, None, Some(second.clone()), None];
     let groups = [
         Group {
             kind: CertKind::Row {
@@ -1713,11 +1778,11 @@ fn timeout_index_keeps_first_matching_vote_and_rx_scratch_is_not_evidence() {
     let f = ordinary(Some(&first), None, &groups);
     e.index_frame(f);
     e.index_timeout(f);
-    assert_eq!(e.timeout_vote(f, 1), Some(first));
+    assert_eq!(e.timeout_vote(f, 1), Some(first.clone()));
     assert_eq!(e.timeout_vote(f, 2), None);
-    e.pc[1] = Some(second);
+    e.pc[1] = Some(second.clone());
     assert_eq!(e.timeout_vote(f, 1), Some(second));
-    let oversized = [None; 5];
+    let oversized: [Option<Vote>; 5] = std::array::from_fn(|_| None);
     let bad = [Group {
         kind: groups[0].kind,
         votes: Votes::Rows(&oversized),
@@ -1750,17 +1815,17 @@ fn verified_outer_reuse_requires_exact_bytes_and_all_group_guards() {
     let (mut e, _) = engine(&c, 0, 4, 100);
     let valid = vote(&c, 1, 0, VoteKind::Prevote, Some([1; 32]));
     let other = vote(&c, 2, 0, VoteKind::Prevote, Some([1; 32]));
-    let mut bad_signature = valid;
+    let mut bad_signature = valid.clone();
     bad_signature.signature[0] ^= 1;
-    let mut bad_content = valid;
+    let mut bad_content = valid.clone();
     bad_content.content.id = Some([2; 32]);
-    let mut wrong_height = valid;
+    let mut wrong_height = valid.clone();
     wrong_height.content.height += 1;
     let variants = [valid, bad_signature, bad_content, wrong_height];
     for outer in &variants {
         for inner in &variants {
-            let votes = [*inner, other];
-            let duplicate = [*inner, *inner];
+            let votes = [inner.clone(), other.clone()];
+            let duplicate = [inner.clone(), inner.clone()];
             for kind in [
                 CertKind::Row {
                     round: 0,
@@ -1782,12 +1847,12 @@ fn verified_outer_reuse_requires_exact_bytes_and_all_group_guards() {
                     }];
                     let frame = ordinary(Some(outer), None, &groups);
                     let expected = (0..3)
-                        .map(|i| slow_accepted(&e, frame, i).copied())
+                        .map(|i| slow_accepted(&e, frame, i).cloned())
                         .collect::<Vec<_>>();
                     e.index_frame(frame);
                     assert_eq!(e.group_ok[0], slow_group_valid(&e, groups[0]));
                     for (position, expected) in expected.iter().enumerate() {
-                        assert_eq!(e.accepted_vote(frame, position).copied(), *expected);
+                        assert_eq!(e.accepted_vote(frame, position).cloned(), *expected);
                     }
                 }
             }
@@ -1797,6 +1862,7 @@ fn verified_outer_reuse_requires_exact_bytes_and_all_group_guards() {
 
 mod coalesced {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     // The runtime's bounded Events reduction, including retry insertion order.
     // Consensus callbacks are not coalesced and must match exactly.
@@ -1812,11 +1878,11 @@ mod coalesced {
             assert_eq!(target, Target::All);
             assert!(frame.proposal.is_none() && frame.groups.is_empty());
             if let Some(vote) = frame.outer {
-                self.votes[vote.content.kind.index()] = Some(*vote);
+                self.votes[vote.content.kind.index()] = Some(vote.clone());
             }
         }
         fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
-            self.decisions.push(*proposal.header);
+            self.decisions.push(proposal.header.clone());
         }
         fn acquire(&mut self, tag: ProposalTag) {
             self.acquisitions.push(tag);
@@ -1844,6 +1910,7 @@ mod coalesced {
             group_ok: e.group_ok.clone(),
             outer_ok: e.outer_ok,
             rx_positions: e.rx_positions.clone(),
+            rx_refused: e.rx_refused.clone(),
             rx_weights: e.rx_weights.clone(),
             acquiring: e.acquiring,
             asking: e.asking,
@@ -2219,7 +2286,7 @@ mod coalesced {
                     header.count
                 );
             }
-            self.votes.push(*vote);
+            self.votes.push(vote.clone());
         }
         fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
             let store = self.load();
@@ -2369,6 +2436,7 @@ mod coalesced {
 // at once but is not final and is asked again; only `Valid` is final.
 mod folded_validity {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     fn proposal_frame<'a>(h: &'a Header, body: &'a [u8]) -> Frame<'a> {
         ordinary(None, Some(Proposal { header: h, body }), &[])
@@ -2386,10 +2454,7 @@ mod folded_validity {
         Config::new(
             [42; 32],
             k.iter()
-                .map(|k| Member {
-                    public_key: VerificationKeyBytes::from(k).into(),
-                    weight: 1,
-                })
+                .map(|k| Member::single_ed25519(VerificationKeyBytes::from(k).into(), 1))
                 .collect(),
             1024,
             10,
@@ -2578,4 +2643,36 @@ mod folded_validity {
         e.validity(tag, Status::Invalid, &mut o).unwrap();
         assert_eq!(e.storage().writes, writes, "an unchanged answer costs no write");
     }
+}
+
+/// Evidence: an identity signing many values at a height is one bundle, logged once; across
+/// heights each bundle is logged, and memory keeps only the identity's newest few, counting the
+/// rest as dropped.
+#[test]
+fn evidence_is_one_bundle_per_identity_and_height_all_logged_newest_kept() {
+    let c = config([1; 4]);
+    let member = c.members()[1].clone();
+    let at = |height: u64, id: u8| {
+        Vote::sign(&c, &keys()[1], VoteContent { height, round: 0, kind: VoteKind::Prevote, id: Some([id; 32]), signer: 1 })
+    };
+    let log = std::env::temp_dir().join(format!("tenderlink-evidence-test-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let store = evidence::Store::default();
+    store.log_to(Some(log.clone()));
+    for id in 1..=5 {
+        store.observe(&c, &member, &at(10, id));
+    }
+    assert_eq!(store.len(), 1, "five values at one height are one bundle");
+    let heights = 20u64;
+    for height in 11..11 + heights {
+        store.observe(&c, &member, &at(height, 1));
+        store.observe(&c, &member, &at(height, 2));
+    }
+    let logged = std::fs::read_to_string(&log).unwrap().lines().count();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(logged as u64, 1 + heights, "every bundle recorded is logged");
+    let kept = store.bundles();
+    assert_eq!(kept.len(), 4, "an identity's newest four are kept");
+    assert_eq!(kept.iter().map(|bundle| bundle.height).collect::<Vec<_>>(), (27..31).collect::<Vec<_>>());
+    assert_eq!(store.dropped(), 1 + heights - 4);
 }

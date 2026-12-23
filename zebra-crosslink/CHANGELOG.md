@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- Post-quantum finalizer keys change the consensus rules; merge only for a new chain. A hot-key
+  certificate is valid only if its hot key is a hybrid Ed25519 and ML-DSA-44 key whose Ed25519
+  half decodes and is not of small order; a certificate for any other key is refused. A block may
+  carry a hot-key certificate only while its identity has stake, after the block's earlier staking
+  actions: an active bond targets it or its finalizer reward bank is non-empty. A certificate
+  before the bond that targets its identity, or after a retarget or unbond that leaves it no bond
+  and an empty bank, is refused. A roster snapshot keeps the full hot keys of the
+  first twice the roster size of finalizers with a usable key, in roster order, and the key
+  versions of the rest, whatever slash forks a node is configured with; a roster built from it is
+  the one every finalizer's full key would give while slash forks leave out at most a roster's
+  worth of those finalizers.
+- The state database format is 35.1.0: finalizer addresses are 48-byte zfinv2 addresses, a
+  stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
+  snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
+  key, in roster order and whatever slash forks the node is configured with, and the key versions
+  of the others, and the `pow_certificate_history` column family holds the proof-of-work
+  certificate history's roots by height and its frontier. A 34.x or older database is not opened
+  or converted; the node starts a new one and resyncs.
 - D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
   moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
@@ -63,6 +81,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- `explicit_bft_intent_counter` in `[state]`, for development beside `explicit_bft_key_secret`:
+  the intent counter an earlier grind found for the finalizer's secret on the chain. The node
+  takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and
+  logs which counter it took (`finalizer.intent_counter`). The identity depends on the counter,
+  so changing or removing it can change the finalizer's identity and address.
+
 - Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
   `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
   upload cap, blocks, BFT decisions and transaction bodies wait; over the download cap, the node
@@ -92,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- lightwalletd's `GetLightdInfo` names a Regtest chain `regtest`, as lightwalletd names zcashd's,
+  not `test`. The wallet takes the network from it and writes and reads finalizer addresses in
+  the node's text form (`zfinregtest1` on Regtest).
 - Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
   logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
   show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
@@ -143,6 +170,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Require Tenderlink recovery after a vote-signing callback error, preserving its durable
+  signing choice.
+- Refresh prospective-finalizer connection protection when BFT advances across a slashfork
+  boundary even if the best PoW tip is unchanged, and correct its height conversion.
+- Reject peer-set targets whose derived connection limits overflow or exceed startup channel
+  capacities, with a configuration error instead of a startup panic.
+- Correct network-height estimates at exact block boundaries and when the
+  local clock is behind the tip timestamp, including across Blossom activation.
 - Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
   If nobody has stake, the previous voting stakes still carry forward.
 - After the reorganization limit stops BFT, a restart preserves the snapshot named by the
@@ -203,17 +238,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
   finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
   ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
-- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
-  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
-  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
-  now the same RPC kept for existing callers, does; it is null only for a key no staking action
-  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
-  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
-  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
-  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
-  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
-  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
-  conflicting-quorum evidence stay raw keys
+- RPCs name finalizers by their zfinv2 address (`zfin`, `zfintest` or `zfinregtest`, then
+  bech32m), the form `target_finalizer` takes, so a delegator can stake to or retarget at a
+  finalizer the RPCs list. `get_tfl_roster_zats` fills each member's `finalizer_address` (it was
+  always null), as `get_tfl_roster_with_addresses`, now the same RPC kept for existing callers,
+  does; it is null only for an identity no staking action on chain has revealed an address for.
+  `wallet_staking_positions` and `get_tfl_recency_status` add a `finalizer_addresses` object
+  mapping each identity they list to its address or null; their other fields are unchanged.
+  Staking actions in JSON carry an address as 96 hex characters, `K` then `r`.
+  `getfinalizerrewardbalance` takes a zfinv2 address, refused as an invalid parameter unless its
+  checksum, network, version, length and work stamp on the chain check, or a finalizer's identity.
+  `get_tfl_roster_zec` is deprecated in favour of `get_tfl_roster_zats`. Signers in
+  conflicting-quorum evidence stay raw identities
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
 - `import-chain` counts an instruction that does not parse among those that did not do what the
   file expects. It was skipped, and the summary could still say `all as the file expects`

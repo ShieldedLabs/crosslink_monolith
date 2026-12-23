@@ -150,8 +150,10 @@ impl Wiring for Evaluation<'_> {
     #[inline]
     fn zero_suffix(&mut self, i: usize, first: usize) {
         self.destinations.mark_span(i, first, 12 - first);
-        for j in first..12 {
+        let mut j = first;
+        while j < 12 {
             self.own[j] += self.diagonal[i];
+            j += 1;
         }
     }
 
@@ -160,8 +162,10 @@ impl Wiring for Evaluation<'_> {
         // The vote key on the first call may differ. A copied key
         // (call 2) never enters this method. See GroupedWiring.shared_key.
         if key != self.repeated_key {
-            for (j, v) in key.into_iter().enumerate() {
-                self.fix(i, j, v);
+            let mut j = 0;
+            while j < 4 {
+                self.fix(i, j, key[j]);
+                j += 1;
             }
             return;
         }
@@ -183,9 +187,11 @@ impl Wiring for Evaluation<'_> {
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
         let cross = self.random[i].mul_unreduced(self.eq[source]);
         self.destinations.mark_span(i, j, n);
-        for k in 0..n {
+        let mut k = 0;
+        while k < n {
             self.own[j + k] += self.diagonal[i];
             self.copies[k][j + k] ^= cross;
+            k += 1;
         }
     }
 }
@@ -216,7 +222,9 @@ impl<W: Wiring> Builder<W> {
         shift: u32,
         height: u32,
     ) -> usize {
-        for h in 1..=height {
+        let mut h = 0;
+        while h < height {
+            h += 1;
             let side = (index & 1) as usize;
             index >>= 1;
             let i = self.call(base | (u64::from(h) << shift) | index, 32);
@@ -229,24 +237,49 @@ impl<W: Wiring> Builder<W> {
         let mut n = nodes.len();
         let mut level = 0u64;
         while n > 1 {
-            for j in 0..n / 4 {
+            let mut j = 0;
+            while j < n / 4 {
                 let i = self.call(base | (level << shift) | j as u64, 64);
-                for k in 0..4 {
-                    if let Some(prev) = nodes[4 * j + k] {
+                let mut k = 0;
+                while k < 4 {
+                    let child = nodes[4 * j + k];
+                    if let Some(prev) = child {
                         self.sink.copy(i, 4 + 2 * k, prev, 2);
                     }
+                    k += 1;
                 }
                 nodes[j] = Some(i);
+                j += 1;
             }
             n /= 4;
             level += 1;
         }
         nodes[0].unwrap()
     }
+    fn chains(&mut self, digits: [u8; 64], base: u64) -> [Option<usize>; 64] {
+        let mut heads = [None; 64];
+        let mut c = 0;
+        while c < digits.len() {
+            let mut step = 4 - u64::from(digits[c]);
+            while step < 4 {
+                let i = self.call(base | ((c as u64) << 2) | step, 16);
+                let child = heads[c];
+                if let Some(prev) = child {
+                    self.sink.copy(i, 4, prev, 2);
+                }
+                heads[c] = Some(i);
+                step += 1;
+            }
+            c += 1;
+        }
+        heads
+    }
     fn signature(&mut self, p: &Path) {
         let msg = self.call(0, 48);
-        for (j, &v) in p.pk.iter().enumerate() {
-            self.sink.fix(msg, 4 + j, v);
+        let mut j = 0;
+        while j < p.pk.len() {
+            self.sink.fix(msg, 4 + j, p.pk[j]);
+            j += 1;
         }
         self.key = p.pk[..4].try_into().unwrap();
         let salt = self.call(1 << 54, 32);
@@ -255,27 +288,34 @@ impl<W: Wiring> Builder<W> {
         self.sink.copy(inner, 4, msg, 4);
         let digest = self.call(2 << 54, 32);
         self.sink.copy(digest, 4, inner, 4);
-        for (j, &v) in p.digest.iter().enumerate() {
-            self.sink.fix(digest, 14 + j, v);
+        let mut j = 0;
+        while j < p.digest.len() {
+            self.sink.fix(digest, 14 + j, p.digest[j]);
+            j += 1;
         }
         let ht = ((p.digest[2] >> 48) | (p.digest[3] << 16)) & ((1 << 30) - 1);
         let mut roots = [None; 16];
-        for (t, r) in roots.iter_mut().enumerate() {
+        let mut t = 0;
+        while t < roots.len() {
             let pos = t * 11;
             let window = p.digest[pos / 64] as u128 | ((p.digest[pos / 64 + 1] as u128) << 64);
             let index = ((window >> (pos % 64)) & 2047) as u64;
             let at = self.call((5 << 54) | (ht << 15) | ((t as u64) << 11) | index, 16);
-            *r = Some(self.path(
+            roots[t] = Some(self.path(
                 at,
                 index,
                 (6 << 54) | (ht << 19) | ((t as u64) << 15),
                 11,
                 11,
             ));
+            t += 1;
         }
         let mut node = self.quad(&mut roots, (7 << 54) | (ht << 4), 2);
         let mut rem = ht;
-        for (level, height) in [8, 8, 14].into_iter().enumerate() {
+        let heights = [8, 8, 14];
+        let mut level = 0;
+        while level < heights.len() {
+            let height = heights[level];
             let [a, b] = p.messages[level];
             self.sink.fix(node, 14, a);
             self.sink.fix(node, 15, b);
@@ -284,26 +324,18 @@ impl<W: Wiring> Builder<W> {
             rem >>= height;
             let l = level as u64;
             let base = (9 << 54) | (l << 44) | (rem << 22) | (leaf << 8);
-            let mut heads = [None; 64];
-            for (c, d) in digits.into_iter().enumerate() {
-                for step in 4 - u64::from(d)..4 {
-                    let i = self.call(base | ((c as u64) << 2) | step, 16);
-                    if let Some(prev) = heads[c] {
-                        self.sink.copy(i, 4, prev, 2);
-                    }
-                    heads[c] = Some(i);
-                }
-            }
+            let mut heads = self.chains(digits, base);
             node = self.quad(
                 &mut heads,
                 (10 << 54) | (l << 42) | (rem << 20) | (leaf << 6),
                 4,
             );
             node = self.path(node, leaf, (11 << 54) | (l << 40) | (rem << 18), 14, height);
+            level += 1;
         }
         self.sink.fix(node, 14, p.pk[4]);
         self.sink.fix(node, 15, p.pk[5]);
-        assert_eq!(self.next, CALLS);
+        assert!(self.next == CALLS);
     }
 }
 
@@ -383,11 +415,11 @@ struct Weights {
 }
 
 impl Weights {
-    fn new(point: &[F]) -> Self {
+    fn new(point: &[F], table: impl Fn(&[F]) -> Vec<F>) -> Self {
         let (low, high) = point.split_at(CALLS.next_power_of_two().ilog2() as usize);
         Self {
-            low: eq_table_serial(low),
-            high: eq_table_serial(high),
+            low: table(low),
+            high: table(high),
         }
     }
 
@@ -480,8 +512,19 @@ pub fn evaluate(
     columns: &Row,
     key: [u64; 4],
 ) -> Result<(F, Row)> {
-    let random = Weights::new(random);
-    let eq = Weights::new(point);
+    evaluate_with(paths, random, point, columns, key, eq_table_serial)
+}
+
+pub(super) fn evaluate_with(
+    paths: &[Path],
+    random: &[F],
+    point: &[F],
+    columns: &Row,
+    key: [u64; 4],
+    table: impl Fn(&[F]) -> Vec<F>,
+) -> Result<(F, Row)> {
+    let random = Weights::new(random, &table);
+    let eq = Weights::new(point, table);
     paths
         .par_iter()
         .enumerate()

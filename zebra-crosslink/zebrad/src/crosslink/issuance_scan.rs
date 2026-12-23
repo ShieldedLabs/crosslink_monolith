@@ -17,7 +17,7 @@ pub(crate) async fn total_issuance_from_key(
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
     let slash_analysis_window = internal_handle.params.staking.slash_analysis_window();
-    let mut staking = zebra_state::StakingReplay::new(&slashfork_schedule, slash_analysis_window);
+    let mut staking = zebra_state::StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, slash_analysis_window);
     // The certificate carried by the previously scanned block, to tell whether the next one
     // advances it. `None` until the first block of the range, whose parent is outside it.
     // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled

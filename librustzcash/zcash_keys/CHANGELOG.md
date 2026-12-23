@@ -10,6 +10,9 @@ workspace.
 ## [Unreleased]
 
 ### Changed
+- `keys::bond::BondSpendingKey::{derive_signing_key, recover_signing_key, derive_pub_key}` take
+  the bond's target as 32 bytes (`zcash_primitives::transaction::StakingAction::bond_terms`) in
+  place of a `PubKeyID`.
 - The `orchard` and `sapling` features are now enabled by default. Consumers
   that require a smaller feature set should disable default features and enable
   only the features they need.

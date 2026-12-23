@@ -15,6 +15,7 @@
 use super::metrics::AtomicWallTime;
 pub use super::metrics::WallTimeSnapshot;
 use super::*;
+use zcash_primitives::bft::scheme::{MAX_TAGGED_PUBLIC_KEY_BYTES, Scheme};
 use std::{
     sync::{
         Arc,
@@ -75,16 +76,25 @@ impl Metrics {
     }
 }
 
+// The whole-image layout of version 1, written only by the tests' independent reference encoder.
+#[cfg(test)]
 const V1_MAGIC: &[u8; 8] = b"D28IMG01";
-const MAGIC: &[u8; 8] = b"D28IMG02";
-const VERSION: u32 = 2;
+// Version 4 holds tagged signatures and members with an identity and a versioned hot key, its
+// slots sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's), in fixed
+// metadata and body regions. It is the only version read: an image of any other is refused.
+const MAGIC: &[u8; 8] = b"D28IMG04";
+const VERSION: u32 = 4;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
-const SCALAR_BYTES: usize = 4096;
-const MEMBER_BYTES: usize = 40;
-const OPTIONAL_VOTE_BYTES: usize = 119;
+// The four headers (three slots and the own header) and the three own votes are counted
+// apart, at their longest: with hybrid signatures each is about 5 KB co-signed, past the 4 KB.
+const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
+// Identity, tagged hot key, key version and weight.
+const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
+const MIN_MEMBER_BYTES: usize = 32 + 1 + 32 + 8 + 8;
+const OPTIONAL_VOTE_BYTES: usize = 1 + super::wire::MAX_VOTE_BYTES;
 
 /// Fixed deployment bounds, not the current height's roster/body lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,10 +179,9 @@ impl<B: AtomicBlockStore> DurableStore<B> {
     // Encode an old writer's physical state, including combinations the
     // current mutation API rejects. Keep the real format and checksums.
     #[cfg(test)]
-    pub(super) fn legacy_image(mut self, v1: bool, edit: impl FnOnce(&mut MemoryStore)) -> B {
+    pub(super) fn legacy_image(mut self, edit: impl FnOnce(&mut MemoryStore)) -> B {
         edit(&mut self.memory);
-        let encode_image = if v1 { encode_v1 } else { encode };
-        encode_image(&self.memory, self.limits, &mut self.image).unwrap();
+        encode(&self.memory, self.limits, &mut self.image).unwrap();
         self.backend.replace(&self.image).unwrap();
         self.backend
     }
@@ -234,6 +243,22 @@ impl<B: AtomicBlockStore> DurableStore<B> {
 
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
+    }
+
+    // Observe working state without flushing or changing the image cache.
+    #[cfg(test)]
+    pub(super) fn test_working_state(&self) -> Result<(Vec<u8>, [bool; 4])> {
+        let mut image = vec![0; image_size(self.limits)?];
+        encode(&self.memory, self.limits, &mut image)?;
+        Ok((
+            image,
+            [
+                self.buffered,
+                self.dirty,
+                self.publication_dirty,
+                self.poisoned,
+            ],
+        ))
     }
 
     /// Discard every cached byte, including unflushed writes, and return the
@@ -324,8 +349,8 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
         if self.dirty {
             let result = (|| {
                 // Snapshot dirt before encoding updates the cache. Metadata is
-                // always rewritten; first use and v1 conversion select all four
-                // regions. Keep the list bounded without another allocation.
+                // always rewritten; first use selects all four regions. Keep the
+                // list bounded without another allocation.
                 let layout = image_regions(self.limits)?;
                 let mut changed: [_; 4] = std::array::from_fn(|_| 0..0);
                 changed[0] = layout[0].clone();
@@ -688,14 +713,57 @@ fn read_vote_content(r: &mut Reader<'_>) -> Result<VoteContent> {
         signer: u32::from_le_bytes(r.array()?),
     })
 }
+fn write_signatures(w: &mut Writer<'_>, signature: &Sig, cosig: &Option<CoSig>) -> Result<()> {
+    w.put(signature.as_bytes())?;
+    w.optional(cosig, |w, c| {
+        w.u64(c.key_version)?;
+        w.put(c.signature.as_bytes())
+    })
+}
+fn read_signature(r: &mut Reader<'_>) -> Result<Sig> {
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_signature_len(tag).ok_or(Error::Corrupt)?;
+    Sig::from_tagged(r.take(len)?).ok_or(Error::Corrupt)
+}
+fn read_signatures(r: &mut Reader<'_>) -> Result<(Sig, Option<CoSig>)> {
+    let signature = read_signature(r)?;
+    let cosig = r.optional(|r| {
+        Ok(CoSig {
+            key_version: r.u64()?,
+            signature: read_signature(r)?,
+        })
+    })?;
+    Ok((signature, cosig))
+}
+fn write_member(w: &mut Writer<'_>, m: &Member) -> Result<()> {
+    w.put(&m.identity)?;
+    w.put(&m.hot_key.to_bytes())?;
+    w.u64(m.key_version)?;
+    w.u64(m.weight)
+}
+fn read_member(r: &mut Reader<'_>) -> Result<Member> {
+    let identity = r.array()?;
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_public_key_len(tag).ok_or(Error::Corrupt)?;
+    let hot_key = PublicKey::from_bytes(r.take(len)?).ok_or(Error::Corrupt)?;
+    Ok(Member {
+        identity,
+        hot_key,
+        key_version: r.u64()?,
+        weight: r.u64()?,
+    })
+}
 fn write_vote(w: &mut Writer<'_>, v: &Vote) -> Result<()> {
     write_vote_content(w, &v.content)?;
-    w.put(&v.signature)
+    write_signatures(w, &v.signature, &v.cosig)
 }
 fn read_vote(r: &mut Reader<'_>) -> Result<Vote> {
+    let content = read_vote_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Vote {
-        content: read_vote_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_content(w: &mut Writer<'_>, p: &ProposalContent) -> Result<()> {
@@ -716,12 +784,15 @@ fn read_content(r: &mut Reader<'_>) -> Result<ProposalContent> {
 }
 fn write_header(w: &mut Writer<'_>, h: &Header) -> Result<()> {
     write_content(w, &h.content)?;
-    w.put(&h.signature)
+    write_signatures(w, &h.signature, &h.cosig)
 }
 fn read_header(r: &mut Reader<'_>) -> Result<Header> {
+    let content = read_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Header {
-        content: read_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_slot(w: &mut Writer<'_>, s: &SlotRef) -> Result<()> {
@@ -1080,8 +1151,7 @@ fn encode_observed(
             w.put(&c.hash)?;
             w.usize(c.members.len())?;
             for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
+                write_member(w, member)?;
             }
             Ok(())
         })?;
@@ -1099,10 +1169,10 @@ fn encode_observed(
         }
         w.optional(&m.region_headers[region], write_region_header)?;
     }
-    for own in &m.own {
+    for own in m.own.iter() {
         w.optional(own, write_vote)?;
     }
-    w.optional(&m.own_header, write_header)?;
+    w.optional(&*m.own_header, write_header)?;
     w.bytes[w.at..].fill(0);
     if let Some(metrics) = metrics {
         add_work(&metrics.metadata_bytes_zeroed, w.bytes.len() - w.at);
@@ -1145,8 +1215,7 @@ fn encode_v1(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
             w.put(&c.hash)?;
             w.usize(c.members.len())?;
             for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
+                write_member(w, member)?;
             }
             Ok(())
         })?;
@@ -1170,10 +1239,10 @@ fn encode_v1(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
         }
         w.optional(&m.region_headers[region], write_region_header)?;
     }
-    for own in &m.own {
+    for own in m.own.iter() {
         w.optional(own, write_vote)?;
     }
-    w.optional(&m.own_header, write_header)?;
+    w.optional(&*m.own_header, write_header)?;
     // The writer overwrote the occupied prefix; clear only the unused tail.
     w.bytes[w.at..].fill(0);
     let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
@@ -1191,19 +1260,19 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     if image.len() != image_size(limits)? {
         return Err(Error::Corrupt);
     }
-    let version = match (
-        &image[..8],
-        u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?),
-    ) {
-        (magic, 1) if magic == V1_MAGIC => 1,
-        (magic, VERSION) if magic == MAGIC => VERSION,
-        _ => return Err(Error::Corrupt),
-    };
-    let metadata_end = if version == 1 {
-        image.len()
-    } else {
-        metadata_size(limits)?
-    };
+    let version = u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?);
+    if image[..8] != *MAGIC || version != VERSION {
+        if image[..6] == MAGIC[..6] {
+            tracing::error!(
+                format = %String::from_utf8_lossy(&image[..8]),
+                version,
+                "the D28 signing image is of a format this node does not read: it reads only {} version {VERSION}",
+                String::from_utf8_lossy(MAGIC),
+            );
+        }
+        return Err(Error::Corrupt);
+    }
+    let metadata_end = metadata_size(limits)?;
     let checksum_at = metadata_end - CHECKSUM;
     if blake3::hash(&image[..checksum_at]).as_bytes() != &image[checksum_at..metadata_end] {
         return Err(Error::Corrupt);
@@ -1239,15 +1308,12 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
             let crosslink = r.flag()?;
             let hash = r.array()?;
             let count = r.usize(limits.max_members)?;
-            if count == 0 || max_body == 0 || count > r.remaining() / MEMBER_BYTES {
+            if count == 0 || max_body == 0 || count > r.remaining() / MIN_MEMBER_BYTES {
                 return Err(Error::Corrupt);
             }
             let mut members = capacity(count)?;
             for _ in 0..count {
-                members.push(Member {
-                    public_key: r.array()?,
-                    weight: r.u64()?,
-                });
+                members.push(read_member(r)?);
             }
             // Unsealed banks may legitimately contain zero/unfinished roster rows
             // after any acknowledged staging write. Do not treat them as authority.
@@ -1282,9 +1348,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     let mut cache = ImageCache::default();
     for slot in 0..3 {
         let size = r.usize(limits.max_body)?;
-        let bytes = if version == 1 {
-            r.take(size)?
-        } else {
+        let bytes = {
             let digest: Id = r.array()?;
             let start = metadata_end + slot * limits.max_body;
             let region = &image[start..start + limits.max_body];
@@ -1318,20 +1382,22 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
         m.regions[region] = votes;
         m.region_headers[region] = r.optional(|r| read_region_header(r, limits))?;
     }
-    for own in &mut m.own {
+    for own in m.own.iter_mut() {
         *own = r.optional(read_vote)?;
     }
-    m.own_header = r.optional(read_header)?;
+    *m.own_header = r.optional(read_header)?;
     if r.remaining() != 0 {
         return Err(Error::Corrupt);
     }
-    cache.canonical = version == VERSION;
+    cache.canonical = true;
     Ok((m, cache))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+    use zcash_primitives::bft::scheme::SecretKey;
 
     #[test]
     fn image_regions_cover_fixed_v2_layout_and_reject_invalid_bounds() {
@@ -1340,7 +1406,10 @@ mod tests {
             Limits { max_members: 19, max_body: 40 << 20 },
         ] {
             let regions = image_regions(limits).unwrap();
-            assert_eq!(regions[0], 0..SCALAR_BYTES + 556 * limits.max_members);
+            assert_eq!(
+                regions[0],
+                0..SCALAR_BYTES + (2 * MEMBER_BYTES + 4 * OPTIONAL_VOTE_BYTES) * limits.max_members
+            );
             for slot in 1..4 {
                 assert_eq!(regions[slot].len(), limits.max_body);
                 assert_eq!(regions[slot].start, regions[slot - 1].end);
@@ -1398,8 +1467,7 @@ mod tests {
                 w.put(&c.hash)?;
                 w.usize(c.members.len())?;
                 for member in &c.members {
-                    w.put(&member.public_key)?;
-                    w.u64(member.weight)?;
+                    write_member(w, member)?;
                 }
                 Ok(())
             })?;
@@ -1427,10 +1495,10 @@ mod tests {
             }
             w.optional(&m.region_headers[region], write_region_header)?;
         }
-        for own in &m.own {
+        for own in m.own.iter() {
             w.optional(own, write_vote)?;
         }
-        w.optional(&m.own_header, write_header)?;
+        w.optional(&*m.own_header, write_header)?;
         let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
         image[PREFIX - 8..PREFIX].copy_from_slice(&payload.to_le_bytes());
         let checksum = blake3::hash(&image[..checksum_at]);
@@ -1446,9 +1514,11 @@ mod tests {
 
     fn config(count: usize, max_body: usize, crosslink: bool) -> Config {
         let members = (0..count)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
-                weight: i as u64 + 1,
+            .map(|i| {
+                Member::single_ed25519(
+                    VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
+                    i as u64 + 1,
+                )
             })
             .collect();
         Config::build(
@@ -1500,7 +1570,7 @@ mod tests {
             m.bodies[slot] = vec![slot as u8 + 1; limits.max_body];
             m.headers[slot] = Some(signed_header(&c, 7, &m.bodies[slot]));
         }
-        m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
             Some(Vote {
                 content: VoteContent {
                     height: 9,
@@ -1509,10 +1579,11 @@ mod tests {
                     id: (kind != VoteKind::Enter).then_some([11; 32]),
                     signer: 0,
                 },
-                signature: [kind as u8 + 31; 64],
+                signature: Sig::ed25519([kind as u8 + 31; 64]),
+                cosig: None,
             })
         });
-        m.own_header = m.headers[0];
+        *m.own_header = m.headers[0].clone();
         let kinds = [
             CertKind::Polka {
                 round: 7,
@@ -1526,7 +1597,7 @@ mod tests {
             CertKind::Jump { round: 8 },
         ];
         for (region, kind) in kinds.into_iter().enumerate() {
-            m.regions[region] = vec![m.own[region % 3]; limits.max_members];
+            m.regions[region] = vec![m.own[region % 3].clone(); limits.max_members];
             m.region_headers[region] = Some(RegionHeader {
                 kind,
                 count: limits.max_members,
@@ -1535,7 +1606,7 @@ mod tests {
         }
         let slot = SlotRef {
             index: 2,
-            header: m.headers[2].unwrap().identity(&c),
+            header: m.headers[2].as_ref().unwrap().identity(&c),
         };
         let region = RegionRef {
             index: 3,
@@ -1569,14 +1640,82 @@ mod tests {
             }),
             height_remaining: 101,
             grid_remaining: 102,
-            intents: m.own.map(|vote| vote.map(|v| v.content)),
+            intents: m.own.clone().map(|vote| vote.map(|v| v.content)),
             proposal_intent: Some(ProposalIntent {
-                content: m.own_header.unwrap().content,
+                content: (*m.own_header).as_ref().unwrap().content,
                 slot: 0,
             }),
             proposal_published: true,
         });
         m
+    }
+
+    // Every record at its longest: the longest scheme's hot keys in both banks, a co-signed
+    // vote of the longest signatures in every row of every region and in each own slot, and
+    // co-signed headers with every optional field set.
+    fn full(limits: Limits) -> MemoryStore {
+        let longest = || Sig::from_tagged(zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes()).unwrap();
+        let cosig = || Some(CoSig { key_version: u64::MAX, signature: longest() });
+        let mut m = populated(limits);
+        for config in m.configs.iter_mut().flatten() {
+            let mut members = config.members.clone();
+            for member in members.iter_mut() {
+                member.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap().public_key();
+                member.key_version = u64::MAX;
+            }
+            *config = if config.crosslink {
+                Config::crosslink(config.domain, members, config.max_body, config.rho, config.timeouts)
+            } else {
+                Config::new(config.domain, members, config.max_body, config.rho, config.timeouts)
+            }
+            .unwrap();
+        }
+        m.descriptor.as_mut().unwrap().config = m.configs[0].as_ref().unwrap().hash;
+        let vote = |kind| {
+            Some(Vote {
+                content: VoteContent { height: u64::MAX, round: u64::MAX, kind, id: Some([11; 32]), signer: u32::MAX },
+                signature: longest(),
+                cosig: cosig(),
+            })
+        };
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(vote);
+        for region in m.regions.iter_mut() {
+            *region = vec![vote(VoteKind::Precommit); limits.max_members];
+        }
+        // Opening a store checks each slot header against its body and signer, so each is
+        // signed again under the hybrid keys, whose signature is the longest a scheme makes; the
+        // co-signature is not checked there.
+        let c = m.configs[0].clone().unwrap();
+        for header in m.headers.iter_mut().chain([&mut *m.own_header]) {
+            let h = header.as_mut().unwrap();
+            let member = &c.members[h.content.signer as usize];
+            let secret = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap();
+            let keys = HotKeys::with_key(member.identity, member.key_version, secret);
+            h.signature = keys.sign(member.key_version, context::PROPOSAL, &Header::message(&c, h.content)).unwrap();
+            assert_eq!(h.signature.len(), longest().len());
+            h.cosig = cosig();
+        }
+        m
+    }
+
+    #[test]
+    fn a_full_image_of_the_longest_records_checkpoints_and_reloads() {
+        // 100 is the v1 active roster; 12 the testing one. The bodies are the node's 1 MiB.
+        for max_members in [12, 100] {
+            let limits = Limits { max_members, max_body: crate::PROPOSAL_MAX_SIZE };
+            let mut image = vec![0; image_size(limits).unwrap()];
+            encode(&MemoryStore::default(), limits, &mut image).unwrap();
+            let mut store = DurableStore::open_buffered(Block { image, replacements: 0, fail: None }, limits).unwrap();
+            store.memory = full(limits);
+            store.dirty = true;
+            store.flush().unwrap();
+            assert!(!store.is_poisoned());
+            let written = store.into_backend().image;
+            let reopened = DurableStore::open_buffered(Block { image: written.clone(), replacements: 0, fail: None }, limits).unwrap();
+            let mut again = vec![0; written.len()];
+            encode(&reopened.memory, limits, &mut again).unwrap();
+            assert!(again == written, "the full {max_members}-member image changed on reopening");
+        }
     }
 
     fn assert_original_image(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> usize {
@@ -1598,8 +1737,10 @@ mod tests {
             &image[checksum_at..],
             blake3::hash(&image[..checksum_at]).as_bytes()
         );
-        // The independently decoded image must also re-encode identically.
-        let reopened = decode(image, limits).unwrap();
+        // The state decoded from its image must also re-encode identically.
+        let mut current = vec![0; image.len()];
+        encode(m, limits, &mut current).unwrap();
+        let reopened = decode(&current, limits).unwrap();
         encode_v1(&reopened, limits, &mut original).unwrap();
         assert!(image == original, "reopened image changed");
         end
@@ -1713,8 +1854,8 @@ mod tests {
         m.own[0] = None;
         m.own[1].as_mut().unwrap().content.id = None;
         m.own[2] = None;
-        m.own_header = None;
-        m.regions = [vec![m.own[1]], vec![None], Vec::new(), Vec::new()];
+        *m.own_header = None;
+        m.regions = [vec![m.own[1].clone()], vec![None], Vec::new(), Vec::new()];
         m.region_headers = [
             Some(RegionHeader {
                 kind: CertKind::Row {
@@ -1738,7 +1879,7 @@ mod tests {
         d.vc = None;
         d.entry = None;
         d.pending = None;
-        d.intents = m.own.map(|vote| vote.map(|v| v.content));
+        d.intents = m.own.clone().map(|vote| vote.map(|v| v.content));
         d.proposal_intent = None;
         d.proposal_published = false;
         let sparse_end = assert_original_image(&m, limits, &mut image);
@@ -1841,12 +1982,12 @@ mod tests {
             store.seal_config(&small).unwrap();
             assert_cached_image(&mut store);
             let h = signed_header(store.config().unwrap(), 8, store.body(0));
-            store.write_header(0, h).unwrap();
+            store.write_header(0, h.clone()).unwrap();
             assert_cached_image(&mut store);
             for kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
-                let mut vote = *store.own(kind).unwrap();
+                let mut vote = store.own(kind).unwrap().clone();
                 vote.content.round += 1;
-                store.write_own(kind, vote).unwrap();
+                store.write_own(kind, vote.clone()).unwrap();
                 assert_cached_image(&mut store);
                 store.write_region_row(kind.index(), 1, Some(vote)).unwrap();
                 assert_cached_image(&mut store);
@@ -1956,10 +2097,10 @@ mod tests {
             d.timers[0].remaining -= 1;
             store.write_progress_descriptor(&d).unwrap();
             store.flush().unwrap();
-            let vote = *store.own(VoteKind::Prevote).unwrap();
-            store.write_region_row(0, 0, Some(vote)).unwrap();
+            let vote = store.own(VoteKind::Prevote).unwrap().clone();
+            store.write_region_row(0, 0, Some(vote.clone())).unwrap();
             store.write_own(VoteKind::Prevote, vote).unwrap();
-            store.write_header(1, *store.header(1).unwrap()).unwrap();
+            store.write_header(1, store.header(1).unwrap().clone()).unwrap();
             store.flush_publication().unwrap();
         }
         let metadata = metrics.snapshot();
@@ -2000,121 +2141,44 @@ mod tests {
     }
 
     #[test]
-    fn v1_migrates_only_at_required_fence_and_failed_migration_recovers_old_or_new() {
-        for fail in [None, Some(false), Some(true)] {
-            let limits = Limits {
-                max_members: 4,
-                max_body: 128,
-            };
-            let mut memory = populated(limits);
-            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-            // Packed v1 bytes overlap what becomes v2 body padding.
-            memory.bodies[0].truncate(5);
-            let mut old = vec![0xa9; image_size(limits).unwrap()];
-            encode_original(&memory, limits, &mut old).unwrap();
-            let mut store = DurableStore::open_buffered(
-                Block {
-                    image: old.clone(),
-                    replacements: 0,
-                    fail,
-                },
-                limits,
-            )
-            .unwrap();
-            assert!(!store.cache.canonical);
-            store.flush().unwrap();
-            store.flush_publication().unwrap();
-            let mut d = store.descriptor().unwrap().clone();
-            d.height_remaining -= 1;
-            store.write_progress_descriptor(&d).unwrap();
-            store.flush_publication().unwrap();
-            assert_eq!(store.backend.replacements, 0);
-            assert_eq!(store.backend.image, old);
-            let result = store.flush();
-            assert_eq!(
-                result,
-                if fail.is_none() {
-                    Ok(())
-                } else {
-                    Err(Error::Storage)
-                }
-            );
-            assert_eq!(store.is_poisoned(), fail.is_some());
-            assert_eq!(store.backend.replacements, 1);
-            if fail.is_some() {
-                assert_eq!(store.flush(), Err(Error::Storage));
-                assert_eq!(store.write_body(0, b"forbidden"), Err(Error::Storage));
-            }
-            let backend = store.into_backend();
-            assert_eq!(backend.replacements, 1);
-            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-            assert_eq!(reopened.cache.canonical, fail != Some(false));
-            assert_eq!(
-                &reopened.image[..8],
-                if fail == Some(false) { V1_MAGIC } else { MAGIC }
-            );
-            assert_eq!(reopened.body(0), memory.body(0));
-            assert_eq!(
-                reopened.descriptor().unwrap().height_remaining,
-                if fail == Some(false) {
-                    d.height_remaining + 1
-                } else {
-                    d.height_remaining
-                }
-            );
-            reopened.flush().unwrap();
-            assert_eq!(reopened.backend.replacements, 1);
-        }
-        // Eager opening is also read-only, but its next acknowledged write migrates.
+    fn images_of_other_versions_are_refused() {
         let limits = Limits {
-            max_members: 1,
-            max_body: 1,
+            max_members: 4,
+            max_body: 128,
         };
         let memory = populated(limits);
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&memory, limits, &mut image).unwrap();
-        let mut store = DurableStore::open(
-            Block {
-                image,
-                replacements: 0,
-                fail: None,
-            },
-            limits,
-        )
-        .unwrap();
-        assert_eq!(store.backend.replacements, 0);
-        store.write_body(0, b"a").unwrap();
-        assert_eq!(store.backend.replacements, 1);
-        assert_cached_image(&mut store);
-    }
-
-    #[test]
-    fn v1_remains_strict_with_resealed_corruption_and_unknown_versions() {
-        let limits = Limits {
-            max_members: 1,
-            max_body: 1,
-        };
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&MemoryStore::default(), limits, &mut image).unwrap();
-        for offset in [0, 8, 12, 20, 28, 36, 37, 40, 41, 68, 111] {
-            let mut corrupt = image.clone();
-            corrupt[offset] = 0xff;
-            let at = corrupt.len() - CHECKSUM;
-            let hash = blake3::hash(&corrupt[..at]);
-            corrupt[at..].copy_from_slice(hash.as_bytes());
-            assert!(
-                matches!(decode(&corrupt, limits), Err(Error::Corrupt)),
-                "v1 offset {offset}"
-            );
+        let mut current = vec![0; image_size(limits).unwrap()];
+        encode(&memory, limits, &mut current).unwrap();
+        let mut v1 = vec![0; current.len()];
+        encode_original(&memory, limits, &mut v1).unwrap();
+        // Each earlier version's magic and number on an otherwise current image, resealed.
+        let mut images = vec![v1];
+        for version in 1..VERSION {
+            let mut old = current.clone();
+            old[..8].copy_from_slice(format!("D28IMG0{version}").as_bytes());
+            old[8..12].copy_from_slice(&version.to_le_bytes());
+            let at = metadata_size(limits).unwrap() - CHECKSUM;
+            let hash = blake3::hash(&old[..at]);
+            old[at..at + CHECKSUM].copy_from_slice(hash.as_bytes());
+            images.push(old);
         }
-        for size in [0, 1, image.len() - 1] {
-            assert!(matches!(
-                decode(&image[..size], limits),
-                Err(Error::Corrupt)
-            ));
+        for image in images {
+            assert!(matches!(decode(&image, limits), Err(Error::Corrupt)));
+            for buffered in [false, true] {
+                let backend = Block {
+                    image: image.clone(),
+                    replacements: 0,
+                    fail: None,
+                };
+                let opened = if buffered {
+                    DurableStore::open_buffered(backend, limits)
+                } else {
+                    DurableStore::open(backend, limits)
+                };
+                assert!(matches!(opened, Err(Error::Corrupt)));
+            }
         }
-        image.push(0);
-        assert!(matches!(decode(&image, limits), Err(Error::Corrupt)));
+        assert!(decode(&current, limits).is_ok());
     }
 
     #[test]
@@ -2453,7 +2517,7 @@ mod tests {
                 assert_eq!(reopened.backend.block.replacements, 1);
                 // A post-reopen metadata fence must not inherit dirty bodies or
                 // stale cache commitments from the abandoned working copy.
-                let vote = *reopened.own(VoteKind::Prevote).unwrap();
+                let vote = reopened.own(VoteKind::Prevote).unwrap().clone();
                 reopened.write_own(VoteKind::Prevote, vote).unwrap();
                 assert_regions(&mut reopened, &[0]);
                 assert_eq!(reopened.backend.block.replacements, 2);
@@ -2462,55 +2526,52 @@ mod tests {
     }
 
     #[test]
-    fn region_batches_v1_conversion_and_v2_match_legacy_whole_image_fallback() {
+    fn region_batches_match_the_whole_image_fallback() {
         let limits = Limits { max_members: 4, max_body: 128 };
-        for v2 in [false, true] {
-            for fail in [None, Some(false), Some(true)] {
-                let mut memory = populated(limits);
-                memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-                memory.bodies[0].truncate(5);
-                let mut old = vec![0xa9; image_size(limits).unwrap()];
-                encode_reference(&memory, limits, &mut old, v2).unwrap();
-                let mut whole = DurableStore::open_buffered(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, limits).unwrap();
-                let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, true), limits).unwrap();
-                assert_eq!(split.cache.canonical, v2);
-                let mut d = split.descriptor().unwrap().clone();
-                d.height_remaining -= 1;
-                whole.write_progress_descriptor(&d).unwrap();
-                split.write_progress_descriptor(&d).unwrap();
-                split.flush_publication().unwrap();
-                assert_eq!(split.backend.block.replacements, 0, "no eager conversion");
-                assert_eq!(split.backend.block.image, old);
-                let result = split.flush();
-                assert_eq!(result, whole.flush());
-                assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
-                let layout = image_regions(limits).unwrap();
-                assert_eq!(split.backend.selected(), &layout[..if v2 { 1 } else { 4 }]);
-                assert_eq!(split.backend.block.image, whole.backend.image);
-                assert_eq!(split.is_poisoned(), fail.is_some());
-                if fail.is_some() {
-                    assert_eq!(split.flush(), Err(Error::Storage));
-                    assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
-                }
-                let installed = fail != Some(false);
-                assert_eq!(&split.backend.block.image[..8],
-                    if v2 || installed { MAGIC } else { V1_MAGIC });
-                let committed = split.backend.block.image.clone();
-                let mut backend = split.into_backend();
-                backend.block.fail = None;
-                let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-                assert_eq!(reopened.cache.canonical, v2 || installed);
-                assert_eq!(reopened.body(0), memory.body(0));
-                assert_eq!(reopened.descriptor().unwrap().height_remaining,
-                    d.height_remaining + u64::from(!installed));
-                reopened.flush().unwrap();
-                assert_eq!(reopened.backend.block.replacements, 1);
-                assert_eq!(reopened.backend.block.image, committed);
+        for fail in [None, Some(false), Some(true)] {
+            let mut memory = populated(limits);
+            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
+            memory.bodies[0].truncate(5);
+            let mut old = vec![0xa9; image_size(limits).unwrap()];
+            encode_reference(&memory, limits, &mut old, true).unwrap();
+            let mut whole = DurableStore::open_buffered(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, limits).unwrap();
+            let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, true), limits).unwrap();
+            assert!(split.cache.canonical);
+            let mut d = split.descriptor().unwrap().clone();
+            d.height_remaining -= 1;
+            whole.write_progress_descriptor(&d).unwrap();
+            split.write_progress_descriptor(&d).unwrap();
+            split.flush_publication().unwrap();
+            assert_eq!(split.backend.block.replacements, 0, "no eager conversion");
+            assert_eq!(split.backend.block.image, old);
+            let result = split.flush();
+            assert_eq!(result, whole.flush());
+            assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
+            let layout = image_regions(limits).unwrap();
+            assert_eq!(split.backend.selected(), &layout[..1]);
+            assert_eq!(split.backend.block.image, whole.backend.image);
+            assert_eq!(split.is_poisoned(), fail.is_some());
+            if fail.is_some() {
+                assert_eq!(split.flush(), Err(Error::Storage));
+                assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
             }
+            let installed = fail != Some(false);
+            assert_eq!(&split.backend.block.image[..8], MAGIC);
+            let committed = split.backend.block.image.clone();
+            let mut backend = split.into_backend();
+            backend.block.fail = None;
+            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
+            assert!(reopened.cache.canonical);
+            assert_eq!(reopened.body(0), memory.body(0));
+            assert_eq!(reopened.descriptor().unwrap().height_remaining,
+                d.height_remaining + u64::from(!installed));
+            reopened.flush().unwrap();
+            assert_eq!(reopened.backend.block.replacements, 1);
+            assert_eq!(reopened.backend.block.image, committed);
         }
     }
 

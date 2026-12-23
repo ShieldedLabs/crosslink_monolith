@@ -1,0 +1,4 @@
+The GKR projection pins the producer's call site in gkr_prover.rs and
+runs its unmodified wiring wrapper. The symbolic stub checks two serial
+calls on the exact gate and memory coordinates. It does not execute
+the whole producer or prove its iterator implementation.

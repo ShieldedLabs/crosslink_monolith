@@ -580,16 +580,16 @@ fn invalid_outline_metadata_cannot_replace_a_pending_decision() {
         let payload = body(1);
         let valid = node.inline(&payload);
         assert!(node.inject(1, node.outline(&payload), 0));
-        let original = *node.network.payload.pending[0].evidence.header().unwrap();
+        let original = node.network.payload.pending[0].evidence.header().unwrap().clone();
         let bad = wire::decode_frame(&valid, node.config.limits())
             .unwrap()
             .with_frame(|frame| {
-                let mut votes: Vec<_> = frame.groups[0].votes.iter().copied().collect();
+                let mut votes: Vec<_> = frame.groups[0].votes.iter().cloned().collect();
                 let mut outer = None;
-                let mut header = *frame.proposal.unwrap().header;
+                let mut header = frame.proposal.unwrap().header.clone();
                 match fault {
                     0 => votes[0].signature[0] ^= 1,
-                    1 => votes[1] = votes[0],
+                    1 => votes[1] = votes[0].clone(),
                     2 => {
                         // Both signatures and the certificate are valid, but the
                         // decision certificate does not match this newer header.
@@ -597,7 +597,7 @@ fn invalid_outline_metadata_cannot_replace_a_pending_decision() {
                             at_round(node.engine.c(), &payload, 1, false, node.config.limits()).0;
                     }
                     3 => {
-                        let mut vote = votes[0];
+                        let mut vote = votes[0].clone();
                         vote.signature[0] ^= 1;
                         outer = Some(vote);
                     }
@@ -655,9 +655,9 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
             let (mut config, _) = crate::d28::runtime::tests::fixture();
             config.initial_roster = (1..=4)
                 .map(|i| SortedRosterMember {
-                    pub_key: PubKeyID(
-                        VerificationKeyBytes::from(&SigningKey::from([i; 32])).into(),
-                    ),
+                    hot_key: crate::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
+                    key_version: 0,
+                    pub_key: PubKeyID(crate::d28::single_key_identity(&crate::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()))),
                     stake: 1,
                     cumulative_stake: u64::from(i),
                 })
@@ -686,6 +686,7 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
                     member: Some(u32::from(remote)),
                     public: Some(config.initial_roster[remote as usize].pub_key),
                     last_hello: None,
+                    hello: None,
                     last_sequence: None,
                     last_height: 1,
                     last_packet_utc: 0,

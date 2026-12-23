@@ -1,0 +1,151 @@
+signatures	config	fault	fired	exit	same_as_cpu	verified	gpu_trace_kinds_still_seen
+1024	t1	allocate:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:3	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:4	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:5	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:6	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:8	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:9	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:10	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:11	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:13	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:14	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	allocate:0+	6	0	yes	ok	gpu ntt,gpu transpose
+1024	t1	allocate:7+	4	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t1	copy:16	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:32	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:47	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:63	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:79	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:95	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:111	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:127	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:142	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:158	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:174	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	copy:0+	257	0	yes	ok	
+1024	t1	copy:87+	59	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	register:0	1	0	yes	ok	gpu leaves,gpu ntt,gpu parents
+1024	t1	register:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t1	register:2	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	register:3	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	register:4	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	register:5	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	register:0+	6	0	yes	ok	gpu leaves,gpu parents
+1024	t1	register:3+	3	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t1	completed:7	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:14	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:22	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:29	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:36	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:43	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:50	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:57	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:65	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:72	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:79	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t1	completed:0+	257	0	yes	ok	
+1024	t1	completed:40+	29	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:3	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:4	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:5	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:6	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:8	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:9	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:10	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:11	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:13	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:14	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	allocate:0+	6	0	yes	ok	gpu ntt,gpu transpose
+1024	t4	allocate:7+	4	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t4	copy:27	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:53	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:80	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:107	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:134	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:160	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:187	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:214	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:241	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:267	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:294	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	copy:0+	265	0	yes	ok	
+1024	t4	copy:147+	46	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	register:0	1	0	yes	ok	gpu leaves,gpu ntt,gpu parents
+1024	t4	register:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t4	register:2	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	register:3	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	register:4	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	register:5	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	register:0+	6	0	yes	ok	gpu leaves,gpu parents
+1024	t4	register:3+	3	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t4	completed:13	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:25	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:38	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:51	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:63	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:76	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:88	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:101	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:114	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:126	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:139	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t4	completed:0+	265	0	yes	ok	
+1024	t4	completed:70+	43	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:3	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:4	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:5	1	0	yes	ok	gpu dense rows,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:6	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:8	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:9	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:10	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:11	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:13	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:14	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	allocate:0+	6	0	yes	ok	gpu ntt,gpu transpose
+1024	t16forced	allocate:7+	4	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t16forced	copy:70	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:141	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:211	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:281	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:352	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:422	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:493	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:563	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:633	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:704	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:774	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	copy:0+	393	0	yes	ok	
+1024	t16forced	copy:387+	166	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	register:0	1	0	yes	ok	gpu leaves,gpu ntt,gpu parents
+1024	t16forced	register:1	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t16forced	register:2	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	register:3	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	register:4	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	register:5	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	register:0+	6	0	yes	ok	gpu leaves,gpu parents
+1024	t16forced	register:3+	3	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:0	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents
+1024	t16forced	completed:34	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:69	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:103	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:138	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:172	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:207	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:241	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:276	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:310	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:345	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:379	1	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose
+1024	t16forced	completed:0+	393	0	yes	ok	
+1024	t16forced	completed:190+	163	0	yes	ok	gpu   reduce,gpu   sums,gpu   transpose,gpu dense rows,gpu first rounds,gpu leaves,gpu ntt,gpu parents,gpu transpose

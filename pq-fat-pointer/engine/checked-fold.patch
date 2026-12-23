@@ -1,0 +1,114 @@
+diff --git a/crates/verifier/src/whir.rs b/crates/verifier/src/whir.rs
+--- a/crates/verifier/src/whir.rs
++++ b/crates/verifier/src/whir.rs
+@@ -81,6 +81,7 @@
+ }
+ 
+ mod checked;
++mod checked_fold;
+ mod checked_host;
+ mod checked_rows;
+ 
+diff --git a/crates/verifier/src/whir/checked_host.rs b/crates/verifier/src/whir/checked_host.rs
+--- a/crates/verifier/src/whir/checked_host.rs
++++ b/crates/verifier/src/whir/checked_host.rs
+@@ -1,6 +1,6 @@
+ //! The checked v5 standalone opening uses the same transcript, row access,
+ //! field operations and delayed weights as the shared merge verifier.
+-use super::{GluedClaim, Subspace, checked::Reader, ext_row, fold_row, induced_weight, novel_eval, sample_queries};
++use super::{GluedClaim, Subspace, checked::Reader, induced_weight, novel_eval, sample_queries};
+ use crate::field::{E, K};
+ use crate::hash::Digest;
+ use crate::multilinear::{eq_eval, multilinear_eval};
+@@ -14,17 +14,18 @@
+     pub(super) glued: Vec<GluedClaim>,
+ }
+ 
++#[cfg(test)]
+ fn lanes(first: bool, row: &[K]) -> Vec<E> {
+     if first {
+         row.iter().rev().map(|&word| E::from(word)).collect()
+     } else {
+-        ext_row(row)
++        super::ext_row(row)
+     }
+ }
+ 
+ impl super::checked_rows::Row for Host<'_, '_> {
+     fn folded(first: bool, words: &[K], alphas: &[E]) -> E {
+-        fold_row(lanes(first, words), alphas)
++        super::checked_fold::folded(first, words, alphas)
+     }
+ }
+ 
+@@ -106,7 +107,7 @@
+         let expected: Vec<_> = qs.iter().map(|&q| novel_eval(residual, &subspace.at(K(q)))).collect();
+         for (row, &value) in words.iter().zip(&expected) {
+             require(
+-                fold_row(lanes(first, row), alphas) == value,
++                super::checked_fold::folded(first, row, alphas) == value,
+                 VerifierError::WhirFinalQuery,
+             )?;
+         }
+@@ -167,7 +168,7 @@
+                         let expected: E = rows
+                             .iter()
+                             .zip(&weights)
+-                            .map(|(row, &w)| w * fold_row(lanes(initial, row), &alphas))
++                            .map(|(row, &w)| w * super::super::fold_row(lanes(initial, row), &alphas))
+                             .sum();
+                         assert_eq!(checked_rows::batch::<Host>(initial, &rows, &alphas, &weights), expected);
+                     }
+diff --git a/crates/verifier/src/whir/checked_fold.rs b/crates/verifier/src/whir/checked_fold.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/verifier/src/whir/checked_fold.rs
+@@ -0,0 +1,48 @@
++//! Opened rows in the checked standalone path. The first level reverses
++//! the padded base words. Later levels combine ordered triples.
++use crate::field::{E, K};
++
++#[inline]
++fn lanes(first: bool, words: &[K]) -> Vec<E> {
++    let n = if first { words.len() } else { words.len() / 3 };
++    let mut values = Vec::with_capacity(n);
++    let mut i = 0;
++    while i < n {
++        let x = if first {
++            E::new(words[n - 1 - i].0, 0, 0)
++        } else {
++            let j = 3 * i;
++            E::new(words[j].0, words[j + 1].0, words[j + 2].0)
++        };
++        values.push(x);
++        i += 1;
++    }
++    values
++}
++
++// Each written index lies before the next unread pair.
++#[inline]
++fn pairs(mut values: Vec<E>, half: usize, alpha: E) -> Vec<E> {
++    let mut i = 0;
++    while i < half {
++        let a = values[2 * i];
++        let b = values[2 * i + 1];
++        values[i] = a + alpha * (a + b);
++        i += 1;
++    }
++    values
++}
++
++#[inline]
++pub(super) fn folded(first: bool, words: &[K], alphas: &[E]) -> E {
++    let mut values = lanes(first, words);
++    let mut active = values.len();
++    let mut i = 0;
++    while i < alphas.len() {
++        active /= 2;
++        values = pairs(values, active, alphas[i]);
++        i += 1;
++    }
++    assert!(active == 1, "one round per lane variable");
++    values[0]
++}

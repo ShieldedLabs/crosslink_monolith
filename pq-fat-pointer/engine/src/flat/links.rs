@@ -1,5 +1,6 @@
 //! Sumcheck for the dot product of the public wiring matrix and the
 //! packed I/O words. Only the final random point touches WHIR.
+use super::packing::packed_dot;
 use super::*;
 use primitives::field::{F192Unreduced as Acc, mul4};
 use wiring::{CALLS, GroupedRow, IO, Row};
@@ -180,6 +181,7 @@ pub(super) fn prove_dot<const N: usize>(
     point
 }
 
+#[cfg(test)]
 fn dot(a: &[F], b: &[F]) -> F {
     a.iter().zip(b).map(|(&x, &y)| x * y).sum()
 }
@@ -189,8 +191,48 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
     let rand = samples(t, log);
     let columns: Row = samples(t, IO).try_into().unwrap();
     verify_dot(t, log, |point| {
-        wiring::evaluate(&ctx.paths, &rand, point, &columns, ctx.key)
+        wiring::evaluate_with(
+            &ctx.paths,
+            &rand,
+            point,
+            &columns,
+            ctx.key,
+            crate::checked_eq::eq_table_checked,
+        )
     })
+}
+
+type LinkRound = (F, F, F);
+
+fn read_rounds(t: &mut Transcript<'_>, log: usize) -> Result<Vec<LinkRound>> {
+    let mut rounds = Vec::with_capacity(log);
+    while rounds.len() < log {
+        let a = from_scalar(t.next_scalar()?);
+        let c = from_scalar(t.next_scalar()?);
+        let r = from_scalar(t.sample());
+        rounds.push((a, c, r));
+    }
+    Ok(rounds)
+}
+
+fn reversed_point(rounds: &[LinkRound]) -> Vec<F> {
+    let mut point = Vec::with_capacity(rounds.len());
+    let mut remaining = rounds.len();
+    while remaining != 0 {
+        remaining -= 1;
+        point.push(rounds[remaining].2);
+    }
+    point
+}
+
+fn fold_rounds(rounds: &[LinkRound], mut claim: F) -> F {
+    let mut i = 0;
+    while i < rounds.len() {
+        let (a, c, r) = rounds[i];
+        claim = a + r * (claim + c + r * c);
+        i += 1;
+    }
+    claim
 }
 
 pub(super) fn verify_dot(
@@ -198,25 +240,18 @@ pub(super) fn verify_dot(
     log: usize,
     evaluate: impl FnOnce(&[F]) -> Result<(F, Row)>,
 ) -> Result<(Vec<F>, F)> {
-    let mut rounds = Vec::new();
-    for _ in 0..log {
-        rounds.push((
-            from_scalar(t.next_scalar()?),
-            from_scalar(t.next_scalar()?),
-            from_scalar(t.sample()),
-        ));
-    }
-    let point: Vec<_> = rounds.iter().rev().map(|r| r.2).collect();
-    let (constant, w) = evaluate(&point)?;
-    let claim = rounds
-        .into_iter()
-        .fold(constant, |s, (a, c, t)| a + t * (s + c + t * c));
-    let last: Vec<_> = t.next_scalars(32)?.into_iter().map(from_scalar).collect();
-    ensure!(claim == dot(&w, &last[..IO]), "packed wiring failed");
+    let rounds = read_rounds(t, log)?;
+    let point = reversed_point(&rounds);
+    let (claim, weights) = evaluate(&point)?;
+    let claim = fold_rounds(&rounds, claim);
+    let last = t.next_scalars(32)?;
+    let checked = packed_dot(&weights, &last[..IO], |x| from_scalar(*x));
+    ensure!(claim == checked, "packed wiring failed");
     let mut low = samples(t, 5);
-    let value = dot(&eq_table_serial(&low), &last);
-    low.resize(8, F::ZERO);
-    low.extend(point);
+    let eq = crate::checked_eq::eq_table_checked(&low);
+    let value = packed_dot(&eq, &last, |x| from_scalar(*x));
+    low.extend_from_slice(&[F::ZERO; 3]);
+    low.extend_from_slice(&point);
     Ok((low, value))
 }
 

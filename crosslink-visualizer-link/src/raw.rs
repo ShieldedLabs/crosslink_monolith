@@ -5,7 +5,7 @@
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserializer, Serializer};
 use std::fmt;
-use zcash_primitives::bft::{FinalizerAddress, PubKeyID, TFCHash, TMSig};
+use zcash_primitives::bft::{FinalizerAddress, TFCHash};
 use zcash_primitives::block::BlockHash;
 
 /// A type that is 32 bytes and nothing else.
@@ -63,11 +63,11 @@ pub mod bytes32 {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> { read_n::<D, 32>(d) }
 }
 
-/// `[u8; 64]` as a byte string.
-pub mod bytes64 {
+/// `[u8; 16]` as a byte string.
+pub mod bytes16 {
     use super::*;
-    pub fn serialize<S: Serializer>(v: &[u8; 64], s: S) -> Result<S::Ok, S::Error> { s.serialize_bytes(v) }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 64], D::Error> { read_n::<D, 64>(d) }
+    pub fn serialize<S: Serializer>(v: &[u8; 16], s: S) -> Result<S::Ok, S::Error> { s.serialize_bytes(v) }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 16], D::Error> { read_n::<D, 16>(d) }
 }
 
 /// `bc_attested`: (hash, claimed parent hash, claimed height), the hashes as raw bytes.
@@ -84,17 +84,17 @@ pub mod attested {
     }
 }
 
-/// An optional [FinalizerAddress] as its key's 32 bytes and its signature's 64. Not verified
-/// here: what reads one checks it as it would any other.
+/// An optional [FinalizerAddress] as `K`'s 32 bytes and `r`'s 16. Not checked here: what reads
+/// one checks it as it would any other.
 pub mod opt_finalizer_address {
     use super::*;
     use serde::{Deserialize, Serialize};
     #[derive(Serialize, Deserialize)]
-    struct Raw(#[serde(with = "super::bytes32")] [u8; 32], #[serde(with = "super::bytes64")] [u8; 64]);
+    struct Raw(#[serde(with = "super::bytes32")] [u8; 32], #[serde(with = "super::bytes16")] [u8; 16]);
     pub fn serialize<S: Serializer>(v: &Option<FinalizerAddress>, s: S) -> Result<S::Ok, S::Error> {
-        v.map(|a| Raw(a.pub_key.0, a.sig.0)).serialize(s)
+        v.map(|a| Raw(a.cold_key_hash, a.intent_secret)).serialize(s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<FinalizerAddress>, D::Error> {
-        Ok(Option::<Raw>::deserialize(d)?.map(|Raw(k, sig)| FinalizerAddress { pub_key: PubKeyID(k), sig: TMSig(sig) }))
+        Ok(Option::<Raw>::deserialize(d)?.map(|Raw(cold_key_hash, intent_secret)| FinalizerAddress { cold_key_hash, intent_secret }))
     }
 }

@@ -471,7 +471,7 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
     }
     .freeze()
     .unwrap();
-    let block = Block::from_parts(header, NonEmpty::singleton(tx), h);
+    let block = Block::from_parts(header, zcash_primitives::bft::FatPointerToTFC::null(), NonEmpty::singleton(tx), h);
 
     let prior_block_metadata = BlockMetadata::from_parts(
         h - 1,

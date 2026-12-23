@@ -193,9 +193,11 @@ pub struct Config {
     pub network_connect_only: bool,
     /// Maximum distinct STP endpoints cached for BFT discovery. Zero disables this cache.
     pub network_max_bft_addresses: usize,
-    /// Maximum inbound STP sessions. Defaults to 64.
+    /// Maximum inbound STP sessions. Defaults to 64. Peers in one IPv4 /16 or IPv6 /32 share an
+    /// eighth of them, and half are kept for finalizers over other peers.
     pub network_max_stp_inbound_connections: usize,
-    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
+    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32. They are
+    /// shared out as the inbound ones are.
     pub network_max_stp_outbound_connections: usize,
     /// Aggregate STP upload pacing for DATA packets, in packets per second. ACKs, handshakes,
     /// and other transport control packets are exempt. Defaults to 10,000.
@@ -242,6 +244,17 @@ pub struct Config {
     /// characters, instead of from the seed (`seed_file`).
     pub explicit_bft_key_secret: Option<RedactedString>,
 
+    /// Development only: the intent counter an earlier grind found for the secret the finalizer
+    /// key derives from, on this chain. Used when its candidate passes the stamp; otherwise, and
+    /// when unset, the node grinds the intent secret (under a second). The node logs which
+    /// counter it took (`finalizer.intent_counter`).
+    ///
+    /// The finalizer's identity, and so its address, depends on the counter. A counter other
+    /// than the first that passes (one copied from another secret or chain that happens to pass)
+    /// gives an identity a grind from the seed never finds again, so changing or removing this
+    /// option changes the identity, and stake bonded to the old address is orphaned there.
+    pub explicit_bft_intent_counter: Option<u64>,
+
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
     /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
     /// 1048576. Defaults to "inline". An inline node ignores outlined and Merkle proposals, so
@@ -251,9 +264,7 @@ pub struct Config {
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
-    /// merged list. `terminated_finalizers` accepts legacy 64-character hex keys or verified
-    /// 134-character `zfinv1` addresses. Signatures are checked at config load; consensus retains
-    /// only the keys.
+    /// merged list. `terminated_finalizers` takes each finalizer's identity as 64 hex characters.
     pub slashforks: Vec<SlashForkConfig>,
 
     /// Ignore the slashfork rules shipped in the executable and use only `slashforks`. Lets a
@@ -446,6 +457,7 @@ impl Default for Config {
             seed_file: None,
             bft_public_address: None,
             explicit_bft_key_secret: None,
+            explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,
@@ -830,8 +842,11 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let config = Config { cache_dir: temp.path().to_owned(), ..Config::default() };
+        // The database a first start on this format moves and upgrades, when the format in code
+        // is a reusable major upgrade; otherwise the current format's own.
         let current = state_database_format_version_in_code().major;
-        let path = config.db_path(STATE_DATABASE_KIND, current - 1, &network);
+        let major = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major().unwrap_or(current);
+        let path = config.db_path(STATE_DATABASE_KIND, major, &network);
         fs::create_dir_all(&path).unwrap();
         let old_db = rocksdb::DB::open_default(path).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())

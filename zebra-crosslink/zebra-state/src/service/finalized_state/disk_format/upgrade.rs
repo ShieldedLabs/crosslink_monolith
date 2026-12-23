@@ -139,7 +139,7 @@ fn format_upgrades(
         Box::new(add_flyclient_nodes::Upgrade),
         Box::new(no_migration::NoMigration::new(
             "add pow_certificate_history column family",
-            Version::new(32, 2, 0),
+            Version::new(35, 1, 0),
         )),
     ] as [Box<dyn DiskFormatUpgrade>; 14])
         .into_iter()

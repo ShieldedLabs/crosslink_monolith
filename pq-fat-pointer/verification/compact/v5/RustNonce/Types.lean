@@ -74,7 +74,7 @@ inductive TranscriptVerifierError where
 | Blake3 : TranscriptVerifierError
 
 /-- [rust_nonce::merkle::MerklePath]
-    Source: 'merkle.rs', lines 21:0-27:1
+    Source: 'merkle.rs', lines 42:0-48:1
     Visibility: public -/
 structure merkle.MerklePath where
   leaf_index : Std.U64
@@ -82,26 +82,26 @@ structure merkle.MerklePath where
   siblings : alloc.vec.Vec (Array Std.U8 32#usize)
 
 /-- [rust_nonce::transcript::Sponge]
-    Source: 'transcript.rs', lines 23:0-26:1
+    Source: 'transcript.rs', lines 22:0-25:1
     Visibility: public -/
 structure transcript.Sponge where
-  state : proof_hash.Transcript
+  state : compact.TapeBuffer
   ground : Option field.E
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Sponge}::sample::{closure}]
-    Source: 'transcript.rs', lines 42:42-45:9 -/
+    Source: 'transcript.rs', lines 53:42-57:9 -/
 @[reducible]
-def transcript.Sponge.sample.closure := proof_hash.Transcript
+def transcript.Sponge.sample.closure := compact.TapeBuffer
 
 /-- [rust_nonce::transcript::Read]
-    Source: 'transcript.rs', lines 65:0-68:1
+    Source: 'transcript.rs', lines 79:0-82:1
     Visibility: public -/
 structure transcript.Read where
   scalars : alloc.vec.Vec field.E
   openings : alloc.vec.Vec (alloc.vec.Vec merkle.MerklePath)
 
 /-- [rust_nonce::transcript::Transcript]
-    Source: 'transcript.rs', lines 70:0-77:1
+    Source: 'transcript.rs', lines 84:0-91:1
     Visibility: public -/
 structure transcript.Transcript where
   proof : Slice Std.U8
@@ -111,7 +111,7 @@ structure transcript.Transcript where
   checked : Bool
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{closure}]
-    Source: 'transcript.rs', lines 183:63-183:76 -/
+    Source: 'transcript.rs', lines 197:63-197:76 -/
 @[reducible]
 def transcript.Transcript.grind_check.closure := Unit
 

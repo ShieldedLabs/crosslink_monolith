@@ -51,6 +51,8 @@ grep -Fq 'transcript::merkle_level_tests::indexed_level_agrees_with_peekable ...
 grep -Fq 'merkle_reads_the_opening_the_doc_gives ... ok' "$work/transcript.log"
 grep -Fq 'merkle_rejects_a_leaf_with_a_nonzero_left_out_word ... ok' "$work/transcript.log"
 grep -Fq 'indexed_leaves_preserve_wire_and_cursors ... ok' "$work/transcript.log"
+grep -Fq 'indexed_paths_preserve_every_occurrence ... ok' "$work/transcript.log"
+grep -Fq 'exact_root_decision_in_both_modes ... ok' "$work/transcript.log"
 exe="$work/target/release/examples/compact_v5"
 cd "$work/output"
 ulimit -c 0

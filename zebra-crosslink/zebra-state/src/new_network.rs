@@ -1021,9 +1021,11 @@ const DEFERRED_BLOCK_WARN_INTERVAL: std::time::Duration = std::time::Duration::f
 
 const MAX_BANDWIDTH_BYTES_PER_MS: usize = 7_000; // 7 MB/s
 const MAX_BANDWIDTH_BYTES_PER_RES: usize = MAX_BANDWIDTH_BYTES_PER_MS * PEER_RESPOND_MS as usize;
-// x2: the budget sizes every in-flight block at MAX_BLOCK_BYTES, but real blocks are a small
-// fraction of that, so the unscaled count leaves most of the bandwidth budget unused.
-const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::MAX_BLOCK_BYTES as usize);
+// x2: the budget sizes every in-flight block at the featurenet's pre-FeaturenetUpgrade3 limit,
+// but real blocks are a small fraction of that, so the unscaled count leaves most of the
+// bandwidth budget unused. Sized at MAX_BLOCK_BYTES, the 2 MB that FeaturenetUpgrade3 allows
+// (#168), it would cut the blocks in flight twentyfold while real blocks stay small.
+const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::FEATURENET_SMALL_BLOCK_BYTES as usize);
 /// The share of that budget by-hash requests for BFT may hold. Honest validation needs a handful
 /// of hashes, so this binds only when proposals name blocks that do not exist.
 const MAX_TFCS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
@@ -2402,6 +2404,7 @@ pub fn sync(
         shared_transport.set_seed_trace(capture.observer());
     }
 
+    shared_transport.set_configured_peers(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());
@@ -2662,7 +2665,10 @@ pub fn sync(
             let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
                 let block = read_state.block_from_any_chain(hash.into())?;
                 let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
-                assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
+                let limit = block
+                    .coinbase_height()
+                    .map_or(zebra_chain::block::MAX_BLOCK_BYTES, |height| zebra_chain::block::max_block_bytes_at(&read_state.network(), height));
+                assert!(serialized.len() as u64 <= limit, "Internal block is too big! {} B, over the {limit} B its height allows", serialized.len());
                 Some(serialized)
             }) else { continue };
 
@@ -4330,7 +4336,7 @@ pub fn sync(
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
                         let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
-                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
+                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.certificate.len())
                         };
 
                         let (gate, defer_msg) = if let Some(parent_fp) = &parent_fat_pointer {
@@ -4955,7 +4961,7 @@ mod tests {
 
     /// Two real STP pumps on loopback. The responder's Bulk flow is rate-capped and already
     /// holds 24 other block responses for us (stale or probe-like: we have no slot for them),
-    /// so our max-size block, one whole STP message, lands only after the old 8s + strike
+    /// so our block, one whole STP message, lands only after the old 8s + strike
     /// timeout (16s) with no fragment before it. The requester runs the production slot,
     /// expiry, request and fragment helpers; the responder the production duplicate guard and
     /// Bulk budget. The block must complete into the SAME slot with its original anchor, with
@@ -4979,10 +4985,12 @@ mod tests {
         }
         const PING: u8 = 0xF0;
         const PONG: u8 = 0xF1;
-        const BLOCK_LEN: usize = BLOCK_RESPONSE_MAX_PAYLOAD;
+        // The pre-FeaturenetUpgrade3 limit, not BLOCK_RESPONSE_MAX_PAYLOAD: 25 blocks of 2 MB
+        // would overflow the responder's outbox and take minutes at this rate.
+        const BLOCK_LEN: usize = zebra_chain::block::FEATURENET_SMALL_BLOCK_BYTES as usize;
         const AHEAD: usize = 24;
         // Measured on loopback: STP moves ~5 KB of payload per unit of `max_pps`, so 20 gives
-        // ~100 KB/s and the 25 max-size responses take ~20-30s.
+        // ~100 KB/s and the 25 responses take ~20-30s.
         let pps = 20;
 
         let (mut req, req_addr) = node(None);

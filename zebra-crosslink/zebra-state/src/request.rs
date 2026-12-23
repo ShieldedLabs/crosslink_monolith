@@ -1099,6 +1099,25 @@ pub enum Request {
     ///
     /// Returns [`Response::FinalizerRewardBalances`].
     FinalizerRewardBalances,
+
+    /// The hot key an identity last published, and its version, at the best chain tip: a
+    /// certificate for it must be above that version (`check::check_hot_key_version`), and that
+    /// key signs its reward conversions.
+    ///
+    /// Returns [`Response::PublishedHotKey`].
+    PublishedHotKey(PubKeyID),
+
+    /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
+    /// as a block at `height` on the best chain would see it: a certificate for it must have some
+    /// (`check::check_hot_key_staked`).
+    ///
+    /// Returns [`Response::IdentityStaked`].
+    IdentityStakedForBlock {
+        /// The identity.
+        identity: PubKeyID,
+        /// The height of the block.
+        height: block::Height,
+    },
 }
 
 impl Request {
@@ -1131,6 +1150,8 @@ impl Request {
             Request::BondInfoForBlock { .. } => "bond_info_for_block",
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
+            Request::PublishedHotKey(_) => "published_hot_key",
+            Request::IdentityStakedForBlock { .. } => "identity_staked_for_block",
         }
     }
 
@@ -1662,10 +1683,29 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
-    /// The verified finalizer address the chain has revealed for each public key, in the order
-    /// given: `None` for a key no committed staking action (finalized, or in a retained
-    /// non-finalized block) has carried an address for. A raw public key is never converted into
-    /// an address.
+    /// The hot key an identity last published, and its version, at the best chain tip: a
+    /// certificate for it must be above that version (`check::check_hot_key_version`), and that
+    /// key signs its reward conversions.
+    ///
+    /// Returns [`ReadResponse::PublishedHotKey`].
+    PublishedHotKey(PubKeyID),
+
+    /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
+    /// as a block at `height` on the best chain would see it: a certificate for it must have some
+    /// (`check::check_hot_key_staked`).
+    ///
+    /// Returns [`ReadResponse::IdentityStaked`].
+    IdentityStakedForBlock {
+        /// The identity.
+        identity: PubKeyID,
+        /// The height of the block.
+        height: block::Height,
+    },
+
+    /// The finalizer address the chain has revealed for each identity, in the order given:
+    /// `None` for an identity no committed staking action (finalized, or in a retained
+    /// non-finalized block) has named by an address whose stamp passes. An identity is never
+    /// converted into an address.
     ///
     /// Returns [`ReadResponse::FinalizerAddresses`].
     FinalizerAddresses(Vec<PubKeyID>),
@@ -1780,6 +1820,8 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
+            ReadRequest::PublishedHotKey(_) => "published_hot_key",
+            ReadRequest::IdentityStakedForBlock { .. } => "identity_staked_for_block",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
@@ -1852,6 +1894,8 @@ impl TryFrom<Request> for ReadRequest {
             Request::BondInfoForBlock { bond_key, height } => Ok(ReadRequest::BondInfoForBlock { bond_key, height }),
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
+            Request::PublishedHotKey(identity) => Ok(ReadRequest::PublishedHotKey(identity)),
+            Request::IdentityStakedForBlock { identity, height } => Ok(ReadRequest::IdentityStakedForBlock { identity, height }),
         }
     }
 }

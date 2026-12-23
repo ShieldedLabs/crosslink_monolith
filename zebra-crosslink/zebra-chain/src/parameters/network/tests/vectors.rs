@@ -816,3 +816,20 @@ fn pos_subsidy_conserves_issuance() {
         }
     }
 }
+
+/// A network's active roster has at most the 128 seats of a version 1 certificate's signer bitmap,
+/// and at least one: a larger cap would make certificates the bitmap cannot carry.
+#[test]
+fn active_roster_cap_is_within_the_certificate_seats() {
+    use zcash_primitives::bft::{CERTIFICATE_SEATS, PROTOTYPE_PARAMETERS};
+    let with_seats = |active_roster_max_n| {
+        testnet::Parameters::build().with_crosslink_parameters(zcash_primitives::bft::ZcashCrosslinkParameters {
+            active_roster_max_n,
+            ..PROTOTYPE_PARAMETERS
+        })
+    };
+    assert_eq!(CERTIFICATE_SEATS, 128);
+    assert!(with_seats(128).is_ok());
+    assert!(matches!(with_seats(129), Err(ParametersBuilderError::InvalidActiveRoster)));
+    assert!(matches!(with_seats(0), Err(ParametersBuilderError::InvalidActiveRoster)));
+}

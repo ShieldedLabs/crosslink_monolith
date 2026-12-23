@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::StakingAction};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
     request::FinalizedBlock,
     service::finalized_state::{
         disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
-        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, TransactionLocation},
+        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, HotKeyVersion, SnapshotHotKey, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
     },
@@ -41,22 +41,40 @@ pub type AggregatedStakesByHashCf<'cf> = TypedColumnFamily<'cf, block::Hash, Agg
 /// The type for reading finalizer reward banks from the database.
 pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<NonNegative>>;
 
-/// The name of the finalizer address column family: finalizer public key -> the first verified
-/// [`FinalizerAddress`] a committed staking action carried for it.
+/// The name of the finalizer address column family: identity -> the first [`FinalizerAddress`]
+/// a committed staking action named it by.
 ///
-/// A raw public key cannot be turned into an address: the address embeds the finalizer key's
-/// signature, which only the key holder can make. So the only honest source of an address is
-/// one the chain already carried, in a `CreateNewDelegationBond` target or either end of a
-/// `RetargetDelegationBond`. Any verified address for a key is equally valid (the signed message
-/// is fixed), so the first one seen is kept and rows are never rewritten or deleted.
+/// An identity cannot be turned into an address: the address carries the intent secret `r`, which
+/// the identity commits to by hash and only the cold seed gives. So the only honest source of an
+/// address is one the chain already carried, in a `CreateNewDelegationBond` target or either end
+/// of a `RetargetDelegationBond`. An address whose stamp passes names exactly one identity on the
+/// chain, so the first one seen is kept and rows are never rewritten or deleted.
 pub const FINALIZER_ADDRESS_BY_KEY: &str = "finalizer_address_by_key";
+
+/// The name of the finalizer hot key column family: identity -> the hot key and version its
+/// newest published certificate names. Only identities that have published one have a row; a
+/// row is replaced only by a higher version, and never deleted.
+pub const FINALIZER_HOT_KEY_BY_ID: &str = "finalizer_hot_key_by_id";
+
+/// The type for reading finalizer hot keys from the database.
+pub type FinalizerHotKeyByIdCf<'cf> = TypedColumnFamily<'cf, PubKeyID, PublishedHotKey>;
+
+/// The name of the hot-key certificate column family: (identity, version) -> the certificate that
+/// put the identity's newest finalized hot key in force, one row per identity. A finalized
+/// certificate of a higher version replaces the row; until then the certificates above it are in
+/// the non-finalized blocks that carry them. Nothing in consensus reads it: it is kept for evidence
+/// an operator exports.
+pub const FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION: &str = "finalizer_hot_key_certificate_by_id_version";
+
+/// The type for reading hot-key certificates from the database.
+pub type FinalizerHotKeyCertificateByIdVersionCf<'cf> = TypedColumnFamily<'cf, HotKeyVersion, HotKeyCertificate>;
 
 /// The type for reading finalizer addresses from the database.
 pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
 
 /// The finalizer addresses a staking action carries: Create's target, and Retarget's
-/// destination and source. Consensus verifies every one of them, but they are unverified data
-/// here; callers verify before trusting one.
+/// destination and source. Consensus checks each one's stamp, but they are unchecked data here;
+/// callers check before trusting one.
 pub(crate) fn staking_action_finalizer_addresses(
     action: &StakingAction,
 ) -> [Option<FinalizerAddress>; 2] {
@@ -96,14 +114,41 @@ impl ZebraDb {
             .expect("column family was created when database was created")
     }
 
-    /// The verified [`FinalizerAddress`] for a finalizer public key, if a finalized staking
-    /// action has carried one. `None` means no finalized block has revealed this key's address;
-    /// it can never be derived from the key alone.
+    /// Returns a typed handle to the finalizer hot key column family.
+    pub(crate) fn finalizer_hot_key_by_id_cf(&self) -> FinalizerHotKeyByIdCf<'_> {
+        FinalizerHotKeyByIdCf::new(&self.db, FINALIZER_HOT_KEY_BY_ID)
+            .expect("column family was created when database was created")
+    }
+
+    /// The hot key an identity's newest finalized certificate published, if any.
+    pub fn finalizer_hot_key(&self, identity: &PubKeyID) -> Option<PublishedHotKey> {
+        self.finalizer_hot_key_by_id_cf().zs_get(identity)
+    }
+
+    /// The finalized certificate that put `identity`'s hot key of `key_version` in force, if that
+    /// is still the identity's newest finalized one.
+    pub fn finalizer_hot_key_certificate(&self, identity: PubKeyID, key_version: u64) -> Option<HotKeyCertificate> {
+        FinalizerHotKeyCertificateByIdVersionCf::new(&self.db, FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION)
+            .expect("column family was created when database was created")
+            .zs_get(&HotKeyVersion(identity, key_version))
+    }
+
+    /// Every published hot key: what the decided BFT chain names before it has a tip.
+    pub fn all_finalizer_hot_keys(&self) -> Vec<(PubKeyID, PublishedHotKey)> {
+        self.finalizer_hot_key_by_id_cf()
+            .zs_items_in_range_ordered(..)
+            .into_iter()
+            .collect()
+    }
+
+    /// The [`FinalizerAddress`] of an identity, if a finalized staking action has named it by
+    /// one. `None` means no finalized block has revealed the identity's address; it can never be
+    /// derived from the identity alone.
     pub fn finalizer_address(&self, finalizer: &PubKeyID) -> Option<FinalizerAddress> {
         self.finalizer_address_by_key_cf().zs_get(finalizer)
     }
 
-    /// Every indexed finalizer address, in key order. Used by format checks and tests.
+    /// Every indexed finalizer address, in identity order. Used by format checks and tests.
     pub fn all_finalizer_addresses(&self) -> Vec<(PubKeyID, FinalizerAddress)> {
         self.finalizer_address_by_key_cf()
             .zs_items_in_range_ordered(..)
@@ -197,6 +242,11 @@ impl ZebraDb {
             .map(|a| a.0)
     }
 
+    /// The aggregated stakes snapshot for a finalized block hash with the hot keys it names.
+    pub fn aggregated_snapshot(&self, hash: &block::Hash) -> Option<AggregatedStakes> {
+        self.aggregated_stakes_by_hash_cf().zs_get(hash)
+    }
+
 }
 
 
@@ -223,6 +273,45 @@ pub(crate) fn aggregate_stakes(
     stakes_by_finalizer.into_iter().collect()
 }
 
+/// The hot key each finalizer in `stakes` has in force, by `hot_key_of`, in finalizer order: the
+/// hot-key part of a snapshot. Both sides of the finalized tip build it here, as they build the
+/// stakes with [`aggregate_stakes`].
+///
+/// Finalizers with a usable key rank by stake and then identity, both descending (the roster's
+/// order, `tenderlink_roster_for`). The first `2 * active_roster_max_n` of them keep their key;
+/// every other keyed one keeps its key's version alone ([`SnapshotHotKey`]). The row depends on
+/// the chain alone, never on a node's slash fork schedule, so every node writes the same row for a
+/// block. A roster built from it seats only finalizers whose key it keeps, and so is the one the
+/// keys of every staked finalizer would give, while slash forks leave out at most
+/// `active_roster_max_n` of those first `2 * active_roster_max_n`.
+pub(crate) fn snapshot_hot_keys(
+    stakes: &[(PubKeyID, u64)],
+    hot_key_of: impl Fn(&PubKeyID) -> Option<PublishedHotKey>,
+    active_roster_max_n: usize,
+) -> Vec<(PubKeyID, SnapshotHotKey)> {
+    let mut keyed: Vec<(PubKeyID, u64, PublishedHotKey)> = stakes
+        .iter()
+        .filter_map(|&(finalizer, stake)| Some((finalizer, stake, hot_key_of(&finalizer)?)))
+        .collect();
+    // Usable keys first, each part by stake and then identity, both descending: the kept keys are
+    // the first of them.
+    keyed.sort_by_key(|(finalizer, stake, published)| {
+        std::cmp::Reverse((zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key), *stake, *finalizer))
+    });
+    let kept = 2 * active_roster_max_n;
+    let mut hot_keys: Vec<(PubKeyID, SnapshotHotKey)> = keyed
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (finalizer, _, published))| {
+            let seated = rank < kept && zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key);
+            let hot_key = if seated { SnapshotHotKey::Kept(published) } else { SnapshotHotKey::VersionOnly { key_version: published.key_version } };
+            (finalizer, hot_key)
+        })
+        .collect();
+    hot_keys.sort_by_key(|(finalizer, _)| *finalizer);
+    hot_keys
+}
+
 /// The last value a block's batch writes per bond key, per bond column family.
 ///
 /// [`DiskWriteBatch::prepare_aggregated_stakes_batch`] lays these over the database's
@@ -235,16 +324,19 @@ pub struct BondBatchOverlay {
     statuses: HashMap<BondKey, BondStatus>,
     /// Post-block bank balance of every finalizer this block touched.
     banks: HashMap<PubKeyID, u64>,
+    /// The hot key each identity this block published a certificate for has after it.
+    hot_keys: HashMap<PubKeyID, PublishedHotKey>,
 }
 
 impl DiskWriteBatch {
     /// Index the finalizer addresses carried by `actions` (one finalized block's staking
     /// actions, in block order) into [`FINALIZER_ADDRESS_BY_KEY`].
     ///
-    /// Keeps the first verified address per key: keys already in the database, or already
-    /// indexed earlier in `actions`, are skipped. Every address is verified before it is
-    /// written, so checkpoint-verified blocks (which skip contextual staking checks) can never
-    /// plant a forged address.
+    /// Keeps the first address per identity: identities already in the database, or already
+    /// indexed earlier in `actions`, are skipped. Each address's stamp is checked on the
+    /// database's chain before it is written, under the identity it names there, so
+    /// checkpoint-verified blocks (which skip the transaction checks) can never plant one that
+    /// fails it.
     pub fn prepare_finalizer_addresses_batch<'a>(
         &mut self,
         db: &ZebraDb,
@@ -252,17 +344,17 @@ impl DiskWriteBatch {
     ) {
         let finalizer_address_by_key_cf = db.db.cf_handle(FINALIZER_ADDRESS_BY_KEY).unwrap();
         let mut indexed: HashSet<PubKeyID> = HashSet::new();
+        let chain_id = db.network().genesis_hash().0;
 
         for address in actions
             .into_iter()
             .flat_map(staking_action_finalizer_addresses)
             .flatten()
         {
-            let key = address.pub_key;
-            if indexed.contains(&key) || db.finalizer_address(&key).is_some() {
+            let Some(key) = address.checked_identity(&chain_id) else {
                 continue;
-            }
-            if !address.verify() {
+            };
+            if indexed.contains(&key) || db.finalizer_address(&key).is_some() {
                 continue;
             }
             indexed.insert(key);
@@ -295,6 +387,7 @@ impl DiskWriteBatch {
         // commissions, as the non-finalized state does, so they start from zero. The value
         // stays in the finalizer rewards pool.
         let mut banks: HashMap<PubKeyID, u64> = finalized.bank_burns.iter().map(|finalizer| (*finalizer, 0)).collect();
+        let chain_id = db.network().genesis_hash().0;
 
         self.prepare_finalizer_addresses_batch(
             db,
@@ -313,7 +406,7 @@ impl DiskWriteBatch {
                     StakingActionKind::CreateNewDelegationBond => {
                         // Extract bond data
                         let amount = Amount::try_from(staking_action.amount_zats())?;
-                        let target_finalizer = staking_action.target_finalizer_pk();
+                        let target_finalizer = staking_action.target_finalizer(&chain_id);
 
                         let bond =
                             DelegationBond::new(amount, target_finalizer, transaction_location);
@@ -331,7 +424,7 @@ impl DiskWriteBatch {
                     }
                     StakingActionKind::RetargetDelegationBond => {
                         // Update the bond's target_finalizer
-                        let new_target = staking_action.target_finalizer_pk();
+                        let new_target = staking_action.target_finalizer(&chain_id);
                         self.prepare_retarget_delegation_bond(
                             &db.db,
                             db,
@@ -341,7 +434,7 @@ impl DiskWriteBatch {
                         )?;
                     }
                     StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
-                        let finalizer = staking_action.target_finalizer_pk();
+                        let finalizer = staking_action.target_finalizer(&chain_id);
                         let amount_zats = staking_action.amount_zats();
                         let bank = banks.entry(finalizer).or_insert_with(|| db.finalizer_reward(&finalizer));
                         *bank = bank.checked_sub(amount_zats).ok_or_else(|| {
@@ -350,6 +443,10 @@ impl DiskWriteBatch {
 
                         let bond = DelegationBond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
                         self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
+                    }
+                    StakingActionKind::PublishHotKey => {
+                        let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
+                        self.prepare_hot_key_certificate_batch(db, certificate, &mut overlay);
                     }
                     StakingActionKind::Null => {}
                 }
@@ -404,6 +501,35 @@ impl DiskWriteBatch {
         }
 
         Ok(overlay)
+    }
+
+    /// Puts `certificate`'s hot key in force for its identity, in this batch with its earlier
+    /// writes (`overlay`): the identity's published key, and its certificate in place of the one
+    /// it replaces, so the column family keeps each identity's newest alone. Contextual
+    /// validation refuses a version not above the one in force; a checkpointed block is not
+    /// checked, so a certificate the rule rejects is skipped here rather than written over a
+    /// higher one.
+    pub(crate) fn prepare_hot_key_certificate_batch(
+        &mut self,
+        db: &ZebraDb,
+        certificate: &HotKeyCertificate,
+        overlay: &mut BondBatchOverlay,
+    ) {
+        let identity = PubKeyID(certificate.identity());
+        let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
+        if !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, current.as_ref().map(|current| current.key_version)) {
+            return;
+        }
+        let published = certificate.published();
+        let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
+        self.zs_insert(&cf, identity, published.clone());
+        let cf = db.db.cf_handle(FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION).unwrap();
+        // A batch applies in order, so this deletes a row an earlier certificate in it inserted.
+        if let Some(current) = current {
+            self.zs_delete(&cf, HotKeyVersion(identity, current.key_version));
+        }
+        self.zs_insert(&cf, HotKeyVersion(identity, certificate.key_version), certificate.clone());
+        overlay.hot_keys.insert(identity, published);
     }
 
     /// Prepare the aggregated-stakes snapshot for `hash` into this batch: the total
@@ -476,8 +602,13 @@ impl DiskWriteBatch {
 
         crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.iter().copied(), banks.iter().copied());
         let aggregated = aggregate_stakes(active_bonds, banks);
+        let hot_keys = snapshot_hot_keys(
+            &aggregated,
+            |finalizer| overlay.hot_keys.get(finalizer).cloned().or_else(|| db.finalizer_hot_key(finalizer)),
+            db.network().crosslink_parameters().active_roster_max_n,
+        );
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
-        self.zs_insert(&cf, hash, AggregatedStakes(aggregated));
+        self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
     }
 
     /// Insert a new delegation bond into the database batch.
@@ -617,7 +748,7 @@ impl DiskWriteBatch {
 #[cfg(test)]
 mod finalizer_address_tests {
     use zcash_primitives::{
-        bft::{finalizer_key_from_node_secret, BondKey, BondSalt, BondSignature, FinalizerAddress, TMSig},
+        bft::{identity::grind_intent_secret, BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -627,13 +758,26 @@ mod finalizer_address_tests {
         Config,
     };
 
-    fn address(secret: u8) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
-        FinalizerAddress::create(&key)
+    fn chain_id() -> [u8; 32] {
+        Network::Mainnet.genesis_hash().0
     }
 
+    /// An address whose stamp passes on mainnet, the test database's chain.
+    fn address(secret: u8) -> FinalizerAddress {
+        let (_, intent_secret) = grind_intent_secret(&[secret; 32], &chain_id(), &[secret; 32]);
+        FinalizerAddress { cold_key_hash: [secret; 32], intent_secret }
+    }
+
+    fn identity(address: FinalizerAddress) -> PubKeyID {
+        address.checked_identity(&chain_id()).expect("the stamp passes")
+    }
+
+    /// Another `r` for the same `K`, whose stamp fails.
     fn forged(address: FinalizerAddress) -> FinalizerAddress {
-        FinalizerAddress { sig: TMSig([9; 64]), ..address }
+        let mut forged = address;
+        forged.intent_secret[0] ^= 1;
+        assert!(!forged.stamp_passes(&chain_id()));
+        forged
     }
 
     fn create(target_finalizer: FinalizerAddress) -> StakingAction {
@@ -666,22 +810,125 @@ mod finalizer_address_tests {
         .expect("opening an ephemeral database should succeed")
     }
 
+    /// A snapshot keeps the keys of the first twice the roster cap of finalizers with a usable
+    /// key, in roster order, and the version alone of every other keyed one; a roster built from
+    /// it, with any terminated set that leaves out at most the cap of those, is the one the full
+    /// keys give.
     #[test]
-    fn finalizer_address_round_trips_through_disk_format() {
-        let a = address(4);
-        let bytes = a.as_bytes();
-        assert_eq!(&bytes[..32], &a.pub_key.0);
-        assert_eq!(&bytes[32..], &a.sig.0);
-        assert_eq!(FinalizerAddress::from_bytes(bytes), a);
+    fn a_snapshot_keeps_the_keys_of_twice_the_roster() {
+        use std::collections::HashSet;
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{PublicKey, Scheme, SecretKey}};
+        use zcash_primitives::transaction::RosterMember;
+        use super::snapshot_hot_keys;
+        let hot = |k: u8| PublishedHotKey { key_version: u64::from(k), hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[k; 32], 0).unwrap().public_key() };
+        // Stakes 50 down to 10 for identities 1 to 5; 6 ties 4's stake with a higher identity; 7
+        // has the most stake and no key, and 8 the next most and a key no roster takes.
+        let stakes: Vec<(PubKeyID, u64)> = [(1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 20), (7, 90), (8, 80)]
+            .into_iter()
+            .map(|(k, stake)| (PubKeyID([k; 32]), stake))
+            .collect();
+        let hot_key_of = |finalizer: &PubKeyID| match finalizer.0[0] {
+            7 => None,
+            8 => Some(PublishedHotKey { key_version: 8, hot_key: PublicKey::Ed25519([8; 32]) }),
+            k => Some(hot(k)),
+        };
+        let rows = snapshot_hot_keys(&stakes, hot_key_of, 2);
+        let kept: Vec<u8> = rows.iter().filter(|(_, hot_key)| hot_key.kept().is_some()).map(|(finalizer, _)| finalizer.0[0]).collect();
+        assert_eq!(kept, [1, 2, 3, 6], "the four with the most stake and a usable key, 6 above 4 on the tie");
+        assert_eq!(rows.len(), 7, "every keyed finalizer has a row, the keyless none");
+        for (finalizer, hot_key) in &rows {
+            assert_eq!(hot_key.key_version(), u64::from(finalizer.0[0]));
+            if let Some(published) = hot_key.kept() {
+                assert_eq!(*published, hot(finalizer.0[0]));
+            }
+        }
+        assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0), "in finalizer order");
+
+        // Built from the rows, the roster is the one the full keys give, cut to the cap, while
+        // the terminated leave out at most the cap of the four kept.
+        let members = |hot_key: &dyn Fn(&PubKeyID) -> Option<PublishedHotKey>| -> Vec<RosterMember> {
+            stakes.iter().map(|&(pub_key, voting_power)| RosterMember { pub_key, voting_power, hot_key: hot_key(&pub_key), ..Default::default() }).collect()
+        };
+        let seats = |hot_key: &dyn Fn(&PubKeyID) -> Option<PublishedHotKey>, terminated: &[u8]| -> Vec<_> {
+            let terminated: HashSet<PubKeyID> = terminated.iter().map(|&k| PubKeyID([k; 32])).collect();
+            crate::new_network::bft::tenderlink_roster_for(&members(hot_key), &terminated)
+                .into_iter()
+                .take(2)
+                .map(|m| (m.pub_key.0[0], m.stake, m.cumulative_stake, m.key_version, m.hot_key))
+                .collect()
+        };
+        let from_rows = |finalizer: &PubKeyID| rows.iter().find(|(held, _)| held == finalizer).and_then(|(_, hot_key)| hot_key.kept().cloned());
+        for (terminated, roster) in [(&[][..], [1u8, 2]), (&[2, 7][..], [1, 3]), (&[1, 2][..], [3, 6]), (&[2, 3][..], [1, 6])] {
+            let from_keys = seats(&hot_key_of, terminated);
+            assert_eq!(from_keys.iter().map(|seat| seat.0).collect::<Vec<u8>>(), roster, "terminated {terminated:?}");
+            assert_eq!(seats(&from_rows, terminated), from_keys, "terminated {terminated:?}");
+        }
+        // Three of the four kept terminated, more than the cap: 4's key is not kept, and the
+        // roster built from the rows is short of it.
+        assert_eq!(seats(&hot_key_of, &[1, 2, 3]).iter().map(|seat| seat.0).collect::<Vec<u8>>(), [6, 4]);
+        assert_eq!(seats(&from_rows, &[1, 2, 3]).iter().map(|seat| seat.0).collect::<Vec<u8>>(), [6]);
+    }
+
+    /// The finalized state keeps each identity's newest certificate alone: one replacing it in a
+    /// later batch, or two in one batch, leave only the newest, and a stale one changes nothing.
+    #[test]
+    fn only_the_newest_hot_key_certificate_is_kept() {
+        use zcash_primitives::bft::{
+            hot_key::HotKeyCertificate,
+            scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
+        };
+        use super::BondBatchOverlay;
+        // The store reads no signature, so the cold key and its signature are stand-ins.
+        let certificate = |key_version: u64| HotKeyCertificate {
+            chain_id: chain_id(),
+            key_version,
+            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[9; 32], 0).unwrap().public_key(),
+            cold_key: ColdPublicKey::Blincs([1; BLINCS_PUBLIC_KEY_BYTES]),
+            intent_commitment: [2; 32],
+            cold_signature: ColdSignature::Blincs(Box::new([3; BLINCS_SIGNATURE_BYTES])),
+        };
+        let identity = PubKeyID(certificate(0).identity());
+        let state = finalized_state();
+        let db = &state.db;
+        let write = |versions: &[u64]| {
+            let mut batch = DiskWriteBatch::new();
+            let mut overlay = BondBatchOverlay::default();
+            for &version in versions {
+                batch.prepare_hot_key_certificate_batch(db, &certificate(version), &mut overlay);
+            }
+            db.write_batch(batch).unwrap();
+        };
+        let kept = || (0..6).filter(|&version| db.finalizer_hot_key_certificate(identity, version).is_some()).collect::<Vec<u64>>();
+
+        write(&[1]);
+        assert_eq!(kept(), [1]);
+        write(&[3]);
+        assert_eq!(kept(), [3], "a later batch replaces it");
+        write(&[4, 5]);
+        assert_eq!(kept(), [5], "two in one batch leave the newer");
+        assert_eq!(db.finalizer_hot_key(&identity).map(|published| published.key_version), Some(5));
+        write(&[2]);
+        assert_eq!(kept(), [5], "a stale one changes nothing");
+        assert_eq!(db.finalizer_hot_key_certificate(identity, 5), Some(certificate(5)));
     }
 
     #[test]
-    fn committed_create_and_retarget_addresses_are_indexed_once_verified() {
+    fn finalizer_address_round_trips_through_disk_format() {
+        let a = FinalizerAddress { cold_key_hash: [4; 32], intent_secret: [5; 16] };
+        let bytes = a.as_bytes();
+        assert_eq!(&bytes[..32], &a.cold_key_hash);
+        assert_eq!(&bytes[32..], &a.intent_secret);
+        assert_eq!(<FinalizerAddress as FromDisk>::from_bytes(bytes), a);
+    }
+
+    #[test]
+    fn committed_create_and_retarget_addresses_are_indexed_once_their_stamp_passes() {
         let state = finalized_state();
         let db = &state.db;
         let (a, b, c) = (address(1), address(2), address(3));
 
-        // A forged address ahead of the real one must not claim the key or block it.
+        // An address whose stamp fails, ahead of the real one, must not claim the identity or
+        // block it.
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(
             db,
@@ -689,17 +936,18 @@ mod finalizer_address_tests {
         );
         db.write_batch(batch).unwrap();
 
-        assert_eq!(db.finalizer_address(&a.pub_key), Some(a));
-        assert_eq!(db.finalizer_address(&b.pub_key), Some(b));
-        assert_eq!(db.finalizer_address(&c.pub_key), None);
+        assert_eq!(db.finalizer_address(&identity(a)), Some(a));
+        assert_eq!(db.finalizer_address(&identity(b)), Some(b));
+        assert_eq!(db.finalizer_address(&identity(c)), None);
+        assert_eq!(db.finalizer_address(&forged(a).identity(&chain_id())), None);
 
         // A later block reveals `c` as a retarget destination; the stored `a` is never replaced.
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(db, &[retarget(forged(a), c)]);
         db.write_batch(batch).unwrap();
 
-        assert_eq!(db.finalizer_address(&a.pub_key), Some(a));
-        assert_eq!(db.finalizer_address(&c.pub_key), Some(c));
+        assert_eq!(db.finalizer_address(&identity(a)), Some(a));
+        assert_eq!(db.finalizer_address(&identity(c)), Some(c));
         assert_eq!(db.all_finalizer_addresses().len(), 3);
     }
 
@@ -714,18 +962,18 @@ mod finalizer_address_tests {
             &[
                 StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: None },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
-                    this_finalizer: address(5).pub_key,
+                    this_finalizer: PubKeyID([5; 32]),
                     amount_zats: 1,
                     unique_pubkey: BondKey([3; 32]),
                     bond_salt: BondSalt([4; 32]),
-                    finalizer_signature: TMSig::NIL,
+                    finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
                     signature: BondSignature::NIL,
                 },
             ],
         );
         db.write_batch(batch).unwrap();
 
-        // A raw finalizer key (Convert's `this_finalizer`) is never turned into an address.
+        // An identity (Convert's `this_finalizer`) is never turned into an address.
         assert!(db.all_finalizer_addresses().is_empty());
     }
 }
