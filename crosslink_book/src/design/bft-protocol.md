@@ -8,6 +8,18 @@ Proof of work orders transactions. The BFT protocol decides only which snapshots
 
 Tendermint fits this job. It is a leader-based protocol for a small known set of voters. Its safety needs no assumption about timing, its liveness needs only that the network is eventually well behaved, and a decision is a single quorum of signed precommits, which fits in the fat pointer of a proof-of-work block.
 
+Tenderlink keeps Tendermint's rules for proposing, voting, locking and deciding, and with them its safety argument. It adds what Crosslink needs. Votes are weighted by stake. A finalizer counts the votes of its current round only, so its memory stays bounded. A proposer that proposes an earlier value again sends the votes that justify it, and every finalizer announces each round it enters. A finalizer that lacks the blocks to judge a proposal can judge it later. And a finalizer records what it is about to sign before it signs. The sections below explain each of these.
+
+<details>
+<summary>Alternatives and questions: why Tenderlink</summary>
+
+- **Why not use an existing BFT framework?** Shielded Labs worked with existing frameworks first, and judged that a small protocol and codebase of its own suits Crosslink better.
+- **Why not a newer protocol that overlaps heights?** Such protocols gain speed by starting one decision before the last is finished. Crosslink decides at most one TFC for each new proof-of-work snapshot, which is slow enough that the gain is not needed.
+- **Why keep only the current round's votes?** Tendermint as published keeps votes from every round, so a faulty finalizer could fill a node's memory with votes for far-off rounds. The cost of the bound is that a repeated proposal has to carry its evidence.
+- **Is Tenderlink meant for other projects?** It is built for Crosslink, and Crosslink's needs decide what goes into it. The code is open source, so others may use it.
+
+</details>
+
 ## Who votes, and how much a vote counts
 
 The voters at a height are the finalizers of its voting roster, the finalizers with the most stake, up to a fixed number (see [Finalizers and Rosters](./staking/finalizers-and-rosters.md)). A finalizer's voting power is its stake, so the share of voting power an attacker holds equals the stake it puts at risk. Counting finalizers instead would let a holder who splits its stake vote once for every piece.
