@@ -812,16 +812,12 @@ impl Storage {
             }
             RejectionError::SameEffectsChain(e) => {
                 let eviction_memory_time = self.eviction_memory_time;
-                let rejected = self
-                    .chain_rejected_same_effects
+                self.chain_rejected_same_effects
                     .entry(e)
                     .or_insert_with(|| {
                         EvictionList::new(MAX_EVICTION_MEMORY_ENTRIES, eviction_memory_time)
-                    });
-                // The list refuses a second entry for an id.
-                if !rejected.contains_key(&tx_id.mined_id()) {
-                    rejected.insert(tx_id.mined_id());
-                }
+                    })
+                    .insert(tx_id.mined_id());
             }
             RejectionError::NonStandardTransaction(e) => {
                 // Non-standard transactions are rejected based on their exact
