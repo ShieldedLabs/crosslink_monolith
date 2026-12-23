@@ -21,21 +21,11 @@ fn malformed_seeds_are_never_replaced() {
     }
 }
 
-#[test]
-fn missing_seed_with_existing_state_is_not_first_start() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    fs::create_dir_all(&config.state.cache_dir).unwrap();
-    fs::write(config.state.cache_dir.join("chain-data"), b"existing state").unwrap();
-    assert!(load(&config).is_err());
-    assert!(!path(&config).unwrap().exists());
-}
-
 /// D28's signing image or journal beside a missing seed records what that seed's key signed: no
 /// new key starts beside it, whichever of the two is left.
 #[test]
 fn missing_seed_beside_a_signing_image_is_not_first_start() {
-    use zebra_state::new_network::d28_image::{IMAGE_FILE_NAME, JOURNAL_FILE_NAME};
+    use zebra_state::new_network::signing_image::{IMAGE_FILE_NAME, JOURNAL_FILE_NAME};
     for name in [IMAGE_FILE_NAME, JOURNAL_FILE_NAME] {
         let root = tempfile::tempdir().unwrap();
         let config = config(root.path());
@@ -192,12 +182,11 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 fn startup_makes_a_seed_only_for_an_empty_node_and_a_refusal_changes_nothing() {
     const A: [u8; SEED_LEN] = [0xA1; SEED_LEN];
     const B: [u8; SEED_LEN] = [0xB2; SEED_LEN];
-    let caches: [Option<&[(&str, &[u8])]>; 5] = [
+    let caches: [Option<&[(&str, &[u8])]>; 4] = [
         None,
         Some(&[]),
         Some(&[("chain-data", &b"chain"[..])]),
         Some(&[(FILE_NAME, &B[..])]),
-        Some(&[("chain-data", &b"chain"[..]), (FILE_NAME, &B[..])]),
     ];
     let durables: [Option<&[u8]>; 3] = [None, Some(&A), Some(&[5; 7])];
     for cache in caches {

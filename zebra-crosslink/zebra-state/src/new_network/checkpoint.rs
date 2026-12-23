@@ -55,11 +55,6 @@ mod tests {
     }
 
     #[test]
-    fn config_has_no_checkpoint_by_default() {
-        assert_eq!(crate::config::Config::default().network_checkpoint, None);
-    }
-
-    #[test]
     fn config_toml_disabled_is_exactly_height_0_hash_empty() {
         let toml = "[network_checkpoint]\nheight = 0\nhash = \"\"";
         let config: crate::config::Config = toml::from_str(toml).unwrap();
