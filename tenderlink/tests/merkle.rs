@@ -520,7 +520,7 @@ fn odd_leaf_tree_uses_canonical_padding_not_duplication() {
     let mut leaves = Vec::new();
     for (index, data) in body.chunks(leaf).enumerate() {
         leaves.push(reference_hash(
-            b"tenderlink/D28/merkle/leaf/v1",
+            b"tenderlink/merkle/leaf/v1",
             body.len(),
             leaf,
             index,
@@ -528,28 +528,28 @@ fn odd_leaf_tree_uses_canonical_padding_not_duplication() {
         ));
     }
     let pad = reference_hash(
-        b"tenderlink/D28/merkle/padding/v1",
+        b"tenderlink/merkle/padding/v1",
         body.len(),
         leaf,
         3,
         &[],
     );
     let left = reference_hash(
-        b"tenderlink/D28/merkle/node/v1",
+        b"tenderlink/merkle/node/v1",
         body.len(),
         leaf,
         1,
         &[&leaves[0], &leaves[1]],
     );
     let right = reference_hash(
-        b"tenderlink/D28/merkle/node/v1",
+        b"tenderlink/merkle/node/v1",
         body.len(),
         leaf,
         2,
         &[&leaves[2], &pad],
     );
     let root = reference_hash(
-        b"tenderlink/D28/merkle/node/v1",
+        b"tenderlink/merkle/node/v1",
         body.len(),
         leaf,
         0,
@@ -659,12 +659,12 @@ fn proposer_attestation_message_has_pinned_field_order_and_encoding() {
     // Independent concatenation pins both domains and the legacy holder format.
     for (domain, public, signature) in [
         (
-            b"tenderlink/D28/BFT/merkle/proposer/v1".as_slice(),
+            b"tenderlink/BFT/merkle/proposer/v1".as_slice(),
             proposer.proposer,
             proposer.signature,
         ),
         (
-            b"tenderlink/D28/BFT/merkle/holder/v1".as_slice(),
+            b"tenderlink/BFT/merkle/holder/v1".as_slice(),
             holder.holder,
             holder.signature,
         ),

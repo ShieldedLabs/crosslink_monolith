@@ -1410,10 +1410,10 @@ atomic replacement, not on open or drop. Failed conversion can leave either a
 complete v1 or complete v2 image. PoW/ledger formats, chain-facing BFT encodings,
 signatures and consensus rules are unchanged.
 
-Zebra stores the whole image in the file `tenderlink_d28.img`, beside the seed
-and under the lock of `tenderlink_d28.lock`, not in the state database. A header
+Zebra stores the whole image in the file `tenderlink.img`, beside the seed
+and under the lock of `tenderlink.lock`, not in the state database. A header
 names the finalizer key and the image's size. A replacement writes and syncs a
-checksummed journal `tenderlink_d28.journal` of the changed ranges, then writes
+checksummed journal `tenderlink.journal` of the changed ranges, then writes
 those ranges into the image in place and syncs it. A torn journal beside the old
 image is ignored; a whole journal beside a half-written image is applied again on
 load. Loading therefore finds the whole old image or the whole new one, and a

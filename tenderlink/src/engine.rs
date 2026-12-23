@@ -144,9 +144,9 @@ impl Config {
         total.checked_mul(3).ok_or(Error::Config)?;
         let mut h = blake3::Hasher::new();
         h.update(if crosslink {
-            b"tenderlink/D28/crosslink/config/v1"
+            b"tenderlink/crosslink/config/v1"
         } else {
-            b"tenderlink/D28/config/v1"
+            b"tenderlink/config/v1"
         });
         h.update(&domain);
         for m in &members {
@@ -257,7 +257,7 @@ pub struct Vote {
 }
 fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
     let mut b = [0; 133];
-    b[..16].copy_from_slice(b"D28/vote/v1\0\0\0\0\0");
+    b[..16].copy_from_slice(b"BFT/vote/v1\0\0\0\0\0");
     b[16..48].copy_from_slice(&c.hash);
     b[48..80].copy_from_slice(&c.domain);
     b[80..88].copy_from_slice(&v.height.to_le_bytes());
@@ -349,7 +349,7 @@ pub struct Header {
 }
 fn header_bytes(c: &Config, p: ProposalContent) -> [u8; 133] {
     let mut b = [0; 133];
-    b[..16].copy_from_slice(b"D28/prop/v1\0\0\0\0\0");
+    b[..16].copy_from_slice(b"BFT/prop/v1\0\0\0\0\0");
     b[16..48].copy_from_slice(&c.hash);
     b[48..80].copy_from_slice(&c.domain);
     b[80..88].copy_from_slice(&p.height.to_le_bytes());
@@ -1800,7 +1800,7 @@ enum Selection<'a> {
 }
 fn region_hasher(kind: CertKind) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
-    h.update(b"D28/region/v1");
+    h.update(b"BFT/region/v1");
     match kind {
         CertKind::Polka { round, id } => {
             h.update(&[0]);

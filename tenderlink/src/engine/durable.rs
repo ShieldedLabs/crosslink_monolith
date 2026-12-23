@@ -75,8 +75,8 @@ impl Metrics {
     }
 }
 
-const V1_MAGIC: &[u8; 8] = b"D28IMG01";
-const MAGIC: &[u8; 8] = b"D28IMG02";
+const V1_MAGIC: &[u8; 8] = b"BFTIMG01";
+const MAGIC: &[u8; 8] = b"BFTIMG02";
 const VERSION: u32 = 2;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;

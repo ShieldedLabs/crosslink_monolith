@@ -1045,7 +1045,7 @@ pub fn hello_packet(key: &SigningKey, handshake: &[u8; 64]) -> Vec<u8> {
     bytes
 }
 fn hello_message(handshake: &[u8; 64]) -> [u8; 32] {
-    blake3::derive_key("Tenderlink D28 STP hello v1", handshake)
+    blake3::derive_key("Tenderlink STP hello v1", handshake)
 }
 fn verify_hello(bytes: &[u8], handshake: &[u8; 64], local: PubKeyID) -> Option<PubKeyID> {
     if bytes.len() != 98 || bytes[..2] != [wire::HELLO_TAG, wire::VERSION] {

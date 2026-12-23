@@ -25,11 +25,11 @@ pub const MIN_LEAF_BYTES: usize = 32_768;
 pub const MAX_LEAF_BYTES: usize = 1_048_576;
 pub const DEFAULT_LEAF_BYTES: usize = 102_400;
 
-const LEAF_DOMAIN: &[u8] = b"tenderlink/D28/merkle/leaf/v1";
-const NODE_DOMAIN: &[u8] = b"tenderlink/D28/merkle/node/v1";
-const PADDING_DOMAIN: &[u8] = b"tenderlink/D28/merkle/padding/v1";
-const HOLDER_DOMAIN: &[u8] = b"tenderlink/D28/BFT/merkle/holder/v1";
-const PROPOSER_DOMAIN: &[u8] = b"tenderlink/D28/BFT/merkle/proposer/v1";
+const LEAF_DOMAIN: &[u8] = b"tenderlink/merkle/leaf/v1";
+const NODE_DOMAIN: &[u8] = b"tenderlink/merkle/node/v1";
+const PADDING_DOMAIN: &[u8] = b"tenderlink/merkle/padding/v1";
+const HOLDER_DOMAIN: &[u8] = b"tenderlink/BFT/merkle/holder/v1";
+const PROPOSER_DOMAIN: &[u8] = b"tenderlink/BFT/merkle/proposer/v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

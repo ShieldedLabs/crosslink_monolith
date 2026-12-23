@@ -23,13 +23,13 @@ use std::path::{Path, PathBuf};
 use tenderlink::engine::{atomic::validate_regions, AtomicBlockStore, Error, Result};
 
 /// The image file, in the seed's directory.
-pub const IMAGE_FILE_NAME: &str = "tenderlink_d28.img";
+pub const IMAGE_FILE_NAME: &str = "tenderlink.img";
 /// The journal file, in the seed's directory.
-pub const JOURNAL_FILE_NAME: &str = "tenderlink_d28.journal";
+pub const JOURNAL_FILE_NAME: &str = "tenderlink.journal";
 
 /// The lock file, in the seed's directory: the node signing with the image holds it locked. It
 /// holds nothing, so neither [`exists`] nor the seed's checks look at it.
-pub const LOCK_FILE_NAME: &str = "tenderlink_d28.lock";
+pub const LOCK_FILE_NAME: &str = "tenderlink.lock";
 
 /// A finalizer key signs from one image, on one node. Two nodes with one key, or one key resumed
 /// from another node's image or from an older copy of its own, can sign two values at a height.
@@ -79,8 +79,8 @@ pub fn exists(image_path: &Path) -> bool {
     present(image_path) || present(&image_path.with_file_name(JOURNAL_FILE_NAME))
 }
 
-const IMAGE_MAGIC: [u8; 8] = *b"TLD28IM\x01";
-const JOURNAL_MAGIC: [u8; 8] = *b"TLD28JN\x01";
+const IMAGE_MAGIC: [u8; 8] = *b"TLBFTIM\x01";
+const JOURNAL_MAGIC: [u8; 8] = *b"TLBFTJN\x01";
 const HEADER_LEN: usize = 8 + 32 + 8;
 const RANGE_LEN: usize = 8 + 8;
 const CHECKSUM_LEN: usize = 32;
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn the_image_sits_beside_the_seed() {
-        assert_eq!(image_path_for_seed(Path::new("/a/b/secret.seed")), Path::new("/a/b/tenderlink_d28.img"));
+        assert_eq!(image_path_for_seed(Path::new("/a/b/secret.seed")), Path::new("/a/b/tenderlink.img"));
     }
 
     /// One node at a time signs from an image: a second is refused while the first holds its

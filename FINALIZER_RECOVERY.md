@@ -11,19 +11,19 @@ with one key, or one key resumed from another node's image or an older copy of i
 sign two values at a height, and a finalizer can be slashed for that. Nothing in the node can
 catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/signing_image.rs`).
 
-The signing image is two files in the seed's directory, `tenderlink_d28.img` and
-`tenderlink_d28.journal`. They are not secret, but they belong to the key: deleting or rebuilding
+The signing image is two files in the seed's directory, `tenderlink.img` and
+`tenderlink.journal`. They are not secret, but they belong to the key: deleting or rebuilding
 the state, as a resync does, keeps them, and the node refuses an image written for any other key.
-A running node holds `tenderlink_d28.lock` there locked, which refuses a second node on the same
+A running node holds `tenderlink.lock` there locked, which refuses a second node on the same
 image.
 
 - Stop the old node before you start another with its seed. The seed's lock and the image's
   lock refuse a second node on the same machine; nothing can refuse one on another machine.
-- To move a node, move its seed, `tenderlink_d28.img` and `tenderlink_d28.journal` together,
+- To move a node, move its seed, `tenderlink.img` and `tenderlink.journal` together,
   and never start the old one again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
   [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its signing image in place.
-- Never delete `tenderlink_d28.img` or `tenderlink_d28.journal` to make a node sign: that is how
+- Never delete `tenderlink.img` or `tenderlink.journal` to make a node sign: that is how
   a key signs a height twice. A node whose seed is missing refuses to make a new one while
   either file is there: restore the seed from backup.
 

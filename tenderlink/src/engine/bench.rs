@@ -67,7 +67,7 @@ fn payload_namespace(mode: &str, leaf_bytes: usize) -> [u8; 32] {
         return NAMESPACE;
     }
     let mut hash = blake3::Hasher::new();
-    hash.update(b"D28 benchmark payload mode v1");
+    hash.update(b"benchmark payload mode v1");
     hash.update(&NAMESPACE);
     hash.update(mode.as_bytes());
     hash.update(&(leaf_bytes as u64).to_le_bytes());
@@ -418,7 +418,7 @@ fn milliseconds(duration: Duration) -> f64 {
 }
 fn seed(kind: &str, index: usize) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"D28 isolated benchmark identities v1");
+    hasher.update(b"isolated benchmark identities v1");
     hasher.update(kind.as_bytes());
     hasher.update(&(index as u64).to_le_bytes());
     *hasher.finalize().as_bytes()

@@ -20,7 +20,7 @@ read-only check results are in `results/host-audit-source.sha256` and
 | Rank / classification | Observed fact | Safety qualification |
 |---|---|---|
 | 1 — **Genuine host consistency failure, source-level** | A successful depth-finalizing commit can leave `ReadState` advertising a pruned side-chain snapshot while `stakes_at` reads only the writer's newer state. Missing aggregate becomes the ghost roster. | Ordinary current control flow violates the implied “known snapshot has its corresponding stakes” precondition. Applying a next decision during that interval additionally needs a valid certificate/body for that snapshot. No complete consensus fork was constructed or proved. |
-| 2 — **Verified placement** | D28's signing image is the file `tenderlink_d28.img`, with its journal `tenderlink_d28.journal`, beside `secret.seed` and `tenderlink.wal`. It is not in the state database, so an ephemeral state, or one deleted and resynced, keeps the key's signing history. | The image and the seed share one directory and the WAL's lock. A key whose seed survives finds its image. A host that copies the seed without the image, or restores an old image, is outside this placement (finding 3). |
+| 2 — **Verified placement** | D28's signing image is the file `tenderlink.img`, with its journal `tenderlink.journal`, beside `secret.seed` and `tenderlink.wal`. It is not in the state database, so an ephemeral state, or one deleted and resynced, keeps the key's signing history. | The image and the seed share one directory and the WAL's lock. A key whose seed survives finds its image. A host that copies the seed without the image, or restores an old image, is outside this placement (finding 3). |
 | 3 — **Contract / proof gap** | One BFT task and one WAL lock do not provide exclusive authority for the physical key across independent engines, stores, protocols, or deployments. | Raw signers and the legacy engine are not mediated by a common authority service. Correct operation needs key/scope ownership beyond Rust ownership of one `Engine`. |
 | 4 — **Hardening / remaining proof gap** | `None` and `Some(empty)` are collapsed; there is no automatic stake census in the reviewed format-upgrade path. | The current ordinary write/replay paths otherwise maintain aggregate rows. Historical pre-atomic writes are real, but their old format alone does not establish a supported migration to today's format. |
 
@@ -199,7 +199,7 @@ The node also retains a finalizer-key copy for its wallet
 * Reward conversion: fixed tagged **86-byte** message, `bft.rs:988–1009`.
 * D28 connection hello: domain-derived **32-byte** message,
   `tenderlink/src/engine/runtime.rs:788–799` (only this boundary, not STP internals).
-* D28 proposal header: a digest incorporating `D28/prop/v1`, config, height and
+* D28 proposal header: a digest incorporating `BFT/prop/v1`, config, height and
   proposal content (`engine.rs:350–385`).
 
 No chain-vote alias was found in those uses: chain PV/PC signs 76 bytes or those

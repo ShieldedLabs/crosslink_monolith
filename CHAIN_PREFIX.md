@@ -123,7 +123,7 @@ holds the seed locked, because two nodes with one seed vote as the same finalize
 configured node first.
 
 The key's signing history comes with it: the rebuilt node runs on the configured node's D28
-signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` in the seed's directory, the
+signing image, `tenderlink.img` and `tenderlink.journal` in the seed's directory, the
 record of what its key signed and may still sign. So it never signs a value its key already
 signed against, which a finalizer can be slashed for. Where the image holds a height above the
 imported chain, D28 signs nothing until the chain reaches it, and resumes from the image there.

@@ -105,8 +105,8 @@ The cache-directory chain suffix is applied independently of ephemeral mode
 (`zebra-crosslink/zebrad/src/config.rs:245–255`). Thus a stable cache directory /
 explicit seed preserves the identity while the state is replaced.
 
-D28's signing image is not in that database. It is the file `tenderlink_d28.img`
-with its journal `tenderlink_d28.journal`, beside the seed and `tenderlink.wal`
+D28's signing image is not in that database. It is the file `tenderlink.img`
+with its journal `tenderlink.journal`, beside the seed and `tenderlink.wal`
 under the WAL's lock (`ZS/new_network/signing_image.rs`). The same seed on a fresh or
 ephemeral state finds the image, so a preserved active key keeps its signing
 history. `signing_image::exists` counts either file as signing history, whatever it

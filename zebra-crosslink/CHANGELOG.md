@@ -15,9 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   [#457](https://github.com/ShieldedLabs/crosslink_monolith/issues/457)).
 - `state.slashforks` takes only `zfinv1` finalizer addresses in `terminated_finalizers`; a config
   that lists 64-character hex keys no longer loads. `state.network_checkpoint` is unset by default.
-- D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
+- D28's signing image, `tenderlink.img` and `tenderlink.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
-  moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
+  moved out of the state. A running node holds `tenderlink.lock` beside them locked, so two
   nodes cannot sign from one image. D28 is held back only by an `import-chain`'s last TFC, and a
   node no longer generates a new seed beside a D28 image or journal.
   `import-chain --keep-identity` runs on the configured seed and its signing image in place. The
@@ -124,7 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 - Finalizers run D28, a BFT engine with bounded memory, in place of tenderlink's earlier engine,
   and every finalizer of a network must run it. D28 keeps what its key signed in
-  `tenderlink_d28.img` and `tenderlink_d28.journal`, beside `tenderlink.wal`, so deleting or
+  `tenderlink.img` and `tenderlink.journal`, beside `tenderlink.wal`, so deleting or
   rebuilding the state keeps them too. It starts only above the highest height in the WAL and
   above the heights an `import-chain` is loading.
 
