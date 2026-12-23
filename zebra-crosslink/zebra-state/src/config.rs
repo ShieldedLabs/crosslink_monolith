@@ -20,7 +20,7 @@ use crate::{
     service::finalized_state::restorable_db_versions,
     state_database_format_version_in_code, BoxError,
 };
-use zebra_chain::parameters::{Magic, SlashForkConfig, SlashForkSchedule};
+use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 
 use std::sync::Arc;
 
@@ -224,9 +224,7 @@ pub struct Config {
 
     /// Lite checkpoint: the synced chain must contain `hash` at `height`
     /// see `new_network/checkpoint.rs`
-    /// defaults to the featurenet's [`featurenet_checkpoint`], which applies only on the
-    /// featurenet (see [`Config::network_checkpoint_for`])
-    /// disable by specifying `height = 0` with `hash = ""` (exactly that pair)
+    /// unset by default, which is written `height = 0` with `hash = ""` (exactly that pair)
     #[serde(with = "network_checkpoint_toml")]
     pub network_checkpoint: Option<NetworkCheckpoint>,
 
@@ -271,15 +269,6 @@ pub struct Config {
 /// Lite checkpoint pin: `(height, hash)`. `None` means disabled.
 pub type NetworkCheckpoint = (u32, block::Hash);
 
-/// The magic of the featurenet chain that holds [`featurenet_checkpoint`]. A chain with another
-/// magic has no such block.
-pub const FEATURENET_CHECKPOINT_MAGIC: Magic = Magic(*b"ClT1");
-
-/// The built-in lite checkpoint: a featurenet block, the default for `network_checkpoint`.
-pub fn featurenet_checkpoint() -> NetworkCheckpoint {
-    (125202, "000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120".parse().expect("valid checkpoint hash"))
-}
-
 // the on-disk shape; `height = 0, hash = ""` (exactly that pair) means disabled.
 // `hash` is hex, display order. anything else invalid rejects the whole config.
 pub(crate) mod network_checkpoint_toml {
@@ -323,17 +312,6 @@ fn gen_temp_path(prefix: &str) -> PathBuf {
 }
 
 impl Config {
-    /// The lite checkpoint to enforce on `network`. The built-in [`featurenet_checkpoint`] names
-    /// a featurenet block, so it can only hold there: on any other network it is ignored, or no
-    /// peer could prove it holds the block and nothing would be downloaded. A checkpoint set in
-    /// the config applies on any network, and an explicit disable everywhere.
-    pub fn network_checkpoint_for(&self, network: &Network) -> Option<NetworkCheckpoint> {
-        match self.network_checkpoint {
-            Some(checkpoint) if checkpoint == featurenet_checkpoint() && network.magic() != FEATURENET_CHECKPOINT_MAGIC => None,
-            other => other,
-        }
-    }
-
     /// Returns the path for the database, based on the kind, major version and network.
     /// Each incompatible database format or network gets its own unique path.
     pub fn db_path(
@@ -423,7 +401,7 @@ impl Default for Config {
             network_serialized_block_cache_bytes: 32 * 1024 * 1024,
             network_max_upload_bytes_per_second: 0,
             network_max_download_bytes_per_second: 0,
-            network_checkpoint: Some(featurenet_checkpoint()),
+            network_checkpoint: None,
             seed_file: None,
             bft_public_address: None,
             explicit_bft_key_secret: None,
