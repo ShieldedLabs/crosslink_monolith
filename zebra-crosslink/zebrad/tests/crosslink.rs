@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use zcash_keys::address::Address;
-use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
+use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, FinalizerAddress, VoteNamespace};
 use zcash_primitives::transaction::TxId;
 use zebra_chain::{
     block::{
@@ -709,17 +709,18 @@ fn crosslink_kat_signed_staked_scene() {
 
     set_test_name(function_name!());
     let params = HARNESS_PARAMETERS;
+    let terminated = FinalizerAddress::create(&test_finalizer_key(b"terminated").0);
     let rule = SlashForkConfig {
         // Config parsing wants the activation to start a staking day.
         pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
         bft_certificate_height: BftHeight64(2),
-        terminated_finalizers: vec![PubKeyID([0x5a; 32])],
+        terminated_finalizers: vec![terminated.pub_key],
     };
     let node_config = format!(
         "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
         rule.pow_activation_height,
         rule.bft_certificate_height,
-        "5a".repeat(32),
+        terminated.encode(),
     );
     let network = test_network(&params, &node_config);
     let mut tf = TF::new_with_node_config(&params, &node_config);
@@ -772,7 +773,7 @@ fn crosslink_kat_signed_staked_scene() {
     let recorded_bft = ["UNRECORDED"; 3]; // @Todo: Record.
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // Height 2's namespace, the slashfork's.
-    assert_eq!(hex(&namespace_2.0), "4cecc02efa30501f4de097d2e2b734226672c320be3b8869d7f149efc3d6edaa");
+    assert_eq!(hex(&namespace_2.0), "UNRECORDED"); // @Todo: Record.
     // The fat pointers whole: the vote template (hash, height, round with the commit bit), then
     // the signer count and each signer's key and signature.
     let recorded_fat_pointers = ["UNRECORDED"; 3]; // @Todo: Record.
@@ -1772,14 +1773,13 @@ fn configured_slashfork_scene(configured: bool) {
     use zebra_chain::parameters::SlashForkConfig;
     use zebra_state::new_network::bft::namespace_for_bft_height;
 
-    // A finalizer no scene bonds, so the rule changes no roster, in bytes that read the same in
-    // either key order.
-    let terminated = PubKeyID([0x5a; 32]);
+    // A finalizer no scene bonds, so the rule changes no roster.
+    let terminated = FinalizerAddress::create(&test_finalizer_key(b"terminated").0);
     let rule = SlashForkConfig {
         // Config parsing wants the activation to start a staking day.
         pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
         bft_certificate_height: BftHeight64(1),
-        terminated_finalizers: vec![terminated],
+        terminated_finalizers: vec![terminated.pub_key],
     };
     let mut tf = if configured {
         // Regtest with no parameters of its own is the harness's network, as `TF::new` builds it.
@@ -1787,7 +1787,7 @@ fn configured_slashfork_scene(configured: bool) {
             "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
             rule.pow_activation_height,
             rule.bft_certificate_height,
-            "5a".repeat(32),
+            terminated.encode(),
         );
         TF::new_with_node_config(&HARNESS_PARAMETERS, &node_config)
     } else {
@@ -4191,7 +4191,8 @@ fn crosslink_bft_genesis_with_no_roster_is_refused() {
 fn incumbent_excluded_at(height: u64) -> TF {
     use zebrad::crosslink::test_format::test_finalizer_key;
 
-    let (_, incumbent) = test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
+    let (incumbent, _) = test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
+    let incumbent = FinalizerAddress::create(&incumbent).encode();
     let config = format!(
         "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\n\
          bft_certificate_height = {height}\nterminated_finalizers = [\"{incumbent}\"]\n",

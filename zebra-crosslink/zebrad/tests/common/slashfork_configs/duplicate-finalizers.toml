@@ -2,6 +2,6 @@
 pow_activation_height = 20736
 bft_certificate_height = 10
 terminated_finalizers = [
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "zfinv1iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wxd15ekVdGNPmuElwbotR1euB19cum79ZPQwkEzaRuFN_HtbEEa45jiYqGRaG8yKYOo_IPOAnWaQd_crXo27QF",
+    "zfinv1iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wxd15ekVdGNPmuElwbotR1euB19cum79ZPQwkEzaRuFN_HtbEEa45jiYqGRaG8yKYOo_IPOAnWaQd_crXo27QF",
 ]

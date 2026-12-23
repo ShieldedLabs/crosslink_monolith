@@ -109,9 +109,9 @@ pub struct SlashForkConfig {
     /// [`SlashForkConfig::NEVER`] for a PoW-only slashfork.
     pub bft_certificate_height: BftHeight64,
     /// Finalizers terminated by this slashfork; must list at least one. Config
-    /// accepts legacy 64-character hex keys or verified 134-character `zfinv1`
-    /// addresses. Only the public keys are retained and serialized, and the
-    /// schedule sorts them into canonical order.
+    /// takes 134-character `zfinv1` addresses and verifies them. Only the
+    /// public keys are retained and serialized, so a serialized rule does not
+    /// parse as config. The schedule sorts the keys into canonical order.
     #[serde(deserialize_with = "deserialize_unique_finalizers")]
     pub terminated_finalizers: Vec<PubKeyID>,
 }
@@ -145,17 +145,13 @@ fn deserialize_unique_finalizers<'de, D>(d: D) -> Result<Vec<PubKeyID>, D::Error
     let mut seen = std::collections::HashSet::with_capacity(entries.len());
     for entry in entries {
         let finalizer = match entry.len() {
-            // Preserve the existing hex parsing and byte order exactly.
-            64 => PubKeyID::deserialize(
-                serde::de::value::StrDeserializer::<D::Error>::new(&entry),
-            )?,
             134 => FinalizerAddress::decode_and_verify(&entry)
                 .ok_or_else(|| serde::de::Error::custom(
                     "invalid finalizer address: expected a zfinv1 address with a valid signature",
                 ))?,
             len => return Err(serde::de::Error::invalid_length(
                 len,
-                &"64 hex characters (legacy public key) or a 134-character zfinv1 finalizer address",
+                &"a 134-character zfinv1 finalizer address",
             )),
         };
         if !seen.insert(finalizer) {

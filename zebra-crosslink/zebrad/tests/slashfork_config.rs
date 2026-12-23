@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use zcash_primitives::bft::{BftHeight64, FinalizerAddress, PubKeyID};
+use proptest::prelude::*;
+use zcash_primitives::bft::FinalizerAddress;
 use zebrad::crosslink::test_format::test_finalizer_key;
-use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
+use zebra_chain::parameters::SlashForkConfig;
 use zebrad::config::ZebradConfig;
 
 // The existing fixture's staking-aligned activation and certificate heights.
@@ -25,90 +26,51 @@ fn parse_rule(entries: &[&str]) -> Result<SlashForkConfig, toml::de::Error> {
 }
 
 #[test]
-fn slashfork_address_and_legacy_key_are_consensus_equivalent() {
-    let address = address(b"slashfork-compatible");
-    let encoded = address.encode();
-    let legacy = address.pub_key.to_string();
-    let signed_rule = parse_rule(&[&encoded]).unwrap();
-    let legacy_rule = parse_rule(&[&legacy]).unwrap();
-    assert_eq!(signed_rule, legacy_rule);
-    assert_eq!(signed_rule.terminated_finalizers, vec![address.pub_key]);
+fn slashfork_rule_keeps_only_the_public_keys() {
+    let addresses = [address(b"slashfork-first"), address(b"slashfork-second")];
+    let encoded = addresses.each_ref().map(FinalizerAddress::encode);
+    let rule = parse_rule(&encoded.each_ref().map(String::as_str)).unwrap();
+    assert_eq!(rule.terminated_finalizers, addresses.each_ref().map(|address| address.pub_key));
 
     // Independent expected layout: heights, count, then raw key bytes (no signature).
     let mut expected = ACTIVATION_HEIGHT.to_le_bytes().to_vec();
     expected.extend_from_slice(&CERTIFICATE_HEIGHT.to_le_bytes());
-    expected.extend_from_slice(&1u32.to_le_bytes());
-    expected.extend_from_slice(&address.pub_key.0);
-    for rule in [&signed_rule, &legacy_rule] {
-        let mut bytes = Vec::new();
-        rule.zcash_serialize(&mut bytes).unwrap();
-        assert_eq!(bytes, expected);
-        assert_eq!(
-            SlashForkConfig::zcash_deserialize(bytes.as_slice()).unwrap(),
-            *rule
-        );
+    expected.extend_from_slice(&2u32.to_le_bytes());
+    for address in &addresses {
+        expected.extend_from_slice(&address.pub_key.0);
     }
-    let signed_schedule = SlashForkSchedule::new(vec![signed_rule]);
-    let legacy_schedule = SlashForkSchedule::new(vec![legacy_rule]);
-    assert_eq!(signed_schedule, legacy_schedule);
-    for height in [
-        CERTIFICATE_HEIGHT - 1,
-        CERTIFICATE_HEIGHT,
-        CERTIFICATE_HEIGHT + 1,
-    ] {
-        assert_eq!(
-            zebra_state::new_network::bft::namespace_for_bft_height(signed_schedule.rules(), BftHeight64(height)),
-            zebra_state::new_network::bft::namespace_for_bft_height(legacy_schedule.rules(), BftHeight64(height)),
-        );
-    }
+    let mut bytes = Vec::new();
+    rule.zcash_serialize(&mut bytes).unwrap();
+    assert_eq!(bytes, expected);
+    assert_eq!(SlashForkConfig::zcash_deserialize(bytes.as_slice()).unwrap(), rule);
 }
 
 #[test]
-fn slashfork_legacy_byte_order_and_mixed_formats_are_preserved() {
-    // Non-palindromic bytes catch accidental reversal changes.
-    let legacy = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    let mut expected_key = [0u8; 32];
-    let last_index = expected_key.len() - 1;
-    for (i, byte) in expected_key.iter_mut().enumerate() {
-        *byte = (last_index - i) as u8;
-    }
-    let encoded = address(b"slashfork-mixed").encode();
-    let parsed = parse_rule(&[legacy, &encoded]).unwrap();
-    assert_eq!(
-        parsed.terminated_finalizers,
-        vec![
-            PubKeyID(expected_key),
-            FinalizerAddress::decode_and_verify(&encoded).unwrap(),
-        ]
-    );
-    assert_eq!(
-        parse_rule(&[&legacy.to_uppercase()])
-            .unwrap()
-            .terminated_finalizers,
-        vec![PubKeyID(expected_key)]
-    );
-    let serialized = toml::to_string(&parsed).unwrap();
-    assert_eq!(
-        toml::from_str::<SlashForkConfig>(&serialized).unwrap(),
-        parsed
-    );
+fn slashfork_duplicate_addresses_rejected() {
+    let encoded = address(b"slashfork-duplicate").encode();
+    assert!(parse_rule(&[&encoded, &encoded])
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate finalizer"));
 }
 
-#[test]
-fn slashfork_duplicate_keys_rejected_across_formats() {
-    let address = address(b"slashfork-duplicate");
-    let encoded = address.encode();
-    let legacy = address.pub_key.to_string();
-    for entries in [
-        [&legacy, &encoded],
-        [&encoded, &legacy],
-        [&encoded, &encoded],
-        [&legacy, &legacy],
-    ] {
-        assert!(parse_rule(&entries.map(String::as_str))
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate finalizer"));
+proptest! {
+    /// Any key's address is accepted, its bare key is refused, and so is the address with any one
+    /// character replaced.
+    #[test]
+    fn slashfork_accepts_exactly_the_signed_address(
+        seed in any::<[u8; 32]>(),
+        position in 0..134usize,
+        replacement in "[A-Za-z0-9_-]",
+    ) {
+        let address = address(&seed);
+        let mut encoded = address.encode();
+        prop_assert_eq!(parse_rule(&[&encoded]).unwrap().terminated_finalizers, vec![address.pub_key]);
+        prop_assert!(parse_rule(&[&address.pub_key.to_string()]).is_err());
+
+        prop_assume!(encoded[position..=position] != replacement);
+        encoded.replace_range(position..=position, &replacement);
+        prop_assert!(parse_rule(&[&encoded]).is_err());
     }
 }
 
@@ -136,6 +98,7 @@ fn slashfork_invalid_addresses_and_unsupported_lengths_rejected() {
     for entry in [
         String::new(),
         "a".repeat(63),
+        "a".repeat(64),
         "a".repeat(65),
         encoded[..encoded.len() - 1].to_owned(),
         format!("{encoded}A"),
@@ -144,32 +107,11 @@ fn slashfork_invalid_addresses_and_unsupported_lengths_rejected() {
         assert!(parse_rule(&[&entry])
             .unwrap_err()
             .to_string()
-            .contains("64 hex characters"));
-    }
-    for entry in ["g".repeat(64), "é".repeat(32)] {
-        assert!(parse_rule(&[&entry]).is_err());
+            .contains("134-character zfinv1 finalizer address"));
     }
     assert!(toml::from_str::<SlashForkConfig>(&format!(
         "pow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [1]\n",
     )).is_err());
-}
-
-#[test]
-fn slashfork_signed_config_loads_and_merges_like_legacy() {
-    let address = address(b"slashfork-config-load");
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("zebrad.toml");
-    let mut loaded = Vec::new();
-    for entry in [address.encode(), address.pub_key.to_string()] {
-        std::fs::write(&path, format!(
-            "[[state.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
-        )).unwrap();
-        loaded.push(ZebradConfig::load(Some(path.clone())).unwrap());
-    }
-    assert_eq!(
-        loaded[0].state.slashforks,
-        loaded[1].state.slashforks
-    );
 }
 
 fn fixtures_dir() -> std::path::PathBuf {
