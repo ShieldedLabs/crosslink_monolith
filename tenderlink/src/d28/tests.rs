@@ -3,6 +3,7 @@ mod agreement;
 mod retention;
 mod rounds;
 mod signing;
+mod signer_errors;
 
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))
