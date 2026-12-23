@@ -5496,7 +5496,7 @@ fn crosslink_staking_burns_precede_actions() {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"edge", &edge)]), 0);
     let arrive = staking_tx_redelegate(upgrade, b"visit", safe, bad, &visit);
     let depart = leave(b"visit", &arrive);
-    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"inside", &inside), arrive, depart]), 0);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"inside", &inside), arrive.clone(), depart]), 0);
     until(&mut tf, &mut gen, activation - staking.period);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[staking_tx_unbond(upgrade, b"unbond", &unbond)]), 0);
     until(&mut tf, &mut gen, activation);

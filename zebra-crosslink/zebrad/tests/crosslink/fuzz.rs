@@ -3715,7 +3715,7 @@ fn mine_bonds(gen: &mut BlockGen, chain: &mut Vec<Arc<Block>>, bonds: &mut [With
 
 /// The staking state at the tip of `chain`, the blocks from height 1 on.
 fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Block>]) -> zebra_state::StakingReplay {
-    let mut replay = zebra_state::StakingReplay::new(&Default::default(), slash_analysis_window);
+    let mut replay = zebra_state::StakingReplay::new(network.genesis_hash().0, &Default::default(), slash_analysis_window);
     for (i, block) in chain.iter().enumerate() {
         let block_at = |at: zebra_chain::block::Height| chain[at.0 as usize - 1].clone();
         replay
@@ -3904,9 +3904,8 @@ fn crosslink_fuzz_directed_nodes_holding_different_tfcs_judge_withdrawals_alike(
     let mut c = Choices::from_seed(id, 1 << 20);
 
     // Every bond is the supplied finalizer's, so its signature alone certifies every TFC.
-    let signing_key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
-    let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
-    let day = |c: &mut Choices, day: u32| day * staking.period + c.below(staking.day_window as usize) as u32;
+    let target = fixture_finalizer(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
+    let day =|c: &mut Choices, day: u32| day * staking.period + c.below(staking.day_window as usize) as u32;
     let mut bonds: Vec<WithdrawnBond> = (0..2 + c.below(5))
         .map(|i| WithdrawnBond {
             seed: format!("crosslink fuzz two-node bond {i}").into_bytes(),
