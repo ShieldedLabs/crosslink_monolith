@@ -1,7 +1,9 @@
 #!/bin/bash
 # net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): each finalizer's identity
 # is derived from its BLINCS cold key and intent secret, and it holds a seat only with a hot-key certificate, and every vote,
-# proposal and certificate signature is a hybrid (Ed25519 + ML-DSA-44) hot-key signature. Each wallet publishes its node's version-0 hot key before the roster
+# proposal and certificate signature is a hot-key signature of the binaries' scheme: BLINCS, or
+# with HOT_SCHEME=hybrid, for binaries built with the feature expensive-signatures, Ed25519 and
+# ML-DSA-44 together. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
 # Node 3's rotation goes through the offline cold signer: the node prepares the cold sign request
@@ -23,7 +25,7 @@
 #   dilated_regtest/pq4.sh up|status|down   as net4.sh, in PAYLOAD's mode
 #
 # It checks that every decision each node logs, and every PoW block from activation to the tip,
-# carries a quorum of hybrid signatures; that node 3 co-signs with the new key only once a decided
+# carries a quorum of the scheme's signatures; that node 3 co-signs with the new key only once a decided
 # BFT block carries the certificate's block, never before; that each peer strips none of node 3's
 # co-signatures and refuses no vote or proposal for lacking one, and verifies some if its own
 # engine decided a height at which node 3 co-signed; that node 3 signs as the new version from the
@@ -51,7 +53,12 @@ COLD_SIGNER=${COLD_SIGNER:-$ROOT/target/release-iter/crosslink-cold-signer}
 source "$HERE/net4.sh"
 FUND=1000000                        # wallet 0 -> wallets 1 and 3, for their certificates' fees
 ROTATE=3                            # the node that rotates its hot key
-HOT_TAG=3; HOT_SIG_BYTES=2485      # the hybrid's tag and tagged signature length
+HOT_SCHEME=${HOT_SCHEME:-blincs}    # the binaries' hot-key scheme, with its tag and tagged signature length
+case $HOT_SCHEME in
+  blincs) HOT_TAG=4; HOT_SIG_BYTES=6657;;
+  hybrid) HOT_TAG=3; HOT_SIG_BYTES=2485;;
+  *) echo "HOT_SCHEME is blincs or hybrid"; exit 2;;
+esac
 WATCH=${WATCH:-60}                  # seconds of steady deciding measured before the rotation
 
 # Strict identities, the payload mode, and wallet n allowed the node's control calls, which
@@ -180,7 +187,7 @@ block_certificate() {
   done
   for ((i = 0; i < n; i++)); do
     tag=$((16#${hex:p:2}))
-    case $tag in 1) len=65;; 3) len=$HOT_SIG_BYTES;; *) echo "$n bad-tag-$tag - 0 0"; return 0;; esac
+    case $tag in 1) len=65;; "$HOT_TAG") len=$HOT_SIG_BYTES;; *) echo "$n bad-tag-$tag - 0 0"; return 0;; esac
     tags+="${tags:+,}$tag"; sizes+="${sizes:+,}$len"; p=$((p + 2 * len))
   done
   echo "$n ${tags:--} ${sizes:--} $(( (p - start) / 2 )) $(( ${#hex} / 2 ))"
@@ -206,8 +213,8 @@ per_height() {
 }
 
 # Each of node $1's bft.pq_stats lines that breaks the certificate shape: height 0 (the bootstrap's
-# genesis) has no signers, and every later certificate a quorum (3 of 4) of hybrid signatures of
-# the hybrid's size, its section the 16-byte bitmap and the signatures. Prints one line per fault.
+# genesis) has no signers, and every later certificate a quorum (3 of 4) of signatures of
+# HOT_SCHEME's tag and size, its section the 16-byte bitmap and the signatures. Prints one line per fault.
 bad_pq_lines() {
   pq_lines "$1" | awk -v tag="$HOT_TAG" -v size="$HOT_SIG_BYTES" '
     function get(key,   m) { if (match($0, " " key "=\"?[^ \"]*")) { m = substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2); sub(/^"/, "", m); return m } return "" }
@@ -227,7 +234,7 @@ bad_pq_lines() {
 check_pq() {
   [ -x "$COLD_SIGNER" ] || { echo "no crosslink-cold-signer at $COLD_SIGNER"; exit 2; }
   arm_watchdog
-  say "payload mode $PAYLOAD, strict identities, hybrid hot keys; out $OUT"
+  say "payload mode $PAYLOAD, strict identities, $HOT_SCHEME hot keys; out $OUT"
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
   write_env
 
@@ -389,11 +396,11 @@ check_pq() {
   after=$(pq_lines 0 | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
   say "certificates on node0 carrying node$ROTATE's signature: $(echo "$before" | signed_by) of $(echo "$before" | grep -c .) before the rotation, $(echo "$after" | signed_by) of $(echo "$after" | grep -c .) after BFT height $((SWITCH + 1))"
 
-  #-- every certificate is a quorum of hybrid signatures: each decision on each node, and each PoW block
+  #-- every certificate is a quorum of HOT_SCHEME signatures: each decision on each node, and each PoW block
   for n in $NODES; do
     bad=$(bad_pq_lines $n)
-    say "node$n: $(pq_lines $n | wc -l) decisions logged, $(echo "$bad" | grep -c .) off the hybrid shape"
-    [ -z "$bad" ] || { fail "node$n decided certificates off the hybrid shape:"; echo "$bad" | head -5; }
+    say "node$n: $(pq_lines $n | wc -l) decisions logged, $(echo "$bad" | grep -c .) off the $HOT_SCHEME shape"
+    [ -z "$bad" ] || { fail "node$n decided certificates off the $HOT_SCHEME shape:"; echo "$bad" | head -5; }
   done
   t=$(tip 2); blocks=0; CERT_BLOCK=""
   for ((h = ACTIVATION_HEIGHT + 1; h <= t; h++)); do
@@ -424,7 +431,7 @@ check_pq() {
     s=$(echo "$last" | field signatures); us=$(echo "$last" | field signing_us)
     echo "  node$n: received $recv B/s, offered $sent B/s ($votes bare votes, $hellos hellos) over $span s; ${s:-0} signatures, $(( ${us:-0} / (${s:-0} > 0 ? ${s:-0} : 1) )) us each; ${ERR[$n]} ERROR lines"
   done
-  [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 hybrid signatures)"; }
+  [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 $HOT_SCHEME signatures)"; }
   echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures made $(pq_lines $ROTATE | tail -1 | field cosignatures), verified elsewhere $verified, stripped elsewhere $stripped${EXEMPT:+, exempt from verifying: $EXEMPT}"
   [ -n "$STALL" ] && echo "  relay stall: $STALL"
   [ -n "$UNVERIFIED" ] && echo "  co-signatures unverified: $UNVERIFIED"
@@ -437,7 +444,7 @@ check_pq() {
     [ -n "$UNVERIFIED" ] && why+="${why:+, and }with no co-signature shown verified ($UNVERIFIED)"
     echo "STALL ($PAYLOAD): every check passed with node$ROTATE at v$ROT_V, $why; logs in $OUT"; exit 3
   fi
-  echo "PASS ($PAYLOAD): hybrid-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
+  echo "PASS ($PAYLOAD): $HOT_SCHEME-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
   exit 0
 }
 

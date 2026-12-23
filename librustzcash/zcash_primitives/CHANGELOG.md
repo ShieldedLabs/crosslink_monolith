@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `bft::proof_input::{statement, prover_input, STATEMENT_BYTES}`
 - `bft::fat_pointer_history`, `bft::tfc_body_id` and `bft::Certificate::signatures_digest`
 - `bft::TFC::{fat_pointer_history_path, write_ledger_bytes, from_canonical_bytes,
   history_root_holds_parent_pointer, set_parent_history}`. A TFC's hash is over its ledger bytes,
@@ -23,18 +24,24 @@ workspace.
   SecretKey::MlDsa44Ed25519, HybridPublicKey, HybridSecretKey, PublicKey::ed25519_part, hash,
   composite_message, HYBRID_LABEL, HYBRID_ED25519_CONTEXT, HYBRID_ML_DSA_CONTEXT,
   HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES}`: the Ed25519 + ML-DSA-44 hybrid.
-- `bft::scheme::{Scheme::Blincs, Scheme::is_hot, ColdPublicKey, ColdSignature, ColdSecretKey,
+- `bft::scheme::{Scheme::Blincs, Scheme::is_cold, ColdPublicKey, ColdSignature, ColdSecretKey,
   BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SEED_CONTEXT, Error::ColdSalt,
-  Error::NotHot}`: BLINCS cold keys. `ColdSecretKey` is behind the new `cold-signing` feature.
+  Error::NoBlincsSigner}`: BLINCS cold keys. `ColdSecretKey` is behind the new `blincs-signing`
+  feature.
+- `bft::scheme::{PublicKey::Blincs, Signature::Blincs, SecretKey::Blincs, BlincsHotKey,
+  blincs_vote_message, BLINCS_VOTE_CONTEXT, BLINCS_HOT_SEED_CONTEXT,
+  BLINCS_HOT_RANDOMNESS_CONTEXT}`: BLINCS hot keys, whose secret keys are behind `blincs-signing`.
+- The feature `expensive-signatures`, which makes `bft::hot_key::NODE_HOT_KEY_SCHEME` the hybrid
+  in place of BLINCS.
 - `bft::identity`: `K`, the intent commitment, the identity and the zfinv2 work stamp.
 - `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed, node_cold_key}`
-  (`node_cold_key` behind `cold-signing`)
+  (`node_cold_key` behind `blincs-signing`)
 - `block::Block::{certificate, fat_pointer_to_tfc}`
 - `bft::address::{AddressError, finalizer_address_prefix}`, with `AddressError` re-exported as
   `bft::AddressError`.
 - `bft::hot_key::{UnsignedHotKeyCertificate, HotKeyCertificate::unsigned}`
 - `bft::cold_sign`: cold-key sign requests and responses and the `ColdSigner` trait
-  (`SeedColdSigner` behind `cold-signing`).
+  (`SeedColdSigner` behind `blincs-signing`).
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.

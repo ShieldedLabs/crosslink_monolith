@@ -614,7 +614,7 @@ fn corrupt_body_and_region_lengths_are_rejected_before_vector_allocation() {
         .unwrap();
     // Prefix + bank flags + CONFIG scalar bytes/member rows + empty bank
     // flags + absent DESC. Each body metadata takes length + digest + absent-header.
-    assert_eq!(&disk.bytes()[..8], b"BFTIMG04");
+    assert_eq!(&disk.bytes()[..8], b"BFTIMG05");
     let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     let first_region = first_body + 3 * (8 + 32 + 1);
     for offset in [first_body, first_region] {
@@ -681,7 +681,7 @@ fn load_checks_actual_unreferenced_bodies_digests_and_all_physical_padding() {
     // No DESC references any body; physical bytes must still be authenticated.
     assert!(store.descriptor().is_none());
     let valid = disk.bytes();
-    assert_eq!(&valid[..8], b"BFTIMG04");
+    assert_eq!(&valid[..8], b"BFTIMG05");
     let head = valid.len() - 3 * LIMITS.max_body;
     let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     assert_eq!(&valid[first_body..first_body + 8], &3u64.to_le_bytes());

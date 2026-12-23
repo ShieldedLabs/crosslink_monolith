@@ -1,7 +1,8 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::bft::scheme::{test_salt, PublicKey, Scheme, SecretKey};
+use crate::bft::hot_key::NODE_HOT_KEY_SCHEME;
+use crate::bft::scheme::{test_salt, PublicKey, SecretKey};
 
 const CHAIN: [u8; 32] = [9; 32];
 const COLD_SEED: [u8; 32] = [3; 32];
@@ -13,7 +14,7 @@ fn signer() -> &'static SeedColdSigner {
 }
 
 fn hot(version: u32) -> PublicKey {
-    SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], version).unwrap().public_key()
+    SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], version).unwrap().public_key()
 }
 
 /// The parts of the signer's certificate for its hot key of `version` on [`CHAIN`].

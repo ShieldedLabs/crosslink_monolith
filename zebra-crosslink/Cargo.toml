@@ -323,6 +323,16 @@ opt-level = 3
 [profile.dev.package.fips204]
 opt-level = 3
 
+# BLINCS, the other post-quantum hot key: unoptimized, making a key takes seconds.
+[profile.dev.package.blincs]
+opt-level = 3
+
+[profile.dev.package.blincs-verify]
+opt-level = 3
+
+[profile.dev.package.blake3-servil-core]
+opt-level = 3
+
 [profile.dev.package.keccak]
 opt-level = 3
 

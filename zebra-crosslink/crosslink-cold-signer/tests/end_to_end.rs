@@ -5,8 +5,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use zcash_primitives::bft::cold_sign::{ColdSignRequest, ColdSignResponse, ColdSigned, ColdSigner, SeedColdSigner};
-use zcash_primitives::bft::hot_key::{node_cold_seed, UnsignedHotKeyCertificate};
-use zcash_primitives::bft::scheme::{Scheme, SecretKey};
+use zcash_primitives::bft::hot_key::{node_cold_seed, UnsignedHotKeyCertificate, NODE_HOT_KEY_SCHEME};
+use zcash_primitives::bft::scheme::SecretKey;
 use zcash_primitives::bft::FinalizerAddress;
 use zcash_protocol::consensus::NetworkType;
 
@@ -25,7 +25,7 @@ fn request(node_secret: &[u8; 32], version: u32, salt: &Path) -> ColdSignRequest
     ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
         chain_id: CHAIN,
         key_version: u64::from(version),
-        hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x24; 32], version).unwrap().public_key(),
+        hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME,&[0x24; 32], version).unwrap().public_key(),
         cold_key: signer.cold_key(),
         intent_commitment: signer.identity_on(&CHAIN).intent_commitment,
     })

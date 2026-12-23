@@ -406,11 +406,20 @@ pub fn test_finalizer_certificate(seed: &[u8]) -> zcash_primitives::bft::hot_key
     test_certify(&test_finalizer_keys(seed), 0)
 }
 
-/// The test fixture named `seed`'s version-0 hot key, which signs its votes.
-pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::SecretKey {
+/// The test fixture named `seed`'s version-0 hot key, which signs its votes. Kept once derived: a
+/// BLINCS key builds its signer for its first signature, which takes longer than signing.
+pub fn test_finalizer_hot_key(seed: &[u8]) -> &'static zcash_primitives::bft::scheme::SecretKey {
+    static KEYS: Mutex<Vec<([u8; 32], &'static zcash_primitives::bft::scheme::SecretKey)>> = Mutex::new(Vec::new());
     let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
-    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &seed, 0)
-        .expect("hybrid keys derive from any seed")
+    let mut keys = KEYS.lock().unwrap();
+    if let Some((_, held)) = keys.iter().find(|(held, _)| *held == seed) {
+        return held;
+    }
+    let key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &seed, 0)
+        .expect("a hot key derives from any seed");
+    let key: &'static _ = Box::leak(Box::new(key));
+    keys.push((seed, key));
+    key
 }
 
 /// The keys a node derives from `secret` on [test_chain_id] (`NodeFinalizerKeys::from_secret`),
@@ -433,7 +442,7 @@ pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Ve
     static STAND_IN: std::sync::OnceLock<zcash_primitives::bft::scheme::PublicKey> = std::sync::OnceLock::new();
     let stand_in = STAND_IN.get_or_init(|| {
         zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
-            .expect("hybrid keys derive from any seed")
+            .expect("a hot key derives from any seed")
             .public_key()
     });
     let members: Vec<zcash_primitives::transaction::RosterMember> = members

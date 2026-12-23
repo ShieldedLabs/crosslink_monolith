@@ -150,10 +150,9 @@ case.
 
 ## Finalizer keys
 
-A finalizer is identified by a long-lived cold key under a hash-based signature scheme, which
-survives a break of the voting schemes and signs only hot-key certificates. It votes with a hot key, a pair
-of an Ed25519 key and an ML-DSA-44 key whose signature is valid only if both parts are, so a break
-of one scheme alone forges no vote.
+A finalizer is identified by a long-lived cold key, which signs only hot-key certificates and can be
+kept offline. It votes with a hot key. Both are keys of BLINCS, a signature scheme that rests on
+hash functions alone.
 
 A key rotation replaces the hot key. A finalizer signs a certificate of a higher key version with
 its cold key and publishes it in a proof-of-work transaction, so a roster stays a function of its

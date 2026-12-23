@@ -239,21 +239,22 @@ All integers are little-endian. Every round is below $2^{31}$.
 ### Votes
 
 A prevote or precommit names $h$, a round and a value hash or nil. A vote for a value whose hash is
-all zero is invalid. Its signed bytes are:
+all zero is invalid. Its vote digest is the 32-byte output of BLAKE3 in key derivation mode, with
+the context string `crosslink_zkp_epoch 2026-12-18 identity v1`, over these 76 bytes:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Finalizer identity | 32 | bytes | The identity of the signer. |
+| Vote namespace | 32 | bytes | The namespace of $h$. |
 | Value hash | 32 | bytes | The value voted for, or 32 zero bytes for nil. |
 | BFT height | 8 | unsigned integer | $h$. |
 | Round and kind | 4 | unsigned integer | Bits 0 to 30: the round. Bit 31: 1 for a precommit, 0 for a prevote. |
 
-The signature is a hot signature by the signer's hot key, under the context string
-`Crosslink/BFT/vote/v1`, over these 76 bytes followed by the 32 bytes of the vote namespace of $h$.
-Prevotes and precommits differ only in the kind bit, so a precommit certificate counts only votes
-with that bit set.
+The signature is a hot signature by the signer's hot key (finalizer keys and signatures
+[^crosslink-finality-finalizer-keys-and-signatures]), with no context string, over the 32-byte
+BLAKE3 hash of that hot key's 48 bytes, keyed with the vote digest. Prevotes and precommits differ
+only in the kind bit, so a precommit certificate counts only votes with that bit set.
 
-TODO: The signed bytes of a vote under the post-quantum hot keys, a hybrid of Ed25519 and ML-DSA-44; see the finalizer keys and signatures of Crosslink: Trailing Finality [^crosslink-finality-finalizer-keys-and-signatures].
+TODO: A vote's signature binds the signer's hot key and leaves out its identity. Whether two finalizers may hold the same hot key is undecided.
 
 ### Proposals
 
@@ -747,7 +748,7 @@ TODO: Proposer selection by stake or by rotation (issue #543).
 
 TODO: What a finalizer with lost storage does.
 
-TODO: The vote and proposal bytes under post-quantum hot keys.
+TODO: The proposal bytes under post-quantum hot keys.
 
 
 # References

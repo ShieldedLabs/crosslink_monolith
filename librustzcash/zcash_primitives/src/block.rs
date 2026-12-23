@@ -633,10 +633,9 @@ mod tests {
     }
 
     /// The signers of the test block's certificate: a roster position, and the key that signs
-    /// there, of each scheme a hot key can have. Positions 0 and 9 sign with hybrid keys, 5 with
-    /// Ed25519.
+    /// there, one of each scheme.
     fn signers() -> Vec<(usize, scheme::SecretKey)> {
-        [(0, scheme::Scheme::MlDsa44Ed25519), (5, scheme::Scheme::Ed25519), (9, scheme::Scheme::MlDsa44Ed25519)]
+        [(0, scheme::Scheme::MlDsa44Ed25519), (5, scheme::Scheme::Ed25519), (9, scheme::Scheme::Blincs)]
             .into_iter()
             .map(|(position, scheme)| {
                 let key = scheme::SecretKey::derive(scheme, &[position as u8 + 1; 32], 0).unwrap();
@@ -645,9 +644,9 @@ mod tests {
             .collect()
     }
 
-    /// Each signer's identity, named by its key's Ed25519 part as the test roster has it.
+    /// Each signer's identity on the test roster: the hash of its tagged key.
     fn identity(key: &scheme::SecretKey) -> PubKeyID {
-        PubKeyID(key.public_key().ed25519_part())
+        PubKeyID(scheme::hash(&key.public_key().to_bytes()))
     }
 
     /// A Crosslink block, and the certificate it carries. Its coinbase is mainnet block
@@ -719,7 +718,7 @@ mod tests {
         let schemes: Vec<_> = certificate_read.signatures().iter().map(|s| s.scheme()).collect();
         assert_eq!(
             schemes,
-            [scheme::Scheme::MlDsa44Ed25519, scheme::Scheme::Ed25519, scheme::Scheme::MlDsa44Ed25519]
+            [scheme::Scheme::MlDsa44Ed25519, scheme::Scheme::Ed25519, scheme::Scheme::Blincs]
         );
 
         // The certificate read back certifies the pointer's `bft_info` under the signers' keys.

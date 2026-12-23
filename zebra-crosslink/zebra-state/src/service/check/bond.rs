@@ -1180,7 +1180,7 @@ mod tests {
     fn slash_activation_empties_the_slashed_finalizers_bank() {
         use crate::service::finalized_state::zebra_db::bond::aggregate_stakes;
         use crate::service::non_finalized_state::BondStatusInChain;
-        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{Scheme, SecretKey}, sign_finalizer_reward_conversion};
+        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, scheme::SecretKey, sign_finalizer_reward_conversion};
         use zcash_primitives::transaction::StakingAction;
 
         const SLASHED: PubKeyID = PubKeyID([7; 32]);
@@ -1201,7 +1201,7 @@ mod tests {
             std::iter::empty(),
         );
         // Each finalizer's current hot key authorizes its conversions.
-        let hot = |finalizer: PubKeyID| SecretKey::derive(Scheme::MlDsa44Ed25519, &finalizer.0, 0).unwrap();
+        let hot = |finalizer: PubKeyID| SecretKey::derive(NODE_HOT_KEY_SCHEME, &finalizer.0, 0).unwrap();
         for finalizer in [SLASHED, OTHER] {
             chain.hot_keys.insert(finalizer, PublishedHotKey { key_version: 0, hot_key: hot(finalizer).public_key() });
         }
@@ -1257,9 +1257,9 @@ mod tests {
     #[test]
     fn a_hot_key_certificate_needs_stake_in_its_identity() {
         use zcash_primitives::bft::{
-            hot_key::HotKeyCertificate,
+            hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
             identity::{cold_key_hash, identity_of},
-            scheme::{ColdSecretKey, Scheme, SecretKey},
+            scheme::{ColdSecretKey, SecretKey},
         };
         use zcash_primitives::transaction::StakingAction;
 
@@ -1269,7 +1269,7 @@ mod tests {
         let chain_id = Network::Mainnet.genesis_hash().0;
         let identity = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
         let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
-        let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x51; 32], 0).unwrap().public_key();
+        let hot = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x51; 32], 0).unwrap().public_key();
         let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, INTENT_COMMITMENT, &salt).unwrap();
         assert_eq!(certificate.identity(), identity.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
@@ -1324,9 +1324,9 @@ mod tests {
     #[test]
     fn a_hot_key_version_the_chain_does_not_hold_is_read_from_the_finalized_state() {
         use zcash_primitives::bft::{
-            hot_key::{HotKeyCertificate, PublishedHotKey},
+            hot_key::{HotKeyCertificate, PublishedHotKey, NODE_HOT_KEY_SCHEME},
             identity::{cold_key_hash, identity_of},
-            scheme::{ColdSecretKey, Scheme, SecretKey},
+            scheme::{ColdSecretKey, SecretKey},
         };
         use zcash_primitives::transaction::StakingAction;
 
@@ -1334,7 +1334,7 @@ mod tests {
         let cold = ColdSecretKey::from_cold_seed(&[0x60; 32]);
         let chain_id = Network::Mainnet.genesis_hash().0;
         let identity = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
-        let hot = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x61; 32], version).unwrap().public_key();
+        let hot = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x61; 32], version).unwrap().public_key();
         let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
         let publish = |version: u64| {
             let certificate = HotKeyCertificate::sign(chain_id, version, hot(version as u32), &cold, INTENT_COMMITMENT, &salt).unwrap();
@@ -1371,9 +1371,9 @@ mod tests {
     #[test]
     fn a_reward_conversion_is_authorized_only_by_the_current_hot_key() {
         use zcash_primitives::bft::{
-            hot_key::{HotKeyCertificate, PublishedHotKey},
+            hot_key::{HotKeyCertificate, PublishedHotKey, NODE_HOT_KEY_SCHEME},
             identity::{cold_key_hash, identity_of},
-            scheme::{ColdSecretKey, Scheme, SecretKey},
+            scheme::{ColdSecretKey, SecretKey},
             sign_finalizer_reward_conversion,
         };
         use zcash_primitives::transaction::StakingAction;
@@ -1383,8 +1383,8 @@ mod tests {
         let cold = ColdSecretKey::from_cold_seed(&[0x40; 32]);
         let chain_id = Network::Mainnet.genesis_hash().0;
         let finalizer = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
-        let hot = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x41; 32], version).unwrap();
-        let other = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x42; 32], 0).unwrap();
+        let hot = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x41; 32], version).unwrap();
+        let other = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x42; 32], 0).unwrap();
         let finalized_state = finalized_state();
         let mut pools = ValueBalance::zero();
         pools.set_finalizer_rewards_amount(Amount::try_from(1000u64).unwrap());
@@ -1437,9 +1437,9 @@ mod tests {
     #[test]
     fn a_hot_key_certificate_sees_the_stake_of_earlier_actions_in_its_block() {
         use zcash_primitives::bft::{
-            hot_key::{HotKeyCertificate, PublishedHotKey},
+            hot_key::{HotKeyCertificate, PublishedHotKey, NODE_HOT_KEY_SCHEME},
             identity::{cold_key_hash, grind_intent_secret, intent_commitment},
-            scheme::{ColdSecretKey, Scheme, SecretKey},
+            scheme::{ColdSecretKey, SecretKey},
             sign_finalizer_reward_conversion,
         };
         use zcash_primitives::transaction::StakingAction;
@@ -1457,7 +1457,7 @@ mod tests {
         let identity = address.identity(&chain_id);
         let (other, other_id) = address_on(&network, 2);
         let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
-        let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x72; 32], 0).unwrap().public_key();
+        let hot = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x72; 32], 0).unwrap().public_key();
         let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, intent_commitment(&intent_secret), &salt).unwrap();
         assert_eq!(certificate.identity(), identity.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
@@ -1499,7 +1499,7 @@ mod tests {
         // which authorizes conversions, so the certificate is of version 1.
         const CONVERTED_KEY: BondKey = BondKey([0x73; 32]);
         const BANK: u64 = 100;
-        let hot_secret = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x72; 32], version).unwrap();
+        let hot_secret = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x72; 32], version).unwrap();
         let certificate = HotKeyCertificate::sign(chain_id, 1, hot_secret(1).public_key(), &cold, intent_commitment(&intent_secret), &salt).unwrap();
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         let mut banked = Chain::new(

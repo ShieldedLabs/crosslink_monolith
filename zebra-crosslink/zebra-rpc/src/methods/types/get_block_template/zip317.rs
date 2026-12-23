@@ -201,8 +201,8 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 /// limit cannot be deserialized by any node, including the one that produced it, so it can be
 /// neither submitted nor gossiped.
 ///
-/// The certificate's size varies with the number of signers and their schemes (a hybrid
-/// signature is about 2.5 KB), so it is measured here; the header's size is fixed.
+/// The certificate's size varies with the number of signers and their schemes (a BLINCS
+/// signature is about 6.7 KB), so it is measured here; the header's size is fixed.
 fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
     // the solution has a fixed size, and `Solution::for_proposal` is at

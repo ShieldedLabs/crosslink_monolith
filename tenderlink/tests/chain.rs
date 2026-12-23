@@ -739,7 +739,7 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
 fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     use zcash_primitives::bft::scheme::Scheme;
     let keys: Vec<_> = (0..4u8)
-        .map(|i| HotKeys::derived([0x60 + i; 32], Scheme::MlDsa44Ed25519, [0x70 + i; 32], 1))
+        .map(|i| HotKeys::derived([0x60 + i; 32], Scheme::Blincs, [0x70 + i; 32], 1))
         .collect();
     let members: Vec<_> = keys
         .iter()
@@ -809,7 +809,7 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     }
     assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |i| c.signer_at(i)));
     // The same votes signed by keys whose newest is the named one carry no co-signature.
-    let same = HotKeys::derived([0x60; 32], Scheme::MlDsa44Ed25519, [0x70; 32], 0);
+    let same = HotKeys::derived([0x60; 32], Scheme::Blincs, [0x70; 32], 0);
     let vote = Vote::try_sign(&c, &same, votes[0].content).unwrap();
     assert_eq!(vote.cosig, None);
     assert_eq!(vote.signature, votes[0].signature);
@@ -823,11 +823,11 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
 #[test]
 fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
     use zcash_primitives::bft::scheme::Scheme;
-    let keys = HotKeys::derived([0x61; 32], Scheme::MlDsa44Ed25519, [0x71; 32], 0);
+    let keys = HotKeys::derived([0x61; 32], Scheme::Blincs, [0x71; 32], 0);
     let member = Member { identity: keys.identity(), hot_key: keys.public_key(0).unwrap(), key_version: 0, weight: 1 };
     let members = std::iter::once(member.clone())
         .chain((1..4u8).map(|i| {
-            let other = HotKeys::derived([0x61 + i; 32], Scheme::MlDsa44Ed25519, [0x71 + i; 32], 0);
+            let other = HotKeys::derived([0x61 + i; 32], Scheme::Blincs, [0x71 + i; 32], 0);
             Member { identity: other.identity(), hot_key: other.public_key(0).unwrap(), key_version: 0, weight: 1 }
         }))
         .collect();
@@ -855,7 +855,7 @@ fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
     assert_eq!(keys.newest(), 1);
 
     // A key the node does not derive at that version: no co-signing with it, back to v0.
-    let other = HotKeys::derived([0x61; 32], Scheme::MlDsa44Ed25519, [0x72; 32], 0).public_key(3).unwrap();
+    let other = HotKeys::derived([0x61; 32], Scheme::Blincs, [0x72; 32], 0).public_key(3).unwrap();
     assert_eq!(keys.follow_published(Some((3, &other))), Some(1));
     assert_eq!((keys.newest(), cosigned_with(&keys)), (0, None));
 
@@ -874,7 +874,7 @@ fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
 fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity() {
     use zcash_primitives::bft::scheme::Scheme;
     let keys: Vec<_> = (0..4u8)
-        .map(|i| HotKeys::derived([0x60 + i; 32], Scheme::MlDsa44Ed25519, [0x70 + i; 32], 1))
+        .map(|i| HotKeys::derived([0x60 + i; 32], Scheme::Blincs, [0x70 + i; 32], 1))
         .collect();
     let members: Vec<_> = keys
         .iter()
@@ -918,7 +918,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
         assert_eq!(watch.cosignatures_stripped(), stripped + 1, "{what}: counted");
     }
     watch.set_published_hot_keys(BftHeight64(3), [(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
-    let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], Scheme::MlDsa44Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
+    let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], Scheme::Blincs, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
     assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
     // A received frame keeps only the co-signatures that verify before the engine sees it.
@@ -960,7 +960,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
 /// with weight 1.
 fn rotating_roster() -> (Vec<HotKeys>, Config) {
     use zcash_primitives::bft::scheme::Scheme;
-    let keys: Vec<_> = (0..4u8).map(|i| HotKeys::derived([0x40 + i; 32], Scheme::MlDsa44Ed25519, [0x50 + i; 32], 0)).collect();
+    let keys: Vec<_> = (0..4u8).map(|i| HotKeys::derived([0x40 + i; 32], Scheme::Blincs, [0x50 + i; 32], 0)).collect();
     let members = keys
         .iter()
         .map(|k| Member { identity: k.identity(), hot_key: k.public_key(0).unwrap(), key_version: 0, weight: 1 })
@@ -973,7 +973,7 @@ fn rotating_roster() -> (Vec<HotKeys>, Config) {
 /// decided chain carries it (a clone would share, and move, the original's newest).
 fn newest_at(i: u8, version: u64) -> HotKeys {
     use zcash_primitives::bft::scheme::Scheme;
-    let keys = HotKeys::derived([0x40 + i; 32], Scheme::MlDsa44Ed25519, [0x50 + i; 32], 0);
+    let keys = HotKeys::derived([0x40 + i; 32], Scheme::Blincs, [0x50 + i; 32], 0);
     let key = keys.public_key(version).unwrap();
     keys.follow_published(Some((version, &key)));
     keys

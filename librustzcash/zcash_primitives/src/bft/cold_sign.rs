@@ -21,7 +21,7 @@ use super::hot_key::{self, read_tagged, HotKeyCertificate, UnsignedHotKeyCertifi
 use super::scheme::{self, derive, ColdPublicKey, ColdSignature, PublicKey};
 use super::PubKeyID;
 
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 use {
     super::identity::ColdIdentity,
     super::scheme::ColdSecretKey,
@@ -451,7 +451,7 @@ pub trait ColdSigner {
 /// A [`ColdSigner`] holding a cold seed: its BLINCS key, and its identity on each chain it is
 /// asked to sign for, derived once. Its salt state file is re-initialised before every signature
 /// (`ColdSecretKey::sign`).
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 pub struct SeedColdSigner {
     cold_seed: [u8; 32],
     key: ColdSecretKey,
@@ -459,7 +459,7 @@ pub struct SeedColdSigner {
     identities: Mutex<Vec<([u8; 32], ColdIdentity)>>,
 }
 
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 impl SeedColdSigner {
     /// The signer of `cold_seed`'s key (`ColdSecretKey::from_cold_seed`), its salt state in the
     /// file `salt`.
@@ -506,7 +506,7 @@ impl SeedColdSigner {
     }
 }
 
-#[cfg(any(test, feature = "cold-signing"))]
+#[cfg(any(test, feature = "blincs-signing"))]
 impl ColdSigner for SeedColdSigner {
     fn cold_key(&self) -> ColdPublicKey {
         self.key.public_key()

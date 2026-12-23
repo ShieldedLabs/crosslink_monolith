@@ -106,6 +106,9 @@ audio = ["dep:lewton"]
 # fuses the halves with apelink; the result lands in target/cosmo/release/.
 ape = ["dep:cosmo-build"]
 
+# For a network whose nodes are built with zebrad's feature of the same name.
+expensive-signatures = ["zcash_primitives/expensive-signatures"]
+
 [target.'cfg(cosmo)'.dependencies]
 # Translates the libc entry points std calls, whose constants rustc bakes in for
 # Linux but cosmopolitan resolves at load time.

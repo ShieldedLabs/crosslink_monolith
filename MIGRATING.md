@@ -46,7 +46,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
 4. Delete `FeaturenetUpgrade1` to `FeaturenetUpgrade5` from `[network.testnet_parameters.activation_heights]`, and delete `minimum_difficulty_start_height` from `[network.testnet_parameters]`. Either one stops the node from starting.
-5. If the config sets `network_magic`, set the new value: `[67, 78, 105, 50]` (`CNi2`) or `[67, 108, 84, 50]` (`ClT2`).
+5. If the config sets `network_magic`, set the new value: `[67, 78, 105, 50]` (`CNi2`) or `[67, 108, 84, 50]` (`ClT2`). A build with the feature `expensive-signatures` has 178 as the last byte.
 6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
 7. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
 8. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
@@ -112,6 +112,8 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
+
+The feature `expensive-signatures` of `zebrad`, `crosslink-wallet` and `crosslink-cold-signer` changes the finalizers' hot keys from BLINCS to Ed25519 with ML-DSA-44. Such a build and a default build refuse each other's blocks, so its magics have the top bit of the last byte set (50 becomes 178). Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
 
 ### Values that stay the same
 
@@ -536,7 +538,7 @@ A null fat pointer adds no leaf. A block that cites the same TFC as its parent c
 - Bit `i % 8` of bitmap byte `i / 8`, counted from the least significant bit, is roster position `i`.
 - The roster is sorted by stake, largest first; equal stakes by identity, largest first.
 - The null fat pointer is 60 zero bytes.
-- A signature on this network has tag 3 and 2,485 bytes with its tag. So a fat pointer has `60 + 2485 × signers` bytes, and up to 248,560 bytes with 100 signers.
+- A signature on this network has tag 4 and 6,657 bytes with its tag. So a fat pointer has `60 + 6657 × signers` bytes, and up to 665,760 bytes with 100 signers. In an `expensive-signatures` build it has tag 3 and 2,485 bytes, and a fat pointer up to 248,560.
 - A bit at position 100 or above is refused. `CERTIFICATE_SEATS` is 128.
 
 Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src/bft.rs`.
@@ -575,8 +577,8 @@ A key or signature starts with a one-byte scheme tag. Where: `librustzcash/zcash
 |---|---|---|---|---|
 | 1 | Ed25519 (ZIP 215 rules) | 32 | 64 | engine tests; refused as a hot key on the chain |
 | 2 | unused | | | |
-| 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys: votes, proposals, reward conversion |
-| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | cold keys: hot-key certificates |
+| 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys in `expensive-signatures` builds only; refused as a hot key by a default build |
+| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | cold keys: hot-key certificates. Hot keys: votes, proposals, reward conversion |
 
 In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
 
@@ -585,7 +587,7 @@ In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
 | Item | Old | New |
 |---|---|---|
 | Finalizer ID | its Ed25519 public key, 32 bytes | its identity, a 32-byte hash |
-| Voting key | the same Ed25519 key | a hot key (tag 3), published on chain, replaceable |
+| Voting key | the same Ed25519 key | a hot key (tag 4; tag 3 in `expensive-signatures` builds), published on chain, replaceable |
 | Long-lived key | the same Ed25519 key | a cold key (tag 4) |
 | Address text | `zfinv1` + 128 base64url characters, 134 in all | Bech32m: `zfin1…` (Mainnet, 90 characters), `zfintest1…` (test networks, 94), `zfinregtest1…` (Regtest, 97) |
 | Address bytes | key (32) ‖ Ed25519 signature (64) over `Zcash Crosslink Finalizer Address v1` | K (32) ‖ r (16) |
@@ -623,9 +625,10 @@ Where: `librustzcash/zcash_primitives/src/bft/hot_key.rs`, `scheme.rs`. All use 
 |---|---|---|
 | hot seed | `Crosslink hot seed v1` | the 32-byte node secret |
 | cold seed | `Crosslink cold seed v1` | the 32-byte node secret |
-| BLINCS seed (64 bytes) | `Crosslink cold key v1 BLINCS seed` | cold seed |
-| Ed25519 half of hot key version v | `Crosslink hot key v1 Ed25519` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
-| ML-DSA-44 half of hot key version v | `Crosslink hot key v1 ML-DSA-44` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+| BLINCS seed (64 bytes) of the cold key | `Crosslink cold key v1 BLINCS seed` | cold seed |
+| BLINCS seed (64 bytes) of hot key version v | `Crosslink hot key v1 BLINCS seed` | tag 4 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+| Ed25519 half of hot key version v, tag 3 | `Crosslink hot key v1 Ed25519` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+| ML-DSA-44 half of hot key version v, tag 3 | `Crosslink hot key v1 ML-DSA-44` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
 
 To keep the cold key off the node, use the program `crosslink-cold-signer` (`zebra-crosslink/crosslink-cold-signer/src/main.rs`):
 
@@ -637,14 +640,14 @@ crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HE
 
 ### Hot-key certificate
 
-The body of a PublishHotKey staking action, 8,124 bytes with these schemes:
+The body of a PublishHotKey staking action, 6,828 bytes (8,124 in an `expensive-signatures` build):
 
 | Bytes | Field |
 |---|---|
 | 1 | format, 1 |
 | 32 | chain ID |
 | 8 | key version, u64 LE |
-| 1 + 1,344 | hot key with its tag, 3 |
+| 1 + 48 | hot key with its tag, 4 (1 + 1,344 with tag 3 in an `expensive-signatures` build) |
 | 1 + 48 | cold key with its tag, 4 |
 | 32 | c, the intent commitment |
 | 1 + 6,656 | cold signature with its tag, 4, over every byte before it |
@@ -681,7 +684,7 @@ The action follows the Ironwood bundle at the end of a version 7 transaction: on
 | Unbond | bond key 32 ‖ bond signature 64 ‖ spends 32 | none |
 | Withdraw | bond key 32 ‖ bond signature 64 ‖ amount u64 LE ‖ spends 32 | none |
 | Redelegate | bond key 32 ‖ bond signature 64 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes |
-| ConvertFinalizerReward | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485) | the finalizer field was a key; the signature was 64 bytes with no tag |
+| ConvertFinalizerReward | bond key 32 ‖ bond signature 64 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (6,657; 2,485 in an `expensive-signatures` build) | the finalizer field was a key; the signature was 64 bytes with no tag |
 | PublishHotKey | the hot-key certificate | new |
 
 - `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
@@ -749,11 +752,20 @@ Bond states (`Unbonding`) and the field `unbonded_at` keep their names. So does 
 
 ## How to verify
 
-You need: BLAKE3, Ed25519 with ZIP 215 rules, ML-DSA-44 (FIPS 204) with a context string, and BLINCS for cold signatures. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
+You need: BLAKE3, Ed25519 with ZIP 215 rules for bond keys, and BLINCS for hot and cold signatures. For an `expensive-signatures` network, also ML-DSA-44 (FIPS 204) with a context string. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
 
-### A. A signature by a hot key (tag 3)
+### A. A signature by a hot key
 
-Inputs: the hot key (1,344 bytes after its tag), a context string, a message, a signature (2,484 bytes after its tag).
+Inputs: the hot key, a context string, a message, a signature. Every hot key of a network has one tag: 4, or 3 in `expensive-signatures` builds.
+
+With tag 4 (a key of 48 bytes and a signature of 6,656 after their tags):
+
+1. Check that the key's tag and the signature's tag are both 4, and check both lengths.
+2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 48-byte hot key. The identity and the context string are not signed.
+3. For anything else, signed bytes = `0x00` ‖ context length (1 byte) ‖ context ‖ message.
+4. Verify the BLINCS signature over the signed bytes with the hot key.
+
+With tag 3 (a key of 1,344 bytes and a signature of 2,484 after their tags):
 
 1. Check that the key's tag and the signature's tag are both 3, and check both lengths.
 2. digest = BLAKE3(message), plain mode, 32 bytes.

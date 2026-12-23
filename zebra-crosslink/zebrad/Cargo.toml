@@ -81,6 +81,9 @@ default-release-binaries = ["release_max_level_debug", "progress-bar", "promethe
 # halves with apelink; the result lands in target/cosmo/<profile>/zebrad.com.
 ape = ["dep:cosmo-build"]
 
+# Finalizers' hot keys are Ed25519 + ML-DSA-44, in place of BLINCS, whose signatures can be proven
+# in bulk. For a network of its own: every node, wallet and cold signer on it is built with this.
+expensive-signatures = ["zcash_primitives/expensive-signatures"]
 
 # Default features for official ZF binary release builds
 default = ["release_max_level_debug", "progress-bar", "internal-miner"]

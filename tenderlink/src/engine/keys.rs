@@ -393,7 +393,8 @@ struct Inner {
     identity: Id,
     /// Where keys of versions not yet held come from.
     seed: Option<(Scheme, [u8; 32])>,
-    /// Each version's secret key, derived on first use (about 0.15 ms for a hybrid key).
+    /// Each version's secret key, derived on first use (tens of milliseconds for a
+    /// BLINCS key).
     keys: Mutex<Vec<(u64, Arc<SecretKey>, PublicKey)>>,
     /// The version these keys hold before any certificate: what `newest` falls back to.
     base: u64,
@@ -660,11 +661,12 @@ impl Member {
     }
 }
 
-/// Runs `work`, which may block (a hybrid signature takes about 0.6 ms on average, and ML-DSA's
-/// rejection sampling makes some take several times that), where blocking is safe. On a worker of a multi-thread tokio runtime, where
-/// tenderlink runs as a task of the node's runtime, it runs under `block_in_place`, so the worker's other
-/// tasks move to another thread meanwhile; anywhere else (a current-thread runtime, a plain
-/// thread) it runs directly, as the caller is the only work there.
+/// Runs `work`, which may block (a post-quantum signature takes from about 0.6 ms to many
+/// milliseconds, and a BLINCS key's first takes longer still), where blocking is safe. On a worker
+/// of a multi-thread tokio runtime, where tenderlink runs as a task of the node's runtime, it runs
+/// under `block_in_place`, so the worker's other tasks move to another thread meanwhile; anywhere
+/// else (a current-thread runtime, a plain thread) it runs directly, as the caller is the only
+/// work there.
 pub(crate) fn blocking_safe<R>(work: impl FnOnce() -> R) -> R {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
@@ -673,8 +675,9 @@ pub(crate) fn blocking_safe<R>(work: impl FnOnce() -> R) -> R {
 }
 
 /// Whether `key` can verify anything: its Ed25519 part (the whole of an Ed25519 key, a hybrid
-/// key's Ed25519 half) must be a valid point.
+/// key's Ed25519 half) must be a valid point. Any BLINCS key can.
 pub(super) fn usable(key: &PublicKey) -> bool {
-    ed25519_zebra::VerificationKey::try_from(VerificationKeyBytes::from(key.ed25519_part())).is_ok()
+    key.ed25519_part()
+        .is_none_or(|part| ed25519_zebra::VerificationKey::try_from(VerificationKeyBytes::from(part)).is_ok())
 }
 

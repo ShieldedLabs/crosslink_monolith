@@ -817,10 +817,10 @@ mod finalizer_address_tests {
     #[test]
     fn a_snapshot_keeps_the_keys_of_twice_the_roster() {
         use std::collections::HashSet;
-        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{PublicKey, Scheme, SecretKey}};
+        use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, scheme::{PublicKey, SecretKey}};
         use zcash_primitives::transaction::RosterMember;
         use super::snapshot_hot_keys;
-        let hot = |k: u8| PublishedHotKey { key_version: u64::from(k), hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[k; 32], 0).unwrap().public_key() };
+        let hot = |k: u8| PublishedHotKey { key_version: u64::from(k), hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[k; 32], 0).unwrap().public_key() };
         // Stakes 50 down to 10 for identities 1 to 5; 6 ties 4's stake with a higher identity; 7
         // has the most stake and no key, and 8 the next most and a key no roster takes.
         let stakes: Vec<(PubKeyID, u64)> = [(1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 20), (7, 90), (8, 80)]
@@ -874,15 +874,15 @@ mod finalizer_address_tests {
     #[test]
     fn only_the_newest_hot_key_certificate_is_kept() {
         use zcash_primitives::bft::{
-            hot_key::HotKeyCertificate,
-            scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
+            hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
+            scheme::{ColdPublicKey, ColdSignature, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
         };
         use super::BondBatchOverlay;
         // The store reads no signature, so the cold key and its signature are stand-ins.
         let certificate = |key_version: u64| HotKeyCertificate {
             chain_id: chain_id(),
             key_version,
-            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[9; 32], 0).unwrap().public_key(),
+            hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[9; 32], 0).unwrap().public_key(),
             cold_key: ColdPublicKey::Blincs([1; BLINCS_PUBLIC_KEY_BYTES]),
             intent_commitment: [2; 32],
             cold_signature: ColdSignature::Blincs(Box::new([3; BLINCS_SIGNATURE_BYTES])),

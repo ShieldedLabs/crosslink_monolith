@@ -1254,18 +1254,20 @@ fn four_real_localhost_finalizers_decide_heights_with_derived_ed25519_hot_keys_i
 }
 
 #[test]
-fn four_real_localhost_finalizers_decide_heights_with_hybrid_hot_keys_in_each_payload_mode() {
+fn four_real_localhost_finalizers_decide_heights_with_post_quantum_hot_keys_in_each_payload_mode() {
     use zcash_primitives::bft::scheme::Scheme;
-    for mode in payload_modes() {
-        let run = localhost_heights_with_hot_keys(Scheme::MlDsa44Ed25519, mode, HOT_KEY_HEIGHTS);
-        report_heights(&format!("hybrid {mode:?}"), HOT_KEY_HEIGHTS, &run);
+    for scheme in [Scheme::Blincs, Scheme::MlDsa44Ed25519] {
+        for mode in payload_modes() {
+            let run = localhost_heights_with_hot_keys(scheme, mode, HOT_KEY_HEIGHTS);
+            report_heights(&format!("{scheme:?} {mode:?}"), HOT_KEY_HEIGHTS, &run);
+        }
+        let key = engine::HotKeys::derived([1; 32], scheme, [2; 32], 0);
+        let public = key.public_key(0).unwrap();
+        let signature = key.sign(0, b"bench", b"message").unwrap();
+        let started = Instant::now();
+        for _ in 0..100 {
+            assert!(signature.verify(&public, b"bench", b"message"));
+        }
+        eprintln!("{scheme:?} verify: {:?}", started.elapsed() / 100);
     }
-    let key = engine::HotKeys::derived([1; 32], Scheme::MlDsa44Ed25519, [2; 32], 0);
-    let public = key.public_key(0).unwrap();
-    let signature = key.sign(0, b"bench", b"message").unwrap();
-    let started = Instant::now();
-    for _ in 0..100 {
-        assert!(signature.verify(&public, b"bench", b"message"));
-    }
-    eprintln!("hybrid verify: {:?}", started.elapsed() / 100);
 }

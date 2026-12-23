@@ -275,9 +275,10 @@ encoding of $r_1$, and $\nu(12)$ is that of the encoding of $r_1$ followed by th
 
 A signature binds the namespace by its hash, so a vote under one slash fork set is a vote under
 another only with a collision in BLAKE3. Within one height the three kinds of signed message cannot
-be mistaken for each other whichever namespace they carry: each is signed under a context string of
-its own. The signed bytes under post-quantum hot keys are as specified under votes in Crosslink:
-BFT Protocol [^crosslink-bft-protocol-votes].
+be mistaken for each other whichever namespace they carry: proposals and round entry votes are each
+signed under a context string of their own, and a prevote or precommit signs a bare 32-byte hash,
+which is shorter than any message signed under a context string (votes
+[^crosslink-bft-protocol-votes]).
 
 ## Slash forks in trailing finality certificates
 

@@ -3,7 +3,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bft::identity::{intent_commitment, ColdIdentity};
-use crate::bft::scheme::{test_salt, HybridPublicKey, SecretKey, BLINCS_SIGNATURE_BYTES, HYBRID_PUBLIC_KEY_BYTES};
+use crate::bft::scheme::{test_salt, SecretKey, BLINCS_SIGNATURE_BYTES, HYBRID_PUBLIC_KEY_BYTES};
 
 const CHAIN: [u8; 32] = [9; 32];
 const COLD_SEED: [u8; 32] = [3; 32];
@@ -19,7 +19,7 @@ fn cold_identity() -> &'static ColdIdentity {
 }
 
 fn hot(version: u32) -> PublicKey {
-    SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], version).unwrap().public_key()
+    SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], version).unwrap().public_key()
 }
 
 fn sign(chain_id: [u8; 32], version: u64, hot_key: PublicKey, commitment: [u8; 32]) -> HotKeyCertificate {
@@ -35,7 +35,7 @@ fn certificate() -> HotKeyCertificate {
 fn a_certificate_reads_back_and_checks() {
     let certificate = certificate();
     let bytes = certificate.to_bytes();
-    assert_eq!(bytes.len(), 1 + 32 + 8 + (1 + HYBRID_PUBLIC_KEY_BYTES) + 49 + 32 + 6657);
+    assert_eq!(bytes.len(), 1 + 32 + 8 + (1 + NODE_HOT_KEY_SCHEME.public_key_len()) + 49 + 32 + 6657);
     assert_eq!(HotKeyCertificate::from_bytes(&bytes), Some(certificate.clone()));
     assert_eq!(certificate.check(&CHAIN), Ok(()));
     assert_eq!(certificate.check(&[8; 32]), Err(CertificateError::WrongChain));
@@ -91,44 +91,46 @@ fn each_signed_field_is_bound() {
     assert_eq!(swapped.check(&CHAIN), Err(CertificateError::BadColdSignature));
 }
 
-/// An Ed25519 hot key is refused however sound the key: only the hybrid is a hot key, whatever
-/// else the scheme can verify.
+/// A hot key of any scheme but the build's is refused, however sound the key: Ed25519 in every
+/// build, and of BLINCS and the hybrid the one the build does not use. Each still parses.
 #[test]
-fn an_ed25519_hot_key_is_refused() {
-    let ed25519 = SecretKey::derive(Scheme::Ed25519, &[4; 32], 1).unwrap().public_key();
-    let certificate = sign(CHAIN, 1, ed25519.clone(), cold_identity().intent_commitment);
-    assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate.clone()), "it parses");
-    assert_eq!(certificate.check(&CHAIN), Err(CertificateError::UnusableHotKey));
-    assert!(!hot_key_is_usable(&ed25519));
-    assert!(hot_key_is_usable(&hot(1)));
+fn only_the_builds_scheme_is_a_hot_key() {
+    let mut accepted = 0;
+    for (scheme, bytes) in [(Scheme::Ed25519, 6812), (Scheme::MlDsa44Ed25519, 8124), (Scheme::Blincs, 6828)] {
+        let hot = SecretKey::derive(scheme, &[4; 32], 1).unwrap().public_key();
+        let certificate = sign(CHAIN, 1, hot.clone(), cold_identity().intent_commitment);
+        assert_eq!(certificate.to_bytes().len(), bytes, "{scheme:?}");
+        assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate.clone()), "{scheme:?} parses");
+        let expected = if scheme == NODE_HOT_KEY_SCHEME { Ok(()) } else { Err(CertificateError::UnusableHotKey) };
+        assert_eq!(certificate.check(&CHAIN), expected, "{scheme:?}");
+        assert_eq!(hot_key_is_usable(&hot), expected.is_ok(), "{scheme:?}");
+        accepted += usize::from(expected.is_ok());
+    }
+    assert_eq!(accepted, 1);
 }
 
-/// A hybrid hot key is certified, and its Ed25519 half must be a usable key: the identity point,
-/// small order, is refused.
+/// A hybrid hot key's Ed25519 half must be a usable key: the identity point, small order, is
+/// refused.
+#[cfg(feature = "expensive-signatures")]
 #[test]
-fn a_hybrid_hot_key_is_certified_and_its_ed25519_half_must_be_usable() {
-    let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 1).unwrap().public_key();
-    let certificate = sign(CHAIN, 1, hot.clone(), cold_identity().intent_commitment);
-    assert_eq!(certificate.check(&CHAIN), Ok(()));
-    assert_eq!(certificate.to_bytes().len(), 1 + 32 + 8 + (1 + HYBRID_PUBLIC_KEY_BYTES) + 49 + 32 + 6657);
-    assert_eq!(certificate.to_bytes().len(), 8124);
-    assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate));
-    let PublicKey::MlDsa44Ed25519(key) = hot else { unreachable!() };
+fn a_hybrid_hot_keys_ed25519_half_must_be_usable() {
+    let PublicKey::MlDsa44Ed25519(key) = hot(1) else { unreachable!() };
     let mut bytes = *key.as_bytes();
     bytes[HYBRID_PUBLIC_KEY_BYTES - 32..].fill(0);
     bytes[HYBRID_PUBLIC_KEY_BYTES - 32] = 1;
-    let small = PublicKey::MlDsa44Ed25519(HybridPublicKey::from_bytes(bytes));
+    let small = PublicKey::MlDsa44Ed25519(crate::bft::scheme::HybridPublicKey::from_bytes(bytes));
     let small = sign(CHAIN, 1, small, cold_identity().intent_commitment);
     assert_eq!(small.check(&CHAIN), Err(CertificateError::UnusableHotKey));
 }
 
-/// The hot and cold fields each read only their own schemes: a BLINCS key where the hot key
-/// goes, or a hybrid key where the cold key goes, does not parse.
+/// The cold field reads BLINCS keys alone: a hybrid key there does not parse. The hot field reads
+/// a key of any scheme, so a cold key put there parses, and the cold signature fails over it.
 #[test]
-fn hot_and_cold_fields_take_only_their_schemes() {
+fn the_cold_field_takes_only_a_cold_scheme() {
     let certificate = certificate();
     let cold_bytes = certificate.cold_key.to_bytes();
     let hot_bytes = certificate.hot_key.to_bytes();
+    let hybrid_bytes = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 2).unwrap().public_key().to_bytes();
     let rest = |hot: &[u8], cold: &[u8]| {
         let mut bytes = Vec::new();
         bytes.push(FORMAT);
@@ -141,8 +143,9 @@ fn hot_and_cold_fields_take_only_their_schemes() {
         bytes
     };
     assert_eq!(rest(&hot_bytes, &cold_bytes), certificate.to_bytes());
-    assert_eq!(HotKeyCertificate::from_bytes(&rest(&cold_bytes, &cold_bytes)), None, "a BLINCS hot key");
-    assert_eq!(HotKeyCertificate::from_bytes(&rest(&hot_bytes, &hot_bytes)), None, "a hybrid cold key");
+    let cold_as_hot = HotKeyCertificate::from_bytes(&rest(&cold_bytes, &cold_bytes)).expect("a cold key parses as a hot key");
+    assert!(cold_as_hot.check(&CHAIN).is_err());
+    assert_eq!(HotKeyCertificate::from_bytes(&rest(&hot_bytes, &hybrid_bytes)), None, "a hybrid cold key");
 }
 
 #[test]
@@ -158,9 +161,11 @@ fn a_published_key_reads_back() {
 /// randomness (BLINCS's own known answers hold that path). Recorded from the code: the
 /// cold key comes from BLINCS's key generation, which `scheme`'s tests hold to BLINCS's published
 /// vectors, and the commitment from the derivations `identity`'s tests hold to Python's `blake3`.
+/// The hot key is a hybrid one in every build: the layout is the same for each scheme.
 #[test]
 fn signed_bytes_are_pinned() {
-    let certificate = certificate();
+    let hybrid = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 2).unwrap().public_key();
+    let certificate = sign(CHAIN, 2, hybrid, cold_identity().intent_commitment);
     // The format, chain and version, then the tagged hybrid hot key (1,345 bytes, pinned by its
     // BLAKE3 hash), then the tagged cold key and the intent commitment.
     let signed = certificate.signed_bytes();
@@ -178,6 +183,6 @@ fn signed_bytes_are_pinned() {
     // its BLAKE3 hash: it is 8,124 bytes).
     let cold_signature = cold().sign_with_randomness(&[0x7c; 32], CONTEXT, &certificate.signed_bytes()).unwrap();
     let pinned = HotKeyCertificate { cold_signature, ..certificate };
-    assert_eq!(pinned.check(&CHAIN), Ok(()));
+    assert!(pinned.cold_key.verify(CONTEXT, &pinned.signed_bytes(), &pinned.cold_signature));
     assert_eq!(hex::encode(crate::bft::scheme::hash(&pinned.to_bytes())), "1c3037c069beee15473fdae2a62e6c9cd8b6d594a5d0415b6d61f9887f3b9ed2");
 }

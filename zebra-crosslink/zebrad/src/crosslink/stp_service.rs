@@ -840,7 +840,7 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
         ControlCmd::PrepareHotKeyCertificate { key_version } => match &shared.finalizer_key {
-            // Off the async worker: preparing derives the hybrid hot key it certifies.
+            // Off the async worker: preparing derives the hot key it certifies.
             Some(key) => match {
                 let keys = key.keys.clone();
                 tokio::task::spawn_blocking(move || keys.prepare_hot_key_certificate(key_version))
@@ -1076,11 +1076,11 @@ mod tests {
     /// A request with a cold key of `n`'s bytes for a hot key of version `version`: enough for the
     /// table, which only compares requests and their digests.
     fn cold_request(n: u8, version: u64) -> zcash_primitives::bft::cold_sign::ColdSignRequest {
-        use zcash_primitives::bft::{hot_key::UnsignedHotKeyCertificate, scheme::{ColdPublicKey, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES}};
+        use zcash_primitives::bft::{hot_key::{UnsignedHotKeyCertificate, NODE_HOT_KEY_SCHEME}, scheme::{ColdPublicKey, SecretKey, BLINCS_PUBLIC_KEY_BYTES}};
         zcash_primitives::bft::cold_sign::ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
             chain_id: [1; 32],
             key_version: version,
-            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[2; 32], 0).unwrap().public_key(),
+            hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[2; 32], 0).unwrap().public_key(),
             cold_key: ColdPublicKey::Blincs([n; BLINCS_PUBLIC_KEY_BYTES]),
             intent_commitment: [3; 32],
         })

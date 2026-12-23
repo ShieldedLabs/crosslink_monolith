@@ -456,29 +456,22 @@ TODO: How is the value of $\sigma$ chosen for Mainnet?
 
 ### Finalizer keys and signatures
 
-A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature
-scheme (BLINCS), which rests on hash functions alone and so survives a break of the hot signature
-schemes. It signs hot-key certificates and nothing else. The finalizer's identity is derived from its cold
-key (see Finalizer identities): bonds are delegated to the identity (finalizers
-[^crosslink-staking-finalizers]), rosters list it, and slash forks terminate it.
+A finalizer is identified by a long-lived cold key, which signs hot-key certificates and nothing
+else. The finalizer's identity is derived from its cold key (see Finalizer identities): bonds are
+delegated to the identity (finalizers [^crosslink-staking-finalizers]), rosters list it, and slash
+forks terminate it.
 
-A finalizer votes and signs proposals with a hot key. A hot key is a pair of keys, one Ed25519 and
-one ML-DSA-44. A signature by a hot key consists of a signature under each, and is valid only if
-both are valid. A break of one scheme alone therefore forges nothing. No signature scheme that uses
-floating-point arithmetic is used. A finalizer holds one hot key in force at each BFT height. Two
-votes at one height under different hot keys are equivocation, judged by finalizer and not by key
-(equivocation [^crosslink-bft-protocol-equivocation]).
+A finalizer votes and signs proposals with a hot key. Cold keys and hot keys are keys of one
+signature scheme, BLINCS, which rests on hash functions alone. A finalizer holds one hot key in
+force at each BFT height. Two votes at one height under different hot keys are equivocation, judged
+by finalizer and not by key (equivocation [^crosslink-bft-protocol-equivocation]).
 
 | Key or signature | Size in bytes |
 |---|---|
-| Ed25519 public key | 32 |
-| Ed25519 signature | 64 |
-| ML-DSA-44 public key | 1,312 |
-| ML-DSA-44 signature | 2,420 |
-| Hot key | 1,344 |
-| Hot signature | 2,484 |
+| Hot key or cold key | 48 |
+| Hot signature or cold signature | 6,656 |
 
-TODO: Sizes and encodings of the cold key and the cold signature.
+TODO: Encodings of the keys and signatures, and a reference that defines BLINCS.
 
 A finalizer puts a hot key in force with a hot-key certificate, which consists of
 
@@ -652,9 +645,9 @@ only if all of the following hold.
    $V$.
 3. The stake of the signers is at least $\lfloor 2S/3 \rfloor + 1$, that is, more than two thirds of
    $S$.
-4. Every signature is valid under the hot key that $V$ names for its signer, over the precommit vote
-   for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of
-   $H$.
+4. Every signature is valid under the hot key that $V$ names for its signer, as a precommit for the
+   TFC's hash at $H$, in the round the fat pointer names and under the vote namespace of $H$ (votes
+   [^crosslink-bft-protocol-votes]).
 5. No bit of its bitmap is set at position $\mathsf{ROSTER\_SIZE}$ or above (the voting roster
    [^crosslink-staking-voting-roster]).
 
@@ -671,8 +664,7 @@ MAY include them all in a block that names a TFC its parent does not name (see V
 proof-of-work blocks).
 
 A certificate does not carry the public keys of its signers. It names each signer by its position in
-$V$, and the keys come from the roster. Hot public keys are
-1,344 bytes, and carrying them would double a certificate.
+$V$, and the keys come from the roster.
 
 The null fat pointer names no TFC. It is all zero bytes in its fixed part and its bitmap, with no
 signatures. The fat pointer that names the genesis TFC has height 0 and round 0 and no signatures:
@@ -698,7 +690,7 @@ finalizer signed, the bitmap is all zero and no signature follows. A decoder rea
 signatures as bits are set, so a bitmap whose bits do not count the signatures does not decode. Rule
 5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of the BFT height.
 
-TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (2,484 bytes of hot signature each).
+TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (6,656 bytes of hot signature each).
 
 ### Block header encoding
 
@@ -1377,9 +1369,10 @@ its $\mathsf{fin}$ is at or above that block, and the time of $\mathsf{fin}$ is 
 
 ## Rationale for finalizer keys and rotation
 
-A hash-based cold key survives a break of the hot schemes and can sign a finalizer's move to a
-replacement scheme. A hot key is a hybrid so that a break of one scheme alone does not forge a vote.
-The cold signature covers every field of a certificate, since signing only the new hot key would let
+A cold key can be kept offline, so that a thief of the hot key cannot rotate it. Both keys are BLINCS
+keys because it rests on hash functions alone, which quantum computers are not expected to break,
+and because a recursive proof can stand for many of its signatures. Lattice signatures such as
+ML-DSA-44 are smaller, but far costlier to prove. The cold signature covers every field of a certificate, since signing only the new hot key would let
 an old signed key be attached to a new key version and put a stolen key back in force; the genesis
 block hash is signed so a certificate on a test network does not replay on another. A retired hot key
 keeps its force for evidence of equivocation, and the one-third bound counts every ballot of the

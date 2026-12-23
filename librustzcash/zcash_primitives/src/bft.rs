@@ -958,6 +958,7 @@ pub mod address;
 pub mod hot_key;
 pub mod cold_sign;
 pub mod fat_pointer_history;
+pub mod proof_input;
 
 pub use address::{AddressError, FinalizerAddress};
 use fat_pointer_history::{root_from_path, History, Layer, Leaf};
