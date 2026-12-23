@@ -51,6 +51,7 @@ pub mod flyclient;
 mod proof_program;
 pub mod proof_sync;
 mod proof_threads;
+pub mod certificate_sync;
 pub mod signing_image;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
@@ -89,8 +90,12 @@ const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
 const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
 const PACKET_TYPE_CERT_PROOF_REQ:    u8 = 0x47;
 const PACKET_TYPE_CERT_PROOF:        u8 = 0x48;
+const PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES:       u8 = 0x49;
+const PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES: u8 = 0x4A;
+const PACKET_TYPE_CERT_SIGNATURES_REQ:              u8 = 0x4B;
+const PACKET_TYPE_CERT_SIGNATURES:                  u8 = 0x4C;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
-const_assert!(PACKET_TYPE_CERT_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
+const_assert!(PACKET_TYPE_CERT_SIGNATURES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 // Indexed by the whole type byte, so every byte has an entry.
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -116,6 +121,10 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
     names[PACKET_TYPE_CERT_PROOF_REQ    as usize] = "CERT_PROOF_REQ";
     names[PACKET_TYPE_CERT_PROOF        as usize] = "CERT_PROOF";
+    names[PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES       as usize] = "BFT_REQ_WITHOUT_SIGNATURES";
+    names[PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES as usize] = "BFT_DECISIONS_WITHOUT_SIGNATURES";
+    names[PACKET_TYPE_CERT_SIGNATURES_REQ              as usize] = "CERT_SIGNATURES_REQ";
+    names[PACKET_TYPE_CERT_SIGNATURES                  as usize] = "CERT_SIGNATURES";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -735,12 +744,45 @@ const BFT_CATCH_UP_SLACK: u64 = 3;
 /// A BFT_REQ unanswered for this long is sent again, to another peer if one has the heights. The
 /// first stays open for its answer until the block-response deadline: a slow answer is no fault.
 const BFT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The newest heights of a peer's decided chain are asked for with their signatures: a prover
+/// proves whole runs of heights once they are decided, and a node at the tip has to propose and
+/// build blocks with certificates that have signatures.
+const BFT_HEIGHTS_ASKED_IN_FULL: u64 = 16;
+/// Bytes of stored decisions read at most to answer one request for decisions without signatures,
+/// whose answer is far smaller than what is read for it.
+const BFT_WITHOUT_SIGNATURES_READ_BUDGET: usize = 16 << 20;
 /// A peer's advertised BFT length counts towards holding tenderlink back only if it answered a
 /// BFT_REQ of ours this recently: a length nobody serves holds nothing.
 const BFT_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 /// A node restarting with a stored BFT chain holds tenderlink back at most this long, waiting to
 /// hear from peers whether it is behind.
 const BFT_STARTUP_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn heights_from(from: u64) -> impl Iterator<Item = zcash_primitives::bft::BftHeight64> {
+    (from..).map(zcash_primitives::bft::BftHeight64)
+}
+
+/// The answer to a request for `count` decisions from `from` on without their signatures, of the
+/// `available` this node has decided from there. Each decision goes with the certificate the next
+/// TFC carries for it, where there is a next one: that is the one proofs cover.
+fn decisions_without_signatures(
+    db: &crate::service::finalized_state::ZebraDb,
+    from: zcash_primitives::bft::BftHeight,
+    count: u32,
+    available: u64,
+) -> Option<Vec<u8>> {
+    let with_next = u64::from(count).saturating_add(1).min(available) as u32;
+    let decisions = db.bft_decisions(from, with_next, BFT_WITHOUT_SIGNATURES_READ_BUDGET);
+    // The last one read is sent only with nothing after it to read, or nothing else to send.
+    let last_too = decisions.len() == 1 || decisions.len() as u64 == available;
+    let sent = (decisions.len() - usize::from(!last_too && !decisions.is_empty())).min(count as usize);
+    (sent > 0).then(|| {
+        let carried = |i: usize| decisions.get(i + 1).map_or(&decisions[i].fat_pointer, |next| &next.block.previous_block_fat_ptr);
+        bft_sync::bft_decisions_without_signatures_packet(
+            heights_from(u64::from(from.0)).zip(0..sent).map(|(height, i)| (height, &decisions[i].block, carried(i))),
+        )
+    })
+}
 
 /// The peers that hold decided height `want` and are not backing off, in a stable order for the
 /// round-robin that picks which one to ask.
@@ -2500,11 +2542,15 @@ pub fn sync(
     // Decided BFT heights fetched from peers and waiting for their snapshot, and the BFT_REQs still
     // open for an answer: (peer, first height asked for, count, when).
     let mut bft_fetched: std::collections::BTreeMap<zcash_primitives::bft::BftHeight64, (ConnectionKey, bft_sync::WireDecision)> = std::collections::BTreeMap::new();
-    let mut bft_requests: Vec<(ConnectionKey, u64, u16, std::time::Instant)> = Vec::new();
+    // The flag: asked for without signatures.
+    let mut bft_requests: Vec<(ConnectionKey, u64, u16, bool, std::time::Instant)> = Vec::new();
+    let mut signature_fallback = certificate_sync::Fallback::default();
+    let mut signature_request_cursor = 0usize;
     let mut bft_request_cursor = 0usize;
     let mut bft_peer_rejections: HashMap<ConnectionKey, Rejection> = HashMap::new();
     // BFT_REQs received, served under the block-response backpressure: at most one per peer.
-    let mut bft_requests_to_serve: Vec<(ConnectionKey, u64, u16)> = Vec::new();
+    let mut bft_requests_to_serve: Vec<(ConnectionKey, u64, u16, bool)> = Vec::new();
+    let mut signature_requests_to_serve: Vec<(ConnectionKey, Vec<certificate_sync::CertificateId>)> = Vec::new();
 
     // Stop only between writes. A commit and its chain/BFT bookkeeping finish
     // together on this thread; dropping it mid-commit is never a shutdown path.
@@ -2674,7 +2720,13 @@ pub fn sync(
 
             let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
                 let block = read_state.block_from_any_chain(hash.into())?;
-                let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
+                let serialized = match block.zcash_serialize_to_vec() {
+                    Ok(serialized) => serialized,
+                    Err(error) => {
+                        tracing::warn!(name: "sync.block_not_served", %hash, %error);
+                        return None;
+                    }
+                };
                 assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
                 Some(serialized)
             }) else { continue };
@@ -2704,7 +2756,7 @@ pub fn sync(
         // Decided BFT heights asked for, under the same backpressure: a response is built only
         // when the peer's backlog leaves room for the largest one. A skipped request is not lost:
         // the requester asks again, or another peer, after its timeout.
-        for (connection_key, from, count) in bft_requests_to_serve.drain(..) {
+        for (connection_key, from, count, without_signatures) in bft_requests_to_serve.drain(..) {
             if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
                 continue;
             }
@@ -2726,14 +2778,40 @@ pub fn sync(
             // During recovery, never serve a corrupt row or its unverified successors.
             let available = bft::decided_len().saturating_sub(from);
             let count = u64::from(count).min(available) as u32;
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
-            if decisions.is_empty() {
-                continue;
-            }
-            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| (zcash_primitives::bft::BftHeight64(from + i as u64), &d.block, &d.fat_pointer)));
+            let db = &block_writer.finalized_state.db;
+            let packet = if without_signatures {
+                decisions_without_signatures(db, from_height, count, available)
+            } else {
+                let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
+                // This node may have taken a certificate on a proof. It answers with the heights below
+                // that, or not at all, and the requester asks another peer.
+                let whole = decisions.iter().take_while(|decision| decision.holds_signatures()).count();
+                (whole > 0).then(|| bft_sync::bft_decisions_packet(heights_from(from).zip(&decisions[..whole]).map(|(height, d)| (height, &d.block, &d.fat_pointer))))
+            };
+            let Some(packet) = packet else { continue };
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);
+        }
+        // Signatures asked for by digest, under the same backpressure.
+        for (connection_key, wanted) in signature_requests_to_serve.drain(..) {
+            if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
+                continue;
+            }
+            let reserved = reserved_send_bytes.entry(connection_key).or_insert(0);
+            let is_synthetic = synthetic_peers.iter().any(|p| p.address.connection_key() == connection_key);
+            if !is_synthetic && network_thread_handle.send_budget(connection_key, Channel::Bulk) < reserved.saturating_add(bft_sync::DECISIONS_MESSAGE_BUDGET as u64) {
+                deferred_block_responses += 1;
+                continue;
+            }
+            let db = &block_writer.finalized_state.db;
+            let decided = bft::decided_len();
+            let found = wanted.iter().filter(|wanted| wanted.height.0 < decided).filter_map(|wanted| {
+                db.bft_certificate_with_signatures(zcash_primitives::bft::BftHeight::try_from(wanted.height).ok()?, wanted.signatures_digest)
+            });
+            let Some(packet) = certificate_sync::signatures_packet(found) else { continue };
+            *reserved += packet.len() as u64;
+            bulk_packets_to_send.push((connection_key, packet));
         }
         // Proofs of certificates asked for, under the same backpressure.
         for (connection_key, chain, index) in proof_requests_to_serve.drain(..) {
@@ -3399,6 +3477,15 @@ pub fn sync(
             // not already waited on, so a silent or slow peer cannot hold up the fetch. With no
             // other, a waited-on peer is asked again: delivery is best-effort, the ask may be lost.
             let holders = bft_holders(&peers, &bft_peer_rejections, want);
+            // Where a proof can stand for them, decisions are asked for without their signatures.
+            let their_len_in_proofs = |key: &ConnectionKey| {
+                let peer = peers.get(key).filter(|peer| peer.protocol.capabilities() & CAPABILITY_CERTIFICATE_PROOFS != 0);
+                peer.map_or(0, |peer| peer.their_bft_len.saturating_sub(BFT_HEIGHTS_ASKED_IN_FULL))
+            };
+            let proving: Vec<ConnectionKey> = holders.iter().copied().filter(|key| their_len_in_proofs(key) > want).collect();
+            let without_signatures =
+                proof_threads.verifies() && !signature_fallback.is_in_full(now) && !proving.is_empty() && bft_runner.next_height_is_provable();
+            let holders = if without_signatures { proving } else { holders };
             let unasked: Vec<ConnectionKey> = holders.iter().copied().filter(|key| !bft_requests.iter().any(|(asked, ..)| asked == key)).collect();
             let holders = if unasked.is_empty() { holders } else { unasked };
             if let (false, true) = (holders.is_empty(), room > 0) {
@@ -3406,8 +3493,36 @@ pub fn sync(
                 bft_request_cursor = bft_request_cursor.wrapping_add(1);
                 // A u16 count, at most the per-message cap.
                 let count = room.min(u64::from(bft_sync::MAX_DECISIONS_PER_MESSAGE)) as u16;
-                packets_to_send.push((key, bft_sync::bft_req_packet(want, count)));
-                bft_requests.push((key, want, count, now));
+                let (count, packet) = if without_signatures {
+                    let count = (their_len_in_proofs(&key) - want).min(u64::from(count)) as u16;
+                    (count, bft_sync::bft_req_without_signatures_packet(want, count))
+                } else {
+                    (count, bft_sync::bft_req_packet(want, count))
+                };
+                packets_to_send.push((key, packet));
+                bft_requests.push((key, want, count, without_signatures, now));
+            }
+        }
+        // No proof has come for the next height: get its signatures.
+        let next_height = bft::next_height();
+        let lacking = bft_fetched.get(&next_height).is_some_and(|(_, decision)| bft_runner.lacks_signatures(decision));
+        match signature_fallback.step(lacking.then_some(next_height), now) {
+            certificate_sync::Step::Wait => {}
+            certificate_sync::Step::AskForSignatures => {
+                let wanted = certificate_sync::certificates_without_signatures(bft_fetched.values().map(|(_, decision)| decision));
+                let mut holders = bft_holders(&peers, &bft_peer_rejections, next_height.0);
+                holders.retain(|key| peers.get(key).is_some_and(|peer| peer.protocol.capabilities() & CAPABILITY_CERTIFICATE_PROOFS != 0));
+                if !holders.is_empty() && !wanted.is_empty() {
+                    let key = holders[signature_request_cursor % holders.len()];
+                    signature_request_cursor = signature_request_cursor.wrapping_add(1);
+                    tracing::info!(name: "proofs.asking_for_signatures", peer = ?key, %next_height, certificates = wanted.len());
+                    packets_to_send.push((key, certificate_sync::signatures_request_packet(&wanted)));
+                }
+            }
+            certificate_sync::Step::FetchInFull => {
+                tracing::warn!(name: "proofs.fetching_in_full", %next_height, "neither a proof nor signatures came for the decisions held; fetching them again whole");
+                bft_fetched.retain(|_, (_, decision)| decision.holds_signatures());
+                bft_requests.retain(|&(_, _, _, without_signatures, _)| !without_signatures);
             }
         }
 
@@ -4206,17 +4321,42 @@ pub fn sync(
                 };
                 peer.their_bft_len = their_bft_len;
 
-            } else if packet_type == PACKET_TYPE_BFT_REQ {
+            } else if packet_type == PACKET_TYPE_CERT_SIGNATURES_REQ {
+                let Some(wanted) = some_or_kill!(certificate_sync::read_signatures_request(msg), "Malformed CERT_SIGNATURES_REQ") else {
+                    continue 'process_packets;
+                };
+                signature_requests_to_serve.retain(|(key, _)| *key != connection_key);
+                signature_requests_to_serve.push((connection_key, wanted));
+
+            } else if packet_type == PACKET_TYPE_CERT_SIGNATURES {
+                // Unasked for, or too late to be wanted.
+                if !signature_fallback.is_asking() {
+                    continue 'process_packets;
+                }
+                let Some(certificates) = some_or_kill!(certificate_sync::read_signatures(msg), "Malformed CERT_SIGNATURES") else {
+                    continue 'process_packets;
+                };
+                if certificate_sync::fill_in_signatures(bft_fetched.values_mut().map(|(_, decision)| decision), &certificates) > 0 {
+                    signature_fallback.on_signatures();
+                }
+
+            } else if packet_type == PACKET_TYPE_BFT_REQ || packet_type == PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES {
                 let Some((from, count)) = some_or_kill!(bft_sync::read_bft_req(msg), "Malformed BFT_REQ") else {
                     continue 'process_packets;
                 };
                 // Served after this tick's block responses, under the same backpressure; a newer
                 // request from the same peer replaces an unserved one.
                 bft_requests_to_serve.retain(|(key, ..)| *key != connection_key);
-                bft_requests_to_serve.push((connection_key, from, count));
+                bft_requests_to_serve.push((connection_key, from, count, packet_type == PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES));
 
-            } else if packet_type == PACKET_TYPE_BFT_DECISIONS {
-                let Some(decisions) = some_or_kill!(bft_sync::read_bft_decisions(msg), "Malformed BFT_DECISIONS") else {
+            } else if packet_type == PACKET_TYPE_BFT_DECISIONS || packet_type == PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES {
+                let without_signatures = packet_type == PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES;
+                // Taken only as the answer to a request.
+                if without_signatures && !bft_requests.iter().any(|&(key, _, _, without, _)| key == connection_key && without) {
+                    continue 'process_packets;
+                }
+                let read = if without_signatures { bft_sync::read_bft_decisions_without_signatures(msg) } else { bft_sync::read_bft_decisions(msg) };
+                let Some(decisions) = some_or_kill!(read, "Malformed BFT_DECISIONS") else {
                     continue 'process_packets;
                 };
                 if bft::bft_is_dropped() {
@@ -4224,8 +4364,10 @@ pub fn sync(
                 }
                 let next = bft::decided_len();
                 let first_fetchable = if bft_runner.rules.fetches_genesis() { 0 } else { 1 };
-                let requested = bft_requests.iter().position(|&(key, from, ..)| key == connection_key && decisions.first().is_some_and(|d| d.height.0 == from));
-                if let Some((_, from, count, _)) = requested.map(|i| bft_requests.swap_remove(i)) {
+                let requested = bft_requests.iter().position(|&(key, from, _, without, _)| {
+                    key == connection_key && without == without_signatures && decisions.first().is_some_and(|d| d.height.0 == from)
+                });
+                if let Some((_, from, count, ..)) = requested.map(|i| bft_requests.swap_remove(i)) {
                     // The answer to a request still open, however late: keep the heights asked
                     // for, and who sent them.
                     for decision in decisions {
@@ -4238,12 +4380,12 @@ pub fn sync(
                             if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer served") {
                                 note_rejection(&mut bft_peer_rejections, connection_key);
                             }
-                        } else if height.0 < next + BFT_FETCH_AHEAD {
+                        } else if height.0 < next + BFT_FETCH_AHEAD && (decision.holds_signatures() || !bft_fetched.contains_key(&height)) {
                             bft_fetched.insert(height, (connection_key, decision));
                         }
                     }
                     peer.bft_answered_at = Some(clock());
-                } else {
+                } else if !without_signatures {
                     // Not asked for: a decision for our next height that can be stored at once is
                     // as good as one we asked for, since its certificate vouches for it. Nothing
                     // else is kept, so no peer can occupy the fetch window with what it chooses.

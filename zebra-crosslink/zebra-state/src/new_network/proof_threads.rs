@@ -8,9 +8,11 @@
 //! shorter proofs.
 //!
 //! The verifier asks peers for proofs of the entries ahead of this node's own, checks them, and
-//! keeps their statements. When this node reaches an entry it checks that the statement it
-//! computes itself is among those kept, and asks nothing more of a peer whose proof was of
-//! something else.
+//! keeps their statements ([`PROVEN`]), by which the sync loop takes certificates that came without
+//! their signatures. When this node reaches an entry it checks that the statement it computes itself
+//! is among those kept, and asks nothing more of a peer whose proof was of something else. A proof
+//! whose every statement is this node's own goes to the same store ([`Keeping`]), so a node that
+//! synced by proofs can serve them in turn.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,8 +29,8 @@ use zebra_chain::shutdown::is_shutting_down;
 use super::bft::{bft_chain, decided_block, VotingRoster};
 use super::proof_program::{Error, ProofProgram};
 use super::proof_sync::{
-    proof_packet, proof_request_packet, prover_input_of, read_proof, statement_of, CertificateProof, Chain, ProvenStatements, Statement,
-    MAX_PROOF_BYTES, MAX_STATEMENTS,
+    proof_packet, proof_request_packet, prover_input_of, read_proof, statement_of, CertificateProof, Chain, Statement, MAX_PROOF_BYTES,
+    MAX_STATEMENTS, PROVEN,
 };
 use crate::{service::finalized_state::ZebraDb, HashOrHeight};
 
@@ -42,8 +44,9 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 const SILENT_PEER_WAIT: Duration = Duration::from_secs(60);
 /// How far past this node's own entries it asks for proofs.
 const ASK_AHEAD: u64 = 64;
-/// Statements kept: many times what both chains' [`ASK_AHEAD`] can bring.
-const STATEMENTS_KEPT: usize = 1024;
+/// Most verified proofs of one chain held in memory until this node reaches their entries. One past
+/// it still vouches for its certificates and is not stored.
+const PROOFS_HELD: usize = 16;
 /// How many more final PoW blocks than this node a peer must have to be asked about them.
 const POW_ASK_LEAD: u32 = 16;
 /// Messages queued to the verifier at most. Past it they are dropped.
@@ -114,9 +117,12 @@ impl OwnEntries {
     }
 }
 
-/// The proofs this node made, a file each, named by chain and first entry.
+/// The proofs this node made, and those it verified and found to be of its own entries: a file each,
+/// named by chain and first entry.
 struct ProofStore {
     dir: PathBuf,
+    /// Held while a file is written: the prover and the verifier can have a proof of the same entries.
+    writing: Mutex<()>,
     /// The proofs whose statements this node has compared with its own since it started: their
     /// lengths, by chain and first entry. Only these are served.
     served: Mutex<BTreeMap<(Chain, u64), u64>>,
@@ -137,6 +143,7 @@ impl ProofStore {
     }
 
     fn write(&self, proof: &CertificateProof) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap();
         fs::create_dir_all(&self.dir)?;
         let path = self.path(proof.chain, proof.first);
         let partial = path.with_extension("partial");
@@ -197,7 +204,8 @@ impl Run {
                 continue;
             }
             let mut proofs = Vec::new();
-            for (entry, statement) in self.entries[at..].iter().zip(&provable) {
+            let signed = self.entries[at..].iter().take_while(|entry| entry.pointer.certificate.holds_signatures());
+            for (entry, statement) in signed.zip(&provable) {
                 match prove_entry(program, entry, statement)? {
                     Some(proof) => proofs.push(proof),
                     None => {
@@ -366,10 +374,52 @@ impl Asking {
     }
 }
 
-fn verify_all(program: PathBuf, inbox: &Receiver<ToVerifier>, requests: &Sender<(ConnectionKey, Chain, u64)>, db: &ZebraDb) {
+/// Verified proofs on their way to the store, each with how many of its statements this node has
+/// found to be its own, from the first on.
+#[derive(Default)]
+struct Keeping {
+    held: Vec<(CertificateProof, usize)>,
+}
+
+impl Keeping {
+    fn on_verified(&mut self, proof: CertificateProof) {
+        if self.held.len() < PROOFS_HELD {
+            self.held.push((proof, 0));
+        }
+    }
+
+    /// This node reached entry `index`, and `statement` is its own for it. The proofs it has now
+    /// found to be of its own entries throughout. A proof with any other statement, or that starts
+    /// before an entry seen here, is dropped.
+    fn on_own_entry(&mut self, index: u64, statement: Option<&Statement>) -> Vec<CertificateProof> {
+        let mut own = Vec::new();
+        for (proof, mut matched) in std::mem::take(&mut self.held) {
+            if index >= proof.first {
+                if index != proof.first + matched as u64 || statement != Some(&proof.statements[matched]) {
+                    continue;
+                }
+                matched += 1;
+            }
+            if matched == proof.statements.len() {
+                own.push(proof);
+            } else {
+                self.held.push((proof, matched));
+            }
+        }
+        own
+    }
+}
+
+fn verify_all(
+    program: PathBuf,
+    store: &ProofStore,
+    inbox: &Receiver<ToVerifier>,
+    requests: &Sender<(ConnectionKey, Chain, u64)>,
+    db: &ZebraDb,
+) {
     let mut program = ProofProgram::new(program);
-    let mut proven = ProvenStatements::new(STATEMENTS_KEPT);
-    let mut chains = [Chain::Tfc, Chain::Pow].map(|chain| (OwnEntries::new(chain, db.clone()), Asking::new(chain)));
+    let mut chains =
+        [Chain::Tfc, Chain::Pow].map(|chain| (OwnEntries::new(chain, db.clone()), Asking::new(chain), Keeping::default()));
     let mut peers: Vec<ProofPeer> = Vec::new();
     // Peers that sent a false proof, or a true one of something other than the certificates of the
     // chain this node came to hold.
@@ -383,13 +433,18 @@ fn verify_all(program: PathBuf, inbox: &Receiver<ToVerifier>, requests: &Sender<
                 peers = now;
             }
             Ok(ToVerifier::Proof { from, proof }) => {
-                if let Some((_, asking)) = chains.iter_mut().find(|(_, asking)| asking.chain == proof.chain) {
+                if let Some((_, asking, keeping)) = chains.iter_mut().find(|(_, asking, _)| asking.chain == proof.chain) {
                     if asking.is_answer(from, &proof) {
                         match program.verify(&proof.statements, &proof.proof) {
                             Ok(()) => {
                                 tracing::info!(name: "proofs.verified", peer = ?from, chain = ?proof.chain, first = proof.first, entries = proof.statements.len(), bytes = proof.proof.len());
                                 asking.on_verified(from, &proof);
-                                proof.statements.iter().for_each(|statement| proven.insert(*statement));
+                                {
+                                    let mut proven = PROVEN.lock().unwrap();
+                                    proof.statements.iter().for_each(|statement| proven.insert(*statement));
+                                }
+                                keeping.on_verified(proof);
+                                super::wake_sync_thread();
                             }
                             Err(Error::Refused(why)) => {
                                 tracing::warn!(name: "proofs.false_proof", peer = ?from, chain = ?proof.chain, first = proof.first, why);
@@ -407,12 +462,24 @@ fn verify_all(program: PathBuf, inbox: &Receiver<ToVerifier>, requests: &Sender<
             Err(RecvTimeoutError::Disconnected) => return,
         }
 
-        for (own, asking) in &mut chains {
+        for (own, asking, keeping) in &mut chains {
             loop {
                 let index = own.index;
                 let Some(entry) = own.next() else { break };
+                let statement = statement_of(&entry.pointer, &entry.voting);
+                // One stored before this node restarted.
+                if let Some(stored) = store.read(asking.chain, index) {
+                    keeping.on_verified(stored);
+                }
+                for proof in keeping.on_own_entry(index, statement.as_ref()) {
+                    let is_stored = store.read(proof.chain, proof.first).as_ref() == Some(&proof);
+                    match if is_stored { Ok(()) } else { store.write(&proof) } {
+                        Ok(()) => store.serve(&proof),
+                        Err(error) => tracing::warn!(name: "proofs.not_stored", ?error, chain = ?proof.chain, first = proof.first),
+                    }
+                }
                 let Some(from) = asking.on_own_entry(index) else { continue };
-                if statement_of(&entry.pointer, &entry.voting).is_some_and(|statement| proven.contains(&statement)) {
+                if statement.is_some_and(|statement| PROVEN.lock().unwrap().contains(&statement)) {
                     tracing::info!(name: "proofs.covered", chain = ?asking.chain, entry = index);
                 } else {
                     tracing::warn!(name: "proofs.other_certificate", peer = ?from, chain = ?asking.chain, entry = index, "a peer proved another certificate than the chain holds");
@@ -452,27 +519,30 @@ struct Verifier {
 
 /// The sync loop's end of the threads. Without either program it does nothing.
 pub(super) struct ProofThreads {
-    store: Option<Arc<ProofStore>>,
+    store: Arc<ProofStore>,
     verifier: Option<Verifier>,
 }
 
 pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThreads {
-    let store = config.certificate_prover.clone().map(|program| {
-        let store = Arc::new(ProofStore { dir: config.cache_dir.join("certificate_proofs"), served: Mutex::default() });
-        let (threads_store, db) = (store.clone(), db.clone());
+    let store = Arc::new(ProofStore {
+        dir: config.cache_dir.join("certificate_proofs"),
+        writing: Mutex::default(),
+        served: Mutex::default(),
+    });
+    if let Some(program) = config.certificate_prover.clone() {
+        let (store, db) = (store.clone(), db.clone());
         std::thread::Builder::new()
             .name("certificate prover".to_owned())
-            .spawn(move || prove_all(program, &threads_store, db))
+            .spawn(move || prove_all(program, &store, db))
             .expect("a thread starts");
-        store
-    });
+    }
     let verifier = config.certificate_verifier.clone().map(|program| {
         let (to, inbox) = std::sync::mpsc::sync_channel(VERIFIER_QUEUE);
         let (requests_to, requests) = std::sync::mpsc::channel();
-        let db = db.clone();
+        let (store, db) = (store.clone(), db.clone());
         std::thread::Builder::new()
             .name("proof verifier".to_owned())
-            .spawn(move || verify_all(program, &inbox, &requests_to, &db))
+            .spawn(move || verify_all(program, &store, &inbox, &requests_to, &db))
             .expect("a thread starts");
         Verifier { to, requests, peers_told_at: None }
     });
@@ -482,7 +552,12 @@ pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThread
 impl ProofThreads {
     /// The message that answers a request for the proof of entry `index`, if this node has one.
     pub fn packet(&self, packet_type: u8, chain: Chain, index: u64) -> Option<Vec<u8>> {
-        self.store.as_ref()?.packet(packet_type, chain, index)
+        self.store.packet(packet_type, chain, index)
+    }
+
+    /// Whether this node asks for proofs and checks them.
+    pub fn verifies(&self) -> bool {
+        self.verifier.is_some()
     }
 
     /// Hands the verifier a proof a peer sent.
@@ -538,6 +613,45 @@ mod tests {
         Silent,
         /// Proves certificates that are not the chain's.
         Liar,
+    }
+
+    /// A proof goes to the store once this node has passed every entry of it, and only if each
+    /// statement is its own: over random proofs that overlap, arrive early or late, and lie.
+    #[test]
+    fn only_proofs_of_this_nodes_own_entries_are_kept() {
+        let mut rng = seeded();
+        let (mut kept, mut lies) = (0, 0);
+        for _ in 0..2_000 {
+            let len = rng.gen_range(1..80u64);
+            let truth = proof_of(Chain::Tfc, 0, len).statements;
+            let mut keeping = Keeping::default();
+            // The proofs that must be kept, by their last entry.
+            let mut due: Vec<(u64, CertificateProof)> = Vec::new();
+            for index in 0..len {
+                while rng.gen_bool(0.3) && keeping.held.len() < PROOFS_HELD {
+                    let first = rng.gen_range(index.saturating_sub(4)..index + 12);
+                    let end = first + rng.gen_range(1..=MAX_STATEMENTS as u64);
+                    let mut proof = proof_of(Chain::Tfc, first, end);
+                    let lie = rng.gen_ratio(1, 3);
+                    if lie {
+                        let at = rng.gen_range(0..proof.statements.len());
+                        proof.statements[at][rng.gen_range(0..STATEMENT_BYTES)] ^= 1 << rng.gen_range(0..8);
+                        lies += 1;
+                    }
+                    if !lie && first >= index {
+                        due.push((end - 1, proof.clone()));
+                    }
+                    keeping.on_verified(proof);
+                }
+                let mut stored = keeping.on_own_entry(index, Some(&truth[index as usize]));
+                let mut expected: Vec<_> = due.iter().filter(|(last, _)| *last == index).map(|(_, proof)| proof.clone()).collect();
+                stored.sort_by_key(|proof| proof.first);
+                expected.sort_by_key(|proof| proof.first);
+                assert_eq!(stored, expected);
+                kept += stored.len();
+            }
+        }
+        assert!(kept > 1_000 && lies > 1_000, "kept {kept}, lies {lies}");
     }
 
     /// A node that syncs past random peers over random splits of the runs: it has one request out

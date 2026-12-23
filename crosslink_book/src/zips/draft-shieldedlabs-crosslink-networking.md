@@ -215,6 +215,10 @@ ignores.
 | 0x46 | Proof | bulk | The samples. |
 | 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
 | 0x48 | Certificate proof | bulk | The proof, with what it proves. |
+| 0x49 | BFT request without signatures | control | Asks for a range of decided heights without signatures. |
+| 0x4A | BFT decisions without signatures | bulk | Decided heights, each certificate with a digest of its signatures. |
+| 0x4B | Signatures request | control | Asks for the signatures of certificates, by digest. |
+| 0x4C | Signatures | bulk | Certificates with their signatures. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -423,10 +427,10 @@ A BFT request (type byte 0x41) has
 | First height | 8 | unsigned integer | The first BFT height wanted. |
 | Count | 2 | unsigned integer | The number of heights wanted; a count over $\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$ is read as that maximum. |
 
-A node that receives a request and has decided the first height answers with a BFT decisions message
-holding consecutive decided heights from the first requested, as many as it holds up to the count
-and the message's size limit, and at least the first, however large. A node that has not decided the
-first height sends nothing.
+A node that receives a request and holds the decision of the first height with its signatures answers
+with a BFT decisions message holding consecutive decided heights from the first requested, as many as
+it holds with their signatures up to the count and the message's size limit, and at least the first,
+however large. A node that does not hold the first so sends nothing.
 
 A BFT decisions message (type byte 0x42) is a 2-byte count of decisions, at most
 $\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$, and the decisions, whose heights are consecutive: each is
@@ -560,7 +564,9 @@ follow such a chain, even a heavier one.
 ## Proofs of certificates
 
 TODO: The certificate proof request (type byte 0x47) and certificate proof (type byte 0x48), the two
-chains of certificates they number, and what a receiver checks: `proof_sync.rs` and `proof_threads.rs` in
+chains of certificates they number, what a receiver checks, the messages that carry decisions without
+signatures and signatures by digest (type bytes 0x49 to 0x4C), and when a proof stands for signatures:
+`proof_sync.rs`, `proof_threads.rs`, `bft_sync.rs` and `certificate_sync.rs` in
 `zebra-crosslink/zebra-state/src/new_network/`, and `librustzcash/zcash_primitives/src/bft/proof_input.rs`.
 
 ## Peer identity and handshake

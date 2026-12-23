@@ -14,14 +14,16 @@
 //! it computes the certificate's statement itself and looks it up. It cannot compute eight ahead,
 //! because each height's roster depends on the TFCs before it.
 //!
-//! No consensus rule reads a proof. A certificate with no proven statement needs its signatures.
+//! A certificate is valid by its signatures, or by a proven statement where this node has it without
+//! them ([`judge`]). With neither it is undetermined, and waits for one of the two.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::{LazyLock, Mutex};
 
 use zcash_primitives::bft::proof_input::{self, STATEMENT_BYTES};
 use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, PubKeyID};
 
-use super::bft::{names_quorum, VotingRoster};
+use super::bft::{certificate_is_valid, names_quorum, VotingRoster};
 use super::bft_sync::Reader;
 
 pub type Statement = [u8; STATEMENT_BYTES];
@@ -30,6 +32,12 @@ pub type Statement = [u8; STATEMENT_BYTES];
 pub const MAX_STATEMENTS: usize = 8;
 /// Largest proof taken from a peer. The transport's message limit is 4 MiB.
 pub const MAX_PROOF_BYTES: usize = 2 << 20;
+
+/// Statements kept: many times what a syncing node asks to have proven ahead of its own entries.
+const STATEMENTS_KEPT: usize = 1024;
+
+/// The statements this node has seen proven since it started. The verifier thread fills it.
+pub(super) static PROVEN: LazyLock<Mutex<ProvenStatements>> = LazyLock::new(|| Mutex::new(ProvenStatements::new(STATEMENTS_KEPT)));
 
 /// Where a statement holds its vote's BFT height, after the namespace and the TFC hash.
 const HEIGHT_AT: usize = 64;
@@ -205,6 +213,23 @@ pub fn verdict(fat_pointer: &FatPointerToTFC, height: BftHeight64, voting: &Voti
     } else {
         Verdict::Undetermined
     }
+}
+
+/// What `fat_pointer`'s certificate for `height` is worth: by its signatures where it has them, and
+/// by the proofs this node has verified where it is without them.
+pub(super) fn judge(fat_pointer: &FatPointerToTFC, height: BftHeight64, voting: &VotingRoster) -> Verdict {
+    if !fat_pointer.certificate.holds_signatures() {
+        verdict(fat_pointer, height, voting, &PROVEN.lock().unwrap())
+    } else if certificate_is_valid(fat_pointer, height, voting) {
+        Verdict::Valid
+    } else {
+        Verdict::Invalid
+    }
+}
+
+/// Whether a quorum of `voting` can be proven: only BLINCS votes can.
+pub(super) fn is_provable(voting: &VotingRoster) -> bool {
+    voting.roster.iter().all(|member| matches!(member.hot_key, tenderlink::engine::PublicKey::Blincs(_)))
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ use zebra_chain::parameters::Network;
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
+use super::proof_sync::{judge, Verdict};
 use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
@@ -1338,9 +1339,23 @@ pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -
 }
 
 /// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
-/// round, anything. Two null pointers are equal, so a null child of a null parent is not.
+/// round, anything. Two null pointers are equal, so a null child of a null parent is not. A
+/// certificate without its signatures is compared by their digest.
 pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
-    child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
+    child.points_at_block_hash() == parent.points_at_block_hash() && !child.is_same(parent)
+}
+
+/// What the certificate `child` carries for its parent, the tip of `chain`, is worth. One without its
+/// signatures is as good as the certificate this node decided the tip by if it is the same one.
+fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHeight64, parent_voting: &VotingRoster) -> Verdict {
+    let pointer = &child.previous_block_fat_ptr;
+    if !pointer.certificate.holds_signatures()
+        && names_quorum(pointer, parent_height, parent_voting)
+        && chain.tip.as_ref().is_some_and(|tip| tip.certificate.is_same(pointer))
+    {
+        return Verdict::Valid;
+    }
+    judge(pointer, parent_height, parent_voting)
 }
 
 pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
@@ -1527,8 +1542,10 @@ pub fn admit_fat_pointer(
     // block is not verified again on each retry.
     if let Some(h) = child_index {
         let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-        if !certificate_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
-            return Some(CrosslinkVerdict::Reject);
+        match judge(child_fat_pointer, BftHeight64::from_index(h), voting) {
+            Verdict::Valid => {}
+            Verdict::Undetermined => return None,
+            Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
         }
     }
 
@@ -1612,7 +1629,7 @@ type ImportReply = tokio::sync::oneshot::Sender<Result<(), String>>;
 /// What [`BftRunner::check_decided_height`] made of a decision for a height this node decided.
 pub(super) enum DecidedCheck {
     /// The height is not decided here, or it is another genesis, which is derived and carries no
-    /// quorum to check.
+    /// quorum to check, or another block's certificate came without its signatures.
     NotChecked,
     /// The block this node decided there.
     Same,
@@ -1983,9 +2000,13 @@ impl BftRules {
                 .voting_rosters
                 .get(parent_height.index())
                 .expect("voting_rosters is indexed like blocks, and the parent is decided");
-            if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
-                return fail;
+            match judge_parent_certificate(chain, new_block, parent_height, parent_voting) {
+                Verdict::Valid => {}
+                Verdict::Undetermined => return (TMStatus::Fail, TMStatusReason::CertificateUnproven),
+                Verdict::Invalid => {
+                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                    return fail;
+                }
             }
         }
 
@@ -2908,6 +2929,10 @@ impl BftRunner {
         if fat_pointer.points_at_block_hash() != block_hash {
             return DecidedCheck::Invalid { why: format!("the fat pointer for BFT height {height} names another block") };
         }
+        // Evidence of a conflicting quorum is its signatures.
+        if !fat_pointer.certificate.holds_signatures() {
+            return DecidedCheck::NotChecked;
+        }
         // Reported already: its certificate was found valid then, so it need not be verified again.
         if CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, block_hash)) {
             return DecidedCheck::Conflict;
@@ -2986,6 +3011,32 @@ impl BftRunner {
             Err(Refusal { why, kind: RefusalKind::Fault }) => FeedOutcome::Refused { why, peer_fault: true },
             Err(Refusal { why, kind: RefusalKind::Refused }) => FeedOutcome::Refused { why, peer_fault: false },
         }
+    }
+
+    /// Whether `decision`, for the next height, waits for a proof of a certificate it carries or for
+    /// that certificate's signatures.
+    pub(super) fn lacks_signatures(&self, decision: &super::bft_sync::WireDecision) -> bool {
+        // One that has its signatures is not judged here: this runs every tick.
+        let own = !decision.fat_pointer.certificate.holds_signatures();
+        let parents = !decision.block.previous_block_fat_ptr.certificate.holds_signatures();
+        if !own && !parents {
+            return false;
+        }
+        let chain = BFT_CHAIN.read().unwrap();
+        let own_is_undetermined =
+            || judge(&decision.fat_pointer, decision.height, &self.rules.next_voting_roster(&chain)) == Verdict::Undetermined;
+        let parents_is_undetermined = || {
+            let Some(parent_height) = decision.height.checked_sub(1) else { return false };
+            chain.voting_rosters.get(parent_height.index()).is_some_and(|voting| {
+                judge_parent_certificate(&chain, &decision.block, parent_height, voting) == Verdict::Undetermined
+            })
+        };
+        (own && own_is_undetermined()) || (parents && parents_is_undetermined())
+    }
+
+    /// Whether the certificates of the next height can be proven at all.
+    pub(super) fn next_height_is_provable(&self) -> bool {
+        super::proof_sync::is_provable(&self.rules.next_voting_roster(&BFT_CHAIN.read().unwrap()))
     }
 
     /// Work that runs at the start of every tick.
@@ -3132,6 +3183,10 @@ impl BftRunner {
         // 0-based canonical height = the chain index this block will occupy.
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         let fat_ptr = chain.fat_pointer_to_tip();
+        if !fat_ptr.certificate.holds_signatures() {
+            tracing::info!("not proposing: this node took the tip's certificate on a proof and has no signatures to carry");
+            return None;
+        }
         let history = chain.next_history(&fat_ptr).ok()?;
         // Parent (current tip) do_not_include, carried forward so the value never regresses.
         let parent_do_not_include = chain.blocks.last().map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
@@ -3459,13 +3514,25 @@ impl BftRunner {
             if does(CHECK_CERTIFICATE_EARLY) && !self.screened_certificate.as_ref()
                 .is_some_and(|(h, q, p)| *h == height && *q == quorum && p == fat_pointer)
             {
-                let valid = if quorum {
-                    certificate_is_valid(fat_pointer, height, &voting)
+                let verdict = if source == Source::Stored && !fat_pointer.certificate.holds_signatures() {
+                    // A proof covered it when the row was written.
+                    let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
+                    if names_quorum(fat_pointer, height, &voting) { Verdict::Valid } else { Verdict::Invalid }
+                } else if quorum {
+                    judge(fat_pointer, height, &voting)
+                } else if voting.signatures_are_valid(fat_pointer) {
+                    Verdict::Valid
                 } else {
-                    voting.signatures_are_valid(fat_pointer)
+                    Verdict::Invalid
                 };
-                if !valid {
-                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                match verdict {
+                    Verdict::Valid => {}
+                    Verdict::Undetermined => {
+                        break 'admit Err(Refusal::not_yet(format!("the certificate for BFT height {height} has neither its signatures nor a proof")));
+                    }
+                    Verdict::Invalid => {
+                        break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                    }
                 }
                 self.screened_certificate = Some((height, quorum, fat_pointer.clone()));
             }
@@ -3540,8 +3607,16 @@ impl BftRunner {
             // quorum check, a node would hand miners, as the tip's certificate, a pointer its own
             // admission refuses.
             if source != Source::Stored && quorum {
-                if !certificate_is_valid(fat_pointer, height, &voting) {
-                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                match judge(fat_pointer, height, &voting) {
+                    Verdict::Valid => {}
+                    // The proof was here for the first check and has been pushed out since.
+                    Verdict::Undetermined => {
+                        self.screened_certificate = None;
+                        break 'admit Err(Refusal::not_yet(format!("the certificate for BFT height {height} has neither its signatures nor a proof")));
+                    }
+                    Verdict::Invalid => {
+                        break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                    }
                 }
             } else if source != Source::Stored
                 && does(CHECK_SIGNATURES)

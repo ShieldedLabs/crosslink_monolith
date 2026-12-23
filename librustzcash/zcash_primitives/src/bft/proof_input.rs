@@ -89,14 +89,18 @@ pub fn statement(
 }
 
 /// The prover's input for `pointer`: its [`statement`] without the roster's digest, then every seat's
-/// key, stake and identity, and its signature if it signed. `None` where there is no statement. The
-/// signatures are not checked here; the prover checks them.
+/// key, stake and identity, and its signature if it signed. `None` where there is no statement, or
+/// where the certificate is without its signatures. The signatures are not checked here; the prover
+/// checks them.
 pub fn prover_input(
     pointer: &FatPointerToTFC,
     vote_namespace: &VoteNamespace,
     roster: &[(PubKeyID, &PublicKey, u64)],
 ) -> Option<Vec<u8>> {
     let certificate = &pointer.certificate;
+    if !certificate.holds_signatures() {
+        return None;
+    }
     let bft_info = &pointer.vote_for_block_without_finalizer_public_key;
     let statement = statement(bft_info, certificate.signer_bitmap(), vote_namespace, roster)?;
 

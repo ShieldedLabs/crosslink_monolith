@@ -20,12 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 36.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
+- The state database format is 36.1.0: finalizer addresses are 48-byte zfinv2 addresses, a
   stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
   snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
   key, in roster order and whatever slash forks the node is configured with, and the key versions
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
-  certificate history's roots by height and its frontier. A 35.x or older database is not opened
+  certificate history's roots by height and its frontier. A decided TFC or fat pointer whose
+  certificate was taken on a proof is stored with a digest in place of the signatures, in
+  `bft_block_without_signatures_by_height` or `bft_fat_pointer_without_signatures_by_height`. A 35.x or older database is not opened
   or converted; the node starts a new one and resyncs.
 - A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
   A network must leave more than 1000 blocks between the height that picks the first roster and the
