@@ -223,6 +223,8 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
+| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. For BLINCS builds. | none |
+| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for | none |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
@@ -484,6 +486,8 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Peer address suffix | `-fCmrBqp` | same | |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
+| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads message 0x47 | same file |
+| Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,170 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 

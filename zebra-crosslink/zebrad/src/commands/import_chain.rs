@@ -233,6 +233,8 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
         // place holds only for the default state directory. `run` reports a seed it cannot find.
         let configured_seed = crate::seed::path(&config).ok();
         config.state.cache_dir = self.target(&config.state.cache_dir);
+        config.state.certificate_prover = None;
+        config.state.certificate_verifier = None;
         config.state.seed_file = if self.keep_identity { configured_seed } else { self.seed_file.clone() };
         if !self.keep_identity {
             config.state.explicit_bft_intent_counter = None;

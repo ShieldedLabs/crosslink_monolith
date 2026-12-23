@@ -254,6 +254,20 @@ pub struct Config {
     /// every finalizer must use the same mode.
     pub bft_payload_mode: String,
 
+    /// The `crosslink-proofs` program (built in `pq-fat-pointer/engine`), with which this node
+    /// proves the certificates of its decided TFCs and final PoW blocks. Proofs are kept in
+    /// `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for each
+    /// certificate. Unset: this node proves nothing.
+    ///
+    /// Only BLINCS hot keys can be proven, so this does nothing in a build with
+    /// `expensive-signatures`.
+    pub certificate_prover: Option<PathBuf>,
+
+    /// The same program, with which this node checks proofs of certificates it asks peers for
+    /// while it syncs. A proof is compared with the certificates this node syncs, and decides
+    /// nothing. Unset: this node asks for none.
+    pub certificate_verifier: Option<PathBuf>,
+
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
@@ -406,6 +420,8 @@ impl Default for Config {
             bft_public_address: None,
             explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
+            certificate_prover: None,
+            certificate_verifier: None,
             slashforks: Vec::new(),
             slashfork_schedule: Default::default(),
         }

@@ -1257,6 +1257,12 @@ pub fn roster_for_bft_height(
 /// (`Certificate::fits_active_roster`): the consensus body check for a PoW block, and
 /// `CHECK_FITS_ROSTER`, `validate`'s previous-pointer check and `check_decided_height` in BFT.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+    // Only the genesis certificate names a quorum with nobody in it.
+    names_quorum(fat_pointer, bft_height, voting) && (fat_pointer.certificate.is_empty() || voting.signatures_are_valid(fat_pointer))
+}
+
+/// Everything [`certificate_is_valid`] asks but that the signatures verify, which it leaves unread.
+pub(super) fn names_quorum(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
         return false;
@@ -1273,10 +1279,7 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
         };
         signed_stake = signed_stake.saturating_add(member.stake);
     }
-    if signed_stake < tenderlink::decision_threshold(total_stake) {
-        return false;
-    }
-    voting.signatures_are_valid(fat_pointer)
+    signed_stake >= tenderlink::decision_threshold(total_stake)
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
