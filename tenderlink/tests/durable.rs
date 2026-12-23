@@ -390,8 +390,8 @@ fn poisoned_store_cannot_acknowledge_even_an_already_sealed_config() {
     assert_eq!(disk.count(), count);
 }
 
-// This helper deliberately knows the v2 root location: resealing a v1-style
-// whole-image tail would only test checksum rejection, not v2 structure.
+// This helper deliberately knows where the metadata checksum is, so that a forged
+// image reaches the structural checks.
 fn reseal(bytes: &mut [u8]) {
     // LIMITS and this offset are independent of potentially forged prefix data.
     let end = bytes.len() - 3 * LIMITS.max_body;
@@ -618,7 +618,7 @@ fn corrupt_body_and_region_lengths_are_rejected_before_vector_allocation() {
             },
         )
         .unwrap();
-    // v2: prefix + bank flags + CONFIG scalar bytes/member rows + empty bank
+    // Prefix + bank flags + CONFIG scalar bytes/member rows + empty bank
     // flags + absent DESC. Each body metadata takes length + digest + absent-header.
     assert_eq!(&disk.bytes()[..8], b"BFTIMG02");
     let first_body = 36 + 2 + 145 + 40 * LIMITS.max_members + 2 + 1;
@@ -678,7 +678,7 @@ fn failed_configuration_publication_keeps_exactly_old_or_new_signing_authority()
 }
 
 #[test]
-fn v2_checks_actual_unreferenced_bodies_digests_and_all_physical_padding() {
+fn load_checks_actual_unreferenced_bodies_digests_and_all_physical_padding() {
     let c = config([1; 4], false);
     let disk = Disk::new(LIMITS);
     let mut store = DurableStore::open(disk.clone(), LIMITS).unwrap();

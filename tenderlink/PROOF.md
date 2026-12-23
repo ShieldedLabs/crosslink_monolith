@@ -1395,20 +1395,15 @@ Backends validate ordered, nonempty, disjoint, in-bounds ranges before mutation;
 first initialization establishes the complete image. The default implementation
 safely falls back to whole-image replacement.
 
-Private durable-image version 2 is unchanged: metadata and its checksum occupy
+In the private durable image, metadata and its checksum occupy
 `4096 + 556*Nmax` bytes, followed by three fixed `Bmax` body regions. Metadata
 binds each body's length and digest. Three volatile cache entries let metadata-only
 updates reuse unchanged body bytes and digests; they confer no signing or Host
 validity authority. The durable adapter captures metadata plus changed body
 regions before encoding clears cache dirt; body regions include their padding.
-First encoding/v1 conversion selects all four regions. Cold loading checks the
+First encoding selects all four regions. Cold loading checks the
 actual bytes of every body, all canonical zero padding and the metadata checksum
 before seeding those caches.
-
-Version 1 images remain readable and are converted only at the next already-required
-atomic replacement, not on open or drop. Failed conversion can leave either a
-complete v1 or complete v2 image. PoW/ledger formats, chain-facing BFT encodings,
-signatures and consensus rules are unchanged.
 
 Zebra stores the whole image in the file `tenderlink.img`, beside the seed
 and under the lock of `tenderlink.lock`, not in the state database. A header

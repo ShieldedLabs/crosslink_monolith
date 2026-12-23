@@ -75,7 +75,6 @@ impl Metrics {
     }
 }
 
-const V1_MAGIC: &[u8; 8] = b"BFTIMG01";
 const MAGIC: &[u8; 8] = b"BFTIMG02";
 const VERSION: u32 = 2;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
@@ -117,11 +116,10 @@ pub fn image_size(limits: Limits) -> Result<usize> {
     Ok(size)
 }
 
-/// The v2 image's fixed physical regions: metadata (including its checksum),
+/// The image's fixed physical regions: metadata (including its checksum),
 /// followed by three full `max_body` body regions (including zero padding).
 /// These ordered, adjacent regions cover exactly [`image_size`]. Bounds and
 /// arithmetic are checked identically to `image_size`; no allocation is needed.
-/// Version 1 uses a different layout and must be replaced in full on conversion.
 pub fn image_regions(limits: Limits) -> Result<[std::ops::Range<usize>; 4]> {
     let size = image_size(limits)?;
     let metadata = size - 3 * limits.max_body;
@@ -166,13 +164,12 @@ impl<B: AtomicBlockStore> DurableStore<B> {
         Self::open_mode(backend, limits, true)
     }
 
-    // Encode an old writer's physical state, including combinations the
-    // current mutation API rejects. Keep the real format and checksums.
+    // Commit an edited physical state, including combinations the mutation
+    // API rejects, in the real format with real checksums.
     #[cfg(test)]
-    pub(super) fn legacy_image(mut self, v1: bool, edit: impl FnOnce(&mut MemoryStore)) -> B {
+    pub(super) fn edited_image(mut self, edit: impl FnOnce(&mut MemoryStore)) -> B {
         edit(&mut self.memory);
-        let encode_image = if v1 { encode_v1 } else { encode };
-        encode_image(&self.memory, self.limits, &mut self.image).unwrap();
+        encode(&self.memory, self.limits, &mut self.image).unwrap();
         self.backend.replace(&self.image).unwrap();
         self.backend
     }
@@ -189,11 +186,11 @@ impl<B: AtomicBlockStore> DurableStore<B> {
         } else {
             (MemoryStore::default(), ImageCache::default())
         };
-        // Old v1/v2 stores could leave a previous header behind when staging
-        // bytes. A reservation never owns a slot header, even if the bytes
-        // happen to match. Keep the separate signing record. Do not repair
-        // a live pair or change the backend on open. The next normal commit
-        // encodes the cleaned metadata with the original body regions.
+        // An image can hold a header whose body has been replaced. A
+        // reservation never owns a slot header, even if the bytes happen to
+        // match. Keep the separate signing record. Do not repair a live pair
+        // or change the backend on open. The next normal commit encodes the
+        // cleaned metadata with the original body regions.
         for i in 0..3 {
             let Some(h) = memory.header(i) else { continue };
             let reserved = memory
@@ -324,7 +321,7 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
         if self.dirty {
             let result = (|| {
                 // Snapshot dirt before encoding updates the cache. Metadata is
-                // always rewritten; first use and v1 conversion select all four
+                // always rewritten; first use selects all four
                 // regions. Keep the list bounded without another allocation.
                 let layout = image_regions(self.limits)?;
                 let mut changed: [_; 4] = std::array::from_fn(|_| 0..0);
@@ -939,10 +936,9 @@ fn read_region_header(r: &mut Reader<'_>, limits: Limits) -> Result<RegionHeader
     })
 }
 
-// V2 keeps the exact deployment image size. The first image_size - 3*Bmax
-// bytes hold the v1 metadata grammar, except each body is length + BLAKE3 digest
-// (not inline bytes). The final 32 metadata bytes checksum the entire preceding
-// metadata area, including magic/version, bounds, payload length and zero tail.
+// The first image_size - 3*Bmax bytes hold the metadata, in which each body is
+// its length and BLAKE3 digest. The final 32 metadata bytes checksum the entire
+// preceding metadata area, including magic/version, bounds, payload length and zero tail.
 // Three fixed Bmax body regions follow it. Their unused tails must be zero.
 // Layout and lengths are thus bound by the metadata checksum. These checksums
 // detect corruption, not adversarial rewriting of both data and commitments.
@@ -959,7 +955,7 @@ impl BodyCache {
 }
 #[derive(Debug, Default)]
 struct ImageCache {
-    // True only after validation of an entire v2 image or successful encoding.
+    // True only after validation of an entire image or successful encoding.
     canonical: bool,
     bodies: [BodyCache; 3],
 }
@@ -1041,7 +1037,7 @@ fn encode_observed(
         if cached.needs_update(cache.canonical, body.len()) {
             bytes[..body.len()].copy_from_slice(body);
             // A canonical image already has zero bytes beyond the old length.
-            // Migration/first use must scrub the entire unused region once.
+            // First use must scrub the entire unused region once.
             let zero_end = if cache.canonical {
                 cached.len.max(body.len())
             } else {
@@ -1116,74 +1112,6 @@ fn encode_observed(
 }
 
 #[cfg(test)]
-fn encode_v1(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
-    if image.len() != image_size(limits)? {
-        return Err(Error::Corrupt);
-    }
-    let checksum_at = image.len() - CHECKSUM;
-    let mut w = Writer {
-        bytes: &mut image[..checksum_at],
-        at: 0,
-    };
-    w.put(V1_MAGIC)?;
-    w.put(&1u32.to_le_bytes())?;
-    w.usize(limits.max_members)?;
-    w.usize(limits.max_body)?;
-    w.u64(0)?; // Filled with the actual bounded payload length below.
-    for bank in 0..2 {
-        w.flag(m.sealed[bank])?;
-        w.optional(&m.configs[bank], |w, c| {
-            if c.members.len() > limits.max_members || c.max_body > limits.max_body {
-                return Err(Error::Corrupt);
-            }
-            w.put(&c.domain)?;
-            w.u64(c.total)?;
-            w.usize(c.max_body)?;
-            w.u64(c.rho)?;
-            write_timeouts(w, c.timeouts)?;
-            w.flag(c.crosslink)?;
-            w.put(&c.hash)?;
-            w.usize(c.members.len())?;
-            for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
-            }
-            Ok(())
-        })?;
-    }
-    w.optional(&m.descriptor, write_descriptor)?;
-    for slot in 0..3 {
-        if m.bodies[slot].len() > limits.max_body {
-            return Err(Error::Corrupt);
-        }
-        w.usize(m.bodies[slot].len())?;
-        w.put(&m.bodies[slot])?;
-        w.optional(&m.headers[slot], write_header)?;
-    }
-    for region in 0..4 {
-        if m.regions[region].len() > limits.max_members {
-            return Err(Error::Corrupt);
-        }
-        w.usize(m.regions[region].len())?;
-        for vote in &m.regions[region] {
-            w.optional(vote, write_vote)?;
-        }
-        w.optional(&m.region_headers[region], write_region_header)?;
-    }
-    for own in &m.own {
-        w.optional(own, write_vote)?;
-    }
-    w.optional(&m.own_header, write_header)?;
-    // The writer overwrote the occupied prefix; clear only the unused tail.
-    w.bytes[w.at..].fill(0);
-    let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
-    image[PREFIX - 8..PREFIX].copy_from_slice(&payload.to_le_bytes());
-    let checksum = { blake3::hash(&image[..checksum_at]) };
-    image[checksum_at..].copy_from_slice(checksum.as_bytes());
-    Ok(())
-}
-
-#[cfg(test)]
 fn decode(image: &[u8], limits: Limits) -> Result<MemoryStore> {
     decode_cached(image, limits).map(|(memory, _)| memory)
 }
@@ -1191,19 +1119,11 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     if image.len() != image_size(limits)? {
         return Err(Error::Corrupt);
     }
-    let version = match (
-        &image[..8],
-        u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?),
-    ) {
-        (magic, 1) if magic == V1_MAGIC => 1,
-        (magic, VERSION) if magic == MAGIC => VERSION,
-        _ => return Err(Error::Corrupt),
-    };
-    let metadata_end = if version == 1 {
-        image.len()
-    } else {
-        metadata_size(limits)?
-    };
+    let version = u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?);
+    if image[..8] != MAGIC[..] || version != VERSION {
+        return Err(Error::Corrupt);
+    }
+    let metadata_end = metadata_size(limits)?;
     let checksum_at = metadata_end - CHECKSUM;
     if blake3::hash(&image[..checksum_at]).as_bytes() != &image[checksum_at..metadata_end] {
         return Err(Error::Corrupt);
@@ -1282,24 +1202,19 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     let mut cache = ImageCache::default();
     for slot in 0..3 {
         let size = r.usize(limits.max_body)?;
-        let bytes = if version == 1 {
-            r.take(size)?
-        } else {
-            let digest: Id = r.array()?;
-            let start = metadata_end + slot * limits.max_body;
-            let region = &image[start..start + limits.max_body];
-            let bytes = &region[..size];
-            // Validate every physical body, even if the descriptor does not
-            // reference it. Neither saved nor cached digests are trusted on load.
-            if blake3::hash(bytes).as_bytes() != &digest || region[size..].iter().any(|b| *b != 0) {
-                return Err(Error::Corrupt);
-            }
-            cache.bodies[slot] = BodyCache {
-                len: size,
-                digest,
-                dirty: false,
-            };
-            bytes
+        let digest: Id = r.array()?;
+        let start = metadata_end + slot * limits.max_body;
+        let region = &image[start..start + limits.max_body];
+        let bytes = &region[..size];
+        // Validate every physical body, even if the descriptor does not
+        // reference it. Neither saved nor cached digests are trusted on load.
+        if blake3::hash(bytes).as_bytes() != &digest || region[size..].iter().any(|b| *b != 0) {
+            return Err(Error::Corrupt);
+        }
+        cache.bodies[slot] = BodyCache {
+            len: size,
+            digest,
+            dirty: false,
         };
         let mut body = capacity(size)?;
         body.extend_from_slice(bytes);
@@ -1325,7 +1240,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     if r.remaining() != 0 {
         return Err(Error::Corrupt);
     }
-    cache.canonical = version == VERSION;
+    cache.canonical = true;
     Ok((m, cache))
 }
 
@@ -1334,7 +1249,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_regions_cover_fixed_v2_layout_and_reject_invalid_bounds() {
+    fn image_regions_cover_the_fixed_layout_and_reject_invalid_bounds() {
         for limits in [
             Limits { max_members: 1, max_body: 1 },
             Limits { max_members: 19, max_body: 40 << 20 },
@@ -1359,27 +1274,19 @@ mod tests {
     }
 
     // Independent cold encoder: no cache, full-image clear, then serialize all
-    // physical state. Preserve the original v1 grammar/differential coverage;
-    // v2 is independently written using its fixed-region layout.
-    fn encode_original(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
-        encode_reference(m, limits, image, false)
-    }
-    fn encode_reference(m: &MemoryStore, limits: Limits, image: &mut [u8], v2: bool) -> Result<()> {
+    // physical state.
+    fn encode_reference(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
         if image.len() != image_size(limits)? {
             return Err(Error::Corrupt);
         }
         image.fill(0);
-        let checksum_at = if v2 {
-            image.len() - 3 * limits.max_body - CHECKSUM
-        } else {
-            image.len() - CHECKSUM
-        };
+        let checksum_at = image.len() - 3 * limits.max_body - CHECKSUM;
         let mut w = Writer {
             bytes: &mut image[..checksum_at],
             at: 0,
         };
-        w.put(if v2 { MAGIC } else { V1_MAGIC })?;
-        w.put(&(if v2 { VERSION } else { 1u32 }).to_le_bytes())?;
+        w.put(MAGIC)?;
+        w.put(&VERSION.to_le_bytes())?;
         w.usize(limits.max_members)?;
         w.usize(limits.max_body)?;
         w.u64(0)?;
@@ -1410,11 +1317,7 @@ mod tests {
                 return Err(Error::Corrupt);
             }
             w.usize(m.bodies[slot].len())?;
-            if v2 {
-                w.put(blake3::hash(&m.bodies[slot]).as_bytes())?;
-            } else {
-                w.put(&m.bodies[slot])?;
-            }
+            w.put(blake3::hash(&m.bodies[slot]).as_bytes())?;
             w.optional(&m.headers[slot], write_header)?;
         }
         for region in 0..4 {
@@ -1435,11 +1338,9 @@ mod tests {
         image[PREFIX - 8..PREFIX].copy_from_slice(&payload.to_le_bytes());
         let checksum = blake3::hash(&image[..checksum_at]);
         image[checksum_at..checksum_at + CHECKSUM].copy_from_slice(checksum.as_bytes());
-        if v2 {
-            for slot in 0..3 {
-                let start = checksum_at + CHECKSUM + slot * limits.max_body;
-                image[start..start + m.bodies[slot].len()].copy_from_slice(&m.bodies[slot]);
-            }
+        for slot in 0..3 {
+            let start = checksum_at + CHECKSUM + slot * limits.max_body;
+            image[start..start + m.bodies[slot].len()].copy_from_slice(&m.bodies[slot]);
         }
         Ok(())
     }
@@ -1579,32 +1480,6 @@ mod tests {
         m
     }
 
-    fn assert_original_image(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> usize {
-        let mut original = vec![0xa5; image_size(limits).unwrap()];
-        encode_original(m, limits, &mut original).unwrap();
-        encode_v1(m, limits, image).unwrap();
-        assert!(
-            image == original,
-            "image differs from the original full-clear encoder"
-        );
-        let end = PREFIX
-            + usize::try_from(u64::from_le_bytes(
-                image[PREFIX - 8..PREFIX].try_into().unwrap(),
-            ))
-            .unwrap();
-        let checksum_at = image.len() - CHECKSUM;
-        assert!(image[end..checksum_at].iter().all(|byte| *byte == 0));
-        assert_eq!(
-            &image[checksum_at..],
-            blake3::hash(&image[..checksum_at]).as_bytes()
-        );
-        // The independently decoded image must also re-encode identically.
-        let reopened = decode(image, limits).unwrap();
-        encode_v1(&reopened, limits, &mut original).unwrap();
-        assert!(image == original, "reopened image changed");
-        end
-    }
-
     #[test]
     fn validity_codes_keep_old_indeterminate_records_readable() {
         // The three-state encoding wrote `Status as u8`: Indeterminate=0,
@@ -1651,133 +1526,26 @@ mod tests {
         assert_eq!(read_descriptor(&mut r).unwrap(), d);
     }
 
-    #[test]
-    fn encode_matches_original_for_empty_and_three_bodies_in_dirty_images() {
-        for max_body in [1, 100 * 1024, 10 * 1024 * 1024] {
-            let limits = Limits {
-                max_members: 4,
-                max_body,
-            };
-            for m in [MemoryStore::default(), populated(limits)] {
-                let mut image = vec![0; image_size(limits).unwrap()];
-                assert_original_image(&m, limits, &mut image);
-                // Every byte (including padding and checksum) starts nonzero.
-                for (i, byte) in image.iter_mut().enumerate() {
-                    *byte = (i % 255 + 1) as u8;
-                }
-                assert_original_image(&m, limits, &mut image);
-            }
-        }
-    }
-
-    #[test]
-    fn encode_matches_original_through_shrinking_banks_bodies_and_optional_records() {
-        let limits = Limits {
-            max_members: 4,
-            max_body: 100 * 1024,
-        };
-        let mut image = vec![0xff; image_size(limits).unwrap()];
-        let mut m = populated(limits);
-        let full_end = assert_original_image(&m, limits, &mut image);
-
-        // Replace a full sealed bank with a smaller, unfinished staging bank.
-        let small = config(1, 8, true);
-        m.begin_config(
-            1,
-            ConfigMeta {
-                domain: small.domain,
-                total: small.total,
-                count: small.members.len(),
-                max_body: small.max_body,
-                rho: small.rho,
-                timeouts: small.timeouts,
-                crosslink: small.crosslink,
-            },
-        )
-        .unwrap();
-        let staged_end = assert_original_image(&m, limits, &mut image);
-        assert!(staged_end < full_end);
-        m.write_config_member(1, 0, small.members[0].clone())
-            .unwrap();
-        assert_original_image(&m, limits, &mut image);
-        m.seal_config_bank(1, small.hash).unwrap();
-        assert_original_image(&m, limits, &mut image);
-
-        m.configs[0] = None;
-        m.sealed[0] = false;
-        m.bodies[0].truncate(3);
-        m.bodies[1].truncate(1);
-        m.bodies[2].clear();
-        m.headers[0].as_mut().unwrap().content.valid_round = None;
-        m.headers[1..].fill(None);
-        m.own[0] = None;
-        m.own[1].as_mut().unwrap().content.id = None;
-        m.own[2] = None;
-        m.own_header = None;
-        m.regions = [vec![m.own[1]], vec![None], Vec::new(), Vec::new()];
-        m.region_headers = [
-            Some(RegionHeader {
-                kind: CertKind::Row {
-                    round: 7,
-                    kind: VoteKind::Prevote,
-                },
-                count: 1,
-                digest: [61; 32],
-            }),
-            None,
-            None,
-            None,
-        ];
-        let d = m.descriptor.as_mut().unwrap();
-        d.config = small.hash;
-        d.locked_round = None;
-        d.locked_id = None;
-        d.valid_round = None;
-        d.slot = None;
-        d.justified = false;
-        d.vc = None;
-        d.entry = None;
-        d.pending = None;
-        d.intents = m.own.map(|vote| vote.map(|v| v.content));
-        d.proposal_intent = None;
-        d.proposal_published = false;
-        let sparse_end = assert_original_image(&m, limits, &mut image);
-        assert!(sparse_end < staged_end);
-        assert!(image[sparse_end..full_end].iter().all(|byte| *byte == 0));
-
-        // Remove the descriptor, remaining body/header/vote and both banks.
-        // Then grow again without ever reinitializing the reused image buffer.
-        let empty_end = assert_original_image(&MemoryStore::default(), limits, &mut image);
-        assert_eq!(empty_end, PREFIX + 72);
-        assert!(image[empty_end..sparse_end].iter().all(|byte| *byte == 0));
-        assert_eq!(
-            assert_original_image(&populated(limits), limits, &mut image),
-            full_end
-        );
-    }
-
     fn assert_cached_image<B: AtomicBlockStore>(store: &mut DurableStore<B>) {
         store.flush().unwrap();
         let mut cold = vec![0x97; image_size(store.limits).unwrap()];
-        encode_reference(&store.memory, store.limits, &mut cold, true).unwrap();
+        encode_reference(&store.memory, store.limits, &mut cold).unwrap();
         assert_eq!(
             store.image, cold,
-            "cached v2 differs from independent cold encoder"
+            "cached image differs from independent cold encoder"
         );
         let mut committed = vec![0; cold.len()];
         assert!(store.backend.load(&mut committed).unwrap());
         assert_eq!(committed, cold);
-        // Compare every private field through the independent canonical v1
-        // encoding, not merely bodies or references visible to the protocol.
+        // Compare every private field through the independent encoder, not
+        // merely bodies or references visible to the protocol.
         let reopened = decode(&cold, store.limits).unwrap();
-        let mut expected = vec![0; cold.len()];
-        encode_original(&store.memory, store.limits, &mut expected).unwrap();
-        encode_original(&reopened, store.limits, &mut cold).unwrap();
-        assert_eq!(cold, expected, "v2 recovery changed physical state");
+        encode_reference(&reopened, store.limits, &mut committed).unwrap();
+        assert_eq!(committed, cold, "recovery changed physical state");
     }
 
     #[test]
-    fn v2_cold_roundtrip_matches_independent_encoder_at_tiny_and_full_bounds() {
+    fn cold_roundtrip_matches_independent_encoder_at_tiny_and_full_bounds() {
         for (max_members, max_body) in [(1, 1), (4, 128), (7, 100 * 1024), (4, 10 * 1024 * 1024)] {
             let limits = Limits {
                 max_members,
@@ -1800,11 +1568,10 @@ mod tests {
                         _ => {}
                     }
                     encode(&m, limits, &mut image).unwrap();
-                    encode_reference(&m, limits, &mut expected, true).unwrap();
+                    encode_reference(&m, limits, &mut expected).unwrap();
                     assert_eq!(image, expected);
                     let decoded = decode(&image, limits).unwrap();
-                    encode_original(&decoded, limits, &mut image).unwrap();
-                    encode_original(&m, limits, &mut expected).unwrap();
+                    encode_reference(&decoded, limits, &mut image).unwrap();
                     assert_eq!(image, expected);
                 }
             }
@@ -1812,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_cached_matches_independent_cold_after_every_mutation_category() {
+    fn cached_matches_independent_cold_after_every_mutation_category() {
         for eager in [false, true] {
             let mut store = buffered();
             store.buffered = !eager;
@@ -1919,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_dirty_copy_chains_and_source_rewrites_use_current_bytes_not_cached_digest() {
+    fn dirty_copy_chains_and_source_rewrites_use_current_bytes_not_cached_digest() {
         let mut store = buffered();
         let old_digest = store.cache.bodies[0].digest;
         store.write_body(0, &[17; 128]).unwrap();
@@ -1936,7 +1703,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_metadata_fences_reuse_body_bytes_and_only_zero_shrunk_spans() {
+    fn metadata_fences_reuse_body_bytes_and_only_zero_shrunk_spans() {
         let metrics = Arc::new(Metrics::default());
         let mut store = buffered().with_metrics(metrics.clone());
         for slot in 0..3 {
@@ -2000,125 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_migrates_only_at_required_fence_and_failed_migration_recovers_old_or_new() {
-        for fail in [None, Some(false), Some(true)] {
-            let limits = Limits {
-                max_members: 4,
-                max_body: 128,
-            };
-            let mut memory = populated(limits);
-            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-            // Packed v1 bytes overlap what becomes v2 body padding.
-            memory.bodies[0].truncate(5);
-            let mut old = vec![0xa9; image_size(limits).unwrap()];
-            encode_original(&memory, limits, &mut old).unwrap();
-            let mut store = DurableStore::open_buffered(
-                Block {
-                    image: old.clone(),
-                    replacements: 0,
-                    fail,
-                },
-                limits,
-            )
-            .unwrap();
-            assert!(!store.cache.canonical);
-            store.flush().unwrap();
-            store.flush_publication().unwrap();
-            let mut d = store.descriptor().unwrap().clone();
-            d.height_remaining -= 1;
-            store.write_progress_descriptor(&d).unwrap();
-            store.flush_publication().unwrap();
-            assert_eq!(store.backend.replacements, 0);
-            assert_eq!(store.backend.image, old);
-            let result = store.flush();
-            assert_eq!(
-                result,
-                if fail.is_none() {
-                    Ok(())
-                } else {
-                    Err(Error::Storage)
-                }
-            );
-            assert_eq!(store.is_poisoned(), fail.is_some());
-            assert_eq!(store.backend.replacements, 1);
-            if fail.is_some() {
-                assert_eq!(store.flush(), Err(Error::Storage));
-                assert_eq!(store.write_body(0, b"forbidden"), Err(Error::Storage));
-            }
-            let backend = store.into_backend();
-            assert_eq!(backend.replacements, 1);
-            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-            assert_eq!(reopened.cache.canonical, fail != Some(false));
-            assert_eq!(
-                &reopened.image[..8],
-                if fail == Some(false) { V1_MAGIC } else { MAGIC }
-            );
-            assert_eq!(reopened.body(0), memory.body(0));
-            assert_eq!(
-                reopened.descriptor().unwrap().height_remaining,
-                if fail == Some(false) {
-                    d.height_remaining + 1
-                } else {
-                    d.height_remaining
-                }
-            );
-            reopened.flush().unwrap();
-            assert_eq!(reopened.backend.replacements, 1);
-        }
-        // Eager opening is also read-only, but its next acknowledged write migrates.
-        let limits = Limits {
-            max_members: 1,
-            max_body: 1,
-        };
-        let memory = populated(limits);
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&memory, limits, &mut image).unwrap();
-        let mut store = DurableStore::open(
-            Block {
-                image,
-                replacements: 0,
-                fail: None,
-            },
-            limits,
-        )
-        .unwrap();
-        assert_eq!(store.backend.replacements, 0);
-        store.write_body(0, b"a").unwrap();
-        assert_eq!(store.backend.replacements, 1);
-        assert_cached_image(&mut store);
-    }
-
-    #[test]
-    fn v1_remains_strict_with_resealed_corruption_and_unknown_versions() {
-        let limits = Limits {
-            max_members: 1,
-            max_body: 1,
-        };
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&MemoryStore::default(), limits, &mut image).unwrap();
-        for offset in [0, 8, 12, 20, 28, 36, 37, 40, 41, 68, 111] {
-            let mut corrupt = image.clone();
-            corrupt[offset] = 0xff;
-            let at = corrupt.len() - CHECKSUM;
-            let hash = blake3::hash(&corrupt[..at]);
-            corrupt[at..].copy_from_slice(hash.as_bytes());
-            assert!(
-                matches!(decode(&corrupt, limits), Err(Error::Corrupt)),
-                "v1 offset {offset}"
-            );
-        }
-        for size in [0, 1, image.len() - 1] {
-            assert!(matches!(
-                decode(&image[..size], limits),
-                Err(Error::Corrupt)
-            ));
-        }
-        image.push(0);
-        assert!(matches!(decode(&image, limits), Err(Error::Corrupt)));
-    }
-
-    #[test]
-    fn v2_uninitialized_dirty_load_is_canonicalized_and_optional_metrics_are_identical() {
+    fn uninitialized_dirty_load_is_canonicalized_and_optional_metrics_are_identical() {
         struct EmptyBlock(usize);
         impl AtomicBlockStore for EmptyBlock {
             fn block_size(&self) -> usize {
@@ -2384,7 +2033,7 @@ mod tests {
             store.seal_config(&config(4, 128, false)).unwrap();
             store.write_body(2, b"first body").unwrap();
             let mut next = vec![0; store.image.len()];
-            encode_reference(&store.memory, limits, &mut next, true).unwrap();
+            encode_reference(&store.memory, limits, &mut next).unwrap();
             let result = store.flush_publication();
             assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
             assert_eq!(store.backend.selected(), image_regions(limits).unwrap());
@@ -2428,7 +2077,7 @@ mod tests {
                     }
                 }
                 let mut next = vec![0; old.len()];
-                encode_reference(&store.memory, limits, &mut next, true).unwrap();
+                encode_reference(&store.memory, limits, &mut next).unwrap();
                 store.backend.block.fail = Some(applied);
                 assert_eq!(store.flush(), Err(Error::Storage));
                 let layout = image_regions(limits).unwrap();
@@ -2462,55 +2111,51 @@ mod tests {
     }
 
     #[test]
-    fn region_batches_v1_conversion_and_v2_match_legacy_whole_image_fallback() {
+    fn region_batches_match_whole_image_replacement() {
         let limits = Limits { max_members: 4, max_body: 128 };
-        for v2 in [false, true] {
-            for fail in [None, Some(false), Some(true)] {
-                let mut memory = populated(limits);
-                memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-                memory.bodies[0].truncate(5);
-                let mut old = vec![0xa9; image_size(limits).unwrap()];
-                encode_reference(&memory, limits, &mut old, v2).unwrap();
-                let mut whole = DurableStore::open_buffered(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, limits).unwrap();
-                let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, true), limits).unwrap();
-                assert_eq!(split.cache.canonical, v2);
-                let mut d = split.descriptor().unwrap().clone();
-                d.height_remaining -= 1;
-                whole.write_progress_descriptor(&d).unwrap();
-                split.write_progress_descriptor(&d).unwrap();
-                split.flush_publication().unwrap();
-                assert_eq!(split.backend.block.replacements, 0, "no eager conversion");
-                assert_eq!(split.backend.block.image, old);
-                let result = split.flush();
-                assert_eq!(result, whole.flush());
-                assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
-                let layout = image_regions(limits).unwrap();
-                assert_eq!(split.backend.selected(), &layout[..if v2 { 1 } else { 4 }]);
-                assert_eq!(split.backend.block.image, whole.backend.image);
-                assert_eq!(split.is_poisoned(), fail.is_some());
-                if fail.is_some() {
-                    assert_eq!(split.flush(), Err(Error::Storage));
-                    assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
-                }
-                let installed = fail != Some(false);
-                assert_eq!(&split.backend.block.image[..8],
-                    if v2 || installed { MAGIC } else { V1_MAGIC });
-                let committed = split.backend.block.image.clone();
-                let mut backend = split.into_backend();
-                backend.block.fail = None;
-                let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-                assert_eq!(reopened.cache.canonical, v2 || installed);
-                assert_eq!(reopened.body(0), memory.body(0));
-                assert_eq!(reopened.descriptor().unwrap().height_remaining,
-                    d.height_remaining + u64::from(!installed));
-                reopened.flush().unwrap();
-                assert_eq!(reopened.backend.block.replacements, 1);
-                assert_eq!(reopened.backend.block.image, committed);
+        for fail in [None, Some(false), Some(true)] {
+            let mut memory = populated(limits);
+            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
+            // A changed body no longer matches its header.
+            memory.bodies[0].truncate(5);
+            let mut old = vec![0xa9; image_size(limits).unwrap()];
+            encode_reference(&memory, limits, &mut old).unwrap();
+            let mut whole = DurableStore::open_buffered(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, limits).unwrap();
+            let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, true), limits).unwrap();
+            assert!(split.cache.canonical);
+            let mut d = split.descriptor().unwrap().clone();
+            d.height_remaining -= 1;
+            whole.write_progress_descriptor(&d).unwrap();
+            split.write_progress_descriptor(&d).unwrap();
+            split.flush_publication().unwrap();
+            assert_eq!(split.backend.block.replacements, 0);
+            assert_eq!(split.backend.block.image, old);
+            let result = split.flush();
+            assert_eq!(result, whole.flush());
+            assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
+            let layout = image_regions(limits).unwrap();
+            assert_eq!(split.backend.selected(), &layout[..1]);
+            assert_eq!(split.backend.block.image, whole.backend.image);
+            assert_eq!(split.is_poisoned(), fail.is_some());
+            if fail.is_some() {
+                assert_eq!(split.flush(), Err(Error::Storage));
+                assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
             }
+            let installed = fail != Some(false);
+            let committed = split.backend.block.image.clone();
+            let mut backend = split.into_backend();
+            backend.block.fail = None;
+            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
+            assert_eq!(reopened.body(0), memory.body(0));
+            assert_eq!(reopened.descriptor().unwrap().height_remaining,
+                d.height_remaining + u64::from(!installed));
+            reopened.flush().unwrap();
+            assert_eq!(reopened.backend.block.replacements, 1);
+            assert_eq!(reopened.backend.block.image, committed);
         }
     }
 

@@ -20,7 +20,7 @@ filesystem/device proof. Formal results are in [DURABILITY.md](DURABILITY.md).
    must name one consistent logical image. Unchanged bytes outside selected
    ranges must actually equal the previous image; this caller invariant is not
    established by range-shape validation (`atomic.rs:6–22`). First initialization
-   and legacy conversion must initialize every physical row.
+   must initialize every physical row.
 3. **One live authority owner per signing identity.** A single writer exclusively
    controls the workspace/backend (`atomic.rs:25–50`). Non-Clone adapter ownership
    helps locally but is not a distributed lease, fencing token, or proof against
