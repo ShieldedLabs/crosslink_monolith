@@ -102,10 +102,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
     let members = keys()
         .iter()
         .zip(weights)
-        .map(|(key, weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(),
-            weight,
-        })
+        .map(|(key, weight)| Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight))
         .collect();
     let t = Timeouts {
         propose: 30,
@@ -161,10 +158,10 @@ impl Sink for Out {
             }
         }
         if let Some(v) = frame.outer {
-            self.votes.push(*v);
+            self.votes.push(v.clone());
         }
         if let Some(p) = frame.proposal {
-            self.proposals.push(*p.header);
+            self.proposals.push(p.header.clone());
         }
     }
     fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
@@ -175,7 +172,7 @@ impl Sink for Out {
             assert_eq!(d.step, Step::Decided);
             assert_eq!(store.body(d.pending.unwrap().proposal.index), proposal.body);
         }
-        self.decisions.push(*proposal.header);
+        self.decisions.push(proposal.header.clone());
     }
     fn acquire(&mut self, _: ProposalTag) {
         self.calls += 1;
@@ -246,7 +243,7 @@ fn durable_live_lock_roundtrip_and_decision_replay_in_both_signing_modes() {
         assert_eq!(before.step, Step::Precommit);
         assert_eq!(before.locked_id, Some(id));
         assert!(before.vc.is_some());
-        let own = *e.storage().own(VoteKind::Precommit).unwrap();
+        let own = e.storage().own(VoteKind::Precommit).unwrap().clone();
         let backend = e.into_storage().into_backend();
         let mut e = recover(backend, &mut out);
         assert_eq!(e.storage().config().unwrap(), &c);
@@ -460,10 +457,7 @@ fn immutable_limits_reject_growth_without_writing_and_invalid_indices_do_not_pan
     let mut store = e.into_storage();
     let count = disk.count();
     let mut members = c.members().to_vec();
-    members.push(Member {
-        public_key: VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(),
-        weight: 1,
-    });
+    members.push(Member::single_ed25519(VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(), 1));
     let larger = Config::new(c.domain(), members, c.max_body(), c.rho(), c.timeouts()).unwrap();
     assert_eq!(store.seal_config(&larger), Err(Error::Config));
     assert_eq!(store.write_body(0, &[0; 129]), Err(Error::Invalid));
@@ -554,7 +548,7 @@ fn full_sized_physical_roles_fit_and_reopen_without_any_height_history() {
     // these are staged/unreferenced records, not a fabricated consensus state.
     for slot in 0..3 {
         store.write_body(slot, &body).unwrap();
-        store.write_header(slot, header).unwrap();
+        store.write_header(slot, header.clone()).unwrap();
     }
     for region in 0..4 {
         for signer in 0..LIMITS.max_members {
@@ -620,8 +614,8 @@ fn corrupt_body_and_region_lengths_are_rejected_before_vector_allocation() {
         .unwrap();
     // Prefix + bank flags + CONFIG scalar bytes/member rows + empty bank
     // flags + absent DESC. Each body metadata takes length + digest + absent-header.
-    assert_eq!(&disk.bytes()[..8], b"BFTIMG02");
-    let first_body = 36 + 2 + 145 + 40 * LIMITS.max_members + 2 + 1;
+    assert_eq!(&disk.bytes()[..8], b"BFTIMG04");
+    let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     let first_region = first_body + 3 * (8 + 32 + 1);
     for offset in [first_body, first_region] {
         let mut bytes = disk.bytes();
@@ -687,9 +681,9 @@ fn load_checks_actual_unreferenced_bodies_digests_and_all_physical_padding() {
     // No DESC references any body; physical bytes must still be authenticated.
     assert!(store.descriptor().is_none());
     let valid = disk.bytes();
-    assert_eq!(&valid[..8], b"BFTIMG02");
+    assert_eq!(&valid[..8], b"BFTIMG04");
     let head = valid.len() - 3 * LIMITS.max_body;
-    let first_body = 36 + 2 + 145 + 40 * LIMITS.max_members + 2 + 1;
+    let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     assert_eq!(&valid[first_body..first_body + 8], &3u64.to_le_bytes());
     for offset in [
         head,

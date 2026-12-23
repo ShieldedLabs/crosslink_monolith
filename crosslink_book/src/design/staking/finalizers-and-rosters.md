@@ -4,7 +4,7 @@ A finalizer is a participant that votes in Tenderlink. This page explains how a 
 
 ## Becoming a finalizer
 
-A finalizer is identified by a public key, and it opts in by publishing a finalizer address: the key together with the finalizer's own signature saying that it consents to act as a finalizer. A bond can be delegated only through such an address. Consent is therefore a capability that the finalizer hands out. Nobody can delegate to a key that no finalizer minted an address for, and a mistyped key cannot receive a bond. The address checks also refuse a key that anyone could sign for, so that nobody can vote with stake delegated to a finalizer that does not control its key.
+A finalizer is identified by an identity derived from its cold key, and it hands out a finalizer address: the hash of its cold key and an intent secret that only its cold seed gives, to which the identity commits. A bond can be delegated only through an address, so nobody can delegate to an existing identity through an address its finalizer did not make. The address's work stamp refuses all but about one in a million corrupted or mistyped addresses, and every address made for another chain.
 
 There is no registry. A key is a finalizer at a block if an active bond targets it or it holds a lockbox balance, and it stops being one when neither is true. The finalizer's voting key is a hot key that its cold identity key puts in force and can rotate (see the [finalizer keys and signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures)).
 
@@ -34,7 +34,3 @@ Because a height's roster is read from the TFC below it, a stall in the BFT chai
 ## No scoring of votes
 
 Peers agree on the decision of a height but not on exactly which votes made up its quorum (see [BFT Protocol](../bft-protocol.md)), so the protocol cannot reward or punish individual votes. Every finalizer in the rewards roster is paid by stake in every block, and nobody is punished automatically. Punishment is a social process, carried out by slash forks (see [Slash Forks](../slash-forks.md)).
-
-## What is open
-
-The encoding of a finalizer address under post-quantum cold keys is not yet specified (a TODO in the ZIP).

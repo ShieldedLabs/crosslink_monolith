@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::engine::{CertKind, MemoryStore, Votes};
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::sync::mpsc;
 
 const TICK: u64 = 10;
@@ -13,7 +14,16 @@ fn signer(i: u8) -> SigningKey {
     SigningKey::from([i + 1; 32])
 }
 
+fn hot_key(i: u8) -> PublicKey {
+    PublicKey::Ed25519(VerificationKeyBytes::from(&signer(i)).into())
+}
+
+fn identity(i: u8) -> PubKeyID {
+    PubKeyID(crate::engine::single_key_identity(&hot_key(i)))
+}
+
 struct Endpoint {
+    index: u8,
     key: SigningKey,
     config: RuntimeConfig,
     engine: Engine<MemoryStore>,
@@ -27,7 +37,9 @@ impl Endpoint {
         let (mut config, _) = tests::fixture();
         config.initial_roster = (0..4)
             .map(|i| SortedRosterMember {
-                pub_key: PubKeyID(VerificationKeyBytes::from(&signer(i)).into()),
+                hot_key: hot_key(i),
+                key_version: 0,
+                pub_key: identity(i),
                 stake: 1,
                 cumulative_stake: u64::from(i) + 1,
             })
@@ -61,6 +73,7 @@ impl Endpoint {
         });
         network.pull.current_connections.push((address, HANDSHAKE));
         Self {
+            index,
             key,
             config,
             engine,
@@ -83,7 +96,7 @@ impl Endpoint {
         self.engine
             .elapse_coalesced(now.min(TICK), &mut self.events)
             .unwrap();
-        let local = PubKeyID(VerificationKeyBytes::from(&self.key).into());
+        let local = identity(self.index);
         self.network
             .receive(&mut self.engine, &self.config, &mut self.events, local, now)
             .unwrap();
@@ -91,7 +104,7 @@ impl Endpoint {
             .exchange(
                 Some(&mut self.engine),
                 &self.config,
-                &self.key,
+                &HotKeys::from(&self.key),
                 &mut self.events,
                 now,
             )

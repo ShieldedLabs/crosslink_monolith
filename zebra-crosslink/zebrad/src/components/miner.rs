@@ -480,7 +480,7 @@ where
                 if let Some(previous) = old {
                     let mut new_header = zebra_chain::block::Header::clone(&block.header);
                     new_header.time = previous.block.header.time;
-                    if new_header == *previous.block.header {
+                    if new_header == *previous.block.header && block.fat_pointer_to_tfc == previous.block.fat_pointer_to_tfc {
                         return false;
                     }
                 }

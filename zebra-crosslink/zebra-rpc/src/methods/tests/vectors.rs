@@ -32,7 +32,7 @@ use zebra_network::{
 };
 use zebra_node_services::BoxError;
 use zebra_state::{
-    GetBlockTemplateChainInfo, IntoDisk, LatestChainTip, ReadRequest, ReadResponse,
+    GetBlockTemplateChainInfo, LatestChainTip, ReadRequest, ReadResponse,
     ReadStateService,
 };
 use zebra_test::mock_service::MockService;
@@ -1285,7 +1285,7 @@ async fn rpc_getblockheader() {
         let index = (neg_height + (blocks.len() as i32)) as usize;
 
         let expected_result =
-            GetBlockHeaderResponse::Raw(HexData(blocks[index].header.clone().as_bytes()));
+            GetBlockHeaderResponse::Raw(HexData(blocks[index].header.zcash_serialize_to_vec().expect("serializes")));
 
         let get_block = rpc
             .get_block_header(neg_height.to_string(), Some(false))
@@ -3738,17 +3738,19 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
     read_state.expect_no_requests().await;
 }
 
-/// `getfinalizerrewardbalance` takes a finalizer's `zfinv1` address, verified as consensus checks
-/// a stake target, and asks the state for that address's key; the deprecated reversed-hex key
-/// still works. An address that does not decode, whose signature is not its key's, or whose key
-/// anyone can sign for is an invalid parameter and reaches no state.
+/// `getfinalizerrewardbalance` takes a finalizer's zfinv2 address, checked as consensus checks
+/// one, and asks the state for the identity it names on this chain; the reversed-hex identity
+/// works too. An address with a bad checksum, another network's prefix, another version or
+/// length, or a stamp that fails on this chain is an invalid parameter and reaches no state.
 #[tokio::test(flavor = "multi_thread")]
-async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
-    use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig};
+async fn rpc_getfinalizerrewardbalance_takes_a_checked_finalizer_address() {
+    use zcash_primitives::bft::{identity::grind_intent_secret, FinalizerAddress};
+    use zcash_protocol::consensus::NetworkType;
 
     let _init_guard = zebra_test::init();
 
     let network = Network::new_regtest(Default::default());
+    let chain_id = network.genesis_hash().0;
     let (latest_chain_tip, latest_chain_tip_sender) = MockChainTip::new();
     latest_chain_tip_sender.send_best_tip_height(Height(10));
 
@@ -3774,17 +3776,10 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
         None,
     );
 
-    let honest = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
-    let other = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
-    // The identity point's encoding, and the signature R = identity, s = 0, which plain Ed25519
-    // verification accepts for it.
-    let mut identity = [0u8; 32];
-    identity[0] = 1;
-    let mut forged = [0u8; 64];
-    forged[0] = 1;
-    let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-    assert!(zcash_primitives::bft::PubKeyIDExt::is_small_order(&small_order.pub_key));
-    assert!(!small_order.verify());
+    let (_, intent_secret) = grind_intent_secret(&[1; 32], &chain_id, &[1; 32]);
+    let honest = FinalizerAddress { cold_key_hash: [1; 32], intent_secret };
+    let identity = honest.identity(&chain_id);
+    let text = honest.encode(NetworkType::Regtest);
 
     let balance_of = {
         let (rpc, read_state) = (rpc.clone(), read_state.clone());
@@ -3802,32 +3797,39 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
         }
     };
 
-    // The address, and the deprecated raw key, reach the state as the address's key.
-    assert_eq!(balance_of(honest.encode(), honest.pub_key, 42).await.unwrap(), 42);
-    assert_eq!(balance_of(honest.pub_key.to_string(), honest.pub_key, 43).await.unwrap(), 43);
+    // The address, and the reversed-hex identity, reach the state as the identity.
+    assert_eq!(balance_of(text.clone(), identity, 42).await.unwrap(), 42);
+    assert_eq!(balance_of(identity.to_string(), identity, 43).await.unwrap(), 43);
+    // Bech32 allows the whole text in upper case; it is the same address.
+    assert_eq!(balance_of(text.to_ascii_uppercase(), identity, 44).await.unwrap(), 44);
 
-    let not_base64 = format!("zfinv1{}", "!".repeat(128));
-    let wrong_version = honest.encode().replacen("zfinv1", "zfinv2", 1);
-    let truncated = honest.encode()[..100].to_string();
-    let bad_signature = FinalizerAddress { pub_key: honest.pub_key, sig: TMSig([0x3c; 64]) }.encode();
-    let borrowed_signature = FinalizerAddress { pub_key: honest.pub_key, sig: other.sig }.encode();
-    for bad in [not_base64, wrong_version, truncated, bad_signature, borrowed_signature, small_order.encode()] {
+    let mut typo = text.clone().into_bytes();
+    typo[20] = if typo[20] == b'q' { b'p' } else { b'q' };
+    let mut failing = honest;
+    failing.intent_secret[0] ^= 1;
+    for bad in [
+        String::from_utf8(typo).unwrap(),
+        text[..text.len() - 1].to_string(),
+        honest.encode(NetworkType::Main),
+        honest.encode(NetworkType::Test),
+        failing.encode(NetworkType::Regtest),
+    ] {
         let error = rpc.get_finalizer_reward_balance(bad.clone()).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{bad:?}: {error:?}");
         assert!(error.message().contains("finalizer address"), "{bad:?}: {error:?}");
     }
+
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;
 }
 
-/// The RPCs that name a finalizer show its verified `zfinv1` address beside its raw key, null where
+/// The RPCs that name a finalizer show its zfinv2 address, in the network's text form, beside its
+/// identity, null where
 /// the chain has not revealed one: each `get_tfl_roster_zats` (and `get_tfl_roster_with_addresses`)
 /// member's `finalizer_address`, and the `finalizer_addresses` map of `get_tfl_recency_status`. Existing fields keep their shapes.
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
-    use std::collections::BTreeMap;
-    use zcash_primitives::bft::{BondKey, FinalizerAddress, FinalizerRecencyStatus, ScanBond, TFLRecencyStatus, TMSig};
-    use zcash_primitives::transaction::TxId;
+    use zcash_primitives::bft::{FinalizerAddress, FinalizerRecencyStatus, TFLRecencyStatus};
 
     let _init_guard = zebra_test::init();
 
@@ -3853,15 +3855,18 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
         None,
     );
 
-    // `revealed` has an address on chain, `unrevealed` does not. JSON does not check signatures.
+    // `revealed` has an address on chain, `unrevealed` does not. The RPC writes the text form for
+    // its network and does not check the stamp again.
     let revealed = PubKeyID([0x0a; 32]);
     let unrevealed = PubKeyID([0x0b; 32]);
-    let address = FinalizerAddress { pub_key: revealed, sig: TMSig([0x3c; 64]) };
-    let (revealed_hex, unrevealed_hex, address_str) = (revealed.to_string(), unrevealed.to_string(), address.encode());
+    let address = FinalizerAddress { cold_key_hash: [0x0c; 32], intent_secret: [0x0d; 16] };
+    let address_str = address.encode(zcash_protocol::consensus::NetworkType::Main);
+    assert!(address_str.starts_with("zfin1"));
+    let (revealed_hex, unrevealed_hex) = (revealed.to_string(), unrevealed.to_string());
     let addresses = serde_json::json!({ revealed_hex.as_str(): address_str.as_str(), unrevealed_hex.as_str(): null });
 
     // get_tfl_roster_zats, and get_tfl_roster_with_addresses, which answers the same.
-    let member = |pub_key| RosterMember { pub_key, voting_power: 7, txids: Vec::new(), finalizer_address: None };
+    let member = |pub_key| zcash_primitives::transaction::RosterMember { pub_key, voting_power: 7, ..Default::default() };
     for with_addresses in [false, true] {
         let roster = tokio::spawn({
             let rpc = rpc.clone();

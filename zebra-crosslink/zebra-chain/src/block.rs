@@ -36,7 +36,7 @@ pub mod tests;
 
 pub use commitment::{
     ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Commitment, CommitmentError,
-    fat_pointer_digest, fat_pointer_signatures_digest, fat_pointer_signers_digest,
+    fat_pointer_digest, fat_pointer_signatures_digest, fat_pointer_signers_digest, BFT_INFO_SIZE,
     CHAIN_HISTORY_ACTIVATION_RESERVED,
 };
 pub use hash::Hash;
@@ -50,7 +50,7 @@ pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES};
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;
 
-pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, BftInfo, Certificate, FatPointerToTFC, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
 
 /// A Zcash block, containing a header and a list of transactions.
 #[derive(Clone, Debug, Eq, PartialEq)]

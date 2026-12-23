@@ -108,10 +108,9 @@ pub struct SlashForkConfig {
     /// The BFT certificate height at which this slashfork activates, or
     /// [`SlashForkConfig::NEVER`] for a PoW-only slashfork.
     pub bft_certificate_height: BftHeight64,
-    /// Finalizers terminated by this slashfork; must list at least one. Config
-    /// takes 134-character `zfinv1` addresses and verifies them. Only the
-    /// public keys are retained and serialized, so a serialized rule does not
-    /// parse as config. The schedule sorts the keys into canonical order.
+    /// Finalizers terminated by this slashfork, by identity; must list at least one. Config
+    /// takes each as 64 hex characters, byte-reversed as every RPC prints an identity. The
+    /// schedule sorts them into canonical order.
     #[serde(deserialize_with = "deserialize_unique_finalizers")]
     pub terminated_finalizers: Vec<PubKeyID>,
 }
@@ -144,14 +143,15 @@ fn deserialize_unique_finalizers<'de, D>(d: D) -> Result<Vec<PubKeyID>, D::Error
     let mut finalizers = Vec::with_capacity(entries.len());
     let mut seen = std::collections::HashSet::with_capacity(entries.len());
     for entry in entries {
+        // An identity, not a finalizer address: an address names an identity only on a chain
+        // (its stamp and the identity hash the chain id), which this config does not know.
         let finalizer = match entry.len() {
-            134 => FinalizerAddress::decode_and_verify(&entry)
-                .ok_or_else(|| serde::de::Error::custom(
-                    "invalid finalizer address: expected a zfinv1 address with a valid signature",
-                ))?,
+            64 => PubKeyID::deserialize(
+                serde::de::value::StrDeserializer::<D::Error>::new(&entry),
+            )?,
             len => return Err(serde::de::Error::invalid_length(
                 len,
-                &"a 134-character zfinv1 finalizer address",
+                &"a finalizer's identity as 64 hex characters",
             )),
         };
         if !seen.insert(finalizer) {
@@ -527,8 +527,8 @@ pub struct ZcashCrosslinkParameters {
     /// The active BFT roster is the top this-many finalizers by stake (ties broken by public
     /// key, larger first). Tenderlink votes with exactly this set, and PoS issuance credits
     /// commission only to finalizers inside it, so a bond pointed at a key outside the roster
-    /// never opens a reward bank. At most [`FAT_POINTER_SIGNATURES_MAX`], the bound fat
-    /// pointers are parsed under.
+    /// never opens a reward bank. At most [`CERTIFICATE_SEATS`], the seats a certificate's
+    /// signer bitmap has.
     pub active_roster_max_n: usize,
 }
 
@@ -642,10 +642,10 @@ impl ZcashCrosslinkParameters {
         }
     }
 
-    /// Whether the active roster cap is one a fat pointer can carry: at least one seat, and no
-    /// more than a fat pointer may hold signatures.
+    /// Whether the active roster cap is one a certificate can carry: at least one seat, and no
+    /// more than its signer bitmap has ([`CERTIFICATE_SEATS`]).
     pub const fn active_roster_is_valid(&self) -> bool {
-        self.active_roster_max_n > 0 && self.active_roster_max_n <= FAT_POINTER_SIGNATURES_MAX
+        self.active_roster_max_n > 0 && self.active_roster_max_n <= CERTIFICATE_SEATS
     }
 }
 
@@ -715,7 +715,19 @@ pub struct VoteNamespace(pub [u8; 32]);
 impl VoteNamespace {
     /// No slashfork and no strict quorum: votes sign their bytes alone.
     pub const NIL: Self = Self([0; 32]);
+
+    /// What a prevote or precommit signature covers, under [`VOTE_SIGNATURE_CONTEXT`] through
+    /// [`scheme`]: the vote's bytes, then this namespace, nil or not.
+    pub fn signed_vote_bytes(&self, vote: &[u8; 76]) -> [u8; 108] {
+        let mut bytes = [0; 108];
+        bytes[..76].copy_from_slice(vote);
+        bytes[76..].copy_from_slice(&self.0);
+        bytes
+    }
 }
+
+/// The context a finalizer's prevote and precommit signatures bind.
+pub const VOTE_SIGNATURE_CONTEXT: &[u8] = b"Crosslink/BFT/vote/v1";
 
 impl std::fmt::Display for VoteNamespace {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -826,11 +838,11 @@ impl TFCAndFatPointerToIt {
 
 
     /// Generate a bundle of the block hash and signatures affirming its validity
-    pub fn from_parts(block: TFC, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(block: TFC, height: BftHeight64, round: u32, certificate: Certificate) -> Self {
         let hash = block.blake3_hash();
         Self {
             block,
-            fat_ptr: FatPointerToTFC::from_parts(hash, height, round, signatures),
+            fat_ptr: FatPointerToTFC::from_parts(hash, height, round, certificate),
         }
     }
 }
@@ -866,15 +878,21 @@ pub trait PubKeyIDExt {
 
 impl PubKeyIDExt for PubKeyID {
     fn is_small_order(&self) -> bool {
-        TMSig::NIL.verify(*self, FINALIZER_ADDRESS_MSG).is_ok()
+        // Any message serves: under a small-order key the all-zero signature verifies over all.
+        TMSig::NIL.verify(*self, b"small order").is_ok()
     }
 }
 
+pub mod scheme;
+pub mod identity;
+pub mod address;
+pub mod hot_key;
+pub mod cold_sign;
+
+pub use address::{AddressError, FinalizerAddress};
 
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
-pub mod scheme;
-
 pub mod serde_as {
     use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
     use zcash_protocol::TxId;
@@ -937,8 +955,7 @@ impl std::fmt::Debug for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) 
 impl std::fmt::Display for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
 /// A staking action's bond signature: the [BondKey]'s ed25519 signature over the transaction's
-/// shielded sighash. Not a finalizer's [TMSig], which signs votes, addresses and reward
-/// conversions under a [PubKeyID].
+/// shielded sighash. Not an Ed25519 [TMSig] under a [PubKeyID].
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BondSignature(pub [u8; 64]);
 impl BondSignature {
@@ -948,158 +965,46 @@ impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatt
 /// Hex in stored order: a signature is never shown byte-reversed.
 impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
-/// The fixed message every finalizer address signs.
-pub const FINALIZER_ADDRESS_MSG: &[u8] = b"Zcash Crosslink Finalizer Address v1";
+/// The seats a certificate's signer bitmap has under certificate format version 1, the only
+/// version: so the most signatures a certificate holds, and the largest active roster a network
+/// may have ([`ZcashCrosslinkParameters::active_roster_is_valid`]). The version is not on the
+/// wire; the chain fixes it, and a larger roster needs a new version with a longer bitmap.
+pub const CERTIFICATE_SEATS: usize = 128;
 
-/// A self-certifying finalizer address: the finalizer's public key plus that key's
-/// signature over [FINALIZER_ADDRESS_MSG]. The address is a cryptographic capability —
-/// a valid signature proves the address was minted by the holder of the key, so a
-/// mistyped or fabricated key can't be staked to.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct FinalizerAddress {
-    pub pub_key: PubKeyID,
-    pub sig: TMSig,
-}
-// The in-memory cap is exactly its 96 payload bytes; everything else (signed
-// message, prefix) is implicit. The string form inflates by a fixed amount only:
-// "zfinv1" + 128 base64url chars = 134.
-const _: () = assert!(std::mem::size_of::<FinalizerAddress>() == 96);
+/// The context a finalizer's hot key signs a reward conversion under
+/// (`StakingAction::ConvertFinalizerRewardToDelegationBond`).
+pub const FINALIZER_REWARD_CONVERSION_CONTEXT: &[u8] = b"Crosslink/reward-conversion/v1";
 
-// base64url alphabet (RFC 4648 §5): '-' and '_' instead of '+' and '/', so the
-// string survives URLs and double-click selection. No checksum on purpose — the
-// payload carries an ed25519 signature over the whole capability, so any
-// corruption already fails verify(); a checksum would only re-detect it.
-// The prefix carries the format version so future encodings can coexist:
-// a v2 address starts "zfinv2" and old software cleanly rejects it.
-const FINALIZER_ADDRESS_PREFIX: &str = "zfinv1";
-const PRE: usize = FINALIZER_ADDRESS_PREFIX.len();
-const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const B64_VALS: [u8; 256] = {
-    let mut v = [0xff; 256];
-    let mut i = 0;
-    while i < 64 { v[B64_CHARS[i] as usize] = i as u8; i += 1; }
-    v
-};
-
-impl FinalizerAddress {
-    pub fn create(private_key: &SigningKey) -> Self {
-        let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(private_key)));
-        let sig = TMSig(private_key.sign(FINALIZER_ADDRESS_MSG).to_bytes());
-        Self { pub_key, sig }
-    }
-
-    /// Whether the signature verifies under a key only its owner can sign for. Everyone can sign
-    /// for a small-order key, so stake pointed at one could be voted with, and its commission
-    /// converted, by anyone.
-    pub fn verify(&self) -> bool {
-        self.sig.verify(self.pub_key, FINALIZER_ADDRESS_MSG).is_ok() && !self.pub_key.is_small_order()
-    }
-
-    /// `zfinv1` + 128 base64url chars = 134 chars, always. The payload is 96 bytes:
-    /// 32-byte public key then 64-byte signature (so no '=' padding: 96 % 3 == 0).
-    /// The prefix marks it as a finalizer address to human eyes, versions the
-    /// encoding, and keeps it disjoint from every ZIP 316 encoding.
-    pub fn encode(&self) -> std::string::String {
-        let mut buf = [0u8; 96];
-        buf[..32].copy_from_slice(&self.pub_key.0);
-        buf[32..].copy_from_slice(&self.sig.0);
-
-        let mut out = [0u8; PRE + 128];
-        out[..PRE].copy_from_slice(FINALIZER_ADDRESS_PREFIX.as_bytes());
-        for i in 0..32 {
-            let g = &buf[3*i..3*i + 3];
-            let o = &mut out[PRE + 4*i..PRE + 4*i + 4];
-            o[0] = B64_CHARS[(g[0] >> 2) as usize];
-            o[1] = B64_CHARS[((g[0] << 4 | g[1] >> 4) & 63) as usize];
-            o[2] = B64_CHARS[((g[1] << 2 | g[2] >> 6) & 63) as usize];
-            o[3] = B64_CHARS[(g[2] & 63) as usize];
-        }
-        std::string::String::from_utf8(out.to_vec()).expect("base64url output is ASCII")
-    }
-
-    /// Parses [FinalizerAddress::encode]'s format. Structural only — call
-    /// [FinalizerAddress::verify] (or use [FinalizerAddress::decode_and_verify])
-    /// to check the capability.
-    pub fn decode(s: &str) -> Option<Self> {
-        let s = s.as_bytes();
-        if s.len() != PRE + 128 || &s[..PRE] != FINALIZER_ADDRESS_PREFIX.as_bytes() { return None; }
-
-        let mut buf = [0u8; 96];
-        for i in 0..32 {
-            let c = &s[PRE + 4*i..PRE + 4*i + 4];
-            let a = B64_VALS[c[0] as usize];
-            let b = B64_VALS[c[1] as usize];
-            let c2 = B64_VALS[c[2] as usize];
-            let d = B64_VALS[c[3] as usize];
-            if a | b | c2 | d == 0xff { return None; }
-            let g = &mut buf[3*i..3*i + 3];
-            g[0] = a << 2 | b >> 4;
-            g[1] = b << 4 | c2 >> 2;
-            g[2] = c2 << 6 | d;
-        }
-        let mut pk = [0u8; 32];
-        let mut sig = [0u8; 64];
-        pk.copy_from_slice(&buf[..32]);
-        sig.copy_from_slice(&buf[32..]);
-        Some(Self { pub_key: PubKeyID(pk), sig: TMSig(sig) })
-    }
-
-    /// The one-call path: decode + verify, handing back the proven key.
-    pub fn decode_and_verify(s: &str) -> Option<PubKeyID> {
-        let addr = Self::decode(s)?;
-        if addr.verify() { Some(addr.pub_key) } else { None }
-    }
-
-    /// Raw wire form: 96 bytes, public key then signature. Structural only —
-    /// consensus calls [FinalizerAddress::verify] separately.
-    pub fn write<W: std::io::Write>(&self, mut writer: W) -> std::io::Result<()> {
-        writer.write_all(&self.pub_key.0)?;
-        writer.write_all(&self.sig.0)
-    }
-
-    pub fn read<R: std::io::Read>(mut reader: R) -> std::io::Result<Self> {
-        let mut pk = [0u8; 32];
-        let mut sig = [0u8; 64];
-        reader.read_exact(&mut pk)?;
-        reader.read_exact(&mut sig)?;
-        Ok(Self { pub_key: PubKeyID(pk), sig: TMSig(sig) })
-    }
-}
-
-/// The most signatures a fat pointer is parsed with. Parsing has no network to read the roster
-/// cap from, so this is a fixed allocation bound, as `MAX_BLOCK_BYTES` is for blocks: a length
-/// read off the wire is checked against it before anything is reserved. That a fat pointer has
-/// no more signatures than its network's active roster is a consensus rule, checked where the
-/// network is known (the PoW body check and BFT validation).
-pub const FAT_POINTER_SIGNATURES_MAX: usize = 256;
-
-/// Domain prefix of the message a finalizer signs to release reward-bank value into a
-/// bond (`StakingAction::ConvertFinalizerRewardToDelegationBond`).
-pub const FINALIZER_REWARD_CONVERSION_MSG: &[u8] = b"Zcash Crosslink Finalizer Reward Conversion v1";
-
-/// The exact bytes the finalizer signs: prefix, the new bond's key, the amount (LE).
-/// Standalone on purpose — no sighash — so the finalizer node can authorize a
-/// conversion without ever seeing the transaction. Single-use follows from the bond
-/// key: consensus rejects a second bond under the same key, so the same
-/// authorization cannot fund two bonds.
-pub fn finalizer_reward_conversion_msg(bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
+/// The bytes a finalizer's hot key signs, under [`FINALIZER_REWARD_CONVERSION_CONTEXT`], to
+/// release `amount_zats` of its reward bank into the bond `bond_key`: the chain's genesis block
+/// hash, the finalizer's identity, the bond key and the amount (u64 LE). Standalone on purpose (no
+/// sighash), so the finalizer's node can authorize a conversion without seeing the transaction.
+/// Single-use follows from the bond key: consensus refuses a second bond under the same key, so
+/// one authorization cannot fund two bonds.
+pub fn finalizer_reward_conversion_msg(chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
     let mut msg = [0u8; FINALIZER_REWARD_CONVERSION_MSG_LEN];
-    let n = FINALIZER_REWARD_CONVERSION_MSG.len();
-    msg[..n].copy_from_slice(FINALIZER_REWARD_CONVERSION_MSG);
-    msg[n..n + 32].copy_from_slice(&bond_key.0);
-    msg[n + 32..].copy_from_slice(&amount_zats.to_le_bytes());
+    msg[..32].copy_from_slice(chain_id);
+    msg[32..64].copy_from_slice(&finalizer.0);
+    msg[64..96].copy_from_slice(&bond_key.0);
+    msg[96..].copy_from_slice(&amount_zats.to_le_bytes());
     msg
 }
-pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 46 + 32 + 8;
-const _: () = assert!(FINALIZER_REWARD_CONVERSION_MSG.len() == 46);
+pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + 32 + 8;
 
-pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &BondKey, amount_zats: u64) -> TMSig {
-    TMSig(finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes())
+/// `finalizer`'s authorization, by its hot key `hot_key`, to convert `amount_zats` of its reward
+/// bank into the bond `bond_key` on the chain whose genesis block hash is `chain_id`.
+pub fn sign_finalizer_reward_conversion(hot_key: &scheme::SecretKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> Result<scheme::TaggedSignature, scheme::Error> {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+    hot_key.sign(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg).map(|signature| scheme::TaggedSignature::from(&signature))
 }
 
-/// A small-order finalizer key authorizes nothing, since anyone can make its signature.
-pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
-    sig.verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok() && !finalizer.is_small_order()
+/// Whether `signature` is `hot_key`'s authorization of the conversion
+/// [`sign_finalizer_reward_conversion`] makes. Consensus passes the hot key `finalizer` last
+/// published, as the chain the conversion's block extends holds it: a key it replaced authorizes
+/// nothing.
+pub fn verify_finalizer_reward_conversion(hot_key: &scheme::PublicKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, signature: &scheme::TaggedSignature) -> bool {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+    hot_key.verify_tagged(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg, signature.as_bytes())
 }
 
 /// Generates a finalizer key from 8 x 32 = 256 bits of entropy.
@@ -1112,21 +1017,6 @@ fn finalizer_key_from_bytes(secret: [u8; 32]) -> (SigningKey, PubKeyID) {
     let private_key = SigningKey::from(secret);
     let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&private_key)));
     (private_key, pub_key)
-}
-
-// Serde uses the zfin string form, so JSON carrying a finalizer address (e.g. a
-// staking RPC request) looks like the address a human copies around. Parse is
-// structural; consumers still call verify().
-impl serde::Serialize for FinalizerAddress {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.encode().serialize(serializer)
-    }
-}
-impl<'de> serde::Deserialize<'de> for FinalizerAddress {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        Self::decode(s.as_ref()).ok_or_else(|| serde::de::Error::custom("invalid finalizer address (want zfinv1 + 128 base64url chars)"))
-    }
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -1155,26 +1045,277 @@ impl Default for HashKeys {
     }
 }
 
-/// A vote signature for a block
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct FatPointerSignature {
-    pub pub_key: PubKeyID,
-    #[serde(with = "serde_big_array::BigArray")]
-    pub vote_signature: [u8; 64], // TMSig
+/// The size of a fat pointer's `bft_info`: the 76-byte vote it certifies without the signer's
+/// 32-byte identity, so the TFC hash (32), height (8) and round (4).
+pub const BFT_INFO_SIZE: usize = 76 - 32;
+
+/// A fat pointer's `bft_info`: the vote it certifies without the signer's identity, so the TFC
+/// hash (32 bytes), height (u64 LE) and round with the precommit bit as its top bit (u32 LE). A
+/// fat pointer is this, followed by its certificate.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BftInfo(pub [u8; BFT_INFO_SIZE]);
+
+impl BftInfo {
+    /// The `bft_info` of a pointer to no TFC: all zeroes.
+    pub const NULL: Self = Self([0; BFT_INFO_SIZE]);
+
+    /// The `bft_info` of a precommit for `tfc_hash` at `height` in `round`.
+    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32) -> Self {
+        let mut bytes = [0_u8; BFT_INFO_SIZE];
+        bytes[..32].copy_from_slice(&tfc_hash.0);
+        bytes[32..40].copy_from_slice(&height.0.to_le_bytes());
+        bytes[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
+        Self(bytes)
+    }
+
+    pub fn is_null(&self) -> bool {
+        *self == Self::NULL
+    }
+
+    pub fn points_at_block_hash(&self) -> TFCHash {
+        TFCHash(self.0[0..32].try_into().unwrap())
+    }
+
+    /// The vote this names, with a zero signer identity.
+    pub fn get_vote_template(&self) -> Vote {
+        let mut vote_bytes = [0_u8; 76];
+        vote_bytes[32..76].copy_from_slice(&self.0);
+        Vote::from_bytes(&vote_bytes)
+    }
+
+    /// The fat pointer this names, certified by `certificate`.
+    pub fn with_certificate(self, certificate: Certificate) -> FatPointerToTFC {
+        FatPointerToTFC {
+            vote_for_block_without_finalizer_public_key: self.0,
+            certificate,
+        }
+    }
+
+    fn fmt_fields(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "hash:")?;
+        for b in &self.0[0..32] {
+            write!(f, "{:02x}", b)?;
+        }
+        write!(f, " ovd:")?;
+        for b in &self.0[32..] {
+            write!(f, "{:02x}", b)?;
+        }
+        Ok(())
+    }
 }
 
-impl FatPointerSignature {
-    pub fn to_bytes(&self) -> [u8; 32 + 64] {
-        let mut buf = [0_u8; 32 + 64];
-        buf[0..32].copy_from_slice(&self.pub_key.0);
-        buf[32..32 + 64].copy_from_slice(&self.vote_signature);
+impl std::fmt::Display for BftInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{{")?;
+        self.fmt_fields(f)?;
+        write!(f, "}}")
+    }
+}
+
+impl std::fmt::Debug for BftInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "BftInfo")?;
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+/// Its JSON is the 88-char hex string of its bytes.
+impl serde::Serialize for BftInfo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex::encode(self.0))
+    }
+}
+impl<'de> serde::Deserialize<'de> for BftInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let hex_str = <std::string::String as serde::Deserialize>::deserialize(deserializer)?;
+        let mut bytes = [0_u8; BFT_INFO_SIZE];
+        hex::decode_to_slice(hex_str, &mut bytes).map_err(serde::de::Error::custom)?;
+        Ok(Self(bytes))
+    }
+}
+
+/// The length in bytes of a certificate's signer bitmap: one bit per seat of
+/// [`CERTIFICATE_SEATS`]. Fixed by the certificate format's version, so it has no length prefix.
+pub const SIGNER_BITMAP_LEN: usize = CERTIFICATE_SEATS / 8;
+const _: () = assert!(CERTIFICATE_SEATS % 8 == 0, "the bitmap has no spare bits past the last seat");
+
+/// The signatures that certify a fat pointer's vote: which positions of the height's roster
+/// signed, as a bitmap, and each signer's tagged signature, in roster order.
+///
+/// Encoded (certificate format version 1) as the [`SIGNER_BITMAP_LEN`]-byte bitmap, then one
+/// tagged signature for each set bit, lowest position first. Position `i` is bit `i % 8` of byte
+/// `i / 8`, counting bits from the least significant. The roster is sorted by (stake, identity)
+/// descending, so the lowest positions hold the largest stakes. Nobody signed is the all-zero
+/// bitmap with no signatures.
+///
+/// A position means nothing without its height's roster, which a verifier needs anyway for the
+/// hot keys: [`FatPointerToTFC::validate_signatures_with`] maps each position to its member's
+/// identity (which the signed vote names) and hot key. A node with the wrong roster fails closed,
+/// since the signatures do not verify; it cannot misattribute one.
+///
+/// Every value has one encoding, and the fields are private to keep it so: one signature per set
+/// bit. That the bitmap names only seats the network has is checked where the network is known
+/// ([`Certificate::fits_active_roster`]), and only positions the height's roster has where the
+/// roster is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CertificateFields", into = "CertificateFields")]
+pub struct Certificate {
+    signers: [u8; SIGNER_BITMAP_LEN],
+    signatures: Vec<scheme::TaggedSignature>,
+}
+
+/// [`Certificate`]'s JSON: the bitmap as hex, and the signatures.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CertificateFields {
+    signers: std::string::String,
+    signatures: Vec<scheme::TaggedSignature>,
+}
+
+impl From<Certificate> for CertificateFields {
+    fn from(certificate: Certificate) -> Self {
+        Self { signers: hex::encode(certificate.signers), signatures: certificate.signatures }
+    }
+}
+
+impl TryFrom<CertificateFields> for Certificate {
+    type Error = &'static str;
+    fn try_from(fields: CertificateFields) -> Result<Self, Self::Error> {
+        let mut signers = [0u8; SIGNER_BITMAP_LEN];
+        hex::decode_to_slice(fields.signers, &mut signers).map_err(|_| "the signer bitmap is not 16 bytes of hex")?;
+        Certificate::from_parts(signers, fields.signatures).ok_or("one signature per signer")
+    }
+}
+
+impl Certificate {
+    /// Nobody signed: the certificate of the null pointer and of the genesis TFC.
+    pub const EMPTY: Self = Self { signers: [0; SIGNER_BITMAP_LEN], signatures: Vec::new() };
+
+    /// The certificate in which the roster positions of `signed` signed, each with its signature;
+    /// [`Self::EMPTY`] when `signed` is. `None` unless the positions strictly increase and are
+    /// below [`CERTIFICATE_SEATS`].
+    pub fn from_signers(signed: impl IntoIterator<Item = (usize, scheme::TaggedSignature)>) -> Option<Self> {
+        let mut signers = [0u8; SIGNER_BITMAP_LEN];
+        let mut signatures = Vec::new();
+        let mut next = 0;
+        for (position, signature) in signed {
+            if position < next || position >= CERTIFICATE_SEATS {
+                return None;
+            }
+            signers[position / 8] |= 1 << (position % 8);
+            signatures.push(signature);
+            next = position + 1;
+        }
+        Some(Self { signers, signatures })
+    }
+
+    /// The certificate with this bitmap and these signatures, as they are encoded. `None` unless
+    /// there is one signature per set bit.
+    pub fn from_parts(signers: [u8; SIGNER_BITMAP_LEN], signatures: Vec<scheme::TaggedSignature>) -> Option<Self> {
+        let set_bits: usize = signers.iter().map(|byte| byte.count_ones() as usize).sum();
+        if set_bits != signatures.len() {
+            return None;
+        }
+        Some(Self { signers, signatures })
+    }
+
+    /// The signer bitmap: bit `i % 8` of byte `i / 8` is set when roster position `i` signed.
+    pub fn signer_bitmap(&self) -> &[u8; SIGNER_BITMAP_LEN] {
+        &self.signers
+    }
+
+    /// The signatures, in roster order.
+    pub fn signatures(&self) -> &[scheme::TaggedSignature] {
+        &self.signatures
+    }
+
+    /// How many signed.
+    pub fn len(&self) -> usize {
+        self.signatures.len()
+    }
+
+    /// Whether nobody signed.
+    pub fn is_empty(&self) -> bool {
+        self.signatures.is_empty()
+    }
+
+    /// The roster positions that signed, lowest first.
+    pub fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.signers
+            .iter()
+            .enumerate()
+            .flat_map(|(i, byte)| (0..8).filter(move |bit| byte & (1 << bit) != 0).map(move |bit| 8 * i + bit))
+    }
+
+    /// Each signer's roster position with its signature, lowest position first.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &scheme::TaggedSignature)> + '_ {
+        self.positions().zip(&self.signatures)
+    }
+
+    /// The identities of the signers, taking position `i` to `identity_at(i)`; `None` if a
+    /// position has none.
+    pub fn signer_identities(&self, identity_at: impl Fn(usize) -> Option<PubKeyID>) -> Option<Vec<PubKeyID>> {
+        self.positions().map(identity_at).collect()
+    }
+
+    /// Whether this certificate is one `params`' network can carry: no bit set at or past its
+    /// active roster's last seat. So no certificate has more signatures than the roster has
+    /// seats.
+    pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
+        self.positions().all(|position| position < params.active_roster_max_n)
+    }
+
+    /// The serialized size: the bitmap, then the signatures.
+    pub fn serialized_size(&self) -> usize {
+        SIGNER_BITMAP_LEN + self.signatures.iter().map(|signature| signature.as_bytes().len()).sum::<usize>()
+    }
+
+    /// Writes the certificate a fat pointer carries after its `bft_info`.
+    pub fn write<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        writer.write_all(&self.signers)?;
+        for signature in &self.signatures {
+            writer.write_all(signature.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(self.serialized_size());
+        self.write(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
-    pub fn from_bytes(bytes: &[u8; 32 + 64]) -> FatPointerSignature {
-        Self {
-            pub_key: PubKeyID(bytes[0..32].try_into().unwrap()),
-            vote_signature: bytes[32..32 + 64].try_into().unwrap(),
+
+    /// Reads what [`Self::write`] wrote: the bitmap, then one signature per set bit, so at most
+    /// [`CERTIFICATE_SEATS`] whatever the bytes say. A signature too many is left unread, and one
+    /// too few reads past the section.
+    pub fn read<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> {
+        let invalid = |what: &'static str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+        let mut signers = [0u8; SIGNER_BITMAP_LEN];
+        reader.read_exact(&mut signers)?;
+        let signers_n: usize = signers.iter().map(|byte| byte.count_ones() as usize).sum();
+        let mut signatures = Vec::with_capacity(signers_n);
+        for _ in 0..signers_n {
+            let mut tag = [0u8; 1];
+            reader.read_exact(&mut tag)?;
+            let sig_len = scheme::Scheme::tagged_signature_len(tag[0]).ok_or_else(|| invalid("not a tagged signature"))?;
+            let mut signature = vec![0u8; sig_len];
+            signature[0] = tag[0];
+            reader.read_exact(&mut signature[1..])?;
+            signatures.push(scheme::TaggedSignature::from_bytes(&signature).ok_or_else(|| invalid("not a tagged signature"))?);
         }
+        Ok(Self { signers, signatures })
+    }
+}
+
+impl std::fmt::Display for Certificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "[")?;
+        for (i, (position, signature)) in self.iter().enumerate() {
+            if i > 0 {
+                write!(f, " ")?;
+            }
+            write!(f, "{{signer:{position} sig:{signature:?}}}")?;
+        }
+        write!(f, "]")
     }
 }
 
@@ -1182,8 +1323,8 @@ impl FatPointerSignature {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct FatPointerToTFC {
     #[serde(with = "serde_big_array::BigArray")]
-    pub vote_for_block_without_finalizer_public_key: [u8; 76 - 32],
-    pub signatures: Vec<FatPointerSignature>,
+    pub vote_for_block_without_finalizer_public_key: [u8; BFT_INFO_SIZE],
+    pub certificate: Certificate,
 }
 
 /// The name [FatPointerToTFC] had before TFCs were named.
@@ -1192,44 +1333,21 @@ pub type FatPointerToBftBlock = FatPointerToTFC;
 
 impl std::fmt::Display for FatPointerToTFC {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{{hash:")?;
-        for b in &self.vote_for_block_without_finalizer_public_key[0..32] {
-            write!(f, "{:02x}", b)?;
-        }
-        write!(f, " ovd:")?;
-        for b in &self.vote_for_block_without_finalizer_public_key[32..] {
-            write!(f, "{:02x}", b)?;
-        }
-        write!(f, " signatures:[")?;
-        for (i, s) in self.signatures.iter().enumerate() {
-            write!(f, "{{pk:{}", s.pub_key)?;
-            write!(f, " sig:")?;
-            for b in s.vote_signature {
-                write!(f, "{:02x}", b)?;
-            }
-            write!(f, "}}")?;
-            if i + 1 < self.signatures.len() {
-                write!(f, " ")?;
-            }
-        }
-        write!(f, "]}}")?;
-        Ok(())
+        write!(f, "{{")?;
+        self.bft_info().fmt_fields(f)?;
+        write!(f, " signatures:{}}}", self.certificate)
     }
 }
 
 impl FatPointerToTFC {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&self.vote_for_block_without_finalizer_public_key);
-        buf.extend_from_slice(&(self.signatures.len() as u16).to_le_bytes());
-        for s in &self.signatures {
-            buf.extend_from_slice(&s.to_bytes());
-        }
+        let mut buf = Vec::with_capacity(BFT_INFO_SIZE + self.certificate.serialized_size());
+        self.zcash_serialize(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
 
     /// Decodes exactly one fat pointer, returning `None` for truncated input, trailing
-    /// bytes, or a signature count exceeding [`FAT_POINTER_SIGNATURES_MAX`].
+    /// bytes, or a certificate [`Certificate::read`] refuses.
     pub fn try_from_bytes(mut bytes: &[u8]) -> Option<Self> {
         let pointer = Self::zcash_deserialize(&mut bytes).ok()?;
         if !bytes.is_empty() {
@@ -1238,117 +1356,75 @@ impl FatPointerToTFC {
         Some(pointer)
     }
 
-    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
-        let mut vote_for_block_without_finalizer_public_key = [0_u8; 76 - 32]; // 76-32 = 44
-        vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&tfc_hash.0);
-        vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
-        vote_for_block_without_finalizer_public_key[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
-        Self {
-            vote_for_block_without_finalizer_public_key,
-            signatures: signatures.to_vec(),
-        }
+    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, certificate: Certificate) -> Self {
+        BftInfo::from_parts(tfc_hash, height, round).with_certificate(certificate)
     }
 
     pub fn null() -> Self {
-        Self {
-            vote_for_block_without_finalizer_public_key: [0_u8; 76 - 32],
-            signatures: Vec::new(),
-        }
+        BftInfo::NULL.with_certificate(Certificate::EMPTY)
+    }
+
+    /// Everything of this pointer but its certificate.
+    pub fn bft_info(&self) -> BftInfo {
+        BftInfo(self.vote_for_block_without_finalizer_public_key)
     }
 
     pub fn get_vote_template(&self) -> Vote {
-        let mut vote_bytes = [0_u8; 76];
-        vote_bytes[32..76].copy_from_slice(&self.vote_for_block_without_finalizer_public_key);
-        Vote::from_bytes(&vote_bytes)
+        self.bft_info().get_vote_template()
     }
 
-    pub fn inflate(&self) -> Vec<(Vote, ed25519_zebra::ed25519::SignatureBytes)> {
-        let vote_template = self.get_vote_template();
-        self.signatures
+    /// Each signer's vote, naming the identity `member` gives its position, with its signature;
+    /// `None` if a position has no member.
+    pub fn votes<K>(&self, member: impl Fn(usize) -> Option<(PubKeyID, K)>) -> Option<Vec<(Vote, K, &scheme::TaggedSignature)>> {
+        let template = self.get_vote_template();
+        self.certificate
             .iter()
-            .map(|s| {
-                let mut vote = vote_template.clone();
-                vote.validator_address = s.pub_key;
-                (vote, s.vote_signature)
+            .map(|(position, signature)| {
+                let (identity, key) = member(position)?;
+                Some((Vote { validator_address: identity, ..template.clone() }, key, signature))
             })
             .collect()
     }
 
-    /// Whether this pointer carries no more signatures than `params`' active roster has seats.
-    pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
-        self.signatures.len() <= params.active_roster_max_n
-    }
-
-    pub fn validate_signatures(&self, vote_namespace: &VoteNamespace) -> bool {
+    /// Whether every signature verifies under the hot key of the roster member at its position,
+    /// over that member's vote: `member` gives the identity and hot key at a position, and `None`
+    /// past the roster's end, which fails. Each signs its vote's bytes and the namespace, under
+    /// [`VOTE_SIGNATURE_CONTEXT`].
+    pub fn validate_signatures_with<'a>(
+        &self,
+        vote_namespace: &VoteNamespace,
+        member: impl Fn(usize) -> Option<(PubKeyID, &'a scheme::PublicKey)>,
+    ) -> bool {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
             return false;
         }
-        let mut batch = ed25519_zebra::batch::Verifier::new();
-        for (vote, signature) in self.inflate() {
-            let vk_bytes = ed25519_zebra::VerificationKeyBytes::from(vote.validator_address.0);
-            let sig = ed25519_zebra::Signature::from_bytes(&signature);
-            let msg = vote.to_bytes();
-
-            // Vote namespacing: these precommit votes were signed over `msg || namespace`
-            // (a nil namespace appends nothing), so verify against the same bytes. Mirrors
-            // `sign_with_namespace` / `TMSig::verify_with_namespace`.
-            if *vote_namespace == VoteNamespace::NIL {
-                batch.queue((vk_bytes, sig, &msg[..]));
-            } else {
-                let mut buf = Vec::with_capacity(msg.len() + 32);
-                buf.extend_from_slice(&msg[..]);
-                buf.extend_from_slice(&vote_namespace.0);
-                batch.queue((vk_bytes, sig, buf.as_slice()));
-            }
-        }
-        batch.verify(rand::thread_rng()).is_ok()
+        self.votes(member).is_some_and(|votes| {
+            votes.into_iter().all(|(vote, key, signature)| {
+                key.verify_tagged(VOTE_SIGNATURE_CONTEXT, &vote_namespace.signed_vote_bytes(&vote.to_bytes()), signature.as_bytes())
+            })
+        })
     }
+
     pub fn points_at_block_hash(&self) -> TFCHash {
-        TFCHash(
-            self.vote_for_block_without_finalizer_public_key[0..32]
-                .try_into()
-                .unwrap(),
-        )
+        self.bft_info().points_at_block_hash()
     }
 
 // impl ZcashSerialize for FatPointerToTFC {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
-        writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
-        for signature in &self.signatures {
-            writer.write_all(&signature.to_bytes())?;
-        }
-        Ok(())
+        self.certificate.write(writer)
     }
 // }
 
 // impl ZcashDeserialize for FatPointerToTFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
-        let mut vote_for_block_without_finalizer_public_key = [0u8; 76 - 32];
+        let mut vote_for_block_without_finalizer_public_key = [0u8; BFT_INFO_SIZE];
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
-
-        let len = reader.read_u16::<LittleEndian>()?;
-        // Checked before allocating: len comes off the wire, and unchecked it would reserve up to
-        // 65535 * 96 bytes (~6 MiB). The network's own, smaller cap is a consensus rule checked
-        // where the network is known; see FAT_POINTER_SIGNATURES_MAX.
-        if usize::from(len) > FAT_POINTER_SIGNATURES_MAX {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "fat pointer signature count exceeds the most a fat pointer is parsed with",
-            ));
-        }
-        let mut signatures: Vec<FatPointerSignature> = Vec::with_capacity(len.into());
-        for _ in 0..len {
-            let mut signature_bytes = [0u8; 32 + 64];
-            reader.read_exact(&mut signature_bytes)?;
-            signatures.push(FatPointerSignature::from_bytes(&signature_bytes));
-        }
-
         Ok(FatPointerToTFC {
             vote_for_block_without_finalizer_public_key,
-            signatures,
+            certificate: Certificate::read(reader)?,
         })
     }
 // }
@@ -1630,13 +1706,13 @@ mod tests {
         assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
     }
 
-    /// Signatures print in stored order; signer keys in a fat pointer print as [PubKeyID] does.
+    /// Signatures print in stored order, each with its signer's roster position.
     #[test]
-    fn fat_pointer_display_shows_signer_keys_as_pub_key_id_and_signatures_in_stored_order() {
-        let pointer = signed_fat_pointer(true);
+    fn fat_pointer_display_shows_signer_positions_and_signatures_in_stored_order() {
+        let (pointer, _) = signed_fat_pointer(true);
         let shown = format!("{}", pointer);
-        for s in &pointer.signatures {
-            assert!(shown.contains(&format!("{{pk:{} sig:{}}}", s.pub_key, TMSig(s.vote_signature))));
+        for (position, signature) in pointer.certificate.iter() {
+            assert!(shown.contains(&format!("{{signer:{position} sig:{signature:?}}}")));
         }
         assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
         let mut sig = [0u8; 64];
@@ -1644,18 +1720,27 @@ mod tests {
         assert!(format!("{}", BondSignature(sig)).starts_with("0100"));
     }
 
+    /// A certificate whose `n` signers sit at every `stride`th position, each with the first test
+    /// signature.
+    fn spread_certificate(n: usize, stride: usize) -> Certificate {
+        let (template, _) = signed_fat_pointer(true);
+        let signature = template.certificate.signatures()[0].clone();
+        Certificate::from_signers((0..n).map(|i| (i * stride, signature.clone()))).unwrap()
+    }
+
     #[test]
     fn fat_pointer_try_from_bytes_roundtrips() {
-        let template = signed_fat_pointer(true);
-        for count in [0, 1, template.signatures.len(), FAT_POINTER_SIGNATURES_MAX] {
+        let (template, _) = signed_fat_pointer(true);
+        for (count, stride) in [(0, 1), (1, 1), (3, 1), (1, 127), (2, 100), (CERTIFICATE_SEATS, 1)] {
             let mut pointer = template.clone();
-            pointer
-                .signatures
-                .resize(count, template.signatures[0].clone());
+            pointer.certificate = spread_certificate(count, stride);
+            assert_eq!(pointer.certificate.len(), count);
+            assert_eq!(pointer.certificate.positions().collect::<Vec<_>>(), (0..count).map(|i| i * stride).collect::<Vec<_>>());
             let bytes = pointer.to_bytes();
             let mut canonical = Vec::new();
             pointer.zcash_serialize(&mut canonical).unwrap();
             assert_eq!(bytes, canonical);
+            assert_eq!(bytes.len(), BFT_INFO_SIZE + pointer.certificate.serialized_size());
             assert_eq!(FatPointerToTFC::try_from_bytes(&bytes), Some(pointer));
         }
         let null = FatPointerToTFC::null();
@@ -1667,7 +1752,7 @@ mod tests {
 
     #[test]
     fn fat_pointer_try_from_bytes_rejects_truncated_input() {
-        let bytes = signed_fat_pointer(true).to_bytes();
+        let bytes = signed_fat_pointer(true).0.to_bytes();
         for end in 0..bytes.len() {
             assert_eq!(FatPointerToTFC::try_from_bytes(&bytes[..end]), None);
         }
@@ -1675,8 +1760,8 @@ mod tests {
 
     #[test]
     fn fat_pointer_try_from_bytes_rejects_trailing_bytes() {
-        let pointer = signed_fat_pointer(true);
-        let signature_bytes = pointer.signatures[0].to_bytes();
+        let (pointer, _) = signed_fat_pointer(true);
+        let signature_bytes = pointer.certificate.signatures()[0].as_bytes().to_vec();
         for tail_len in 1..=signature_bytes.len() {
             let mut bytes = pointer.to_bytes();
             bytes.extend_from_slice(&signature_bytes[..tail_len]);
@@ -1693,18 +1778,67 @@ mod tests {
         }
     }
 
+    /// A bitmap whose set bits do not count its signatures: a bit too many reads past the end, and
+    /// a bit too few leaves a whole signature behind.
     #[test]
-    fn fat_pointer_try_from_bytes_rejects_excess_signatures() {
-        let mut pointer = signed_fat_pointer(true);
-        pointer.signatures.resize(
-            FAT_POINTER_SIGNATURES_MAX + 1,
-            pointer.signatures[0].clone(),
-        );
-        // Supply the complete payload so rejection tests the count bound, not truncation.
-        assert_eq!(
-            FatPointerToTFC::try_from_bytes(&pointer.to_bytes()),
-            None
-        );
+    fn fat_pointer_try_from_bytes_rejects_a_bit_count_other_than_the_signatures() {
+        let (pointer, _) = signed_fat_pointer(true);
+        let bytes = pointer.to_bytes();
+        let bitmap = BFT_INFO_SIZE;
+        assert_eq!(bytes[bitmap], 0b111);
+        for (bits, what) in [(0b1111, "one bit too many"), (0b11, "one bit too few")] {
+            let mut changed = bytes.clone();
+            changed[bitmap] = bits;
+            assert_eq!(FatPointerToTFC::try_from_bytes(&changed), None, "{what}");
+        }
+        let bits = |first: u8| std::array::from_fn(|i| if i == 0 { first } else { 0 });
+        assert!(Certificate::from_parts(bits(0b111), pointer.certificate.signatures()[..2].to_vec()).is_none());
+        assert!(Certificate::from_parts(bits(0b1), pointer.certificate.signatures().to_vec()).is_none());
+    }
+
+    /// The bitmap is always 16 bytes with no length before it, and nobody signed is the all-zero
+    /// bitmap: the null pointer is its `bft_info` and 16 zero bytes, and a pointer cut inside the
+    /// bitmap does not parse.
+    #[test]
+    fn a_certificate_is_a_fixed_bitmap_and_nobody_signed_is_all_zero() {
+        let null = FatPointerToTFC::null().to_bytes();
+        assert_eq!(null.len(), BFT_INFO_SIZE + SIGNER_BITMAP_LEN);
+        assert!(null[BFT_INFO_SIZE..].iter().all(|&byte| byte == 0));
+        assert_eq!(Certificate::EMPTY.to_bytes(), [0u8; SIGNER_BITMAP_LEN]);
+        assert_eq!(Certificate::from_signers([]), Some(Certificate::EMPTY));
+        assert_eq!(Certificate::from_parts([0; SIGNER_BITMAP_LEN], Vec::new()), Some(Certificate::EMPTY));
+        assert_eq!(FatPointerToTFC::try_from_bytes(&null[..null.len() - 1]), None);
+    }
+
+    /// Positions go in strictly increasing and within the bitmap's 128 seats.
+    #[test]
+    fn certificate_from_signers_takes_increasing_positions_inside_its_bitmap() {
+        let signature = || scheme::TaggedSignature::ed25519([1; 64]);
+        assert!(Certificate::from_signers([(0, signature()), (127, signature())]).is_some());
+        assert!(Certificate::from_signers([(128, signature())]).is_none());
+        assert!(Certificate::from_signers([(3, signature()), (3, signature())]).is_none());
+        assert!(Certificate::from_signers([(3, signature()), (2, signature())]).is_none());
+    }
+
+    /// A network's certificate has no bit at or past its active roster's last seat, and a
+    /// network's active roster has at most the bitmap's 128 seats.
+    #[test]
+    fn certificate_fits_its_networks_seats() {
+        let signature = || scheme::TaggedSignature::ed25519([1; 64]);
+        let twelve = ZcashCrosslinkParameters { active_roster_max_n: 12, ..PROTOTYPE_PARAMETERS };
+        let sixteen = ZcashCrosslinkParameters { active_roster_max_n: 16, ..PROTOTYPE_PARAMETERS };
+        assert!(Certificate::EMPTY.fits_active_roster(&twelve));
+        let last_seat = Certificate::from_signers([(11, signature())]).unwrap();
+        let past_it = Certificate::from_signers([(12, signature())]).unwrap();
+        let far_past_it = Certificate::from_signers([(0, signature()), (127, signature())]).unwrap();
+        assert!(last_seat.fits_active_roster(&twelve));
+        assert!(!past_it.fits_active_roster(&twelve));
+        assert!(past_it.fits_active_roster(&sixteen));
+        assert!(!far_past_it.fits_active_roster(&sixteen));
+        let seats = |active_roster_max_n| ZcashCrosslinkParameters { active_roster_max_n, ..PROTOTYPE_PARAMETERS };
+        assert!(seats(128).active_roster_is_valid());
+        assert!(!seats(129).active_roster_is_valid());
+        assert!(!seats(0).active_roster_is_valid());
     }
 
     /// Each withdrawal finality rule's threshold for an unbonding at the start and at the end of
@@ -1735,7 +1869,17 @@ mod tests {
         );
     }
 
-    fn signed_fat_pointer(typ: bool) -> FatPointerToTFC {
+    /// A roster for these tests: each signer named by its Ed25519 key, with that key as its hot
+    /// key; a node's roster names the key.
+    pub(crate) type TestRoster = Vec<(PubKeyID, scheme::PublicKey)>;
+
+    /// The identity and hot key at each position of `roster`.
+    pub(crate) fn member_of<'a>(roster: &'a TestRoster) -> impl Fn(usize) -> Option<(PubKeyID, &'a scheme::PublicKey)> + 'a {
+        |position| roster.get(position).map(|(identity, key)| (*identity, key))
+    }
+
+    /// Three signers at positions 0 to 2, and their roster.
+    fn signed_fat_pointer(typ: bool) -> (FatPointerToTFC, TestRoster) {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
             value: TFCHash([5; 32]),
@@ -1743,17 +1887,22 @@ mod tests {
             typ,
             round: 2,
         };
-        let signatures: Vec<FatPointerSignature> = (1..=3u8)
-            .map(|i| {
-                let key = SigningKey::from([i; 32]);
-                let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&key)));
-                let vote = Vote { validator_address: pub_key, ..template.clone() };
-                FatPointerSignature { pub_key, vote_signature: key.sign(&vote.to_bytes()).to_bytes() }
-            })
-            .collect();
-        let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, &signatures);
+        let mut roster = TestRoster::new();
+        let mut signed = Vec::new();
+        for i in 1..=3u8 {
+            let key = SigningKey::from([i; 32]);
+            let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&key)));
+            let vote = Vote { validator_address: pub_key, ..template.clone() };
+            let signature = scheme::SecretKey::Ed25519(key)
+                .sign(VOTE_SIGNATURE_CONTEXT, &VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes()))
+                .unwrap();
+            signed.push((roster.len(), (&signature).into()));
+            roster.push((pub_key, scheme::PublicKey::Ed25519(pub_key.0)));
+        }
+        let certificate = Certificate::from_signers(signed).unwrap();
+        let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, certificate);
         fat_pointer.vote_for_block_without_finalizer_public_key.copy_from_slice(&template.to_bytes()[32..]);
-        fat_pointer
+        (fat_pointer, roster)
     }
 
     /// The height newtypes print and serialize as their bare number, and narrow only when the
@@ -1772,13 +1921,26 @@ mod tests {
 
     #[test]
     fn prevotes_do_not_certify_a_block() {
-        let precommits = signed_fat_pointer(true);
-        assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
-        assert!(precommits.validate_signatures(&VoteNamespace::NIL));
+        let (precommits, roster) = signed_fat_pointer(true);
+        assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, precommits.certificate.clone()));
+        assert!(precommits.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
 
-        let prevotes = signed_fat_pointer(false);
-        assert_eq!(prevotes.inflate().len(), 3);
-        assert!(!prevotes.validate_signatures(&VoteNamespace::NIL));
+        let (prevotes, roster) = signed_fat_pointer(false);
+        assert_eq!(prevotes.votes(member_of(&roster)).map(|votes| votes.len()), Some(3));
+        assert!(!prevotes.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
+    }
+
+    /// Each set bit names the roster member at its position, whose identity the signed vote
+    /// carries: a bit past the roster's end, or a roster in another order, fails.
+    #[test]
+    fn signatures_verify_under_the_member_at_each_set_bit() {
+        let (pointer, roster) = signed_fat_pointer(true);
+        assert!(pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
+        let short: TestRoster = roster[..2].to_vec();
+        assert!(!pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&short)));
+        let mut swapped = roster.clone();
+        swapped.swap(0, 1);
+        assert!(!pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&swapped)));
     }
 
     /// A TFCHash's JSON is hex now, and the byte array it was before still reads.

@@ -7,8 +7,8 @@
 //! ENTER and proposal headers remain config-bound internal tenderlink messages.
 use super::*;
 use zcash_primitives::bft::{
-    BftBlock, TFCHash, FAT_POINTER_SIGNATURES_MAX, FatPointerSignature, FatPointerToBftBlock,
-    PubKeyID, Vote as ChainVote,
+    BftBlock, Certificate, TFCHash, FatPointerToBftBlock, PubKeyID, Vote as ChainVote,
+    scheme::TaggedSignature,
 };
 
 /// The chain's high round bit encodes PRECOMMIT, leaving 31 round bits.
@@ -25,7 +25,7 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
         .get(content.signer as usize)
         .ok_or(Error::Invalid)?;
     Ok(ChainVote {
-        validator_address: PubKeyID(member.public_key),
+        validator_address: PubKeyID(member.identity),
         value: TFCHash(content.id.unwrap_or([0; 32])),
         height: zcash_primitives::bft::BftHeight64(content.height),
         typ: content.kind == VoteKind::Precommit,
@@ -41,8 +41,14 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
 /// is rejected rather than silently reordered: the chain requires this order.
 /// The host still supplies chain-state validity (PoW, ledger, roster provenance);
 /// this boundary does not revalidate those external rules.
+///
+/// The certificate names each signer by its index in `config`'s members, which
+/// is its position in the host's roster, in the certificate's fixed 16-byte
+/// bitmap; a config with more members than the network's roster cap
+/// (`active_roster_max_n`, at most the bitmap's 128 seats) is refused.
 pub fn decision_fat_pointer(
     config: &Config,
+    active_roster_max_n: usize,
     height: u64,
     proposal: Proposal<'_>,
     certificate: Group<'_>,
@@ -62,7 +68,7 @@ pub fn decision_fat_pointer(
             })
         || certificate.votes.storage_len() > config.members.len()
         || certificate.votes.is_empty()
-        || certificate.votes.len() > FAT_POINTER_SIGNATURES_MAX
+        || config.members.len() > active_roster_max_n
     {
         return Err(Error::Invalid);
     }
@@ -92,19 +98,21 @@ pub fn decision_fat_pointer(
         previous_signer = Some(v.signer);
         let member = &config.members[v.signer as usize]; // verified membership
         weight = weight.checked_add(member.weight).ok_or(Error::Invalid)?;
-        signatures.push(FatPointerSignature {
-            pub_key: PubKeyID(member.public_key),
-            vote_signature: vote.signature,
-        });
+        signatures.push((
+            v.signer as usize,
+            TaggedSignature::from_bytes(vote.signature.as_bytes()).ok_or(Error::Invalid)?,
+        ));
     }
     if !config.quorum(weight) {
         return Err(Error::Invalid);
     }
     let round = u32::try_from(p.round).map_err(|_| Error::Invalid)?;
+    let certificate = Certificate::from_signers(signatures)
+        .ok_or(Error::Invalid)?;
     Ok(FatPointerToBftBlock::from_parts(
         TFCHash(p.id),
         zcash_primitives::bft::BftHeight64(height),
         round,
-        &signatures,
+        certificate,
     ))
 }

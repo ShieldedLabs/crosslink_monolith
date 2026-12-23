@@ -194,7 +194,7 @@ fn paused_proposal_cannot_lend_its_slot_to_an_old_decision() {
         e.validity(e.body_tag(pending), Status::Valid, &mut out)
             .unwrap();
         let expected = header(e.c(), 0, None, b"old");
-        assert_eq!(out.decisions, [expected]);
+        assert_eq!(out.decisions, [expected.clone()]);
         // Discard the working store and decode only the committed bytes.
         let reopened =
             DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
@@ -251,7 +251,7 @@ fn replacement_drops_the_previous_header_before_any_new_signature() {
     for bytes in [b"old".as_slice(), b"new", b""] {
         for copy in [false, true] {
             store.write_body(0, b"old").unwrap();
-            store.write_header(0, old).unwrap();
+            store.write_header(0, old.clone()).unwrap();
             if copy {
                 store.write_body(1, bytes).unwrap();
                 store.copy_body(1, 0).unwrap();
@@ -264,7 +264,7 @@ fn replacement_drops_the_previous_header_before_any_new_signature() {
             bad.signature[0] ^= 1;
             assert_eq!(store.write_header(0, bad), Err(Error::Invalid));
             let wrong = header(&c, 1, None, b"different");
-            assert_eq!(store.write_header(0, wrong), Err(Error::Invalid));
+            assert_eq!(store.write_header(0, wrong.clone()), Err(Error::Invalid));
             assert!(store.header(0).is_none());
             // A custom backend can also supply a damaged, unreferenced
             // pair directly to recovery. Reject it before producing output.
@@ -343,11 +343,11 @@ fn stale_slot_cleanup_preserves_the_reservation_and_delayed_decision() {
         let reserved = e.d().proposal_intent.unwrap().slot;
         let pending = e.d().pending.unwrap().proposal;
         let unused = e.slot_free(BodyAllocation::Fixture).unwrap();
-        let old = *e.proposal(pending).header;
+        let old = e.proposal(pending).header.clone();
         let backend = e.into_storage().edited_image(|m| {
-            m.headers[reserved] = Some(old);
+            m.headers[reserved] = Some(old.clone());
             m.bodies[unused] = b"unused".to_vec();
-            m.headers[unused] = Some(old);
+            m.headers[unused] = Some(old.clone());
         });
         let reopened = DurableStore::open_buffered(backend, LIMITS).unwrap();
         assert!(reopened.header(reserved).is_none() && reopened.header(unused).is_none());
@@ -360,11 +360,11 @@ fn stale_slot_cleanup_preserves_the_reservation_and_delayed_decision() {
         assert_eq!(e.proposal(pending).header, &old);
         e.validity(e.body_tag(pending), Status::Valid, &mut out)
             .unwrap();
-        assert_eq!(out.decisions, [old]);
+        assert_eq!(out.decisions, [old.clone()]);
         let saved = DurableStore::open(e.into_storage().into_backend(), LIMITS).unwrap();
         assert!(saved.header(unused).is_none());
         let recovered = Engine::recover(saved, key, &mut out).unwrap();
-        assert_eq!(out.decisions, [old, old]);
+        assert_eq!(out.decisions, [old.clone(), old.clone()]);
         assert_eq!(recovered.proposal(pending).body, b"old");
     }
 }
@@ -394,11 +394,11 @@ fn restart_after_signing_reuses_the_saved_signature() {
         let key = keys()[e.me].clone();
         let reserved = e.d().proposal_intent.unwrap().slot;
         let pending = e.d().pending.unwrap().proposal;
-        let old = *e.proposal(pending).header;
+        let old = e.proposal(pending).header.clone();
         let signed = header(e.c(), 1, None, b"old");
         let backend = e.into_storage().edited_image(|m| {
-            m.own_header = Some(signed);
-            m.headers[reserved] = copied.then_some(signed);
+            *m.own_header = Some(signed.clone());
+            m.headers[reserved] = copied.then_some(signed.clone());
         });
         let store = DurableStore::open(backend, LIMITS).unwrap();
         assert!(store.header(reserved).is_none());
@@ -420,10 +420,10 @@ fn live_conflicts_are_never_repaired() {
         let e = delayed_decision(b"old");
         let reserved = e.d().proposal_intent.unwrap().slot;
         let pending = e.d().pending.unwrap().proposal;
-        let old = *e.proposal(pending).header;
+        let old = e.proposal(pending).header.clone();
         let backend = e.into_storage().edited_image(|m| {
             if overlap {
-                m.headers[reserved] = Some(old);
+                m.headers[reserved] = Some(old.clone());
                 m.descriptor
                     .as_mut()
                     .unwrap()

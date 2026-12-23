@@ -37,7 +37,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
 
-**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs key rotations only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Co-signature.** A second signature on a vote or proposal, by a newer hot key of its signer than the roster names; a finalizer whose decided chain carries that newer key counts the vote or proposal only with it. Defined in [BFT Protocol § Finalizer discovery and connections](zips/draft-shieldedlabs-crosslink-bft-protocol.md#finalizer-discovery-and-connections). Code: `CoSig`, `cosig`.
+
+**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs hot-key certificates only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.
 
@@ -61,7 +63,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer.** A participant that votes in Tenderlink, with voting power equal to the stake delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: validator, in `tenderlink`.
 
-**Finalizer address.** A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
+**Finalizer address.** What a bond names its finalizer by: the hash `K` of the finalizer's cold key and its intent secret `r`, from which a chain derives the finalizer's identity, written in Bech32m under `zfin`, `zfintest` or `zfinregtest`. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
 
 **Finalizer commission.** The share of staking rewards paid to roster finalizers. Defined in [Staking § Finalizer commission](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
 
@@ -71,11 +73,13 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Honest at time $t$.** A node is honest at time $t$ if it has followed the protocol up to and including $t$; a node that an adversary cuts off from the network is not honest. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
-**Hot key.** A finalizer's voting key: an Ed25519 key and an ML-DSA-44 key, both of which sign. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Hot key.** A finalizer's voting key: an Ed25519 key and an ML-DSA-44 key, both of which sign. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `HotKeys`, `hot_key`.
 
-**Key number.** The sequence number of a key rotation, exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Hot-key certificate.** A cold key's signed statement that a hot key of a given version is its finalizer's, published as a staking action. Each must raise the version in force, and rosters name the new key from the first snapshot at or after the block that publishes it. Defined in [Trailing Finality § Hot keys](zips/draft-shieldedlabs-crosslink-finality.md#hot-keys). Code: `HotKeyCertificate`, `PublishHotKey`.
 
-**Key rotation.** A message signed by a finalizer's cold key that replaces its hot key; carried in a TFC, in force from the next BFT height, numbered exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Key rotation.** The replacement of a finalizer's hot key by a hot-key certificate of a higher key version, in force in the first roster whose snapshot holds the certificate. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+
+**Key version.** The version a hot-key certificate gives its hot key; it must be greater than the version in force, and versions may skip. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `key_version`.
 
 **Last Final Snapshot rule.** The snapshot of the certificate a proof-of-work block's fat pointer names is an ancestor of that block. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
@@ -125,6 +129,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Roster.** The finalizers whose votes count at a BFT height, with their stake: the largest by stake, up to a fixed number. Also called the voting roster, beside the rewards roster that splits the finalizer commission of a block. Defined in [Staking § Rosters](zips/draft-shieldedlabs-crosslink-staking.md#rosters). Code: `VotingRoster`, `active_roster_max_n`.
 
+**Signer bitmap.** The part of a fat pointer that names its signers: 16 bytes, one bit for each of 128 roster positions, set at each signer's position, followed by the signatures in roster order. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
+
 **Slash fork.** A hard fork that users adopt by configuring their nodes: it terminates named finalizers, removes them from the voting roster and burns the bonds delegated to them. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 
 **Slash fork activation height.** The greatest activation height among the slash fork rules in force at a TFC; a proof-of-work block below it may not name that TFC. Defined in [Trailing Finality § Trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates). Code: `do_not_include_until_bc_height`.
@@ -141,7 +147,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 
-**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
+**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, turns lockbox balance into a bond, or publishes a hot-key certificate. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
 **Staking action delay.** The blocks that must pass between a bond's creation and its unbond, and between its unbond and its withdrawal: one more than a staking day's length, so the later action falls on a later staking day. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_ACTION_DELAY`.
 

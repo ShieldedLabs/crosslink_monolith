@@ -1,4 +1,4 @@
-use zcash_protocol::bft::{BondKey, BondSalt, PubKeyID};
+use zcash_protocol::bft::{BondKey, BondSalt};
 
 /// An account's bond authority: the secret every one of its delegation bond keys descends
 /// from.
@@ -73,8 +73,9 @@ impl BondSpendingKey {
     const SALT_O: usize = Self::AMOUNT_O + size_of::<u64>();
     const BOND_KEY_MATERIAL_LEN: usize = Self::SALT_O + size_of::<[u8; 32]>();
 
-    /// A bond's permanent identity, derived once at creation. `target_finalizer` is therefore
-    /// the value in the original create action, not wherever a later retarget moved the bond.
+    /// A bond's permanent identity, derived once at creation. `target` is the 32 bytes the
+    /// original create action names its finalizer by (`StakingAction::bond_terms`: a Create's
+    /// cold-key hash `K`, a Convert's identity), not wherever a later retarget moved the bond.
     ///
     /// `bond_salt` separates two bonds identical in every other input, which would otherwise
     /// collide on one key and be rejected as a duplicate. Carrying it on the wire is what lets
@@ -82,13 +83,13 @@ impl BondSpendingKey {
     /// action and derive.
     pub fn derive_signing_key(
         &self,
-        target_finalizer: &PubKeyID,
+        target: &[u8; 32],
         amount_zats: u64,
         bond_salt: &BondSalt,
     ) -> ed25519_zebra::SigningKey {
         let mut material = [0u8; Self::BOND_KEY_MATERIAL_LEN];
         material[Self::ROOT_O..Self::TARGET_O].copy_from_slice(&self.0);
-        material[Self::TARGET_O..Self::AMOUNT_O].copy_from_slice(&target_finalizer.0);
+        material[Self::TARGET_O..Self::AMOUNT_O].copy_from_slice(target);
         material[Self::AMOUNT_O..Self::SALT_O].copy_from_slice(&amount_zats.to_le_bytes());
         material[Self::SALT_O..].copy_from_slice(&bond_salt.0);
 
@@ -101,12 +102,12 @@ impl BondSpendingKey {
     /// test, and it needs nothing wallet-local beyond the account key.
     pub fn recover_signing_key(
         &self,
-        target_finalizer: &PubKeyID,
+        target: &[u8; 32],
         amount_zats: u64,
         bond_salt: &BondSalt,
         unique_pubkey: BondKey,
     ) -> Option<ed25519_zebra::SigningKey> {
-        let signing_key = self.derive_signing_key(target_finalizer, amount_zats, bond_salt);
+        let signing_key = self.derive_signing_key(target, amount_zats, bond_salt);
         let pub_key = ed25519_zebra::VerificationKeyBytes::from(&signing_key);
 
         if <[u8; 32]>::from(pub_key) != unique_pubkey.0 {
@@ -119,11 +120,11 @@ impl BondSpendingKey {
     /// The bond's `unique_pubkey`.
     pub fn derive_pub_key(
         &self,
-        target_finalizer: &PubKeyID,
+        target: &[u8; 32],
         amount_zats: u64,
         bond_salt: &BondSalt,
     ) -> ed25519_zebra::VerificationKeyBytes {
-        let signing_key = self.derive_signing_key(target_finalizer, amount_zats, bond_salt);
+        let signing_key = self.derive_signing_key(target, amount_zats, bond_salt);
         ed25519_zebra::VerificationKeyBytes::from(&signing_key)
     }
 
@@ -170,12 +171,12 @@ impl BondSpendingKey {
 
 #[cfg(test)]
 mod tests {
-    use super::{BondKey, BondSalt, BondSpendingKey, PubKeyID};
+    use super::{BondKey, BondSalt, BondSpendingKey};
     use ed25519_zebra::{VerificationKey, VerificationKeyBytes};
 
     const ROOT_A: [u8; 32] = [0xa1; 32];
     const ROOT_B: [u8; 32] = [0xb2; 32];
-    const FINALIZER: PubKeyID = PubKeyID([0xf0; 32]);
+    const FINALIZER: [u8; 32] = [0xf0; 32];
     const SALT: BondSalt = BondSalt([0x5a; 32]);
     const SEED: [u8; 32] = [0x7c; 32];
 
@@ -208,7 +209,7 @@ mod tests {
         let base = pub_key(&sk(ROOT_A), &SALT);
 
         assert_ne!(base, pub_key(&sk(ROOT_B), &SALT));
-        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&PubKeyID([0xf1; 32]), 100_000, &SALT)));
+        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&[0xf1; 32], 100_000, &SALT)));
         assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&FINALIZER, 100_001, &SALT)));
         assert_ne!(base, pub_key(&sk(ROOT_A), &BondSalt([0x5b; 32])));
     }

@@ -670,7 +670,6 @@ impl StartCmd {
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
         *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
-
         let crosslink_node = crate::crosslink::NodeHandle {
             call: crate::crosslink::NodeCalls {
                 state_service: state.clone(),
@@ -698,8 +697,11 @@ impl StartCmd {
             slashforks: config.state.slashforks.clone(),
             params: config.network.network.crosslink_parameters(),
             network: config.network.network.clone(),
+            evidence_dir: crate::crosslink::evidence::evidence_dir(&config.state.cache_dir),
+            finalizer_hot_keys: Default::default(),
         };
         crate::crosslink::start(crosslink_node.clone());
+        let node_hot_keys = crosslink_node.finalizer_hot_keys.clone();
         let stp_node_handle = crosslink_node.clone();
 
         // The finalizer key, for finalizer signatures made through the STP control channel.
@@ -727,10 +729,23 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&global_seed);
-            let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
-            info!(name: "finalizer.address", address = %finalizer_address.encode());
-            stp_finalizer_key = Some(bft_signing_key.clone());
+            // The finalizer identity on this chain, derived from the node seed. The cold key's salt
+            // state is kept beside the seed. Deriving the identity grinds its intent secret, unless
+            // the config names a counter that passes.
+            let chain_id = config.network.network.genesis_hash().0;
+            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_counted(
+                &global_seed,
+                chain_id,
+                zebra_state::new_network::bft::cold_salt_path_for_seed(&crate::seed::path(&config)?),
+                config.state.explicit_bft_intent_counter,
+            );
+            let _ = node_hot_keys.set(finalizer_keys.hot_keys.clone());
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
+            info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));
+            stp_finalizer_key = Some(crosslink::FinalizerKey {
+                keys: finalizer_keys.clone(),
+                chain_id: config.network.network.genesis_hash().0,
+            });
             let public_address = config.state.bft_public_address.clone().unwrap_or_else(|| {
                 use rand::RngCore;
                 format!("127.0.0.1:{}", rand::thread_rng().next_u32() % 45869 + 2000)
@@ -739,11 +754,12 @@ impl StartCmd {
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
                 max_bft_addresses: config.state.network_max_bft_addresses,
                 payload_mode: bft_payload_mode,
-                signing_key: bft_signing_key,
+                hot_keys: finalizer_keys.hot_keys.clone(),
                 public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
                 image_path: zebra_state::new_network::signing_image::image_path_for_seed(&crate::seed::path(&config)?),
+                evidence_log: Some(crate::crosslink::evidence::detected_log(&config.state.cache_dir)),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {
@@ -790,11 +806,16 @@ impl StartCmd {
             ))
             .with_crosslink_tooling({
                 let export_node = crosslink_node.clone();
+                let evidence_node = crosslink_node.clone();
                 let issuance_node = crosslink_node.clone();
                 zebra_rpc::methods::CrosslinkTooling {
                     export_chain_prefix: Arc::new(move |max_height, cutoff| {
                         let node = export_node.clone();
                         Box::pin(async move { crate::crosslink::chain_prefix::export_from_node(&node, max_height, cutoff).await })
+                    }),
+                    export_bft_evidence: Arc::new(move || {
+                        let node = evidence_node.clone();
+                        Box::pin(async move { crate::crosslink::evidence::export_from_node(&node).await })
                     }),
                     total_issuance_from_key: Arc::new(move |ufvks, first_height, last_height| {
                         let node = issuance_node.clone();

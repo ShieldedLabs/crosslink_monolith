@@ -71,7 +71,8 @@ fn vote(kind: VoteKind, id: Option<Id>) -> Vote {
             id,
             signer: u32::MAX,
         },
-        signature: std::array::from_fn(|i| i as u8),
+        signature: Sig::ed25519(std::array::from_fn(|i| i as u8)),
+        cosig: None,
     }
 }
 fn header(valid_round: Option<u64>) -> Header {
@@ -83,7 +84,8 @@ fn header(valid_round: Option<u64>) -> Header {
             id: std::array::from_fn(|i| 255 - i as u8),
             signer: u32::MAX - 1,
         },
-        signature: std::array::from_fn(|i| 200 - i as u8),
+        signature: Sig::ed25519(std::array::from_fn(|i| 200 - i as u8)),
+        cosig: None,
     }
 }
 fn empty_frame() -> Frame<'static> {
@@ -123,7 +125,7 @@ fn roundtrip(frame: Frame<'_>, request: Option<u64>, limits: Limits) -> Vec<u8> 
             (Some(a), Some(b)) => {
                 assert_eq!(a.header, b.header);
                 assert_eq!(a.body, b.body);
-                let offset = 14 + usize::from(frame.outer.is_some()) * 118 + 125 + 8;
+                let offset = 14 + frame.outer.map_or(0, vote_size) + header_size(b.header) + 8;
                 assert_eq!(a.body.as_ptr(), bytes[offset..].as_ptr());
             }
             (None, None) => {}
@@ -234,7 +236,7 @@ fn all_messages_votes_and_certificates_roundtrip_without_semantic_rewriting() {
             for vote_kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
                 for id in [None, Some([0; 32]), Some([255; 32])] {
                     let v = vote(vote_kind, id);
-                    let votes = [v];
+                    let votes = [v.clone()];
                     let groups = [Group {
                         kind,
                         votes: Votes::Dense(&votes),
@@ -330,8 +332,18 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
         max_members: 8,
         max_body: 64,
     };
-    let v = vote(VoteKind::Prevote, Some([3; 32]));
-    let votes = [v];
+    // The longest signatures, each with a co-signature, make the longest frame.
+    let longest = Sig::from_tagged(
+        zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes(),
+    )
+    .unwrap();
+    let cosig = Some(CoSig {
+        key_version: 1,
+        signature: longest.clone(),
+    });
+    let mut v = vote(VoteKind::Prevote, Some([3; 32]));
+    (v.signature, v.cosig) = (longest.clone(), cosig.clone());
+    let votes = [v.clone()];
     let groups = vec![
         Group {
             kind: CertKind::Polka {
@@ -342,7 +354,8 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
         };
         limits.max_members + 1
     ];
-    let h = header(Some(0));
+    let mut h = header(Some(0));
+    (h.signature, h.cosig) = (longest, cosig);
     let body = vec![5; limits.max_body];
     let bytes = roundtrip(
         Frame {
@@ -359,7 +372,7 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
     );
     assert_eq!(bytes.len(), limits.max_frame_bytes().unwrap());
 
-    let full_row = vec![v; limits.max_members];
+    let full_row = vec![v.clone(); limits.max_members];
     let group = [Group {
         kind: CertKind::Timeout { round: 0 },
         votes: Votes::Dense(&full_row),
@@ -402,7 +415,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let too_many = [v; 5];
+    let too_many: [_; 5] = std::array::from_fn(|_| v.clone());
     let group = [Group {
         votes: Votes::Dense(&too_many),
         ..empty_group
@@ -414,7 +427,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let sparse_too_long = [None; 5];
+    let sparse_too_long: [Option<Vote>; 5] = std::array::from_fn(|_| None);
     let group = [Group {
         votes: Votes::Rows(&sparse_too_long),
         ..empty_group
@@ -426,7 +439,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let row = [v; 4];
+    let row: [_; 4] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -438,7 +451,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let single = [v];
+    let single = [v.clone()];
     let groups = [Group {
         votes: Votes::Dense(&single),
         ..empty_group
@@ -508,7 +521,7 @@ fn limit_and_count_overflow_fail_without_allocation() {
         LIMITS,
     )
     .unwrap();
-    frame[139..147].copy_from_slice(&u64::MAX.to_le_bytes());
+    frame[141..149].copy_from_slice(&u64::MAX.to_le_bytes());
     rejected_frame(&frame, LIMITS);
 }
 
@@ -550,7 +563,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let row = [v; 5];
+    let row: [_; 5] = std::array::from_fn(|_| v.clone());
     let group = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -565,7 +578,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let row = [v];
+    let row = [v.clone()];
     let groups = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -581,7 +594,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let rows = [v; 3];
+    let rows: [_; 3] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         votes: Votes::Dense(&rows),
         ..empty_group
@@ -602,7 +615,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
 fn all_truncations_and_trailing_bytes_are_rejected_before_allocation() {
     let v = vote(VoteKind::Precommit, Some([5; 32]));
     let h = header(Some(9));
-    let row = [v; 4];
+    let row: [_; 4] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         kind: CertKind::Decision {
             round: 10,
@@ -773,8 +786,9 @@ fn malformed_last_group_is_rejected_before_allocating_valid_prefix_metadata() {
     )
     .unwrap();
     // Three complete groups precede the final vote: each group occupies
-    // 50 descriptor/count bytes and 118 vote bytes, following a 22-byte prefix.
-    let final_vote = 22 + 3 * (50 + 118) + 50;
+    // 50 descriptor/count bytes and 120 vote bytes (an Ed25519 signature and
+    // no co-signature), following a 22-byte prefix.
+    let final_vote = 22 + 3 * (50 + 120) + 50;
     for (offset, value) in [
         (final_vote + 16, 3),
         (final_vote + 17, 2),
@@ -822,10 +836,10 @@ fn dense_decode_backing_is_linear_and_does_not_copy_large_body() {
             calls, 2,
             "only dense votes and group metadata are allocated"
         );
-        assert!(allocated_bytes <= 256 * (n + 1));
+        assert!(allocated_bytes <= (std::mem::size_of::<Vote>() + 64) * (n + 1));
         let (_, calls, allocated_bytes) = allocations(|| {
             decoded.with_frame(|f| {
-                assert_eq!(f.proposal.unwrap().body.as_ptr(), bytes[147..].as_ptr());
+                assert_eq!(f.proposal.unwrap().body.as_ptr(), bytes[149..].as_ptr());
                 assert_eq!(f.groups.len(), n + 1);
                 assert!(f.groups.iter().all(|g| g.votes.storage_len() == 1));
             })
@@ -839,10 +853,7 @@ fn config() -> Config {
     Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(),
-                weight: 1,
-            })
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(), 1))
             .collect(),
         64,
         3,
@@ -900,7 +911,7 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
             )
         })
         .collect();
-    let duplicated = vec![votes[0]; 4];
+    let duplicated = vec![votes[0].clone(); 4];
     let mut bad_signature = votes.clone();
     bad_signature[0].signature[0] ^= 1;
     for (row, valid) in [

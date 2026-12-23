@@ -61,7 +61,12 @@ use zcash_primitives::bft::{ BftHeight64, FatPointerToTFC, TMSig, PubKeyID, Vote
 
 #[derive(Clone, Debug)]
 pub struct SortedRosterMember {
+    /// The finalizer's identity.
     pub pub_key: PubKeyID,
+    /// The hot key it signs with at this height: the one its identity's certificate in force at
+    /// the roster's snapshot names. A staked identity with none has no seat.
+    pub hot_key: zcash_primitives::bft::scheme::PublicKey,
+    pub key_version: u64,
     pub stake: u64,
     pub cumulative_stake: u64, // everyone in array prior to this point (used for determining proposer)
 }

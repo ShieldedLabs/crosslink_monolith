@@ -28,6 +28,7 @@ members = [
         "tower-batch-control",
         "tower-fallback",
         "bond-accel",
+        "crosslink-cold-signer",
 ]
 
 # Use the edition 2021 dependency resolver in the workspace, to match the crates
@@ -315,6 +316,17 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ff]
+opt-level = 3
+
+# ML-DSA-44, the hybrid hot key's post-quantum half, signs in under a millisecond optimized and in
+# milliseconds unoptimized.
+[profile.dev.package.fips204]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 # The advisory

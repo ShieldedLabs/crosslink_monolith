@@ -1313,8 +1313,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         .map_err(|_| BalanceError::Overflow)
                 },
             )?,
-            -self.staking_action.filter(|s| s.kind() == StakingActionKind::CreateNewDelegationBond).map_or_else(|| ZatBalance::zero(), |s| ZatBalance::from_u64(s.amount_zats()).unwrap()),
-            self.staking_action.filter(|s| s.kind() == StakingActionKind::WithdrawDelegationBond).map_or_else(|| ZatBalance::zero(), |s| ZatBalance::from_u64(s.amount_zats()).unwrap()),
+            -self.staking_action.as_ref().filter(|s| s.kind() == StakingActionKind::CreateNewDelegationBond).map_or_else(|| ZatBalance::zero(), |s| ZatBalance::from_u64(s.amount_zats()).unwrap()),
+            self.staking_action.as_ref().filter(|s| s.kind() == StakingActionKind::WithdrawDelegationBond).map_or_else(|| ZatBalance::zero(), |s| ZatBalance::from_u64(s.amount_zats()).unwrap()),
             #[cfg(all(zcash_unstable = "nu7", feature = "zip-233"))]
             -ZatBalance::from(self.zip233_amount),
         ];
@@ -1646,7 +1646,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // The txid digest zeroes the signature fields, so filling arg64_0 here does not move
         // the commitment the other signatures are about to sign.
         let mut staking_action = unauthed_tx.staking_action;
-        if let Some(action) = &mut staking_action {
+        // A hot-key certificate is signed by its cold key, not a bond key.
+        if let Some(action) = staking_action.as_mut().filter(|action| action.is_bond_signed()) {
             let Some(signing_key) = staking_signing_key else {
                 return Err(Error::StakingSigningKeyNotAvailable);
             };

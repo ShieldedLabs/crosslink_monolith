@@ -200,6 +200,10 @@ criteria = "safe-to-deploy"
 version = "2.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.bindgen]]
+version = "0.73.2"
+criteria = "safe-to-run"
+
 [[exemptions.bip0039]]
 version = "0.12.0"
 criteria = "safe-to-deploy"
@@ -220,8 +224,24 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake3-servil-core]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
+[[exemptions.blake3-servil-version]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
 [[exemptions.blanket]]
 version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.blincs]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+criteria = "safe-to-deploy"
+
+[[exemptions.blincs-verify]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
@@ -260,9 +280,17 @@ criteria = "safe-to-deploy"
 version = "1.2.17"
 criteria = "safe-to-deploy"
 
+[[exemptions.cexpr]]
+version = "0.6.0"
+criteria = "safe-to-run"
+
 [[exemptions.chacha20]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.chacha20]]
+version = "0.10.2"
+criteria = "safe-to-run"
 
 [[exemptions.chacha20poly1305]]
 version = "0.10.1"
@@ -275,6 +303,10 @@ criteria = "safe-to-deploy"
 [[exemptions.ciborium]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.clang-sys]]
+version = "1.9.1"
+criteria = "safe-to-run"
 
 [[exemptions.clap_lex]]
 version = "0.7.2"
@@ -300,6 +332,10 @@ criteria = "safe-to-deploy"
 version = "0.3.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.core-models]]
+version = "0.0.7"
+criteria = "safe-to-run"
+
 [[exemptions.corez]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -307,6 +343,10 @@ criteria = "safe-to-deploy"
 [[exemptions.cpufeatures]]
 version = "0.2.11"
 criteria = "safe-to-deploy"
+
+[[exemptions.crabgrind]]
+version = "0.4.0"
+criteria = "safe-to-run"
 
 [[exemptions.criterion]]
 version = "0.5.1"
@@ -540,6 +580,10 @@ criteria = "safe-to-deploy"
 version = "0.10.2"
 criteria = "safe-to-run"
 
+[[exemptions.fips204]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.fixed-hash]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
@@ -596,6 +640,10 @@ criteria = "safe-to-deploy"
 version = "0.28.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.glob]]
+version = "0.3.4"
+criteria = "safe-to-run"
+
 [[exemptions.glob-match]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
@@ -627,6 +675,30 @@ criteria = "safe-to-deploy"
 [[exemptions.hashlink]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.hax-lib]]
+version = "0.3.7"
+criteria = "safe-to-run"
+
+[[exemptions.hax-lib]]
+version = "0.4.2"
+criteria = "safe-to-run"
+
+[[exemptions.hax-lib-macros]]
+version = "0.3.7"
+criteria = "safe-to-run"
+
+[[exemptions.hax-lib-macros]]
+version = "0.4.2"
+criteria = "safe-to-run"
+
+[[exemptions.hax-lib-macros-types]]
+version = "0.3.7"
+criteria = "safe-to-run"
+
+[[exemptions.hax-lib-macros-types]]
+version = "0.4.2"
+criteria = "safe-to-run"
 
 [[exemptions.hermit-abi]]
 version = "0.3.3"
@@ -735,6 +807,38 @@ criteria = "safe-to-deploy"
 [[exemptions.libc]]
 version = "0.2.177"
 criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-intrinsics]]
+version = "0.0.11"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-macros]]
+version = "0.0.5"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-ml-dsa]]
+version = "0.0.13"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-platform]]
+version = "0.0.5"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-secrets]]
+version = "0.0.9"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-sha3]]
+version = "0.0.13"
+criteria = "safe-to-run"
+
+[[exemptions.libcrux-traits]]
+version = "0.0.11"
+criteria = "safe-to-run"
+
+[[exemptions.libloading]]
+version = "0.8.9"
+criteria = "safe-to-run"
 
 [[exemptions.libm]]
 version = "0.2.2"
@@ -1004,6 +1108,14 @@ criteria = "safe-to-deploy"
 version = "1.2.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.proc-macro-error-attr2]]
+version = "2.0.0"
+criteria = "safe-to-run"
+
+[[exemptions.proc-macro-error2]]
+version = "2.0.1"
+criteria = "safe-to-run"
+
 [[exemptions.proptest]]
 version = "1.3.1"
 criteria = "safe-to-deploy"
@@ -1043,6 +1155,14 @@ criteria = "safe-to-deploy"
 [[exemptions.radium]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.rand]]
+version = "0.10.5"
+criteria = "safe-to-run"
+
+[[exemptions.rand_core]]
+version = "0.10.1"
+criteria = "safe-to-run"
 
 [[exemptions.rand_jitter]]
 version = "0.5.0"
@@ -1115,6 +1235,10 @@ criteria = "safe-to-deploy"
 [[exemptions.rust_decimal]]
 version = "1.35.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.rustc-hash]]
+version = "2.1.5"
+criteria = "safe-to-run"
 
 [[exemptions.rusticata-macros]]
 version = "4.1.0"
@@ -1335,6 +1459,14 @@ criteria = "safe-to-deploy"
 [[exemptions.tinytemplate]]
 version = "1.2.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.tls_codec]]
+version = "0.5.0"
+criteria = "safe-to-run"
+
+[[exemptions.tls_codec_derive]]
+version = "0.5.0"
+criteria = "safe-to-run"
 
 [[exemptions.tokio]]
 version = "1.35.1"

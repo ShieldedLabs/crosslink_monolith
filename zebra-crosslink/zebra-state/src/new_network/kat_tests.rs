@@ -5,12 +5,13 @@
 use std::collections::HashSet;
 
 use zcash_primitives::bft::{
-    TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerSignature, FatPointerToTFC, PubKeyID, SlashForkConfig,
+    Certificate, TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, PubKeyID,
+    SlashForkConfig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
 
-use super::bft::{namespace_for_bft_height, tenderlink_roster_from_internal};
+use super::bft::{namespace_for_bft_height, tenderlink_roster_for};
 use super::bft_sync::{
     bft_decisions_packet, bft_req_packet, bft_status_packet, read_bft_decisions, read_bft_req,
     read_bft_status, WireDecision,
@@ -28,23 +29,18 @@ fn kat_slashfork() -> SlashForkConfig {
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
-/// template).
+/// template), at roster positions 0 and 1.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
-    let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
-        .into_iter()
-        .map(|seed| {
-            let sk = ed25519_zebra::SigningKey::from(seed);
-            let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
-            let mut msg = pub_key.to_vec();
-            msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
-            FatPointerSignature {
-                pub_key: PubKeyID(pub_key),
-                vote_signature: sk.sign(&msg).into(),
-            }
-        })
-        .collect();
-    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::EMPTY);
+    let signed = [[7u8; 32], [8u8; 32]].into_iter().enumerate().map(|(position, seed)| {
+        let sk = ed25519_zebra::SigningKey::from(seed);
+        let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
+        let mut msg = pub_key.to_vec();
+        msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
+        (position, zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()))
+    });
+    let certificate = Certificate::from_signers(signed).expect("two increasing positions");
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, certificate)
 }
 
 /// A version 0 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
@@ -122,15 +118,20 @@ fn kat_namespace_below_certificate_height() {
 /// build exactly this order. A terminated finalizer drops out without reordering the rest.
 #[test]
 fn kat_tenderlink_roster_order() {
+    // The order follows from stakes and identities alone, so every member names one hot key.
+    let hot_key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
+        .expect("hybrid keys derive from any seed")
+        .public_key();
     let member = |key: u8, stake: u64| RosterMember {
         pub_key: PubKeyID([key; 32]),
         voting_power: stake,
+        hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: hot_key.clone() }),
         ..Default::default()
     };
     // Learned in an order unlike the sorted one, with ties at 200 and at 100.
     let stakes = [member(2, 100), member(1, 200), member(5, 300), member(4, 100), member(9, 200)];
     let show = |terminated: &HashSet<PubKeyID>| -> Vec<String> {
-        tenderlink_roster_from_internal(&stakes, terminated)
+        tenderlink_roster_for(&stakes, terminated)
             .iter()
             .map(|m| format!("{} {} {}", hex::encode(m.pub_key.0), m.stake, m.cumulative_stake))
             .collect()
@@ -176,13 +177,16 @@ fn kat_bft_decisions_packet_empty() {
 /// BFT_DECISIONS with one decision: height u64 LE, then block and fat pointer each u32 LE
 /// length-prefixed. This is also the order the block's own bytes hash in, so the block and
 /// pointer serializations are pinned with it.
+///
+/// The block is 443 bytes (`bb010000`) and the pointer 60 (`3c000000`), ending in an all-zero
+/// signer bitmap. The block's keyed BLAKE3 hash was computed outside this code.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
-    let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, &[]);
+    let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, Certificate::EMPTY);
     let packet = bft_decisions_packet([(10, &block, &fat_pointer)]);
-    assert_eq!(hex::encode(&packet), "4201000a00000000000000eb010000000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d20400000000000077777777777777777777777777777777777777777777777777777777777777772e0000007ec7ce51fd611ddda85b1afa915b4042c4686b4c7fc8f4e9cadf971f446c624c0a00000000000000000000800000");
-    assert_eq!(hex::encode(block.blake3_hash().0), "7ec7ce51fd611ddda85b1afa915b4042c4686b4c7fc8f4e9cadf971f446c624c");
+    assert_eq!(hex::encode(&packet), "4201000a00000000000000bb010000000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d20400000000000077777777777777777777777777777777777777777777777777777777777777773c0000006129987b53063305ca5e7d90b50a772a0f4a6a21e627e390a74dc4875c6efc7c0a000000000000000000008000000000000000000000000000000000");
+    assert_eq!(hex::encode(block.blake3_hash().0), "6129987b53063305ca5e7d90b50a772a0f4a6a21e627e390a74dc4875c6efc7c");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
         Some(vec![WireDecision { height: 10, block, fat_pointer }])

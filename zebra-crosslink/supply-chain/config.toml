@@ -188,6 +188,22 @@ criteria = "safe-to-deploy"
 version = "1.0.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake3-servil-core]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
+[[exemptions.blake3-servil-version]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
+[[exemptions.blincs]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+criteria = "safe-to-deploy"
+
+[[exemptions.blincs-verify]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+criteria = "safe-to-deploy"
+
 [[exemptions.block-buffer]]
 version = "0.11.0-rc.3"
 criteria = "safe-to-deploy"
@@ -535,6 +551,10 @@ criteria = "safe-to-deploy"
 version = "0.1.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.fips204]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.fixed-hash]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
@@ -871,6 +891,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.jubjub]]
 version = "0.10.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.keccak]]
+version = "0.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.known-folders]]
@@ -1585,6 +1609,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
 version = "0.11.0-pre.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.sha3]]
+version = "0.10.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.signal-hook-registry]]

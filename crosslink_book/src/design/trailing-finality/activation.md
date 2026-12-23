@@ -48,14 +48,13 @@ contains it.
 
 The genesis TFC is the same on every node. It has BFT height 0 and no parent, the $\sigma$ headers
 that follow $h_1$, and so the block at $h_1$ as its snapshot. It carries the slash forks that the
-network's configuration schedules at BFT height 0 and no key rotations. It is decided without votes:
-its fat pointer names it at height 0 and round 0 and carries no signatures.
+network's configuration schedules at BFT height 0. It is decided without votes: its fat pointer
+names it at height 0 and round 0 and carries no signatures.
 
 The first TFC the finalizers vote on is BFT height 1. Its roster is the roster at the block at
-$h_1$, and its voting keys come from the network's bootstrap configuration, a list that pairs each
-founding finalizer's cold key with the hot key in force at height 1. A finalizer the list does not
-name has no hot key in force and is not counted. The TFC at height 1 may name the block at $h_1$ as
-its snapshot again, which Linearity allows for a child of the genesis TFC.
+$h_1$, and its voting keys are the hot keys in force there. A finalizer with no hot key in force at
+that block has no seat. The TFC at height 1 may name the block at $h_1$ as its snapshot again, which
+Linearity allows for a child of the genesis TFC.
 
 If the roster of BFT height 1 is empty, because no stake is bonded to a finalizer with a hot key at
 the block at $h_1$, no TFC after the genesis TFC is ever decided. Nothing later changes the roster

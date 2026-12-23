@@ -1,34 +1,32 @@
 //! Known-answer tests for the bytes a block commits to: the fat pointer and the
 //! `hashBlockCommitments` it feeds. Each constant was recorded from the code as it stands, so a
 //! change to any of these encodings, however it is made, fails here first.
+//!
+//! The fat pointer's digests were computed outside the code, with Python's `hashlib.blake2b`
+//! (32 bytes, the personalization named in the test) over the pointer's bytes.
 
 use crate::block::{
     fat_pointer_digest, fat_pointer_history, fat_pointer_signatures_digest,
     fat_pointer_signers_digest,
     merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash,
-    FatPointerSignature, FatPointerToTFC, PubKeyID,
+    Certificate, FatPointerToTFC,
 };
 use zcash_primitives::bft::{BftHeight64, TFCHash};
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
-/// template).
+/// template), at roster positions 0 and 1.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
-    let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
-        .into_iter()
-        .map(|seed| {
-            let sk = ed25519_zebra::SigningKey::from(seed);
-            let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
-            let mut msg = pub_key.to_vec();
-            msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
-            FatPointerSignature {
-                pub_key: PubKeyID(pub_key),
-                vote_signature: sk.sign(&msg).into(),
-            }
-        })
-        .collect();
-    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::EMPTY);
+    let signed = [[7u8; 32], [8u8; 32]].into_iter().enumerate().map(|(position, seed)| {
+        let sk = ed25519_zebra::SigningKey::from(seed);
+        let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
+        let mut msg = pub_key.to_vec();
+        msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
+        (position, zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()))
+    });
+    let certificate = Certificate::from_signers(signed).expect("two increasing positions");
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, certificate)
 }
 
 /// The serialized 2-signer pointer.
@@ -39,7 +37,7 @@ fn kat_fat_pointer_two_signers() {
     fat_pointer.zcash_serialize(&mut bytes).unwrap();
     assert_eq!(
         hex::encode(&bytes),
-        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04"
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04"
     );
 }
 
@@ -63,8 +61,9 @@ fn kat_hash_block_commitments() {
     );
 }
 
-/// The 2-signer pointer's `K`, `S` and digest. Each is also composed here by hand from the serialized pointer, so the constants and
-/// the code check each other.
+/// The 2-signer pointer's `K`, `S` and digest. Each is also composed here by hand from the
+/// serialized pointer (`bft_info`, the 16-byte signer bitmap, then the tagged signatures), so the
+/// constants and the code check each other.
 #[test]
 fn kat_fat_pointer_digests() {
     let blake2b = |personal: &[u8; 16], input: &[u8]| -> [u8; 32] {
@@ -79,31 +78,29 @@ fn kat_fat_pointer_digests() {
     let fat_pointer = kat_fat_pointer();
     let serialized = fat_pointer.to_bytes();
     let (bft_info, rest) = serialized.split_at(44);
-    let (count, pairs) = rest.split_at(2);
-    let keys: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[..32].to_vec()).collect();
-    let signatures: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[32..].to_vec()).collect();
-    let signers_digest = blake2b(b"ZcashCLFatPtrKey", &[count, &keys[..]].concat());
-    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", &signatures);
+    let (bitmap, signatures) = rest.split_at(16);
+    let signers_digest = blake2b(b"ZcashCLFatPtrKey", bitmap);
+    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", signatures);
     let digest = blake2b(
         b"ZcashCLFatPtrCmt",
         &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
     );
 
-    let signers: Vec<PubKeyID> = fat_pointer.signatures.iter().map(|s| s.pub_key).collect();
-    assert_eq!(fat_pointer_signers_digest(&signers), signers_digest);
+    let signer_bitmap = fat_pointer.certificate.signer_bitmap();
+    assert_eq!(fat_pointer_signers_digest(signer_bitmap), signers_digest);
     assert_eq!(fat_pointer_signatures_digest(&fat_pointer), signatures_digest);
     assert_eq!(fat_pointer_digest(&fat_pointer), digest);
 
     assert_eq!(
-        hex::encode(fat_pointer_signers_digest(&signers)),
-        "0caee64dfa8c82ec0a6ddd137d040aa2b7c0f66c550e6b987d1dfbf671fa3eb1"
+        hex::encode(fat_pointer_signers_digest(signer_bitmap)),
+        "c06e5a4d20de0787bda3ac8d8d4beeb32a393dbef259827ba00acb2b9a112805"
     );
     assert_eq!(
         hex::encode(fat_pointer_signatures_digest(&fat_pointer)),
-        "b580d33fc10508c2e3b2584998d6a8d54255eeeef30f4b1526749e9ad4302d59"
+        "aeb4e76404379881d0c139e779d85a6125c4199ca5f5db9a1c5480a19151e154"
     );
     assert_eq!(
         hex::encode(fat_pointer_digest(&fat_pointer)),
-        "3272e72e0974797e2dd12a23e831751f6a777e6da6cba90007803eda9bdf1673"
+        "8c397b2551a932b427ec71e67c29d7571f5be5239e57df2ef5f84efc30bfc8d8"
     );
 }

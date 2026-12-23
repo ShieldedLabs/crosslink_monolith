@@ -89,7 +89,9 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                 .iter()
                 .enumerate()
                 .map(|(i, key)| SortedRosterMember {
-                    pub_key: PubKeyID(VerificationKeyBytes::from(key).into()),
+                    hot_key: tenderlink::engine::PublicKey::Ed25519(VerificationKeyBytes::from(key).into()),
+                    key_version: 0,
+                    pub_key: PubKeyID(tenderlink::engine::single_key_identity(&tenderlink::engine::PublicKey::Ed25519(VerificationKeyBytes::from(key).into()))),
                     stake: 1,
                     cumulative_stake: i as u64 + 1,
                 })
@@ -202,9 +204,9 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                 assert!(offered.hello.messages > 0);
                 assert!(offered.status.messages > 0);
                 assert!(offered.bare_votes.messages > 0);
-                assert_eq!(offered.hello.bytes, offered.hello.messages * 98);
+                assert_eq!(offered.hello.bytes, offered.hello.messages * 132);
                 assert_eq!(offered.status.bytes, offered.status.messages * 144);
-                assert_eq!(offered.bare_votes.bytes, offered.bare_votes.messages * 140);
+                assert_eq!(offered.bare_votes.bytes, offered.bare_votes.messages * 142);
                 assert!(offered.status_request_messages <= offered.status.messages);
                 assert!(snapshot.received.messages > 0 && snapshot.received.bytes > 0);
                 assert!(snapshot.processed.messages > 0);

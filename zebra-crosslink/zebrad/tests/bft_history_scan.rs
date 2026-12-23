@@ -33,22 +33,16 @@ fn certificate_defect(fat_pointer: &FatPointerToTFC, bft_height: u64, voting: &V
     }
     let total_stake: u64 = voting.roster.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return format!("empty roster, but {} signatures at round {}", fat_pointer.signatures.len(), vote.round);
+        return format!("empty roster, but {} signatures at round {}", fat_pointer.certificate.len(), vote.round);
     }
     let mut signed_stake: u64 = 0;
-    let mut next = 0;
-    for (i, signature) in fat_pointer.signatures.iter().enumerate() {
-        match voting.roster[next..].iter().position(|member| member.pub_key == signature.pub_key) {
-            Some(offset) => {
-                signed_stake = signed_stake.saturating_add(voting.roster[next + offset].stake);
-                next += offset + 1;
-            }
+    for (i, position) in fat_pointer.certificate.positions().enumerate() {
+        match voting.roster.get(position) {
+            Some(member) => signed_stake = signed_stake.saturating_add(member.stake),
             None => {
-                let anywhere = voting.roster.iter().any(|member| member.pub_key == signature.pub_key);
                 return format!(
-                    "signature {i} of {} is {} (roster of {})",
-                    fat_pointer.signatures.len(),
-                    if anywhere { "out of roster order or repeated" } else { "from a key outside the active roster" },
+                    "signature {i} of {} names position {position}, past the active roster of {}",
+                    fat_pointer.certificate.len(),
                     voting.roster.len(),
                 );
             }
@@ -59,7 +53,7 @@ fn certificate_defect(fat_pointer: &FatPointerToTFC, bft_height: u64, voting: &V
     if signed_stake < threshold {
         return format!("signed stake {signed_stake} of {total_stake} is below the threshold {threshold}");
     }
-    if !fat_pointer.validate_signatures(&voting.vote_namespace) {
+    if !voting.signatures_are_valid(fat_pointer) {
         return "a signature does not verify under the height's namespace".to_owned();
     }
     "accepted on re-check".to_owned()
@@ -151,7 +145,7 @@ fn scan_bft_history() {
                     ("no slashforks", namespace_for_bft_height(&[], BftHeight64(height))),
                 ];
                 for (name, namespace) in candidates {
-                    println!("  BFT {height} signatures verify under {name}: {}", fat_pointer.validate_signatures(&namespace));
+                    println!("  BFT {height} signatures verify under {name}: {}", fat_pointer.validate_signatures_with(&namespace, |position| voting.member_at(position)));
                 }
             }
         }
@@ -215,7 +209,7 @@ fn scan_bft_history() {
             if !stakes.is_empty() {
                 unsorted_roster = stakes
                     .into_iter()
-                    .map(|s| zcash_primitives::transaction::RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+                    .map(|s| zcash_primitives::transaction::RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None, hot_key: None })
                     .collect();
             }
         }

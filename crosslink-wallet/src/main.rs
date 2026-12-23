@@ -11,7 +11,18 @@ use wallet::config::WalletConfig;
 
 const USAGE: &str = "\
 usage: crosslink-wallet [--headless] [--config FILE] [options]
-       crosslink-wallet [--config FILE] [--stp ADDRESS] control (set-mining on|off | finalizer-pubkey)
+       crosslink-wallet [--config FILE] [--stp ADDRESS] control COMMAND
+
+control commands, each one call to the node over STP with this wallet's identity:
+  set-mining on|off
+  finalizer-pubkey
+  prepare-hot-key VERSION REQUEST
+                      write the node's cold sign request for its hot key VERSION's certificate
+                      to the file REQUEST, for crosslink-cold-signer
+  submit-cold-signed RESPONSE CERTIFICATE
+                      give the node crosslink-cold-signer's response from the file RESPONSE and
+                      write the certificate it completes to the file CERTIFICATE, as hex, for
+                      wallet_staking_action's PublishHotKeyCertificate
 
   --headless          no window: run the wallet and its JSON-RPC server only
   --config FILE       config file (default: <data dir>/crosslink-wallet/wallet.toml, optional)
@@ -154,11 +165,23 @@ fn bridge_viz(link: wallet::link::NodeLink, feed: gui::VizFeed) {
 /// One node control call from the command line, with this wallet's STP identity: for
 /// checking the node's allowlist, and for scripts.
 fn run_control(config: &WalletConfig, words: &[String]) {
-    use crosslink_visualizer_link::ControlCmd;
+    use crosslink_visualizer_link::{ControlCmd, ControlResult};
+    // Where the call's answer goes, for the calls whose answer is a file's content.
+    let mut answer_file: Option<&str> = None;
     let cmd = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["set-mining", "on"] => ControlCmd::SetMining(true),
         ["set-mining", "off"] => ControlCmd::SetMining(false),
         ["finalizer-pubkey"] => ControlCmd::FinalizerPubKey,
+        ["prepare-hot-key", version, request] => {
+            let key_version = version.parse().unwrap_or_else(|_| fail(format!("{version:?} is not a hot key version")));
+            answer_file = Some(request);
+            ControlCmd::PrepareHotKeyCertificate { key_version }
+        }
+        ["submit-cold-signed", response, certificate] => {
+            let bytes = std::fs::read(response).unwrap_or_else(|e| fail(format!("cannot read {response}: {e}")));
+            answer_file = Some(certificate);
+            ControlCmd::SubmitColdSigned(bytes)
+        }
         _ => fail(format!("unknown control command {words:?}\n{USAGE}")),
     };
     let stp = config.server.stp.as_deref().unwrap_or_else(|| fail("control needs server.stp (or --stp)"));
@@ -168,9 +191,19 @@ fn run_control(config: &WalletConfig, words: &[String]) {
     println!("wallet STP client key: {}", link.client_key());
     let result = link.control(cmd, std::time::Duration::from_secs(20));
     link.disconnect();
-    match result {
-        Ok(crosslink_visualizer_link::ControlResult::FinalizerPubKey(key)) => println!("finalizer: {key}"),
-        Ok(result) => println!("{result:?}"),
-        Err(e) => fail(e),
+    let write = |path: &str, bytes: &[u8]| std::fs::write(path, bytes).unwrap_or_else(|e| fail(format!("cannot write {path}: {e}")));
+    match (result, answer_file) {
+        (Ok(ControlResult::FinalizerPubKey(key)), None) => println!("finalizer: {key}"),
+        (Ok(ControlResult::ColdSignRequest(bytes)), Some(path)) => {
+            write(path, &bytes);
+            println!("cold sign request: {path}");
+        }
+        (Ok(ControlResult::HotKeyCertificate(bytes)), Some(path)) => {
+            write(path, hex::encode(bytes).as_bytes());
+            println!("hot-key certificate: {path}");
+        }
+        (Ok(ControlResult::Failed(reason)), _) => fail(reason),
+        (Ok(result), _) => println!("{result:?}"),
+        (Err(e), _) => fail(e),
     }
 }

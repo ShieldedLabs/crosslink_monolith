@@ -4334,7 +4334,7 @@ pub fn sync(
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
                         let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
-                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
+                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.certificate.len())
                         };
 
                         let (gate, defer_msg) = if let Some(parent_fp) = &parent_fat_pointer {
@@ -4983,6 +4983,8 @@ mod tests {
         }
         const PING: u8 = 0xF0;
         const PONG: u8 = 0xF1;
+        // 25 blocks of BLOCK_RESPONSE_MAX_PAYLOAD would overflow the responder's outbox and take
+        // minutes at this rate.
         const BLOCK_LEN: usize = BUDGETED_BLOCK_BYTES;
         const AHEAD: usize = 24;
         // Measured on loopback: STP moves ~5 KB of payload per unit of `max_pps`, so 20 gives

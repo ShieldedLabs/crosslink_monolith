@@ -237,6 +237,17 @@ pub struct Config {
     /// port; only the IP of this address is used. Unset: the node's public IP, looked up.
     pub bft_public_address: Option<String>,
 
+    /// Development only: the intent counter an earlier grind found for this node's seed on this
+    /// chain. Used when its candidate passes the stamp; otherwise, and when unset, the node grinds
+    /// the intent secret (under a second). The node logs which counter it took
+    /// (`finalizer.intent_counter`).
+    ///
+    /// The finalizer's identity, and so its address, depends on the counter. A counter other
+    /// than the first that passes (one copied from another seed or chain that happens to pass)
+    /// gives an identity a grind from the seed never finds again, so changing or removing this
+    /// option changes the identity, and stake bonded to the old address is orphaned there.
+    pub explicit_bft_intent_counter: Option<u64>,
+
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
     /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
     /// 1048576. Defaults to "inline". An inline node ignores outlined and Merkle proposals, so
@@ -246,8 +257,7 @@ pub struct Config {
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
-    /// merged list. `terminated_finalizers` takes 134-character `zfinv1` addresses. Signatures are
-    /// checked at config load; consensus retains only the keys.
+    /// merged list. `terminated_finalizers` takes each finalizer's identity as 64 hex characters.
     pub slashforks: Vec<SlashForkConfig>,
 
     /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
@@ -394,6 +404,7 @@ impl Default for Config {
             network_checkpoint: None,
             seed_file: None,
             bft_public_address: None,
+            explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             slashfork_schedule: Default::default(),

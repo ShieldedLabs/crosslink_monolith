@@ -49,10 +49,14 @@ pub struct StakingReplay {
     pub delegation_bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
+    /// Each identity's hot key in force: what its newest published certificate names.
+    pub hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
     /// `(activation, terminated finalizers)` for every slashfork rule that slashes.
     slash_rules: Vec<(Height, BTreeSet<PubKeyID>)>,
     /// The network's slash analysis window, in blocks.
     slash_analysis_window: u32,
+    /// The chain's genesis block hash, which finalizer addresses name identities on.
+    chain_id: [u8; 32],
 }
 
 /// A slashfork slash applied by the replay.
@@ -68,8 +72,9 @@ pub struct SlashBurns {
 
 impl StakingReplay {
     /// An empty replay subject to the slash rules of `slashfork_schedule`, which must be the
-    /// node's canonical schedule, and the network's `slash_analysis_window`.
-    pub fn new(slashfork_schedule: &SlashForkSchedule, slash_analysis_window: u32) -> Self {
+    /// node's canonical schedule, and the network's `slash_analysis_window`, on the chain whose
+    /// genesis block hash is `chain_id`.
+    pub fn new(chain_id: [u8; 32], slashfork_schedule: &SlashForkSchedule, slash_analysis_window: u32) -> Self {
         let slash_rules = slashfork_schedule
             .rules()
             .iter()
@@ -79,7 +84,7 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), slash_rules, slash_analysis_window }
+        Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -137,11 +142,20 @@ impl StakingReplay {
         // Retargets are recorded only so a reorg can revert them, and a replay never reverts.
         let mut retargets = vec![HashMap::new()];
 
+        // As the commit paths do: a certificate takes effect only above the version in force.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            let identity = PubKeyID(certificate.identity());
+            if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, self.hot_keys.get(&identity).map(|key| key.key_version)) {
+                self.hot_keys.insert(identity, certificate.published());
+            }
+        }
+
         update_chain_tip_with_delegation_bond(
             &mut pools,
             &mut self.delegation_bonds,
             &mut retargets,
             &mut self.finalizer_rewards,
+            &self.chain_id,
             staking_action,
             transaction_hash,
             location,
@@ -178,7 +192,7 @@ impl StakingReplay {
         if finalizers.is_empty() {
             return None;
         }
-        let burned = slash_burn_set(&self.delegation_bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
+        let burned = slash_burn_set(&self.chain_id, &self.delegation_bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
         burn_delegation_bonds(&mut self.delegation_bonds, &burned);
         let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
         Some(SlashBurns { finalizers, burned, banks })

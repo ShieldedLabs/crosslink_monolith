@@ -14,15 +14,14 @@ whatever its own best chain.
 A TFC is valid, beside the rules of Tenderlink, when
 
 - its BFT height is one more than its parent's, and it names a valid fat pointer for the parent;
-- its version is not below its parent's, and no rotation appears before the version that defines
-  rotations;
+- its version is not below its parent's;
 - it carries $\sigma$ consecutive proof-of-work headers, each with valid proof of work and the
   difficulty and time its position requires, the deepest naming its snapshot as parent (the Tail
   Confirmation rule);
 - its snapshot is strictly later on one proof-of-work chain than its parent's snapshot (the
   Linearity rule); and
-- its key rotations are valid, its slash forks are the ones the network's schedule gives for its
-  height, and its encoding is canonical.
+- its slash forks are the ones the network's schedule gives for its height, and its encoding is
+  canonical.
 
 The validator must hold the snapshot to judge a TFC. Until it does, the TFC is [not yet
 determinable](two-chains.md#not-yet-determinable).
@@ -152,19 +151,16 @@ case.
 ## Finalizer keys
 
 A finalizer is identified by a long-lived cold key under a hash-based signature scheme, which
-survives a break of the voting schemes and signs only key rotations. It votes with a hot key, a pair
+survives a break of the voting schemes and signs only hot-key certificates. It votes with a hot key, a pair
 of an Ed25519 key and an ML-DSA-44 key whose signature is valid only if both parts are, so a break
 of one scheme alone forges no vote.
 
-A key rotation replaces the hot key. A finalizer signs it with its cold key and makes it available
-to proposers, which carry it in a TFC. It is in force from the next BFT height. A rotation in force
-at the height that carries it would make the key that signs a vote depend on which proposal the
-vote names, and a thief of the old key would still hold a valid key for every proposal that leaves
-the rotation out. Each rotation carries a key number exactly one greater than the last, which limits
-a thief of the cold key to the rotations it has already got signed. A finalizer with no hot key in
-force has no seat on the roster: otherwise stake retargeted to a new cold key could leave too little
-stake able to vote to decide the TFC that carries the key's first rotation, and the BFT chain would
-stop for good. A retired hot key keeps its force at every height at which it was in force, so a
+A key rotation replaces the hot key. A finalizer signs a certificate of a higher key version with its
+cold key and publishes it in a proof-of-work transaction, so a roster stays a function of its
+proof-of-work snapshot alone. The new key takes effect at the first roster whose snapshot holds the
+certificate, and until then a thief of the old key can still sign valid votes. A finalizer with no
+hot key in force has no seat on the roster: otherwise stake retargeted to a new cold key could leave
+too little stake able to vote, and the BFT chain would stop for good. A retired hot key keeps its force at every height at which it was in force, so a
 second vote signed with it is evidence of equivocation.
 
 The ZIP defines keys and rotations in [Finalizer keys and

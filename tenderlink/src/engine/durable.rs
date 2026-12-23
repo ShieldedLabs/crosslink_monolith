@@ -15,6 +15,7 @@
 use super::metrics::AtomicWallTime;
 pub use super::metrics::WallTimeSnapshot;
 use super::*;
+use zcash_primitives::bft::scheme::{MAX_TAGGED_PUBLIC_KEY_BYTES, Scheme};
 use std::{
     sync::{
         Arc,
@@ -75,15 +76,20 @@ impl Metrics {
     }
 }
 
-const MAGIC: &[u8; 8] = b"BFTIMG02";
-const VERSION: u32 = 2;
+// Slots are sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's).
+const MAGIC: &[u8; 8] = b"BFTIMG04";
+const VERSION: u32 = 4;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
-const SCALAR_BYTES: usize = 4096;
-const MEMBER_BYTES: usize = 40;
-const OPTIONAL_VOTE_BYTES: usize = 119;
+// The four headers (three slots and the own header) and the three own votes are counted
+// apart, at their longest: with hybrid signatures each is about 5 KB co-signed, past the 4 KB.
+const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
+// Identity, tagged hot key, key version and weight.
+const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
+const MIN_MEMBER_BYTES: usize = 32 + 1 + 32 + 8 + 8;
+const OPTIONAL_VOTE_BYTES: usize = 1 + super::wire::MAX_VOTE_BYTES;
 
 /// Fixed deployment bounds, not the current height's roster/body lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -685,14 +691,57 @@ fn read_vote_content(r: &mut Reader<'_>) -> Result<VoteContent> {
         signer: u32::from_le_bytes(r.array()?),
     })
 }
+fn write_signatures(w: &mut Writer<'_>, signature: &Sig, cosig: &Option<CoSig>) -> Result<()> {
+    w.put(signature.as_bytes())?;
+    w.optional(cosig, |w, c| {
+        w.u64(c.key_version)?;
+        w.put(c.signature.as_bytes())
+    })
+}
+fn read_signature(r: &mut Reader<'_>) -> Result<Sig> {
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_signature_len(tag).ok_or(Error::Corrupt)?;
+    Sig::from_tagged(r.take(len)?).ok_or(Error::Corrupt)
+}
+fn read_signatures(r: &mut Reader<'_>) -> Result<(Sig, Option<CoSig>)> {
+    let signature = read_signature(r)?;
+    let cosig = r.optional(|r| {
+        Ok(CoSig {
+            key_version: r.u64()?,
+            signature: read_signature(r)?,
+        })
+    })?;
+    Ok((signature, cosig))
+}
+fn write_member(w: &mut Writer<'_>, m: &Member) -> Result<()> {
+    w.put(&m.identity)?;
+    w.put(&m.hot_key.to_bytes())?;
+    w.u64(m.key_version)?;
+    w.u64(m.weight)
+}
+fn read_member(r: &mut Reader<'_>) -> Result<Member> {
+    let identity = r.array()?;
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_public_key_len(tag).ok_or(Error::Corrupt)?;
+    let hot_key = PublicKey::from_bytes(r.take(len)?).ok_or(Error::Corrupt)?;
+    Ok(Member {
+        identity,
+        hot_key,
+        key_version: r.u64()?,
+        weight: r.u64()?,
+    })
+}
 fn write_vote(w: &mut Writer<'_>, v: &Vote) -> Result<()> {
     write_vote_content(w, &v.content)?;
-    w.put(&v.signature)
+    write_signatures(w, &v.signature, &v.cosig)
 }
 fn read_vote(r: &mut Reader<'_>) -> Result<Vote> {
+    let content = read_vote_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Vote {
-        content: read_vote_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_content(w: &mut Writer<'_>, p: &ProposalContent) -> Result<()> {
@@ -713,12 +762,15 @@ fn read_content(r: &mut Reader<'_>) -> Result<ProposalContent> {
 }
 fn write_header(w: &mut Writer<'_>, h: &Header) -> Result<()> {
     write_content(w, &h.content)?;
-    w.put(&h.signature)
+    write_signatures(w, &h.signature, &h.cosig)
 }
 fn read_header(r: &mut Reader<'_>) -> Result<Header> {
+    let content = read_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Header {
-        content: read_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_slot(w: &mut Writer<'_>, s: &SlotRef) -> Result<()> {
@@ -1076,8 +1128,7 @@ fn encode_observed(
             w.put(&c.hash)?;
             w.usize(c.members.len())?;
             for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
+                write_member(w, member)?;
             }
             Ok(())
         })?;
@@ -1095,10 +1146,10 @@ fn encode_observed(
         }
         w.optional(&m.region_headers[region], write_region_header)?;
     }
-    for own in &m.own {
+    for own in m.own.iter() {
         w.optional(own, write_vote)?;
     }
-    w.optional(&m.own_header, write_header)?;
+    w.optional(&*m.own_header, write_header)?;
     w.bytes[w.at..].fill(0);
     if let Some(metrics) = metrics {
         add_work(&metrics.metadata_bytes_zeroed, w.bytes.len() - w.at);
@@ -1159,15 +1210,12 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
             let crosslink = r.flag()?;
             let hash = r.array()?;
             let count = r.usize(limits.max_members)?;
-            if count == 0 || max_body == 0 || count > r.remaining() / MEMBER_BYTES {
+            if count == 0 || max_body == 0 || count > r.remaining() / MIN_MEMBER_BYTES {
                 return Err(Error::Corrupt);
             }
             let mut members = capacity(count)?;
             for _ in 0..count {
-                members.push(Member {
-                    public_key: r.array()?,
-                    weight: r.u64()?,
-                });
+                members.push(read_member(r)?);
             }
             // Unsealed banks may legitimately contain zero/unfinished roster rows
             // after any acknowledged staging write. Do not treat them as authority.
@@ -1233,10 +1281,10 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
         m.regions[region] = votes;
         m.region_headers[region] = r.optional(|r| read_region_header(r, limits))?;
     }
-    for own in &mut m.own {
+    for own in m.own.iter_mut() {
         *own = r.optional(read_vote)?;
     }
-    m.own_header = r.optional(read_header)?;
+    *m.own_header = r.optional(read_header)?;
     if r.remaining() != 0 {
         return Err(Error::Corrupt);
     }
@@ -1247,6 +1295,8 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+    use zcash_primitives::bft::scheme::SecretKey;
 
     #[test]
     fn image_regions_cover_the_fixed_layout_and_reject_invalid_bounds() {
@@ -1255,7 +1305,10 @@ mod tests {
             Limits { max_members: 19, max_body: 40 << 20 },
         ] {
             let regions = image_regions(limits).unwrap();
-            assert_eq!(regions[0], 0..SCALAR_BYTES + 556 * limits.max_members);
+            assert_eq!(
+                regions[0],
+                0..SCALAR_BYTES + (2 * MEMBER_BYTES + 4 * OPTIONAL_VOTE_BYTES) * limits.max_members
+            );
             for slot in 1..4 {
                 assert_eq!(regions[slot].len(), limits.max_body);
                 assert_eq!(regions[slot].start, regions[slot - 1].end);
@@ -1305,8 +1358,7 @@ mod tests {
                 w.put(&c.hash)?;
                 w.usize(c.members.len())?;
                 for member in &c.members {
-                    w.put(&member.public_key)?;
-                    w.u64(member.weight)?;
+                    write_member(w, member)?;
                 }
                 Ok(())
             })?;
@@ -1330,10 +1382,10 @@ mod tests {
             }
             w.optional(&m.region_headers[region], write_region_header)?;
         }
-        for own in &m.own {
+        for own in m.own.iter() {
             w.optional(own, write_vote)?;
         }
-        w.optional(&m.own_header, write_header)?;
+        w.optional(&*m.own_header, write_header)?;
         let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
         image[PREFIX - 8..PREFIX].copy_from_slice(&payload.to_le_bytes());
         let checksum = blake3::hash(&image[..checksum_at]);
@@ -1347,9 +1399,11 @@ mod tests {
 
     fn config(count: usize, max_body: usize, crosslink: bool) -> Config {
         let members = (0..count)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
-                weight: i as u64 + 1,
+            .map(|i| {
+                Member::single_ed25519(
+                    VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
+                    i as u64 + 1,
+                )
             })
             .collect();
         Config::build(
@@ -1401,7 +1455,7 @@ mod tests {
             m.bodies[slot] = vec![slot as u8 + 1; limits.max_body];
             m.headers[slot] = Some(signed_header(&c, 7, &m.bodies[slot]));
         }
-        m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
             Some(Vote {
                 content: VoteContent {
                     height: 9,
@@ -1410,10 +1464,11 @@ mod tests {
                     id: (kind != VoteKind::Enter).then_some([11; 32]),
                     signer: 0,
                 },
-                signature: [kind as u8 + 31; 64],
+                signature: Sig::ed25519([kind as u8 + 31; 64]),
+                cosig: None,
             })
         });
-        m.own_header = m.headers[0];
+        *m.own_header = m.headers[0].clone();
         let kinds = [
             CertKind::Polka {
                 round: 7,
@@ -1427,7 +1482,7 @@ mod tests {
             CertKind::Jump { round: 8 },
         ];
         for (region, kind) in kinds.into_iter().enumerate() {
-            m.regions[region] = vec![m.own[region % 3]; limits.max_members];
+            m.regions[region] = vec![m.own[region % 3].clone(); limits.max_members];
             m.region_headers[region] = Some(RegionHeader {
                 kind,
                 count: limits.max_members,
@@ -1436,7 +1491,7 @@ mod tests {
         }
         let slot = SlotRef {
             index: 2,
-            header: m.headers[2].unwrap().identity(&c),
+            header: m.headers[2].as_ref().unwrap().identity(&c),
         };
         let region = RegionRef {
             index: 3,
@@ -1470,14 +1525,82 @@ mod tests {
             }),
             height_remaining: 101,
             grid_remaining: 102,
-            intents: m.own.map(|vote| vote.map(|v| v.content)),
+            intents: m.own.clone().map(|vote| vote.map(|v| v.content)),
             proposal_intent: Some(ProposalIntent {
-                content: m.own_header.unwrap().content,
+                content: (*m.own_header).as_ref().unwrap().content,
                 slot: 0,
             }),
             proposal_published: true,
         });
         m
+    }
+
+    // Every record at its longest: the longest scheme's hot keys in both banks, a co-signed
+    // vote of the longest signatures in every row of every region and in each own slot, and
+    // co-signed headers with every optional field set.
+    fn full(limits: Limits) -> MemoryStore {
+        let longest = || Sig::from_tagged(zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes()).unwrap();
+        let cosig = || Some(CoSig { key_version: u64::MAX, signature: longest() });
+        let mut m = populated(limits);
+        for config in m.configs.iter_mut().flatten() {
+            let mut members = config.members.clone();
+            for member in members.iter_mut() {
+                member.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap().public_key();
+                member.key_version = u64::MAX;
+            }
+            *config = if config.crosslink {
+                Config::crosslink(config.domain, members, config.max_body, config.rho, config.timeouts)
+            } else {
+                Config::new(config.domain, members, config.max_body, config.rho, config.timeouts)
+            }
+            .unwrap();
+        }
+        m.descriptor.as_mut().unwrap().config = m.configs[0].as_ref().unwrap().hash;
+        let vote = |kind| {
+            Some(Vote {
+                content: VoteContent { height: u64::MAX, round: u64::MAX, kind, id: Some([11; 32]), signer: u32::MAX },
+                signature: longest(),
+                cosig: cosig(),
+            })
+        };
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(vote);
+        for region in m.regions.iter_mut() {
+            *region = vec![vote(VoteKind::Precommit); limits.max_members];
+        }
+        // Opening a store checks each slot header against its body and signer, so each is
+        // signed again under the hybrid keys, whose signature is the longest a scheme makes; the
+        // co-signature is not checked there.
+        let c = m.configs[0].clone().unwrap();
+        for header in m.headers.iter_mut().chain([&mut *m.own_header]) {
+            let h = header.as_mut().unwrap();
+            let member = &c.members[h.content.signer as usize];
+            let secret = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap();
+            let keys = HotKeys::with_key(member.identity, member.key_version, secret);
+            h.signature = keys.sign(member.key_version, context::PROPOSAL, &Header::message(&c, h.content)).unwrap();
+            assert_eq!(h.signature.len(), longest().len());
+            h.cosig = cosig();
+        }
+        m
+    }
+
+    #[test]
+    fn a_full_image_of_the_longest_records_checkpoints_and_reloads() {
+        // 100 is the active roster; 12 the testing one. The bodies are the node's 1 MiB.
+        for max_members in [12, 100] {
+            let limits = Limits { max_members, max_body: crate::PROPOSAL_MAX_SIZE };
+            let mut image = vec![0; image_size(limits).unwrap()];
+            encode(&MemoryStore::default(), limits, &mut image).unwrap();
+            let mut store = DurableStore::open_buffered(Block { image, replacements: 0, fail: None }, limits).unwrap();
+            store.memory = full(limits);
+            store.dirty = true;
+            store.flush().unwrap();
+            assert!(!store.is_poisoned());
+            let written = store.into_backend().image;
+            let reopened = DurableStore::open_buffered(Block { image: written.clone(), replacements: 0, fail: None }, limits).unwrap();
+            let mut again = vec![0; written.len()];
+            encode(&reopened.memory, limits, &mut again).unwrap();
+            assert!(again == written, "the full {max_members}-member image changed on reopening");
+        }
     }
 
     #[test]
@@ -1608,12 +1731,12 @@ mod tests {
             store.seal_config(&small).unwrap();
             assert_cached_image(&mut store);
             let h = signed_header(store.config().unwrap(), 8, store.body(0));
-            store.write_header(0, h).unwrap();
+            store.write_header(0, h.clone()).unwrap();
             assert_cached_image(&mut store);
             for kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
-                let mut vote = *store.own(kind).unwrap();
+                let mut vote = store.own(kind).unwrap().clone();
                 vote.content.round += 1;
-                store.write_own(kind, vote).unwrap();
+                store.write_own(kind, vote.clone()).unwrap();
                 assert_cached_image(&mut store);
                 store.write_region_row(kind.index(), 1, Some(vote)).unwrap();
                 assert_cached_image(&mut store);
@@ -1723,10 +1846,10 @@ mod tests {
             d.timers[0].remaining -= 1;
             store.write_progress_descriptor(&d).unwrap();
             store.flush().unwrap();
-            let vote = *store.own(VoteKind::Prevote).unwrap();
-            store.write_region_row(0, 0, Some(vote)).unwrap();
+            let vote = store.own(VoteKind::Prevote).unwrap().clone();
+            store.write_region_row(0, 0, Some(vote.clone())).unwrap();
             store.write_own(VoteKind::Prevote, vote).unwrap();
-            store.write_header(1, *store.header(1).unwrap()).unwrap();
+            store.write_header(1, store.header(1).unwrap().clone()).unwrap();
             store.flush_publication().unwrap();
         }
         let metadata = metrics.snapshot();
@@ -2102,7 +2225,7 @@ mod tests {
                 assert_eq!(reopened.backend.block.replacements, 1);
                 // A post-reopen metadata fence must not inherit dirty bodies or
                 // stale cache commitments from the abandoned working copy.
-                let vote = *reopened.own(VoteKind::Prevote).unwrap();
+                let vote = reopened.own(VoteKind::Prevote).unwrap().clone();
                 reopened.write_own(VoteKind::Prevote, vote).unwrap();
                 assert_regions(&mut reopened, &[0]);
                 assert_eq!(reopened.backend.block.replacements, 2);

@@ -38,13 +38,18 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-use ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
+pub use keys::{CoSig, HotKeys, KeyWatch, Sig, context, single_key_identity};
+pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];
 pub type Round = u64;
+/// A roster entry: who the finalizer is, and the hot key, of the version stated, that it signs
+/// with at this height.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
-    pub public_key: [u8; 32],
+    pub identity: Id,
+    pub hot_key: PublicKey,
+    pub key_version: u64,
     pub weight: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +139,8 @@ impl Config {
         let mut total = 0u64;
         for (i, m) in members.iter().enumerate() {
             if m.weight == 0
-                || members[..i].iter().any(|x| x.public_key == m.public_key)
-                || VerificationKey::try_from(VerificationKeyBytes::from(m.public_key)).is_err()
+                || members[..i].iter().any(|x| x.identity == m.identity)
+                || !keys::usable(&m.hot_key)
             {
                 return Err(Error::Config);
             }
@@ -144,13 +149,15 @@ impl Config {
         total.checked_mul(3).ok_or(Error::Config)?;
         let mut h = blake3::Hasher::new();
         h.update(if crosslink {
-            b"tenderlink/crosslink/config/v1"
+            b"tenderlink/crosslink/config/v2"
         } else {
-            b"tenderlink/config/v1"
+            b"tenderlink/config/v2"
         });
         h.update(&domain);
         for m in &members {
-            h.update(&m.public_key);
+            h.update(&m.identity);
+            h.update(&m.hot_key.to_bytes());
+            h.update(&m.key_version.to_le_bytes());
             h.update(&m.weight.to_le_bytes());
         }
         h.update(&(max_body as u64).to_le_bytes());
@@ -211,6 +218,12 @@ impl Config {
     pub fn timeouts(&self) -> Timeouts {
         self.timeouts
     }
+    /// The hot key the member whose identity is `identity` signs with.
+    /// The identity and hot key of the member at `position`: its position in the host's roster,
+    /// and its bit in a certificate's signer bitmap.
+    pub fn signer_at(&self, position: usize) -> Option<(zcash_primitives::bft::PubKeyID, &PublicKey)> {
+        self.members.get(position).map(|m| (zcash_primitives::bft::PubKeyID(m.identity), &m.hot_key))
+    }
     pub fn members(&self) -> &[Member] {
         &self.members
     }
@@ -250,11 +263,20 @@ pub struct VoteContent {
     pub id: Option<Id>,
     pub signer: u32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A signed vote. Its equality covers the content and the signature, not the co-signature, which
+/// a relay may drop.
+#[derive(Clone, Debug)]
 pub struct Vote {
     pub content: VoteContent,
-    pub signature: [u8; 64],
+    pub signature: Sig,
+    pub cosig: Option<CoSig>,
 }
+impl PartialEq for Vote {
+    fn eq(&self, other: &Vote) -> bool {
+        self.content == other.content && self.signature == other.signature
+    }
+}
+impl Eq for Vote {}
 fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
     let mut b = [0; 133];
     b[..16].copy_from_slice(b"BFT/vote/v1\0\0\0\0\0");
@@ -273,38 +295,77 @@ fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
     b[101..].copy_from_slice(h.finalize().as_bytes());
     b
 }
+/// Signs as `member` when `key` can; otherwise with `key`'s newest key, which verifies as no
+/// member's (callers that must sign as the member check first).
+fn sign_for(
+    key: &HotKeys,
+    member: Option<&Member>,
+    context: &[u8],
+    cosign: &[u8],
+    message: &[u8],
+) -> Result<(Sig, Option<CoSig>)> {
+    match member {
+        Some(member) if key.signs_as(member) => key.sign_as(member, context, cosign, message),
+        _ => Ok((key.sign(key.newest(), context, message)?, None)),
+    }
+}
+/// The bytes a vote's signature covers, with their length, and its contexts (signature,
+/// co-signature). A chain PREVOTE or PRECOMMIT signs the chain's vote bytes and namespace, which
+/// a certificate's verifier recomputes; ENTER and native tenderlink votes sign tenderlink's own vote bytes.
+fn vote_message(c: &Config, v: VoteContent) -> Result<([u8; 133], usize, &'static [u8], &'static [u8])> {
+    let mut b = [0; 133];
+    if c.crosslink && v.kind != VoteKind::Enter {
+        let signed = zcash_primitives::bft::VoteNamespace(c.domain)
+            .signed_vote_bytes(&chain::vote_bytes(c, v)?);
+        b[..signed.len()].copy_from_slice(&signed);
+        return Ok((b, signed.len(), context::VOTE, context::VOTE_COSIGN));
+    }
+    let (context, cosign) = if v.kind == VoteKind::Enter {
+        (context::ENTER, context::ENTER_COSIGN)
+    } else {
+        (context::VOTE, context::VOTE_COSIGN)
+    };
+    Ok((vote_bytes(c, v), 133, context, cosign))
+}
 impl Vote {
     /// Convenience for trusted callers; use `try_sign` for fallible input.
-    pub fn sign(config: &Config, key: &SigningKey, content: VoteContent) -> Self {
+    pub fn sign(config: &Config, key: impl Into<HotKeys>, content: VoteContent) -> Self {
         Self::try_sign(config, key, content).expect("valid tenderlink vote signing input")
     }
-    pub fn try_sign(config: &Config, key: &SigningKey, content: VoteContent) -> Result<Self> {
+    /// Signs as the member `content` names, with the key its roster entry names, and co-signs
+    /// with `key`'s newest key when that is newer. In chain mode the key must be that member's;
+    /// native tenderlink signs with any key, so tests can make votes that fail to verify.
+    pub fn try_sign(config: &Config, key: impl Into<HotKeys>, content: VoteContent) -> Result<Self> {
+        let key = key.into();
         if config.crosslink {
             config.check_round(content.round)?;
             if content.id.is_some_and(|id| !config.valid_id(id))
                 || (content.kind == VoteKind::Enter && content.id.is_some())
-                || config.members.get(content.signer as usize).is_none_or(|m| {
-                    m.public_key != <[u8; 32]>::from(VerificationKeyBytes::from(key))
-                })
+                || config
+                    .members
+                    .get(content.signer as usize)
+                    .is_none_or(|m| !key.signs_as(m))
             {
                 return Err(Error::Invalid);
             }
-            if content.kind != VoteKind::Enter {
-                return Ok(Self {
-                    content,
-                    signature: crate::sign_with_namespace(
-                        key,
-                        &chain::vote_bytes(config, content)?,
-                        &zcash_primitives::bft::VoteNamespace(config.domain),
-                    ),
-                });
-            }
         }
+        let (bytes, len, context, cosign) = vote_message(config, content)?;
+        let (signature, cosig) = sign_for(
+            &key,
+            config.members.get(content.signer as usize),
+            context,
+            cosign,
+            &bytes[..len],
+        )?;
         Ok(Self {
             content,
-            signature: key.sign(&vote_bytes(config, content)).into(),
+            signature,
+            cosig,
         })
     }
+    /// Whether the signature is valid under the key the roster names, noted for
+    /// [`votes_verified_at`] when it is. The co-signature plays no part:
+    /// [`Vote::with_verified_cosig`] decides whether to keep it.
     pub fn verify(&self, c: &Config) -> bool {
         let v = self.content;
         if (v.kind == VoteKind::Enter && v.id.is_some())
@@ -313,25 +374,46 @@ impl Vote {
         {
             return false;
         }
-        if c.crosslink && v.kind != VoteKind::Enter {
-            let Ok(bytes) = chain::vote_bytes(c, v) else {
-                return false;
-            };
-            return zcash_primitives::bft::TMSig(self.signature)
-                .verify_with_namespace(
-                    zcash_primitives::bft::PubKeyID(c.members[v.signer as usize].public_key),
-                    &bytes,
-                    &zcash_primitives::bft::VoteNamespace(c.domain),
-                )
-                .is_ok();
+        let Some(member) = c.members.get(v.signer as usize) else {
+            return false;
+        };
+        let Ok((bytes, len, context, cosign)) = vote_message(c, v) else {
+            return false;
+        };
+        self.signature.verify(&member.hot_key, context, &bytes[..len])
+    }
+    /// [`Vote::verify`], recording in `watch` that the signer's vote verified at its height, and
+    /// noting it for equivocation evidence, whether or not it is then counted.
+    pub fn verify_noting(&self, c: &Config, watch: &KeyWatch) -> bool {
+        let verified = self.verify(c);
+        if verified {
+            if let Some(member) = c.members.get(self.content.signer as usize) {
+                watch.note_vote_verified(member, self.content.height);
+                watch.observe_vote(c, member, self);
+            }
         }
-        c.members
-            .get(v.signer as usize)
-            .and_then(|m| VerificationKey::try_from(VerificationKeyBytes::from(m.public_key)).ok())
-            .is_some_and(|k| {
-                k.verify(&Signature::from(self.signature), &vote_bytes(c, v))
-                    .is_ok()
-            })
+        verified
+    }
+    /// The same vote, keeping its co-signature only if it verifies for its signer
+    /// ([`CoSig::verify_for`]). Received votes pass through this before the engine sees them, so
+    /// it stores and relays only co-signatures it checked.
+    pub fn with_verified_cosig(&self, c: &Config, watch: &KeyWatch) -> Vote {
+        if self.cosig.is_none() {
+            return self.clone();
+        }
+        let member = c.members.get(self.content.signer as usize);
+        let cosig = match vote_message(c, self.content) {
+            Ok((bytes, len, _, cosign)) => watch.kept_cosig(self.cosig.clone(), member, self.content.height, cosign, &bytes[..len]),
+            Err(_) => watch.kept_cosig(self.cosig.clone(), None, self.content.height, &[], &[]),
+        };
+        Vote { cosig, ..self.clone() }
+    }
+    /// The same vote without its co-signature, as a certificate carries it.
+    pub fn without_cosig(&self) -> Vote {
+        Vote {
+            cosig: None,
+            ..self.clone()
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,11 +424,20 @@ pub struct ProposalContent {
     pub id: Id,
     pub signer: u32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A signed proposal header. Its identity and its equality cover the content and the signature,
+/// not the co-signature, which a relay may drop.
+#[derive(Clone, Debug)]
 pub struct Header {
     pub content: ProposalContent,
-    pub signature: [u8; 64],
+    pub signature: Sig,
+    pub cosig: Option<CoSig>,
 }
+impl PartialEq for Header {
+    fn eq(&self, other: &Header) -> bool {
+        self.content == other.content && self.signature == other.signature
+    }
+}
+impl Eq for Header {}
 fn header_bytes(c: &Config, p: ProposalContent) -> [u8; 133] {
     let mut b = [0; 133];
     b[..16].copy_from_slice(b"BFT/prop/v1\0\0\0\0\0");
@@ -369,10 +460,10 @@ impl Header {
         *h.finalize().as_bytes()
     }
     /// Convenience for trusted callers; use `try_sign` for fallible input.
-    pub fn sign(c: &Config, k: &SigningKey, content: ProposalContent) -> Self {
+    pub fn sign(c: &Config, k: impl Into<HotKeys>, content: ProposalContent) -> Self {
         Self::try_sign(c, k, content).expect("valid tenderlink header signing input")
     }
-    pub fn try_sign(c: &Config, k: &SigningKey, content: ProposalContent) -> Result<Self> {
+    pub fn try_sign(c: &Config, k: impl Into<HotKeys>, content: ProposalContent) -> Result<Self> {
         c.check_round(content.round)?;
         if let Some(round) = content.valid_round {
             c.check_round(round)?;
@@ -380,9 +471,17 @@ impl Header {
         if !c.valid_id(content.id) {
             return Err(Error::Invalid);
         }
+        let (signature, cosig) = sign_for(
+            &k.into(),
+            c.members.get(content.signer as usize),
+            context::PROPOSAL,
+            context::PROPOSAL_COSIGN,
+            &Self::message(c, content),
+        )?;
         Ok(Self {
             content,
-            signature: k.sign(&Self::message(c, content)).into(),
+            signature,
+            cosig,
         })
     }
     pub fn verify(&self, c: &Config) -> bool {
@@ -391,20 +490,24 @@ impl Header {
             && c.valid_id(p.id)
             && p.valid_round.is_none_or(|r| r < p.round)
             && p.signer as usize == c.proposer(p.height, p.round)
-            && c.members
-                .get(p.signer as usize)
-                .and_then(|m| {
-                    VerificationKey::try_from(VerificationKeyBytes::from(m.public_key)).ok()
-                })
-                .is_some_and(|k| {
-                    k.verify(&Signature::from(self.signature), &Self::message(c, p))
-                        .is_ok()
-                })
+            && c.members.get(p.signer as usize).is_some_and(|m| {
+                self.signature.verify(&m.hot_key, context::PROPOSAL, &Self::message(c, p))
+            })
+    }
+    /// The same header, keeping its co-signature only if it verifies, as for a vote
+    /// ([`Vote::with_verified_cosig`]).
+    pub fn with_verified_cosig(&self, c: &Config, watch: &KeyWatch) -> Header {
+        if self.cosig.is_none() {
+            return self.clone();
+        }
+        let member = c.members.get(self.content.signer as usize);
+        let cosig = watch.kept_cosig(self.cosig.clone(), member, self.content.height, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
+        Header { cosig, ..self.clone() }
     }
     pub fn identity(&self, c: &Config) -> Id {
         let mut h = blake3::Hasher::new();
         h.update(&Self::message(c, self.content));
-        h.update(&self.signature);
+        h.update(self.signature.as_bytes());
         *h.finalize().as_bytes()
     }
 }
@@ -715,7 +818,7 @@ pub trait Storage {
     fn write_received(&mut self, slot: usize, checked: VerifiedProposal<'_>) -> Result<()> {
         let p = checked.proposal();
         self.write_body(slot, p.body)?;
-        self.write_header(slot, *p.header)
+        self.write_header(slot, p.header.clone())
     }
     /// Publish an own proposal's signed header and its descriptor together.
     /// Until then the slot holds only a body, even across a restart.
@@ -749,11 +852,12 @@ pub struct MemoryStore {
     sealed: [bool; 2],
     descriptor: Option<Descriptor>,
     bodies: [Vec<u8>; 3],
-    headers: [Option<Header>; 3],
+    // Boxed: with hybrid signatures each signed record is about 5 KB, and a store moves by value.
+    headers: Box<[Option<Header>; 3]>,
     regions: [Vec<Option<Vote>>; 4],
     region_headers: [Option<RegionHeader>; 4],
-    own: [Option<Vote>; 3],
-    own_header: Option<Header>,
+    own: Box<[Option<Vote>; 3]>,
+    own_header: Box<Option<Header>>,
     pub writes: usize,
     pub fail_at: Option<usize>,
 }
@@ -764,11 +868,11 @@ impl Default for MemoryStore {
             sealed: [false; 2],
             descriptor: None,
             bodies: std::array::from_fn(|_| Vec::new()),
-            headers: [None; 3],
+            headers: Box::new(std::array::from_fn(|_| None)),
             regions: std::array::from_fn(|_| Vec::new()),
-            region_headers: [None; 4],
-            own: [None; 3],
-            own_header: None,
+            region_headers: std::array::from_fn(|_| None),
+            own: Box::new(std::array::from_fn(|_| None)),
+            own_header: Box::new(None),
             writes: 0,
             fail_at: None,
         }
@@ -813,13 +917,7 @@ impl Storage for MemoryStore {
         self.configs[i] = Some(Config {
             domain: m.domain,
             crosslink: m.crosslink,
-            members: vec![
-                Member {
-                    public_key: [0; 32],
-                    weight: 0
-                };
-                m.count
-            ],
+            members: vec![Member { identity: [0; 32], hot_key: PublicKey::Ed25519([0; 32]), key_version: 0, weight: 0 }; m.count],
             total: m.total,
             max_body: m.max_body,
             rho: m.rho,
@@ -867,8 +965,8 @@ impl Storage for MemoryStore {
                 body.clear();
                 body.shrink_to_fit();
             }
-            self.headers = [None; 3];
-            self.region_headers = [None; 4];
+            *self.headers = std::array::from_fn(|_| None);
+            self.region_headers = std::array::from_fn(|_| None);
             let n = self.config().ok_or(Error::Corrupt)?.members.len();
             for region in &mut self.regions {
                 region.clear();
@@ -932,7 +1030,7 @@ impl Storage for MemoryStore {
             return Err(Error::Corrupt);
         }
         self.write_body(s, p.body)?;
-        self.headers[s] = Some(*p.header);
+        self.headers[s] = Some(p.header.clone());
         Ok(())
     }
     fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
@@ -991,11 +1089,11 @@ impl Storage for MemoryStore {
         Ok(())
     }
     fn own_header(&self) -> Option<&Header> {
-        self.own_header.as_ref()
+        (*self.own_header).as_ref()
     }
     fn write_own_header(&mut self, h: Header) -> Result<()> {
         self.write()?;
-        self.own_header = Some(h);
+        *self.own_header = Some(h);
         Ok(())
     }
 }
@@ -1020,7 +1118,7 @@ pub enum Emission {
 pub struct Engine<S: Storage> {
     emission: Emission,
     store: S,
-    key: SigningKey,
+    key: HotKeys,
     me: usize,
     active: bool,
     pv: Vec<Option<Vote>>,
@@ -1032,6 +1130,9 @@ pub struct Engine<S: Storage> {
     // Physical (group, row) coordinates, not vote copies. Sparse Rows keep
     // their physical row index; outer position zero uses a dummy coordinate.
     rx_positions: Vec<(usize, usize)>,
+    /// Beside each of `rx_positions`: whether optimistic refusal left that vote out on arrival
+    /// (`KeyWatch::refuses`), so it is not an accepted vote though its group is valid.
+    rx_refused: Vec<bool>,
     rx_weights: Vec<u64>,
     acquiring: bool,
     /// A newly installed body awaits its first answer. Until then, the propose
@@ -1051,21 +1152,16 @@ enum BodyAllocation {
 impl<S: Storage> Engine<S> {
     /// Attach a sealed or empty store. Use `recover` for an existing DESC;
     /// `boot` rejects one so a restart cannot accidentally act as fresh INIT.
-    pub fn boot(mut store: S, key: SigningKey, config: Config) -> Result<Self> {
+    pub fn boot(mut store: S, key: impl Into<HotKeys>, config: Config) -> Result<Self> {
         if store.descriptor().is_some() {
             return Err(Error::Stale);
         }
         store.seal_config(&config)?;
-        Self::attach(store, key)
+        Self::attach(store, key.into())
     }
-    fn attach(store: S, key: SigningKey) -> Result<Self> {
+    fn attach(store: S, key: HotKeys) -> Result<Self> {
         let c = store.config().ok_or(Error::Config)?;
-        let public: [u8; 32] = VerificationKeyBytes::from(&key).into();
-        let me = c
-            .members
-            .iter()
-            .position(|m| m.public_key == public)
-            .unwrap_or(usize::MAX);
+        let me = local_member(c, &key);
         let n = c.members.len();
         Ok(Self {
             emission: Emission::Reference,
@@ -1080,6 +1176,7 @@ impl<S: Storage> Engine<S> {
             group_ok: vec![false; n + 1],
             outer_ok: false,
             rx_positions: Vec::with_capacity(n + 1),
+            rx_refused: Vec::with_capacity(n + 1),
             rx_weights: Vec::with_capacity(n + 1),
             acquiring: false,
             asking: [false; 3],
@@ -1117,6 +1214,9 @@ impl<S: Storage> Engine<S> {
     }
     fn c(&self) -> &Config {
         self.store.config().expect("sealed CONFIG")
+    }
+    fn keys(&self) -> &HotKeys {
+        &self.key
     }
     fn d(&self) -> &Descriptor {
         self.store.descriptor().expect("initialized DESC")
@@ -1229,13 +1329,7 @@ impl<S: Storage> Engine<S> {
             proposal_published: false,
         };
         self.commit(d)?;
-        let public: [u8; 32] = VerificationKeyBytes::from(&self.key).into();
-        self.me = self
-            .c()
-            .members
-            .iter()
-            .position(|m| m.public_key == public)
-            .unwrap_or(usize::MAX);
+        self.me = local_member(self.c(), &self.key);
         let n = self.c().members.len();
         self.pv.resize(n, None);
         self.pc.resize(n, None);
@@ -1251,8 +1345,10 @@ impl<S: Storage> Engine<S> {
         self.clear_rx();
         // Keep scalar scratch bounded by the new roster, including on shrink.
         self.rx_positions.shrink_to(n + 1);
+        self.rx_refused.shrink_to(n + 1);
         self.rx_weights.shrink_to(n + 1);
         self.rx_positions.reserve(n + 1);
+        self.rx_refused.reserve(n + 1);
         self.rx_weights.reserve(n + 1);
         self.observe_height(height, config, tau);
         if tau == 0 {
@@ -1355,7 +1451,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         let v = match self.own_current(k) {
-            Some(v) if v.content == intent => *v,
+            Some(v) if v.content == intent => v.clone(),
             Some(_) => return Err(Error::Corrupt),
             None => {
                 // The complete intent/lock/evidence image must precede signing,
@@ -1367,7 +1463,7 @@ impl<S: Storage> Engine<S> {
                     observe::signed_vote("Signed", &vote);
                     Ok(vote)
                 })?;
-                self.store.write_own(k, v)?;
+                self.store.write_own(k, v.clone())?;
                 self.observe_signed(&v);
                 v
             }
@@ -1551,21 +1647,21 @@ impl<S: Storage> Engine<S> {
         let mut hash = region_hasher(kind);
         for signer in 0..n {
             let vote = match source {
-                Selection::Pv(id) => self.pv[signer].filter(|v| v.content.id == id),
+                Selection::Pv(id) => self.pv[signer].clone().filter(|v| v.content.id == id),
                 Selection::Pc(id) => {
-                    self.pc[signer].filter(|v| id.is_none_or(|id| v.content.id == id))
+                    self.pc[signer].clone().filter(|v| id.is_none_or(|id| v.content.id == id))
                 }
                 Selection::Frame(frame) => {
-                    self.selected[signer].and_then(|i| self.accepted_vote(frame, i).copied())
+                    self.selected[signer].and_then(|i| self.accepted_vote(frame, i).cloned())
                 }
                 Selection::Group(g) => g
                     .votes
                     .iter()
                     .find(|v| v.content.signer as usize == signer)
-                    .copied(),
+                    .cloned(),
                 Selection::Timeout(frame) => self.timeout_vote(frame, signer),
             };
-            self.store.write_region_row(index, signer, vote)?;
+            self.store.write_region_row(index, signer, vote.clone())?;
             if let Some(v) = vote {
                 count += 1;
                 hash_vote(&mut hash, &v);
@@ -1739,7 +1835,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         let header = match self.store.own_header() {
-            Some(h) if h.content == content => *h,
+            Some(h) if h.content == content => h.clone(),
             Some(h) if h.content.height == content.height && h.content.round == content.round => {
                 return Err(Error::Corrupt);
             }
@@ -1754,7 +1850,7 @@ impl<S: Storage> Engine<S> {
                     Err(Error::Stale) => return Ok(()),
                     result => result?,
                 };
-                self.store.write_own_header(h)?;
+                self.store.write_own_header(h.clone())?;
                 h
             }
         };
@@ -1781,7 +1877,7 @@ impl<S: Storage> Engine<S> {
         d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;
         d.justified = content.valid_round.is_some();
         d.proposal_published = true;
-        self.commit_with_header(d, Some(header))?;
+        self.commit_with_header(d, Some(header.clone()))?;
         // Guided emission is a no-op, but retained headers can be attested by
         // the transport and body tags can escape through host validation.
         self.publication_checkpoint()?;
@@ -1835,7 +1931,24 @@ fn hash_vote(h: &mut blake3::Hasher, v: &Vote) {
     if let Some(id) = v.content.id {
         h.update(&id);
     }
-    h.update(&v.signature);
+    h.update(v.signature.as_bytes());
+    if let Some(cosig) = &v.cosig {
+        h.update(&cosig.key_version.to_le_bytes());
+        h.update(cosig.signature.as_bytes());
+    }
+}
+/// The roster position these keys sign at: their identity's, if they hold the key that entry
+/// names. A node without that key observes, and says so.
+fn local_member(c: &Config, key: &HotKeys) -> usize {
+    match c.members.iter().position(|m| key.signs_as(m)) {
+        Some(me) => me,
+        None => {
+            if let Some(member) = c.members.iter().find(|m| m.identity == key.identity()) {
+                key.warn_unheld(member);
+            }
+            usize::MAX
+        }
+    }
 }
 
 pub mod atomic;
@@ -1843,7 +1956,9 @@ pub mod atomic;
 pub mod bench;
 pub mod chain;
 pub mod durable;
+pub mod evidence;
 pub mod gossip;
+pub mod keys;
 pub mod merkle;
 pub mod runtime;
 pub mod validator;

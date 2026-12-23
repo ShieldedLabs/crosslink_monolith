@@ -108,6 +108,9 @@ pub const TF_BFT_WRONG_NAMESPACE: u64 = 1 << 35;
 /// A vote for the value of the proposal BFT_RECV_PROPOSAL last delivered at the vote's height and
 /// round, as the harness sent it: with TF_BFT_ON_NODE_TIP that value is known only at run time.
 pub const TF_BFT_FOR_DELIVERED_PROPOSAL: u64 = 1 << 36;
+/// A vote co-signed by the synthetic finalizer's hot key one version above the one its roster
+/// entry names, as a finalizer co-signs while it rotates.
+pub const TF_BFT_COSIGN_NEXT: u64 = 1 << 37;
 /// EXPECT_BFT_PROPOSER's name for the node itself.
 pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 /// EXPECT_BFT_STEP's step for any step.
@@ -125,8 +128,9 @@ pub fn test_finalizer_secret(seed: &[u8]) -> [u8; 32] {
     *blake3::hash(seed).as_bytes()
 }
 
-/// The finalizer key of the test fixture named `seed`, derived from [test_finalizer_secret] as a
-/// node derives its key from `secret.seed`.
+/// The Ed25519 key of the test fixture named `seed`, derived from [test_finalizer_secret] by
+/// [finalizer_key_from_node_secret]. Tests use it for bond keys and other plain Ed25519 keys; a
+/// finalizer's identity and hot key are [test_finalizer_keys]'.
 pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) {
     finalizer_key_from_node_secret(&test_finalizer_secret(seed))
 }
@@ -134,31 +138,356 @@ pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) 
 /// How many bytes of a proposal's value each bit of a `BFT_RECV_PROPOSAL`'s chunk mask covers.
 pub const TF_PROPOSAL_CHUNK_SIZE: usize = 990;
 
+/// The chain test fixtures' identities and certificates are on: regtest's, whose genesis block
+/// every scenario starts from.
+pub fn test_chain_id() -> [u8; 32] {
+    static CHAIN_ID: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *CHAIN_ID.get_or_init(|| zebra_chain::block::genesis::regtest_genesis_block().hash().0)
+}
+
+/// The per-signature randomness test fixtures' cold keys sign with in place of fresh randomness,
+/// so a scene's certificates, and so its blocks, are the same bytes in every run.
+const TEST_COLD_SIGNATURE_RANDOMNESS: [u8; 32] = [0x7c; 32];
+
+/// The certificate `cold` signs for the identity of `intent_commitment` on the chain `chain_id`,
+/// naming `hot_key` as version `key_version`, with [TEST_COLD_SIGNATURE_RANDOMNESS]
+/// (`ColdSecretKey::sign_with_randomness`): as a cold key signs one, but the same bytes each run.
+pub fn test_cold_certificate(
+    chain_id: [u8; 32],
+    key_version: u64,
+    hot_key: zcash_primitives::bft::scheme::PublicKey,
+    cold: &zcash_primitives::bft::scheme::ColdSecretKey,
+    intent_commitment: [u8; 32],
+) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    use zcash_primitives::bft::hot_key::{HotKeyCertificate, CONTEXT};
+    let cold_key = cold.public_key();
+    let signed = HotKeyCertificate::bytes_to_sign(&chain_id, key_version, &hot_key, &cold_key, &intent_commitment);
+    let cold_signature = cold.sign_with_randomness(&TEST_COLD_SIGNATURE_RANDOMNESS, CONTEXT, &signed).expect("the context fits");
+    HotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment, cold_signature }
+}
+
+/// The certificate `keys` sign for their hot key of `key_version` on their chain, as
+/// `NodeFinalizerKeys::certify` signs it but with [test_cold_certificate]'s fixed randomness. Kept
+/// once signed, in the process and in the temporary directory: signing with given randomness
+/// builds BLINCS's small-cache signer first, and a scene certifies every fixture it bonds to.
+pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    type Key = ([u8; 32], [u8; 32], u64, Vec<u8>);
+    static CERTIFICATES: Mutex<Vec<(Key, zcash_primitives::bft::hot_key::HotKeyCertificate)>> = Mutex::new(Vec::new());
+    let hot_key = keys.hot_keys.public_key(key_version).expect("fixture keys derive every version");
+    let key = (keys.identity().0, keys.chain_id, key_version, hot_key.to_bytes());
+    if let Some((_, held)) = CERTIFICATES.lock().unwrap().iter().find(|(held, _)| *held == key) {
+        return held.clone();
+    }
+    let cold_key = keys.cold_signer.key().public_key();
+    let wanted = |held: &zcash_primitives::bft::hot_key::HotKeyCertificate| {
+        held.chain_id == keys.chain_id
+            && held.key_version == key_version
+            && held.hot_key == hot_key
+            && held.cold_key == cold_key
+            && held.intent_commitment == keys.cold_identity.intent_commitment
+            && held.check(&keys.chain_id).is_ok()
+    };
+    // Kept on disk too, by everything the certificate signs and by how it is signed: nextest runs
+    // each test in a process of its own, and a fixture's first signature with given randomness
+    // builds BLINCS's small-cache signer (about a second), so each test signed its fixtures again.
+    // A kept certificate is taken only if it certifies this key and its cold signature verifies;
+    // any signature verifies, so the file's name also holds the randomness and the `blincs`
+    // signer the lockfile resolves (`CROSSLINK_BLINCS_SOURCE`, from the build script), and a
+    // change to either signs again instead of taking bytes a clean machine would not make.
+    let path = {
+        let mut material = cold_key.to_bytes();
+        material.extend_from_slice(&key.0);
+        material.extend_from_slice(&key.1);
+        material.extend_from_slice(&key_version.to_le_bytes());
+        material.extend_from_slice(&key.3);
+        material.extend_from_slice(&TEST_COLD_SIGNATURE_RANDOMNESS);
+        material.extend_from_slice(env!("CROSSLINK_BLINCS_SOURCE").as_bytes());
+        let mut name = [0u8; 32];
+        zcash_primitives::bft::scheme::derive("Crosslink test certificate file", &material, &mut name);
+        std::env::temp_dir().join("crosslink-test-certificates").join(format!("{}.cert", hex::encode(name)))
+    };
+    let kept = std::fs::read(&path).ok().and_then(|bytes| zcash_primitives::bft::hot_key::HotKeyCertificate::from_bytes(&bytes)).filter(wanted);
+    let certificate = kept.unwrap_or_else(|| {
+        let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, keys.cold_signer.key(), keys.cold_identity.intent_commitment);
+        keep_test_file(&path, &certificate.to_bytes());
+        certificate
+    });
+    CERTIFICATES.lock().unwrap().push((key, certificate.clone()));
+    certificate
+}
+
+/// The keys `secret` derives on the chain `chain_id`, kept for each once derived: deriving an identity grinds its intent secret (about a fifth of a second) and
+/// generates a cold key ([test_cold_key]), and tests ask for a fixture's identity many times.
+fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    type Key = ([u8; 32], [u8; 32]);
+    static KEYS: Mutex<Vec<(Key, zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
+    let key = (*secret, chain_id);
+    if let Some((_, held)) = KEYS.lock().unwrap().iter().find(|(held, _)| *held == key) {
+        return held.clone();
+    }
+    // Derived outside the lock, so fixtures derive in parallel; a race derives one twice, alike.
+    // Fixtures sign with `test_certify`; a node made from them would keep its salt here.
+    let salt = std::env::temp_dir().join("crosslink-test-blincs.salt");
+    let derived = zebra_state::new_network::bft::NodeFinalizerKeys::from_cold_key(
+        secret,
+        test_cold_key(&zcash_primitives::bft::hot_key::node_cold_seed(secret)),
+        chain_id,
+        salt,
+        fixture_intent_counter(secret, chain_id),
+    );
+    let mut keys = KEYS.lock().unwrap();
+    if !keys.iter().any(|(held, _)| *held == key) {
+        keys.push((key, derived.clone()));
+    }
+    derived
+}
+
+/// The cold key of `cold_seed`, its public key kept in the temporary directory once generated, so
+/// the key is made without BLINCS's signing cache (`ColdSecretKey::from_cold_seed_and_public_key`):
+/// nextest runs each test in a process of its own, and a scene names some 65 fixtures, whose keys
+/// took most of a second of every core to generate in each test. The kept key's file is named by
+/// the cold seed and by the public key of the all-zero seed, generated once per process, so a
+/// change to key generation names other files; a kept key that is still wrong fails the first
+/// signature, which checks it.
+fn test_cold_key(cold_seed: &[u8; 32]) -> zcash_primitives::bft::scheme::ColdSecretKey {
+    use zcash_primitives::bft::scheme::{ColdPublicKey, ColdSecretKey};
+    static CANARY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let canary = CANARY.get_or_init(|| ColdSecretKey::from_cold_seed(&[0; 32]).public_key().to_bytes());
+    let path = {
+        let mut name = [0u8; 32];
+        zcash_primitives::bft::scheme::derive("Crosslink test cold key file", &[&cold_seed[..], canary].concat(), &mut name);
+        std::env::temp_dir().join("crosslink-test-cold-keys").join(format!("{}.key", hex::encode(name)))
+    };
+    if let Some(public_key) = std::fs::read(&path).ok().and_then(|bytes| ColdPublicKey::from_bytes(&bytes)) {
+        return ColdSecretKey::from_cold_seed_and_public_key(cold_seed, &public_key);
+    }
+    let cold_key = ColdSecretKey::from_cold_seed(cold_seed);
+    keep_test_file(&path, &cold_key.public_key().to_bytes());
+    cold_key
+}
+
+/// Writes `bytes` to `path` whole under another name, then renames it, so a test process reading
+/// it never sees part of it. A file that cannot be written is not kept.
+fn keep_test_file(path: &std::path::Path, bytes: &[u8]) {
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&partial, bytes))
+        .and_then(|()| std::fs::rename(&partial, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
+
+/// The intent counter a fixture's grind found on [test_chain_id], if kept in
+/// [FIXTURE_INTENT_COUNTERS]: an identity's stamp costs about 2^20 hashes once per cold key and
+/// chain, and a scene names some 65 fixtures, so test processes take the counter instead of
+/// grinding again. A kept counter whose candidate fails the stamp (the derivation changed) is
+/// ground again. The check is one candidate's stamp, not that no earlier one passes, so a stale
+/// entry is caught all but about once in 2^20; the table is printed from fresh grinds.
+pub fn fixture_intent_counter(secret: &[u8; 32], chain_id: [u8; 32]) -> Option<u64> {
+    if chain_id != test_chain_id() {
+        return None;
+    }
+    FIXTURE_INTENT_COUNTERS.iter().find(|(prefix, _)| secret.starts_with(prefix)).map(|&(_, counter)| counter)
+}
+
+/// The intent counters of the fixtures every scene uses (synthetic finalizers, the node and the
+/// named fixtures) on [test_chain_id], by the first 8 bytes of each fixture's secret. Printed by
+/// the ignored test `crosslink_print_fixture_intent_counters`.
+const FIXTURE_INTENT_COUNTERS: &[([u8; 8], u64)] = &[
+    ([38, 45, 73, 56, 66, 106, 80, 217], 1847347),
+    ([236, 83, 0, 141, 138, 183, 150, 132], 232603),
+    ([91, 32, 127, 25, 94, 174, 5, 210], 2212410),
+    ([254, 0, 208, 157, 4, 88, 153, 83], 757203),
+    ([219, 228, 80, 105, 238, 97, 240, 103], 594692),
+    ([43, 197, 244, 37, 17, 63, 90, 16], 1543883),
+    ([104, 131, 72, 177, 197, 173, 207, 96], 2085907),
+    ([136, 17, 106, 95, 10, 51, 202, 142], 809950),
+    ([194, 241, 237, 216, 119, 214, 12, 21], 329245),
+    ([206, 18, 157, 162, 153, 201, 91, 142], 2481923),
+    ([120, 176, 11, 59, 188, 248, 227, 161], 288052),
+    ([207, 62, 69, 148, 170, 228, 183, 119], 2730684),
+    ([168, 147, 86, 42, 194, 183, 254, 173], 2458411),
+    ([112, 203, 195, 142, 32, 98, 236, 245], 1536798),
+    ([144, 15, 201, 81, 47, 181, 181, 185], 3606469),
+    ([215, 109, 157, 196, 229, 158, 164, 126], 1104864),
+    ([198, 169, 238, 100, 185, 10, 157, 61], 1638146),
+    ([195, 192, 78, 144, 115, 43, 172, 34], 2201297),
+    ([115, 117, 231, 31, 157, 179, 197, 143], 2407052),
+    ([61, 254, 14, 142, 190, 241, 252, 3], 133478),
+    ([85, 174, 246, 134, 98, 255, 190, 102], 880332),
+    ([67, 244, 78, 100, 117, 72, 147, 44], 669942),
+    ([162, 147, 229, 71, 209, 240, 26, 247], 498487),
+    ([44, 99, 134, 225, 153, 231, 50, 247], 463045),
+    ([125, 199, 88, 6, 3, 0, 98, 209], 1324),
+    ([210, 163, 69, 104, 232, 13, 238, 24], 982558),
+    ([167, 58, 169, 14, 176, 158, 207, 80], 774771),
+    ([173, 194, 117, 4, 35, 238, 95, 115], 1137737),
+    ([13, 58, 248, 23, 19, 61, 197, 159], 3051745),
+    ([39, 158, 5, 221, 194, 225, 43, 36], 15039),
+    ([98, 15, 43, 174, 104, 25, 12, 151], 1173157),
+    ([174, 52, 48, 133, 148, 116, 189, 45], 167260),
+    ([118, 143, 197, 162, 151, 105, 111, 254], 1500015),
+    ([62, 199, 65, 230, 162, 85, 148, 166], 3071325),
+    ([224, 100, 121, 20, 156, 185, 100, 203], 1933460),
+    ([253, 78, 92, 108, 117, 98, 94, 189], 2025860),
+    ([209, 102, 2, 75, 114, 12, 1, 224], 138815),
+    ([71, 50, 117, 57, 20, 21, 113, 11], 853918),
+    ([161, 185, 172, 162, 100, 12, 161, 60], 1735752),
+    ([86, 25, 57, 228, 94, 151, 229, 45], 81420),
+    ([9, 184, 102, 178, 78, 243, 95, 119], 1078773),
+    ([182, 4, 56, 155, 233, 154, 105, 240], 1386236),
+    ([163, 193, 204, 34, 84, 29, 51, 2], 842329),
+    ([58, 20, 217, 166, 237, 153, 224, 198], 4888),
+    ([252, 146, 216, 49, 16, 171, 215, 224], 994455),
+    ([225, 86, 19, 189, 14, 122, 212, 138], 2559328),
+    ([92, 165, 152, 43, 206, 197, 25, 173], 1172153),
+    ([114, 65, 2, 132, 225, 134, 162, 71], 273385),
+    ([93, 54, 20, 93, 112, 242, 158, 179], 1411986),
+    ([67, 232, 153, 202, 163, 249, 190, 138], 5731048),
+    ([96, 46, 185, 247, 187, 239, 172, 81], 1864281),
+    ([155, 84, 158, 39, 8, 114, 144, 178], 4386344),
+    ([113, 5, 43, 31, 120, 7, 13, 184], 324381),
+    ([69, 202, 4, 245, 173, 108, 205, 231], 891141),
+    ([81, 212, 178, 73, 0, 206, 251, 236], 564401),
+    ([244, 1, 249, 64, 170, 143, 5, 168], 1174334),
+    ([53, 64, 191, 193, 247, 118, 193, 22], 557849),
+    ([211, 126, 78, 142, 54, 101, 106, 6], 2862336),
+    ([125, 48, 172, 89, 47, 49, 93, 175], 227504),
+    ([27, 85, 201, 98, 62, 210, 74, 164], 1245199),
+    ([166, 181, 237, 206, 85, 24, 26, 197], 1355219),
+    ([104, 219, 10, 215, 114, 93, 247, 131], 1140969),
+    ([125, 191, 141, 191, 68, 156, 18, 194], 2272847),
+    ([221, 191, 205, 17, 167, 57, 26, 32], 758074),
+    ([127, 176, 177, 39, 205, 87, 182, 76], 210804),
+    ([108, 223, 130, 27, 48, 17, 122, 50], 1066139),
+    ([229, 140, 25, 192, 42, 174, 62, 5], 586762),
+    ([252, 100, 238, 113, 248, 224, 4, 57], 545599),
+    ([46, 192, 48, 242, 86, 201, 202, 207], 12042),
+    ([23, 196, 94, 195, 124, 208, 82, 188], 3172036),
+];
+
+/// The secrets of the fixtures [FIXTURE_INTENT_COUNTERS] keeps counters for.
+pub fn kept_fixture_secrets() -> Vec<[u8; 32]> {
+    let mut secrets: Vec<[u8; 32]> = (0..SYNTHETIC_FINALIZERS_MAX_N).map(|k| test_finalizer_secret(synthetic_finalizer_seed(k.into()).as_bytes())).collect();
+    secrets.push(test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()));
+    for seed in [&b"staking-target"[..], b"some_pub_key", b"power-of-10-target", b"hot-key finalizer", b"conversion-finalizer"] {
+        secrets.push(test_finalizer_secret(seed));
+    }
+    secrets
+}
+
+/// The finalizer keys of the test fixture named `seed` on [test_chain_id]: derived from
+/// [test_finalizer_secret] as a node derives its own, so version 0 is the hot key it signs with
+/// once [test_finalizer_certificate] is published.
+pub fn test_finalizer_keys(seed: &[u8]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    test_finalizer_keys_on(seed, test_chain_id())
+}
+
+/// [test_finalizer_keys] on the chain `chain_id`, where the fixture has another identity.
+pub fn test_finalizer_keys_on(seed: &[u8], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    cached_finalizer_keys(&test_finalizer_secret(seed), chain_id)
+}
+
+/// The identity of the test fixture named `seed`.
+pub fn test_finalizer_identity(seed: &[u8]) -> PubKeyID {
+    test_finalizer_keys(seed).identity()
+}
+
+/// The finalizer address stake is bonded to the test fixture named `seed` through, on
+/// [test_chain_id].
+pub fn test_finalizer_address(seed: &[u8]) -> FinalizerAddress {
+    FinalizerAddress::of(&test_finalizer_keys(seed).cold_identity)
+}
+
+/// The certificate of the test fixture named `seed`'s version-0 hot key on [test_chain_id]:
+/// published, it seats the fixture's stake.
+pub fn test_finalizer_certificate(seed: &[u8]) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    test_certify(&test_finalizer_keys(seed), 0)
+}
+
+/// The test fixture named `seed`'s version-0 hot key, which signs its votes.
+pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::SecretKey {
+    let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &seed, 0)
+        .expect("hybrid keys derive from any seed")
+}
+
+/// The keys a node derives from `secret` on [test_chain_id] (`NodeFinalizerKeys::from_secret`),
+/// kept once derived: the harness asks for the node's identity at every vote it records.
+pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    cached_finalizer_keys(secret, test_chain_id())
+}
+
 /// The id tenderlink gives a proposal of `value`.
 pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
     HashKeys::default().value_id.hash(value)
+}
+
+/// The active roster `members` (finalizer key, stake) make, by the node's own roster ordering:
+/// the identities a certificate's signer bitmap names by position. For writing a scenario that
+/// has to know the roster before the node runs.
+pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Vec<PubKeyID> {
+    // The order follows from stakes and identities alone, so every member names one stand-in hot
+    // key: a roster seats only members that name a usable one.
+    static STAND_IN: std::sync::OnceLock<zcash_primitives::bft::scheme::PublicKey> = std::sync::OnceLock::new();
+    let stand_in = STAND_IN.get_or_init(|| {
+        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
+            .expect("hybrid keys derive from any seed")
+            .public_key()
+    });
+    let members: Vec<zcash_primitives::transaction::RosterMember> = members
+        .iter()
+        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember {
+            pub_key: PubKeyID(pub_key),
+            voting_power,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: stand_in.clone() }),
+            ..Default::default()
+        })
+        .collect();
+    let roster = zebra_state::new_network::bft::tenderlink_roster_for(&members, &Default::default());
+    let n = tenderlink::active_roster_len(&roster, active_roster_max_n);
+    roster[..n].iter().map(|member| member.pub_key).collect()
 }
 
 /// The finalizer that proposes at `height` and `round` when the roster is `members` (finalizer
 /// key, stake), by the node's own roster ordering and proposer choice. For writing a scenario
 /// that has to know who proposes before the node runs.
 pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
-    let members: Vec<zcash_primitives::transaction::RosterMember> = members
-        .iter()
-        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
-        .collect();
-    let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
-    let n = tenderlink::active_roster_len(&roster, active_roster_max_n) as u64;
+    let roster = bft_roster(members, active_roster_max_n);
+    let n = roster.len() as u64;
     if n == 0 {
         return None;
     }
     // As `tenderlink::engine::Config::proposer` rotates.
-    Some(roster[((height % n + u64::from(round) % n) % n) as usize].pub_key.0)
+    Some(roster[((height % n + u64::from(round) % n) % n) as usize].0)
 }
 
-/// The public key of synthetic finalizer `k`.
-pub fn synthetic_finalizer_pub_key(k: u64) -> [u8; 32] {
-    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).1 .0
+/// The identity of synthetic finalizer `k`.
+pub fn synthetic_finalizer_identity(k: u64) -> [u8; 32] {
+    derive_synthetic_finalizers();
+    test_finalizer_identity(synthetic_finalizer_seed(k).as_bytes()).0
+}
+
+/// Derives the keys of synthetic finalizers 0 to [SYNTHETIC_FINALIZERS_MAX_N] on every core, the
+/// first time one is asked for: a scene names them all, and each costs a BLINCS key generation.
+fn derive_synthetic_finalizers() {
+    static DERIVED: std::sync::Once = std::sync::Once::new();
+    DERIVED.call_once(|| {
+        let next = std::sync::atomic::AtomicU16::new(0);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= SYNTHETIC_FINALIZERS_MAX_N {
+                        break;
+                    }
+                    test_finalizer_keys(synthetic_finalizer_seed(k.into()).as_bytes());
+                });
+            }
+        });
+    });
 }
 
 /// `height << 32 | round`, as the BFT instructions take them.
@@ -208,6 +537,8 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::EXPECT_BFT_CONFLICTS as usize] = "EXPECT_BFT_CONFLICTS";
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
+    strs[TFInstr::EXPECT_BFT_COSIGNED as usize] = "EXPECT_BFT_COSIGNED";
+    strs[TFInstr::EXPECT_BFT_EVIDENCE as usize] = "EXPECT_BFT_EVIDENCE";
 
     let mut retired_i = 0;
     while retired_i < TFInstr::RETIRED.len() {
@@ -215,7 +546,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 45);
+    const_assert!(TFInstr::COUNT == 47);
     strs
 };
 
@@ -403,9 +734,19 @@ impl TFInstr {
     /// life, after a RESTART), and tenderlink is held back catching up (`val[1]` 1) or is not (0);
     /// `val[1]` `TF_BFT_HELD_ANY` does not look. Read once the sync loop has settled.
     pub const EXPECT_BFT_RESTORES: TFInstrKind = 43;
+    /// The node has sent, since the test began, its own vote or proposal of kind `val[0]` (as
+    /// EXPECT_BFT_SENT's) at `val[1]`, of any value, carrying a co-signature by its hot key of the
+    /// version in the data (a little-endian u64). With SHOULD_FAIL, that it has sent no such
+    /// thing with that co-signature; pair it with an EXPECT_BFT_SENT to show it sent one at all.
+    pub const EXPECT_BFT_COSIGNED: TFInstrKind = 44;
+    /// The node's BFT engine has kept exactly `val[0]` bundles of evidence of equivocation (two
+    /// different votes one identity signed at one height, round and step); no data. With `val[1]`
+    /// 1 ([`TF_BFT_EVIDENCE_LOGGED`]), the node's evidence log holds exactly `val[0]` lines
+    /// instead, whatever the engine holds in memory.
+    pub const EXPECT_BFT_EVIDENCE: TFInstrKind = 45;
     /// Ask the host to propose. Data is the expected snapshot hash, empty for refusal.
-    pub const EXPECT_PROPOSAL_SNAPSHOT: TFInstrKind = 44;
-    pub const COUNT: TFInstrKind = 45;
+    pub const EXPECT_PROPOSAL_SNAPSHOT: TFInstrKind = 46;
+    pub const COUNT: TFInstrKind = 47;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -560,7 +901,11 @@ impl TFInstr {
             Some(TestInstr::ExpectBftRestores { restores, held }) => {
                 str += &format!("{restores} restore(s), held {}", held.map_or("any".to_string(), |held| held.to_string()))
             }
+            Some(TestInstr::ExpectBftCosigned { kind, height, round, key_version }) => {
+                str += &format!("kind {kind} at {height}.{round}, co-signed with v{key_version}")
+            }
             Some(TestInstr::ExpectBftConflicts { count }) => str += &format!("{count}"),
+            Some(TestInstr::ExpectBftEvidence { count, logged }) => str += &format!("{count}{}", if logged { " logged" } else { "" }),
             Some(TestInstr::ExpectProposalSnapshot(hash)) => {
                 str += &hash.map_or_else(|| "-".to_string(), |h| h.to_string());
             }
@@ -652,6 +997,8 @@ pub const SHOULD_FAIL: u32 = 1 << 0;
 
 /// RESTART's `val[0]` bit for a restart that deletes the state, beside bit 0 for an abort.
 pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
+/// EXPECT_BFT_EVIDENCE's `val[1]` for a count of the node's evidence log, not of what its engine holds.
+pub const TF_BFT_EVIDENCE_LOGGED: u64 = 1;
 // RESTART's `val[0]` bit 2 is retired: it put the node's tenderlink WAL back in its state. A file
 // that sets it does not parse.
 /// RESTART's `val[0]` bit for a restart that deletes tenderlink's signing image and its journal, beside
@@ -669,6 +1016,9 @@ pub const ANY_OUTCOME: u32 = 1 << 2;
 /// one the value names before it is signed. A writer that let the node's own proposal be decided
 /// cannot name that block, whose certificate holds the precommits the node gathered.
 pub const TF_BFT_ON_NODE_TIP: u32 = 1 << 3;
+/// BFT_RECV_PROPOSAL only: the synthetic finalizer co-signs its header with its next hot-key
+/// version, as `TF_BFT_COSIGN_NEXT` does for a vote.
+pub const TF_BFT_PROPOSAL_COSIGN_NEXT: u32 = 1 << 4;
 
 pub struct TF {
     pub instrs: Vec<TFInstr>,
@@ -761,11 +1111,12 @@ impl TF {
             staking,
             active_roster_max_n,
         } = *params;
+        let cap = u64::try_from(active_roster_max_n).expect("a roster cap fits in a u64");
         tf.push_instr_ex(
             TFInstr::SET_PARAMS,
             0,
             &params_to_bytes(bootstrap, staking, node_config),
-            [bc_confirmation_depth_sigma, u64::try_from(active_roster_max_n).expect("a roster cap fits in a u64")],
+            [bc_confirmation_depth_sigma, cap],
         );
 
         tf
@@ -1069,6 +1420,12 @@ impl TF {
         self.push_instr_ex(TFInstr::CLOCK_STEP_DURING, 0, &[0; 0], [millis, ticks])
     }
 
+    /// `kind` as `push_instr_expect_bft_sent`'s; the node's own, co-signed with its hot key of
+    /// `key_version`.
+    pub fn push_instr_expect_bft_cosigned(&mut self, kind: u64, height: u64, round: u32, key_version: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_COSIGNED, flags, &key_version.to_le_bytes(), [kind, bft_height_round(height, round)])
+    }
+
     /// `held`: whether tenderlink must be held back catching up; `None` does not look.
     pub fn push_instr_expect_bft_restores(&mut self, restores: u32, held: Option<bool>, flags: u32) {
         let held = held.map_or(TF_BFT_HELD_ANY, u64::from);
@@ -1113,6 +1470,15 @@ impl TF {
     /// `EXPECT_BFT_CONFLICTS`: the node has reported exactly `count` distinct conflicting quorums.
     pub fn push_instr_expect_bft_conflicts(&mut self, count: u64, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_BFT_CONFLICTS, flags, &[0; 0], [count, 0])
+    }
+
+    pub fn push_instr_expect_bft_evidence(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, 0])
+    }
+
+    /// `EXPECT_BFT_EVIDENCE` of the node's evidence log, which outlives a restart.
+    pub fn push_instr_expect_bft_evidence_logged(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, TF_BFT_EVIDENCE_LOGGED])
     }
 
     pub fn push_instr_expect_proposal_snapshot(&mut self, hash: Option<&ZebBlockHash>, flags: u32) {
@@ -1360,6 +1726,7 @@ fn short_calendar(params: &ZcashCrosslinkParameters) -> StakingParameters {
 // `val[1]` is the active roster cap, always written. Files from before the cap was a parameter
 // hold 0 there, read as the prototype's cap. Long before that it carried the Book's `L`, which
 // Zebra Crosslink does not have; no file in the test data still does.
+
 const TF_BOOTSTRAP_SUPPLIED: u8 = 0;
 const TF_BOOTSTRAP_FROM_CHAIN: u8 = 1;
 
@@ -1487,7 +1854,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 45);
+    const_assert!(TFInstr::COUNT == 47);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -1636,6 +2003,12 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
                 value_id: if data.is_empty() { None } else { Some(data.try_into().ok()?) },
             })
         }
+        TFInstr::EXPECT_BFT_COSIGNED => Some(TestInstr::ExpectBftCosigned {
+            kind: instr.val[0],
+            height: instr.val[1] >> 32,
+            round: instr.val[1] as u32,
+            key_version: u64::from_le_bytes(instr.data_slice(bytes).try_into().ok()?),
+        }),
         TFInstr::EXPECT_BFT_PROPOSER => Some(TestInstr::ExpectBftProposer {
             finalizer: instr.val[0],
             height: instr.val[1] >> 32,
@@ -1665,6 +2038,11 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::ExpectBftDropped { dropped: instr.val[0] != 0, hash })
         }
         TFInstr::EXPECT_BFT_CONFLICTS => Some(TestInstr::ExpectBftConflicts { count: instr.val[0] }),
+        TFInstr::EXPECT_BFT_EVIDENCE => match instr.val[1] {
+            0 => Some(TestInstr::ExpectBftEvidence { count: instr.val[0], logged: false }),
+            TF_BFT_EVIDENCE_LOGGED => Some(TestInstr::ExpectBftEvidence { count: instr.val[0], logged: true }),
+            _ => None,
+        },
         TFInstr::CLOCK_STEP_DURING => Some(TestInstr::ClockStepDuring { millis: instr.val[0], ticks: instr.val[1] }),
         TFInstr::MEMPOOL_LAG => Some(TestInstr::MempoolLag { tips: instr.val[0] }),
         TFInstr::EXPECT_BFT_RESTORES => Some(TestInstr::ExpectBftRestores {
@@ -1743,10 +2121,12 @@ pub(crate) enum TestInstr {
     AdvanceTime { millis: u64 },
     ExpectBftStep { height: u64, round: u32, step: u64 },
     ExpectBftSent { kind: u64, height: u64, round: u32, value_id: Option<[u8; 32]> },
+    ExpectBftCosigned { kind: u64, height: u64, round: u32, key_version: u64 },
     ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
     ExpectProposalSnapshot(Option<ZebBlockHash>),
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
+    ExpectBftEvidence { count: u64, logged: bool },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
     Restart { abort: bool, wipe_state: bool, drop_signing_image: bool, lose_from: Option<u32>, node_config: Option<String> },
@@ -1771,6 +2151,8 @@ pub(crate) async fn handle_instr(
             | TestInstr::AdvanceTime { .. }
             | TestInstr::ExpectBftStep { .. }
             | TestInstr::ExpectBftSent { .. }
+            | TestInstr::ExpectBftCosigned { .. }
+            | TestInstr::ExpectBftEvidence { .. }
             | TestInstr::ExpectBftProposer { .. }
     );
     if is_bft {
@@ -1933,7 +2315,7 @@ pub(crate) async fn handle_instr(
             let is_precommit = bits & TF_BFT_PRECOMMIT != 0;
             let packet = bft_engine_view().and_then(|view| {
                 let key = synthetic_finalizer_key(finalizer);
-                let roster_i = roster_index(&view.roster, &key)
+                let roster_i = roster_index(&view.roster, &key.identity())
                     .ok_or_else(|| format!("synthetic finalizer {finalizer} is not on the engine's roster"))?;
                 let value_id = if bits & TF_BFT_NIL != 0 {
                     None
@@ -1963,6 +2345,11 @@ pub(crate) async fn handle_instr(
                 let kind = if is_precommit { tenderlink::engine::VoteKind::Precommit } else { tenderlink::engine::VoteKind::Prevote };
                 if let (false, 0, Some(id)) = (is_precommit, bits & TF_BFT_WRONG_NAMESPACE, value_id) {
                     TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().push((height, u64::from(round), id, finalizer));
+                }
+                if bits & TF_BFT_COSIGN_NEXT != 0 {
+                    let next = view.roster[roster_i].key_version + 1;
+                    let next_key = key.public_key(next).ok_or_else(|| format!("synthetic finalizer {finalizer} has no hot key of version {next}"))?;
+                    key.follow_published(Some((next, &next_key)));
                 }
                 // usize to u32: a roster index.
                 tenderlink::engine::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
@@ -2000,7 +2387,15 @@ pub(crate) async fn handle_instr(
                     // chunk does not arrive.
                     let chunks_n = value.len().div_ceil(TF_PROPOSAL_CHUNK_SIZE);
                     let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
-                    let signer = roster_index(&view.roster, &key).unwrap_or(usize::MAX);
+                    let signer = roster_index(&view.roster, &key.identity()).unwrap_or(usize::MAX);
+                    if flags & TF_BFT_PROPOSAL_COSIGN_NEXT != 0 {
+                        if let Some(member) = view.roster.get(signer) {
+                            let next = member.key_version + 1;
+                            if let Some(next_key) = key.public_key(next) {
+                                key.follow_published(Some((next, &next_key)));
+                            }
+                        }
+                    }
                     // i64 to u64: no valid round is negative.
                     let valid_round = (valid_round >= 0).then_some(valid_round as u64);
                     // usize to u32: a roster index, or none, which signs as no member.
@@ -2105,13 +2500,42 @@ pub(crate) async fn handle_instr(
             }
         }
 
+        TestInstr::ExpectBftCosigned { kind, height, round, key_version } => {
+            let settled = if bft_engine_running() { bft_settle().await } else { Ok(()) };
+            match settled.and_then(|()| bft_engine_view()) {
+                Err(err) => test_check_outcome(false, false, &format!("BFT co-signed: {err}")),
+                Ok(view) => {
+                    let node_i = view_at_height(&view, height).and_then(|at| node_roster_index(internal_handle, &at));
+                    let node_proposes = node_proposes(internal_handle, &view, height, round);
+                    use tenderlink::engine::{runtime::SentConsensus, VoteKind};
+                    let cosigned = TEST_BFT_COSIGNED.lock().unwrap().iter().any(|&(sent, version)| version == key_version && match sent {
+                        SentConsensus::Vote(vote) => {
+                            let vote_kind = match vote.kind {
+                                VoteKind::Prevote => 0,
+                                VoteKind::Precommit => 1,
+                                VoteKind::Enter => return false,
+                            };
+                            kind == vote_kind && (vote.height, vote.round) == (height, u64::from(round)) && node_i == Some(vote.signer as usize)
+                        }
+                        SentConsensus::Proposal(proposal) => {
+                            kind == 2 && (proposal.height, proposal.round) == (height, u64::from(round)) && node_proposes
+                        }
+                    });
+                    test_check(flags, cosigned, &format!(
+                        "BFT co-signed: the node {} kind {kind} at {height}.{round} co-signed with v{key_version}",
+                        if cosigned { "sent" } else { "has not sent" },
+                    ));
+                }
+            }
+        }
+
         TestInstr::ExpectBftProposer { finalizer, height, round } => match bft_engine_view() {
             Err(err) => test_check_outcome(false, false, &format!("BFT proposer: {err}")),
             Ok(view) => {
                 let expected = if finalizer == TF_BFT_THE_NODE {
                     node_roster_index(internal_handle, &view)
                 } else {
-                    roster_index(&view.roster, &synthetic_finalizer_key(finalizer))
+                    roster_index(&view.roster, &synthetic_finalizer_identity(finalizer))
                 };
                 let actual = view_proposer(&view, height, round);
                 test_check(flags, expected.is_some() && expected == actual, &format!(
@@ -2255,6 +2679,17 @@ pub(crate) async fn handle_instr(
             sync_settle().await;
             let seen = u64::from(zebra_state::new_network::bft::bft_recency_status().conflicting_quorums);
             test_check(flags, seen == count, &format!("conflicting BFT quorums: expected {count}, actually {seen}"));
+        }
+
+        TestInstr::ExpectBftEvidence { count, logged: false } => {
+            let kept = internal_handle.finalizer_hot_keys.get().map_or(0, |keys| keys.watch().evidence_len() as u64);
+            test_check(flags, kept == count, &format!("BFT evidence bundles: expected {count}, actually {kept}"));
+        }
+
+        TestInstr::ExpectBftEvidence { count, logged: true } => {
+            let log = internal_handle.evidence_dir.join(crate::crosslink::evidence::DETECTED_LOG);
+            let lines = std::fs::read_to_string(&log).ok().map_or(0, |text| text.lines().count() as u64);
+            test_check(flags, lines == count, &format!("BFT evidence log {log:?}: expected {count} bundles, actually {lines}"));
         }
 
         TestInstr::ExpectProposalSnapshot(expected) => {
@@ -2555,7 +2990,7 @@ pub(crate) async fn handle_instr(
                 .write()
                 .unwrap()
                 .roster
-                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, txids: Vec::new(), finalizer_address: None });
+                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, ..Default::default() });
         }
     }
 }
@@ -2666,7 +3101,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     }
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
-    let mut replay = StakingReplay::new(&slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
+    let mut replay = StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
     // A burned bond's value stays in the pool it was burned in, so the pool check below needs
     // the status each burned bond had before its burn.
     let mut last_live_status = std::collections::HashMap::new();
@@ -2734,6 +3169,18 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
+    // The hot keys in force, which the stake repair tool fills snapshot rows from.
+    for (identity, replayed) in &replay.hot_keys {
+        let node = internal_handle.call.read_state_service.published_hot_key(identity);
+        if node.as_ref() != Some(replayed) {
+            differences.push(format!(
+                "hot key of {identity}: replay has version {}, node has {:?}",
+                replayed.key_version,
+                node.map(|key| key.key_version)
+            ));
+        }
+    }
+
     // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
     // no bond or bank backs was minted from nothing.
     let (mut bonded, mut unbonded) = (0u64, 0u64);
@@ -2771,8 +3218,13 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         None => "pools unchecked, the tip moved",
     };
 
-    let checked =
-        format!("{} bonds and {} banks over {} blocks, {pools_checked}", replay.delegation_bonds.len(), replayed_banks.len(), blocks.len());
+    let checked = format!(
+        "{} bonds, {} banks and {} hot keys over {} blocks, {pools_checked}",
+        replay.delegation_bonds.len(),
+        replayed_banks.len(),
+        replay.hot_keys.len(),
+        blocks.len()
+    );
     if differences.is_empty() {
         (true, format!("staking replay matches the node: {checked}"))
     } else {
@@ -2804,6 +3256,8 @@ static TEST_BFT_PEERS: Mutex<Vec<HarnessBftPeer>> = Mutex::new(Vec::new());
 /// The votes and proposal chunks the node has sent any synthetic finalizer during the test, each
 /// once. The node resends what a peer's status asks for on every tick, so most arrive many times.
 static TEST_BFT_SENT: Mutex<Vec<tenderlink::engine::runtime::SentConsensus>> = Mutex::new(Vec::new());
+/// Those of `TEST_BFT_SENT` the node sent with a co-signature, with its version, each once.
+static TEST_BFT_COSIGNED: Mutex<Vec<(tenderlink::engine::runtime::SentConsensus, u64)>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
 static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
 /// Every prevote for a value BFT_RECV_VOTE delivered under the right namespace: height, round,
@@ -2819,7 +3273,7 @@ static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(u64, u64, [u8; 32], u64)>> = Mute
 fn proposal_packet_with_polka(
     internal_handle: &NodeHandle,
     view: &BftView,
-    key: &ed25519_zebra::SigningKey,
+    key: &tenderlink::engine::HotKeys,
     height: u64,
     round: u64,
     valid_round: u64,
@@ -2830,10 +3284,10 @@ fn proposal_packet_with_polka(
     let config = &view.engine.config;
     let id = config.body_id(value);
     let prevote = |signer: u32| VoteContent { height, round: valid_round, kind: VoteKind::Prevote, id: Some(id), signer };
-    let mut signed: Vec<(ed25519_zebra::SigningKey, VoteContent)> = Vec::new();
+    let mut signed: Vec<(tenderlink::engine::HotKeys, VoteContent)> = Vec::new();
     for &(_, _, _, k) in TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().iter().filter(|&&(h, r, v, _)| (h, r, v) == (height, valid_round, id)) {
         let k_key = synthetic_finalizer_key(k);
-        if let Some(i) = roster_index(&view.roster, &k_key) {
+        if let Some(i) = roster_index(&view.roster, &k_key.identity()) {
             // usize to u32: a roster index.
             signed.push((k_key, prevote(i as u32)));
         }
@@ -2842,7 +3296,7 @@ fn proposal_packet_with_polka(
         // usize to u32: a roster index.
         let content = prevote(node_i as u32);
         if TEST_BFT_SENT.lock().unwrap().iter().any(|sent| *sent == SentConsensus::Vote(content)) {
-            signed.push((finalizer_key_from_node_secret(&test_node_finalizer_secret()).0, content));
+            signed.push((test_node_finalizer_keys(&test_node_finalizer_secret()).hot_keys, content));
         }
     }
     signed.sort_by_key(|(_, content)| content.signer);
@@ -2864,17 +3318,19 @@ fn proposal_packet_with_polka(
     Some(packet)
 }
 
-fn synthetic_finalizer_key(k: u64) -> ed25519_zebra::SigningKey {
-    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0
+/// Synthetic finalizer `k`'s hot keys, which sign its votes, proposals and hellos.
+fn synthetic_finalizer_key(k: u64) -> tenderlink::engine::HotKeys {
+    derive_synthetic_finalizers();
+    test_finalizer_keys(synthetic_finalizer_seed(k).as_bytes()).hot_keys
 }
 
-fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::SigningKey) -> Option<usize> {
-    let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(key).into());
-    roster.iter().position(|member| member.pub_key == pub_key)
+/// The roster position of `identity`.
+fn roster_index(roster: &[tenderlink::SortedRosterMember], identity: &[u8; 32]) -> Option<usize> {
+    roster.iter().position(|member| member.pub_key.0 == *identity)
 }
 
 fn node_roster_index(internal_handle: &NodeHandle, view: &BftView) -> Option<usize> {
-    roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret()).0)
+    roster_index(&view.roster, &test_node_finalizer_keys(&test_node_finalizer_secret()).identity().0)
 }
 
 /// The node's finalizer secret, which the test harness writes as its seed.
@@ -2999,7 +3455,7 @@ fn bft_connect_and_ask() {
     let Ok(status) = tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view.engine, view.engine.height, view.engine.round, sequence) else { return };
     let mut peers = TEST_BFT_PEERS.lock().unwrap();
     for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
-        if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
+        if roster_index(&view.roster, &synthetic_finalizer_identity(k.into())).is_some() {
             bft_peer_index(&mut peers, k);
         }
     }
@@ -3263,9 +3719,13 @@ fn record_bft_sent() {
     let mut votes = Vec::new();
     {
         let mut sent = TEST_BFT_SENT.lock().unwrap();
+        let mut cosigned = TEST_BFT_COSIGNED.lock().unwrap();
         for peer in TEST_BFT_PEERS.lock().unwrap().iter() {
             while let Ok(packet) = peer.link.outbound.try_recv() {
-                for item in tenderlink::engine::runtime::sent_consensus(&packet, limits) {
+                for (item, cosig) in tenderlink::engine::runtime::sent_consensus(&packet, limits) {
+                    if let Some(version) = cosig.filter(|&version| !cosigned.contains(&(item, version))) {
+                        cosigned.push((item, version));
+                    }
                     if !sent.contains(&item) {
                         if let SentConsensus::Vote(vote) = item {
                             if vote.kind != VoteKind::Enter {
@@ -3354,7 +3814,7 @@ fn note_node_vote(vote: NodeVote, roster_i: u16) {
         .unwrap()
         .iter()
         .find(|view| view.height == vote.height)
-        .is_some_and(|view| roster_index(&view.roster, &finalizer_key_from_node_secret(&secret).0) == Some(usize::from(roster_i)));
+        .is_some_and(|view| roster_index(&view.roster, &test_node_finalizer_keys(&secret).identity().0) == Some(usize::from(roster_i)));
     if !own {
         return;
     }

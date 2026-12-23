@@ -255,7 +255,7 @@ mod reuse_fuzz {
 
     use crate::{
         constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
-        service::finalized_state::{disk_db::DiskDb, restorable_db_versions},
+        service::finalized_state::disk_db::DiskDb,
         Config,
     };
 
@@ -304,8 +304,10 @@ mod reuse_fuzz {
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
+        // The move as it runs when the format in code is a reusable major upgrade, whether or not
+        // this release's is.
         let current = state_database_format_version_in_code();
-        assert!(restorable_db_versions().contains(&current.major), "this test checks the move to a reusable major format");
+        let reusable = [current.major];
         let network = Network::Mainnet;
         let mut moved_cases = 0;
         for case in 0..24 {
@@ -347,7 +349,7 @@ mod reuse_fuzz {
             }
 
             let result = DiskDb::try_reusing_previous_db_after_major_upgrade(
-                &restorable_db_versions(),
+                &reusable,
                 &current,
                 &config,
                 STATE_DATABASE_KIND,

@@ -100,7 +100,7 @@ for n in 0 1; do start_node $n; done
 
 # The finalizer addresses come from each node's own startup line.
 for n in 0 1; do
-  until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfinv1[A-Za-z0-9_-]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ]; do sleep 2; done
+  until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfin[a-z]*1[02-9ac-hj-np-z]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ]; do sleep 2; done
   echo "node$n finalizer ${FIN[$n]:0:24}..."
 done
 

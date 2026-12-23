@@ -3,8 +3,7 @@
 //! made to both directions; these fail on any byte that moves.
 
 use super::*;
-use crate::bft::sign_finalizer_reward_conversion;
-use ed25519_zebra::SigningKey;
+use crate::bft::{scheme, sign_finalizer_reward_conversion};
 use std::{string::String, vec::Vec};
 
 const BOND_KEY: BondKey = BondKey([0x11; 32]);
@@ -14,15 +13,20 @@ const SPENDS: TxId = TxId::from_bytes([0x14; 32]);
 const AMOUNT: u64 = 1_000_000;
 const REWARD: u64 = 123_456_789;
 
-fn finalizer(seed: u8) -> (SigningKey, FinalizerAddress) {
-    let key = SigningKey::from([seed; 32]);
-    (key, FinalizerAddress::create(&key))
+/// The chain the identities below are derived on.
+const CHAIN: [u8; 32] = [0x16; 32];
+
+/// A finalizer address from fixed bytes; encodings do not check its stamp.
+fn finalizer(seed: u8) -> FinalizerAddress {
+    FinalizerAddress { cold_key_hash: [seed; 32], intent_secret: [seed ^ 0x80; 16] }
 }
 
 /// One action per wire tag, in tag order.
 fn actions() -> [StakingAction; 5] {
-    let (key_a, a) = finalizer(7);
-    let (_, b) = finalizer(8);
+    let a = finalizer(7);
+    // A hybrid hot key, the only scheme a hot key may be; it signs deterministically.
+    let hot_a = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
+    let b = finalizer(8);
     let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: BOND_KEY, signature: BOND_SIG, spends: SPENDS };
     let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, signature: BOND_SIG, spends: SPENDS };
     let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: BOND_KEY, signature: BOND_SIG, from_finalizer: a, to_finalizer: b, spends: SPENDS };
@@ -32,9 +36,9 @@ fn actions() -> [StakingAction; 5] {
             unique_pubkey: BOND_KEY,
             signature: BOND_SIG,
             bond_salt: BOND_SALT,
-            this_finalizer: a.pub_key,
+            this_finalizer: a.identity(&CHAIN),
             amount_zats: REWARD,
-            finalizer_signature: sign_finalizer_reward_conversion(&key_a, &BOND_KEY, REWARD),
+            finalizer_signature: sign_finalizer_reward_conversion(&hot_a, &[0x15; 32], a.identity(&CHAIN), &BOND_KEY, REWARD).unwrap(),
         },
         unbond,
         withdraw,
@@ -57,27 +61,54 @@ fn json<T: Serialize>(value: &T) -> String {
 #[test]
 fn kat_staking_action_tree_hashes() {
     let expected: [(u8, usize, &str, &str); 5] = [
-        (1, 233, "cd3739f2ed82d214726f8d72b86e32c941f77279fce84a400fd91b926456efe1",
-            "2e31e5e855a25b42b79980052a856f94e3127d849013c94893d73ac36b330b07"),
-        (5, 233, "acea1e4ecf653d56387b8decbec931e342fc69cd13a5e5386299d4a7a8f195f2",
-            "f08d627a3b1180dece33e8deeb98210b8dcb6f72635f82ef3a83db782a753237"),
+        (1, 185, "3ff73b67ccfca052e51023a9b48041cdc0cf6bfeccdb7d727a9b3bc0e94958a7",
+            "60e7edeb53eebc7ea0a55181fc0be405dae795928098f71eec7fb8ee7fe1dd7d"),
+        (5, 2654, "ef3f96757f73fbe2a5dc13a91ccd45193e78832f1ea43b3defbb3598e2f8922e",
+            "ada6a246cf7e2c81e84c9b2396b93cfc2d5d7837e7c694650377b03200c51b01"),
         (6, 129, "afcb31fc5abafac50d50827d586939aba8db24d6eb519a3d24e48afc394106f2",
             "58f88f87565abfada8f1e19df00acf4cc3c464b8856d0bd5848f996a3f4ab114"),
         (7, 137, "c7e7d6c5b4895f513ea2dbac62b804bdd3f8af0ace1ab4cad066b429e2926a74",
             "0e0e227e77e76007bb957c3f1653c6a0a38e16105fd4dcc7092d5bd07957741f"),
-        (8, 321, "36d83f426a31d856fd88e6e5deaabf596f5aeb3fc95f6ea1a49bb0aa795e5e19",
-            "d1d34ff52a7179a84977db253cf58c260304e6690129b93b5a0ecfa5063477b4"),
+        (8, 225, "fc3b717916d4e0008dfe6c187af1bec69dc5ca0b612f1bea993a01add21c29ea",
+            "53e4e780f85af6fe4388c2922c4cf629ff8d375e89ffece54b5bf5b4731e1489"),
     ];
     for (action, (tag, len, signed, unsigned)) in actions().iter().zip(expected) {
         let mut wire = Vec::new();
-        StakingAction::write(&Some(*action), &mut wire).expect("writing to a Vec never fails");
+        StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
         assert_eq!(action.wire_tag(), tag);
         assert_eq!(wire[0], tag);
         assert_eq!(wire.len(), len);
         assert_eq!(hex::encode(action.tree_hash().as_bytes()), signed);
         assert_eq!(hex::encode(action.unsigned().tree_hash().as_bytes()), unsigned);
-        assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(*action));
+        assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
     }
+}
+
+// K6 for tag 9: a hot-key certificate, which carries no bond signature, so its signed and unsigned
+// forms hash alike. BLINCS signs with fresh randomness, so the certificate is assembled from fixed
+// parts: the leaf hashes bytes, whether or not the cold signature verifies. Recorded from the code.
+#[test]
+fn kat_publish_hot_key_tree_hash() {
+    use crate::bft::{hot_key::HotKeyCertificate, scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey}};
+    let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x22; 32], 1).expect("a hybrid key derives").public_key();
+    let certificate = HotKeyCertificate {
+        chain_id: [0x23; 32],
+        key_version: 1,
+        hot_key: hot,
+        cold_key: ColdPublicKey::Blincs([0x21; 48]),
+        intent_commitment: [0x25; 32],
+        cold_signature: ColdSignature::Blincs(std::boxed::Box::new([0x24; 6656])),
+    };
+    let action = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
+    let mut wire = Vec::new();
+    StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
+    assert_eq!(action.wire_tag(), PUBLISH_HOT_KEY_TAG);
+    assert_eq!(wire[0], 9);
+    assert_eq!(wire.len(), 1 + 8124);
+    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "cba7e6b74c7822975f00f9c37175803c6ec9e9b55933f9f56c5654a1957ac586");
+    assert_eq!(action.unsigned().tree_hash(), action.tree_hash());
+    assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
+    assert!(!action.is_bond_signed());
 }
 
 // K6: the leaf a transaction without a staking action contributes to every auth digest, v5
@@ -94,11 +125,11 @@ fn kat_empty_crosslink_hash() {
 // txids name bonds, and auth digests feed the block commitment.
 #[test]
 fn kat_vcrosslink_transaction_digests() {
-    let create = actions()[0];
+    let create = actions()[0].clone();
     for (staking_action, expected_txid, expected_auth, expected_bytes) in [
-        (Some(create), "c74e22f33fb139fe95dd1aa242d137610124941584023ed68ccb07eb4663a7f5",
-            "09a665c1c8d35e40a5fbe199aab82965b47149816034b8e19aba6b15049d178e",
-            "07000080feffffff5b16a5370000000005000000000000000000011111111111111111111111111111111111111111111111111111111111111111131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131212121212121212121212121212121212121212121212121212121212121212ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c24c83b82f891b10281374eae19a79dfe272ebf05f8095f3e0aa597da885c9b427b44d4188c713109f191bf7a82c995a60e2bd313d7e87099b438873b25ed0a0b40420f0000000000"),
+        (Some(create.clone()), "e29465f1069bde9ed20ad5e7b1981061cfcb988e7329568c2c699d0c9feffb65",
+            "b70396cbbf902f27344df6ac6b37ba084e2db6ae7dfd53298fd3af525d17f63c",
+            "07000080feffffff5b16a537000000000500000000000000000001111111111111111111111111111111111111111111111111111111111111111113131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313121212121212121212121212121212121212121212121212121212121212121207070707070707070707070707070707070707070707070707070707070707078787878787878787878787878787878740420f0000000000"),
         (None, "c51ab551e5b4d58dc750ef7118077e709b824dd3a94bd183b6814ec8b7c30305",
             "d5b876fa0fa74143674e8fe6b343c9d61672c10798bda81addd81ceeacab95fb",
             "07000080feffffff5b16a537000000000500000000000000000000"),
@@ -112,7 +143,7 @@ fn kat_vcrosslink_transaction_digests() {
     }
 
     // Signing the action moves the auth digest but not the txid.
-    let mut signed = create;
+    let mut signed = create.clone();
     signed.set_signature(BondSignature([0x5c; 64]));
     let (unsigned_tx, signed_tx) = (tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(create)), tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(signed)));
     assert_eq!(unsigned_tx.txid(), signed_tx.txid());
@@ -128,34 +159,45 @@ fn kat_v5_transaction_digests() {
     assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), "9edc2e145c212cb4c335df9630586bb32fd76b359b385549552492607d8df17a");
 }
 
+/// Stands in [`kat_staking_json`]'s table for the conversion's JSON, which is pinned apart.
+const CONVERSION_JSON_PINNED_BELOW: &str = "pinned below";
+
 // K11: the JSON of staking actions and roster members, which RPC clients and the GUI read.
 #[test]
 fn kat_staking_json() {
     for (action, expected) in actions().iter().zip([
-        r#"{"CreateNewDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","target_finalizer":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19]}}"#,
-        r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","amount_zats":123456789,"finalizer_signature":[39,241,237,26,124,53,247,2,87,107,131,86,184,209,244,84,246,89,183,43,190,104,226,128,94,66,143,216,84,185,47,145,110,126,112,73,67,46,116,222,127,74,87,14,42,240,50,46,171,57,29,26,134,47,133,26,65,30,168,176,184,116,194,8]}}"#,
+        r#"{"CreateNewDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","target_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19]}}"#,
+        CONVERSION_JSON_PINNED_BELOW,
         r#"{"BeginDelegationUnbonding":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
         r#"{"WithdrawDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
-        r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL","to_finalizer":"zfinv1E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8quK3-XpX3mDNjLGSus5OjhEgsLo0q_7HEDqUhW65mnJr9n0JcIRuVtjSo893dfBBekEvGjSqHnRJoKSmF5L1QB","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
+        r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
     ]) {
+        if expected == CONVERSION_JSON_PINNED_BELOW {
+            // Its hybrid signature is 2,485 bytes, written as a JSON array: pinned by its fields
+            // up to the signature, then by the BLAKE3 hash of the whole.
+            let json = json(action);
+            assert!(json.starts_with(r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"finalizer_signature":[3,"#), "{json}");
+            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "45ee53e2b00df9cd2763a0c06cd56ebc3d3ff21194ff5b3dbe8f965cfc156cc7");
+            continue;
+        }
         assert_eq!(json(action), expected);
     }
 
-    let (_, address) = finalizer(7);
-    let member = |txids, finalizer_address| RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids, finalizer_address };
+    let address = finalizer(7);
+    let member = |txids, finalizer_address| RosterMember { pub_key: address.identity(&CHAIN), voting_power: AMOUNT, txids, finalizer_address, hot_key: None };
     let stake = StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT };
-    assert_eq!(json(&member(vec![], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[],"finalizer_address":null}"#);
-    assert_eq!(json(&member(vec![stake.clone()], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":null}"#);
-    assert_eq!(json(&member(vec![stake.clone()], Some(address))), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL"}"#);
+    assert_eq!(json(&member(vec![], None)), r#"{"pub_key":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","voting_power":1000000,"txids":[],"finalizer_address":null}"#);
+    assert_eq!(json(&member(vec![stake.clone()], None)), r#"{"pub_key":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":null}"#);
+    assert_eq!(json(&member(vec![stake.clone()], Some(address))), r#"{"pub_key":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787"}"#);
 }
 
 // The roster record codec, which persists rosters across restarts.
 #[test]
 fn kat_roster_member_bytes() {
-    let (_, address) = finalizer(7);
-    let member = RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids: vec![StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT }], finalizer_address: Some(address) };
+    let address = finalizer(7);
+    let member = RosterMember { pub_key: address.identity(&CHAIN), voting_power: AMOUNT, txids: vec![StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT }], finalizer_address: Some(address), hot_key: None };
     let mut bytes = Vec::new();
     member.write_to_vec(&mut bytes);
-    assert_eq!(hex::encode(&bytes), "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c40420f00000000000100000000000000151515151515151515151515151515151515151515151515151515151515151540420f00000000000124c83b82f891b10281374eae19a79dfe272ebf05f8095f3e0aa597da885c9b427b44d4188c713109f191bf7a82c995a60e2bd313d7e87099b438873b25ed0a0b");
+    assert_eq!(hex::encode(&bytes), "d8f4f8a6df81d79bc491056ab9e02a808f05590b5e487bf634bdc029a7b1a24940420f00000000000100000000000000151515151515151515151515151515151515151515151515151515151515151540420f000000000001070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787");
     assert_eq!(RosterMember::read_from(&mut &bytes[..]).expect("parses"), member);
 }

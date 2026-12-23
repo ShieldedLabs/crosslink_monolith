@@ -184,14 +184,27 @@ pub enum ControlCmd {
     /// The node's finalizer key; answered by [ControlResult::FinalizerPubKey]. The wallet
     /// needs it to derive the bond key it then asks to have signed.
     FinalizerPubKey,
-    /// Sign a finalizer-reward conversion with the node's finalizer (tenderlink signing)
-    /// key, as `bft::sign_finalizer_reward_conversion(finalizer_key, &BondKey(bond_key),
-    /// amount_zats)`; answered by [ControlResult::FinalizerRewardConversionSignature].
+    /// Sign a finalizer-reward conversion with the hot key the node's finalizer last published
+    /// on its best chain, as `bft::sign_finalizer_reward_conversion`; answered by
+    /// [ControlResult::FinalizerRewardConversionSignature].
     SignFinalizerRewardConversion {
         #[serde(with = "raw::bytes32")]
         bond_key: [u8; 32],
         amount_zats: u64,
     },
+    /// Prepare the request for the certificate of the node's hot key of `key_version`, for the
+    /// cold key's custody to sign; answered by [ControlResult::ColdSignRequest]. The node keeps
+    /// the request for [ControlCmd::SubmitColdSigned].
+    PrepareHotKeyCertificate { key_version: u64 },
+    /// Sign a cold sign request's bytes with the node's own cold key (PoC shortcut S5: the cold
+    /// key lives on the node), after the checks any custody makes; answered by
+    /// [ControlResult::ColdSignResponse].
+    SignColdRequestWithNodeKey(Vec<u8>),
+    /// Complete a request the node prepared with a cold sign response's bytes, from whichever
+    /// custody signed it; answered by [ControlResult::HotKeyCertificate]. The node co-signs with
+    /// the certified key once the certificate is in its best chain, while the roster names an
+    /// older one.
+    SubmitColdSigned(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,9 +216,15 @@ pub enum ControlResult {
     FinalizerPubKey(PubKeyID),
     FinalizerRewardConversionSignature {
         finalizer: PubKeyID,
-        #[serde(with = "raw::bytes64")]
-        signature: [u8; 64],
+        /// The tagged signature (`zcash_primitives::bft::scheme::TaggedSignature`).
+        signature: Vec<u8>,
     },
+    /// A hot-key certificate's bytes (`zcash_primitives::bft::hot_key::HotKeyCertificate`).
+    HotKeyCertificate(Vec<u8>),
+    /// A cold sign request's bytes (`zcash_primitives::bft::cold_sign::ColdSignRequest`).
+    ColdSignRequest(Vec<u8>),
+    /// A cold sign response's bytes (`zcash_primitives::bft::cold_sign::ColdSignResponse`).
+    ColdSignResponse(Vec<u8>),
     /// The client may not make control calls.
     Unauthorized,
     Failed(String),

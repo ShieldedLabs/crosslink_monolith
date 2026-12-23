@@ -116,6 +116,12 @@ pub enum Response {
 
     /// Response to [`Request::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
+
+    /// Response to [`Request::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
+
+    /// Response to [`Request::IdentityStakedForBlock`].
+    IdentityStaked(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,8 +657,14 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
-    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
-    /// order, `None` where the chain has not revealed the key's address.
+    /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
+
+    /// Response to [`ReadRequest::IdentityStakedForBlock`].
+    IdentityStaked(bool),
+
+    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested identity, in
+    /// request order, `None` where the chain has not revealed the identity's address.
     FinalizerAddresses(Vec<Option<zcash_primitives::bft::FinalizerAddress>>),
 
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block
@@ -834,6 +846,8 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::BondInfo(info) => Ok(Response::BondInfo(info)),
             ReadResponse::FinalizerRewardBalance(balance) => Ok(Response::FinalizerRewardBalance(balance)),
             ReadResponse::FinalizerRewardBalances(banks) => Ok(Response::FinalizerRewardBalances(banks)),
+            ReadResponse::PublishedHotKey(published) => Ok(Response::PublishedHotKey(published)),
+            ReadResponse::IdentityStaked(staked) => Ok(Response::IdentityStaked(staked)),
         }
     }
 }

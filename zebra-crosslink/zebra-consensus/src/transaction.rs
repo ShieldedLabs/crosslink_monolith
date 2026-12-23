@@ -520,11 +520,11 @@ where
             let params = network.crosslink_parameters();
             let staking = params.staking;
             check_staking_day_window(&tx, height, &params)?;
-            check_staking_target_capability(&tx)?;
+            check_staking_target_capability(&tx, &network)?;
 
             tracing::trace!(?tx_id, "passed quick checks");
 
-            Self::check_mempool_staking_action_bond_state(&tx, height, staking, state.clone()).await?;
+            Self::check_mempool_staking_action_bond_state(&tx, height, &network, staking, state.clone()).await?;
 
             // Mempool transactions are checked against the next median-time-past from state.
             Self::verify_mempool_lock_time(tx.as_ref(), height, state.clone()).await?;
@@ -644,11 +644,13 @@ where
 {
     /// Checks a staking action against its bond as the next block, at `height`, would see it, so
     /// the mempool only holds actions that block could include. That is the bond at the best
-    /// chain tip, unless a slash activating at `height` burns it first. Blocks get the same rules
-    /// from contextual validation in the state, against the chain they extend.
+    /// chain tip, unless a slash activating at `height` burns it first, and the hot keys published
+    /// there. Blocks get the same rules from contextual validation in the state, against the chain
+    /// they extend.
     async fn check_mempool_staking_action_bond_state(
         tx: &Transaction,
         height: block::Height,
+        network: &Network,
         staking: StakingParameters,
         state: Timeout<ZS>,
     ) -> Result<(), TransactionError> {
@@ -657,6 +659,40 @@ where
         let Some(staking_action) = tx.staking_action() else {
             return Ok(());
         };
+        // A certificate names no bond; its version must be above the one in force at the tip, and
+        // its identity must have stake, by bond or by bank, by the rules its block will be held to.
+        // Otherwise anyone could replay an identity's mined certificate into the mempool, where it
+        // would hold the identity's slot.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            let identity = zcash_primitives::bft::PubKeyID(certificate.identity());
+            let in_force = Self::published_hot_key(identity, state.clone()).await?.map(|published| published.key_version);
+            zs::check::check_hot_key_version(identity, certificate.key_version, in_force).map_err(TransactionError::from)?;
+            let zs::Response::IdentityStaked(staked) = state
+                .oneshot(zs::Request::IdentityStakedForBlock { identity, height })
+                .await
+                .map_err(TransactionError::from)?
+            else {
+                unreachable!("IdentityStakedForBlock request always responds with IdentityStaked")
+            };
+            return zs::check::check_hot_key_staked(identity, staked).map_err(TransactionError::from);
+        }
+        // A reward conversion is the finalizer releasing its own bank value, so the hot key it
+        // last published must have authorized exactly this (bond key, amount) on this chain.
+        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
+            unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
+        } = staking_action
+        {
+            let published = Self::published_hot_key(*this_finalizer, state.clone()).await?;
+            zs::check::check_reward_conversion_authorized(
+                &network.genesis_hash().0,
+                *this_finalizer,
+                unique_pubkey,
+                *amount_zats,
+                finalizer_signature,
+                published.as_ref(),
+            )
+            .map_err(TransactionError::from)?;
+        }
         if staking_action.kind() == StakingActionKind::Null {
             return Ok(());
         }
@@ -673,7 +709,7 @@ where
 
         let finalizer_bank = if staking_action.kind() == StakingActionKind::ConvertFinalizerRewardToDelegationBond {
             let zs::Response::FinalizerRewardBalance(balance) = state
-                .oneshot(zs::Request::FinalizerRewardBalance(staking_action.target_finalizer_pk()))
+                .oneshot(zs::Request::FinalizerRewardBalance(staking_action.target_finalizer(&network.genesis_hash().0)))
                 .await
                 .map_err(TransactionError::from)?
             else {
@@ -692,13 +728,28 @@ where
             staking_action.kind(),
             bond_key,
             staking_action.amount_zats(),
-            staking_action.from_finalizer_address().map(|from| from.pub_key),
+            staking_action.from_finalizer_address().map(|from| from.identity(&network.genesis_hash().0)),
             finalizer_bank,
             bond_info,
             height,
             staking,
             zcash_primitives::bft::WITHDRAWAL_FINALITY,
         )
+    }
+
+    /// The hot key `identity` last published at the best chain tip, and its version.
+    async fn published_hot_key(
+        identity: zcash_primitives::bft::PubKeyID,
+        state: Timeout<ZS>,
+    ) -> Result<Option<zcash_primitives::bft::hot_key::PublishedHotKey>, TransactionError> {
+        let zs::Response::PublishedHotKey(published) = state
+            .oneshot(zs::Request::PublishedHotKey(identity))
+            .await
+            .map_err(TransactionError::from)?
+        else {
+            unreachable!("PublishedHotKey request always responds with PublishedHotKey")
+        };
+        Ok(published)
     }
 
     /// Validates mempool lock-time consensus rules.
@@ -876,7 +927,7 @@ fn check_staking_action_bond_state(
     let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
 
     match (kind, bond_info) {
-        (StakingActionKind::Null, _) => Ok(()),
+        (StakingActionKind::Null | StakingActionKind::PublishHotKey, _) => Ok(()),
         (StakingActionKind::CreateNewDelegationBond, None) => Ok(()),
         (StakingActionKind::ConvertFinalizerRewardToDelegationBond, None) => {
             if amount_zats == 0 {
@@ -979,40 +1030,30 @@ fn check_staking_withdrawal_finality(
     }
 }
 
-/// Checks that a staking action's target finalizer address, when it carries one,
-/// is a valid capability: the address embeds the finalizer key's signature over
-/// the standard message, and its key is not one anyone can sign for. Needs only the
-/// transaction, so it runs for mempool and block paths alike.
-fn check_staking_target_capability(tx: &Transaction) -> Result<(), TransactionError> {
+/// Checks that each finalizer address a staking action carries passes its work stamp on this
+/// chain (`FinalizerAddress::checked_identity`), so the identity it names is the one the stake
+/// belongs to, and that a hot-key certificate authorizes itself. Needs only the network, so it
+/// runs for mempool and block paths alike.
+fn check_staking_target_capability(tx: &Transaction, network: &Network) -> Result<(), TransactionError> {
     if let Some(staking_action) = tx.staking_action() {
-        // Retarget's claimed current target must be a valid capability too;
-        // whether it matches the bond's actual target is a contextual check
-        // in zebra-state (validate_delegation_bonds).
-        for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
-            if let Some(addr) = addr {
-                if !addr.verify() {
-                    return Err(TransactionError::StakingActionInvalidFinalizerAddress {
-                        pub_key: addr.pub_key,
-                    });
-                }
+        // Retarget's claimed current target must pass too; whether it names the bond's actual
+        // target is a contextual check in zebra-state (validate_delegation_bonds).
+        for address in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()].into_iter().flatten() {
+            if address.checked_identity(&network.genesis_hash().0).is_none() {
+                return Err(TransactionError::StakingActionInvalidFinalizerAddress { address });
             }
         }
 
-        // A reward conversion is the finalizer releasing its own bank value, so the
-        // finalizer must have authorized exactly this (bond key, amount) pair. The
-        // message is standalone (no sighash), see `bft::finalizer_reward_conversion_msg`.
-        // Whether the bank actually holds `amount_zats` is a contextual check in
-        // zebra-state.
-        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
-        } = staking_action {
-            let ok = zcash_primitives::bft::verify_finalizer_reward_conversion(
-                *this_finalizer, unique_pubkey, *amount_zats, finalizer_signature);
-            if !ok {
-                return Err(TransactionError::StakingActionFinalizerAuthorizationInvalid {
-                    finalizer: *this_finalizer,
-                });
-            }
+        // A hot-key certificate authorizes itself: it names this chain, its identity is its cold
+        // key's, its hot key is usable, and its cold key signed it. Whether its version is above
+        // the one in force is a contextual check in zebra-state.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            certificate.check(&network.genesis_hash().0).map_err(|error| {
+                TransactionError::StakingActionHotKeyCertificateInvalid {
+                    identity: zcash_primitives::bft::PubKeyID(certificate.identity()),
+                    reason: error.to_string(),
+                }
+            })?;
         }
     }
     Ok(())
@@ -1055,8 +1096,12 @@ fn check_staking_day_window(
 
     // Retarget and finalizer reward conversion are exempt from staking day
     // restrictions: neither moves value into or out of the staking pools from
-    // outside (conversion only re-labels value already at stake).
-    if matches!(staking_action.kind(), StakingActionKind::RetargetDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond) {
+    // outside (conversion only re-labels value already at stake). A hot-key certificate moves
+    // no value either, and a finalizer whose hot key leaked must not wait for a window (D6).
+    if matches!(
+        staking_action.kind(),
+        StakingActionKind::RetargetDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond | StakingActionKind::PublishHotKey
+    ) {
         return Ok(());
     }
 
@@ -1090,7 +1135,7 @@ pub fn check_block_transaction(
 
     // The target finalizer address must be a valid capability (its embedded
     // signature verifies); the state contextual check enforces the same rule on blocks.
-    check_staking_target_capability(&tx)?;
+    check_staking_target_capability(tx, network)?;
 
     check_structure_and_network_rules(tx, height, network)?;
 

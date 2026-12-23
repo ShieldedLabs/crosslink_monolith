@@ -28,8 +28,8 @@ Testnet’. [^protocol-networks]
 The terms "block", "block header", "chain" and "work", and the other proof-of-work terms, are to be
 interpreted as defined in the Zcash protocol specification. [^protocol-blockchain]
 
-The terms "finalizer", "voting roster", "rewards roster", "bond", "staking period" and "staking day"
-are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
+The terms "finalizer", "voting roster", "rewards roster", "bond", "lockbox", "staking period" and
+"staking day" are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 
 The terms "slash fork" and "vote namespace" are to be interpreted as defined in Crosslink: Slash
 Forks [^crosslink-slash-forks].
@@ -64,9 +64,10 @@ Fat pointer
 : The field of a proof-of-work block header that names a TFC and carries the finalizer signatures
   that decided it. Written $\mathsf{LF}(H)$ for the TFC that the fat pointer of a block $H$ names.
 
-Cold key, hot key, key rotation, key number
-: A finalizer's identity key, its voting key, the signed message that replaces the hot key, and that
-  message's sequence number. See [Finalizer keys and signatures](#finalizer-keys-and-signatures).
+Cold key, hot key, hot-key certificate, key version
+: A finalizer's identity key, its voting key, the cold key's signed statement that puts a hot key in
+  force, and the version that statement gives the hot key. See [Finalizer keys and
+  signatures](#finalizer-keys-and-signatures).
 
 Decided TFC
 : A TFC with a valid fat pointer whose parent is decided; the genesis TFC is decided by
@@ -356,22 +357,19 @@ A TFC has these fields.
 - The slash fork activation height: the activation height of the newest slash fork in force.
 - The root of the fat-pointer history of the BFT chain through the parent TFC (see Fat-pointer
   histories).
-- The key rotations the TFC carries.
 
 The hash of a TFC identifies it. Finalizers vote for that hash. A TFC's BFT height is one more than
 its parent's, and the genesis TFC has height 0. The hash covers every field, so a vote for a TFC is
-a vote for its headers, its slash forks, its slash fork activation height, its history root and its
-rotations, and a block producer chooses only which precommits a fat pointer carries, never what the TFC holds.
+a vote for its headers, its slash forks, its slash fork activation height and its history root, and
+a block producer chooses only which precommits a fat pointer carries, never what the TFC holds.
 
 The hash is a keyed BLAKE3 hash of the serialized TFC, 32 bytes long. The key is the 32-byte output
 of BLAKE3's key-derivation mode over empty input, with a context string that names the use.
 
 TODO: The final context string of the TFC hash key.
 
-A TFC's version is never below its parent's, and is at most the highest version this ZIP defines.
-Version 0 has the fields above except the key rotations. Version 1 adds the key rotations. A TFC of
-version 0 carries no rotations, and a node that holds only version 0 TFCs has no hot key in force
-beyond those of the bootstrap configuration (see BFT genesis).
+A TFC's version is never below its parent's, and is at most 0, the highest version this ZIP
+defines. Version 0 has the fields above.
 
 ### Encoding of a trailing finality certificate
 
@@ -389,7 +387,6 @@ All integers are little-endian. The fields of a TFC are written in this order.
 | Slash forks | variable | slash forks | Each slash fork in order of activation height. See below. |
 | Slash fork activation height | 8 | unsigned integer | The height below which no proof-of-work block names this TFC. |
 | Fat-pointer history root | 32 | bytes | The root of the fat-pointer history of the BFT chain through the parent TFC. |
-| Key rotations | variable | key rotations | Version 1 only. The rotations the TFC carries, sorted by cold key. TODO: encoding. |
 
 A slash fork is written as
 
@@ -398,7 +395,7 @@ A slash fork is written as
 | Activation height | 8 | unsigned integer | The proof-of-work height $A$ at which it activates. |
 | BFT height | 8 | unsigned integer | The BFT height from which it takes effect; $2^{64} - 1$ for a slash fork that acts on the proof-of-work chain only. |
 | Finalizer count | 4 | unsigned integer | The number of finalizers it terminates, from 1 to $\mathsf{MAX\_TERMINATED} ⦂ \mathbb{N}$. |
-| Terminated finalizers | 96 each | finalizer address | Each as 32 bytes of finalizer key followed by 64 bytes of that key's signature consenting to act as a finalizer (finalizers [^crosslink-staking-finalizers]), in ascending order of key (the slash fork rules [^crosslink-slash-forks-slash-fork-rules]). |
+| Terminated finalizers | 32 each | finalizer identity | Each finalizer's 32-byte identity (finalizers [^crosslink-staking-finalizers]), in ascending order (the slash fork rules [^crosslink-slash-forks-slash-fork-rules]). |
 
 The encoding is canonical: a TFC is valid only if re-encoding its decoded fields gives exactly the
 bytes received, so trailing bytes make it invalid. The BFT height is 4 bytes in a TFC and 8 bytes in
@@ -410,10 +407,6 @@ count of a slash fork is at most $\mathsf{MAX\_TERMINATED}$, a constant of Cross
 [^crosslink-slash-forks-constants]. A TFC is at most $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$
 bytes (Crosslink: BFT Protocol [^crosslink-bft-protocol]), since it is the proposal's
 value.
-
-TODO: The encoding of rotations in a version 1 TFC, and of finalizer addresses in a slash fork, under the post-quantum scheme.
-
-TODO: Which rotations a proposer includes when they do not all fit under $\mathsf{MAX\_PROPOSAL\_SIZE}$.
 
 ### Snapshots and confirmation depth
 
@@ -450,9 +443,9 @@ TODO: How is the value of $\sigma$ chosen for Mainnet?
 
 A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature
 scheme (BLINCS), which rests on hash functions alone and so survives a break of the hot signature
-schemes. It signs key rotations and nothing else. The cold key is the finalizer's identity: bonds
-are delegated to it (finalizers [^crosslink-staking-finalizers]), rosters list it, and slash forks
-terminate it.
+schemes. It signs hot-key certificates and nothing else. The finalizer's identity is derived from its cold
+key (see Finalizer identities): bonds are delegated to the identity (finalizers
+[^crosslink-staking-finalizers]), rosters list it, and slash forks terminate it.
 
 A finalizer votes and signs proposals with a hot key. A hot key is a pair of keys, one Ed25519 and
 one ML-DSA-44. A signature by a hot key consists of a signature under each, and is valid only if
@@ -472,69 +465,48 @@ votes at one height under different hot keys are equivocation, judged by finaliz
 
 TODO: Sizes and encodings of the cold key and the cold signature.
 
-A key rotation consists of
+A finalizer puts a hot key in force with a hot-key certificate, which consists of
 
+- the hash of the network's genesis block,
+- a key version,
+- the hot key,
 - the cold key,
-- a key number,
-- the replacement hot key, and
-- a signature by the cold key over, in this order, a fixed namespace string, the network, the
-  protocol version, the cold key, the key number and the replacement hot key.
+- the commitment to the finalizer's intent secret (see Finalizer identities), and
+- a signature by the cold key over every field before it, in this order.
 
-The network and the namespace string are signed and not stored. The network is signed so that a
-rotation made on one network is not valid on another, and the signature covers every field so that
-an old signed hot key cannot be attached to a new key number. Key number 1 is a finalizer's first
-rotation. Each later rotation has a key number exactly one greater than the last one in force. The
-key number is a 64-bit unsigned integer. A finalizer with no rotation has no hot key in force.
+The certificate names the finalizer's identity by its cold key and intent commitment, so it
+authorizes itself. It is published as a staking action in a proof-of-work transaction (the publish
+hot key action [^crosslink-staking-publish-hot-key]), and is valid only if its cold signature is
+valid, it names the network's genesis block, its key version is greater than the version of the
+finalizer's hot key in force, if any, and the finalizer is the target of an active bond or has a
+non-zero lockbox balance. Versions may skip. The genesis block hash is signed so that a certificate
+made on one network is not valid on another, and the signature covers every field so that an old
+signed hot key cannot be attached to a new key version. A finalizer with no certificate has no hot
+key in force.
 
-TODO: The namespace string, the network identifier and the version as signed.
+A key rotation publishes a certificate of a higher key version. The certificate's hot key is in force
+from the block that carries it; the voting roster of a BFT height names, for each member, the hot key
+in force at the roster's snapshot (the voting roster [^crosslink-staking-voting-roster]), and a
+finalizer with no hot key in force there is not on the roster. A fat pointer or a proposal at BFT
+height $H$ is checked against the hot keys that the roster of $H$ names.
 
-A TFC carries key rotations. A TFC MUST NOT carry more than one rotation for a finalizer, and MUST
-list its rotations sorted by cold key. A rotation is valid only if
-
-1. its cold signature is valid under its cold key,
-2. its key number is exactly one more than the key number of the finalizer's last rotation in force,
-   or is 1 if there is none, and
-3. its cold key is on the voting roster of the TFC's BFT height, or would be on it were every
-   finalizer counted whether or not it has a hot key in force (the voting roster
-   [^crosslink-staking-voting-roster]).
-
-A TFC that carries an invalid rotation is invalid.
-
-A rotation in a TFC at BFT height $H$ is in force from BFT height $H + 1$. Votes at height $H$,
-including every prevote and precommit on the TFC that carries the rotation, on any other proposal of
-that height and in every round, are signed with the key in force before it. The rotations of TFCs at
-heights below $H$ are in force at $H$, in the order of the TFCs.
-
-The voting roster counts a finalizer only if its cold key has a hot key in force. The hot keys of
-the first roster come from the network's bootstrap configuration (see BFT genesis). A finalizer that
-no bond has named and no rotation has given a hot key to is not on the roster.
-
-A fat pointer or a proposal at BFT height $H$ is checked against the hot keys in force at $H$. The
-state of rotations is, for each cold key, its last key number and, for each of its hot keys, the BFT
-height from which it was in force. It is a function of the decided TFCs alone, and it never rolls
-back, because decided TFCs do not revert. A node rebuilds it by replaying the decided TFCs in order,
-and keeps it for as long as it needs to check old fat pointers and old evidence of equivocation. A
-checkpoint of a node's state includes it.
-
-A rotation is revoked by a later one. Until a decided TFC carries the later rotation, which is one
-TFC or two while the BFT chain is live, a thief that holds the old hot key can still sign votes with
-it. A BFT height that is stalled cannot change its keys, since the quorum of a height has to be
-fixed before the height begins. A retired hot key keeps its force at every height at which it was in
-force, and a second vote that it signs at such a height is valid evidence of equivocation.
-
-A proposer carries rotations and does not sign them. A finalizer that wants a rotation to take
-effect signs it with its cold key, makes it available to proposers, and keeps voting under the old
-key until a decided TFC holds it. A rotation in a proposal that is not decided counts for nothing. A
-proposer SHOULD include every valid rotation it holds, up to the limit on the size of a TFC.
-
-A TFC carries at most one rotation per finalizer, so the roster size caps the rotations of one TFC,
-and a finalizer rotates at most once per BFT height. A finalizer that has lost its hot key keeps its
-seat and its stake counts toward the quorum, but it casts no votes until a TFC carries a rotation
-signed by its cold key.
+A rotation is revoked by a later one. Until a roster names the later key, a thief that holds the old
+hot key can still sign votes with it. A retired hot key keeps its force at every height at which it
+was in force, and a second vote that it signs at such a height is valid evidence of equivocation. A
+finalizer that has lost its hot key keeps its seat and its stake counts toward the quorum, but it
+casts no votes until a roster names a hot key from a later certificate.
 
 TODO: Does a hot key have a maximum lifetime, so that a key that is never rotated is retired?
 
 TODO: How is a finalizer's identity written as an address under the post-quantum keys?
+
+### Finalizer identities
+
+TODO: Sources: `librustzcash/zcash_primitives/src/bft/identity.rs`; `librustzcash/zcash_primitives/src/bft/hot_key.rs`.
+
+### Hot keys
+
+TODO: Sources: `librustzcash/zcash_primitives/src/bft/hot_key.rs`; `librustzcash/zcash_primitives/src/bft/scheme.rs`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
 ### Validity of trailing finality certificates
 
@@ -550,7 +522,7 @@ whatever its own best chain.
    for $P$ that names $\mathsf{hash}(P)$. Every validator checks $\mathsf{pfp}(B)$ against the
    roster of height $\mathsf{ht}(P)$.
 2. **Version.** $\mathsf{ver}(B) \ge \mathsf{ver}(P)$, and $\mathsf{ver}(B)$ is a version this ZIP
-   defines. A TFC of version 0 carries no key rotations.
+   defines.
 3. **Tail Confirmation.** $B$ carries exactly $\sigma$ headers, and for every $1 \le i \le \sigma$:
     - $b_i$ names $b_{i-1}$ as its parent, with $b_0 = \mathsf{snapshot}(B)$;
     - $b_i$ has valid proof of work as Zcash defines it for a header (a well-formed difficulty
@@ -560,20 +532,19 @@ whatever its own best chain.
       median-time-past rules.
 4. **Linearity.** $\mathsf{snapshot}(P) \prec \mathsf{snapshot}(B)$, strictly. If $P$ is the genesis
    TFC, $\mathsf{snapshot}(P) \preceq \mathsf{snapshot}(B)$.
-5. **Key rotations.** Every rotation in $B$ is valid, as under Finalizer keys and signatures.
-6. **Slash forks.** $\mathsf{SF}(B)$ is the slash forks that the network's schedule gives for
+5. **Slash forks.** $\mathsf{SF}(B)$ is the slash forks that the network's schedule gives for
    $\mathsf{ht}(B)$, in order of activation height (slash forks in trailing finality certificates
    [^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]). If $\mathsf{SF}(B)$ is
    not empty, $\mathsf{saf}(B)$ is the greatest activation height in it and
    $\mathsf{saf}(B) \ge \mathsf{saf}(P)$. Otherwise $\mathsf{saf}(B) = \mathsf{saf}(P)$.
-7. **Fat-pointer history.** $B$ carries the root of the fat-pointer history of the BFT chain through
+6. **Fat-pointer history.** $B$ carries the root of the fat-pointer history of the BFT chain through
    $P$, with $\mathsf{pfp}(B)$ as its last leaf (see Fat-pointer histories).
-8. **Encoding.** The bytes of $B$ are canonical (see Encoding of a trailing finality certificate),
+7. **Encoding.** The bytes of $B$ are canonical (see Encoding of a trailing finality certificate),
    and $B$ is at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes.
 
 Judging a TFC has three outcomes: valid, invalid, or not yet determinable by this node. A rule that
 reads only the bytes of $B$ (Version, Encoding, the header count, the proof of work of each header,
-the linkage of the headers, the rotations' own signatures, and the slash forks against the schedule)
+the linkage of the headers, and the slash forks against the schedule)
 gives valid or invalid at once. A rule that reads chain data the node may lack gives not yet
 determinable until the node holds it: the snapshot of $B$ and of $P$ and their ancestry (Tail
 Confirmation's difficulty and time, Linearity), the roster of $\mathsf{ht}(P)$ (Chain), and the TFCs
@@ -650,25 +621,27 @@ A fat pointer names a TFC and proves that it was decided. It consists of
 - the hash of the TFC,
 - its BFT height,
 - the round of Tenderlink in which it was decided, and
-- the signatures of the finalizers whose precommits decided it, each naming its signer.
+- the signatures of the finalizers whose precommits decided it, with a signer bitmap that names
+  them by roster position.
 
 The signatures are over the precommit vote for the TFC, followed by the vote namespace of its BFT
-height unless that is all zero (votes [^crosslink-bft-protocol-votes], the vote namespace
+height (votes [^crosslink-bft-protocol-votes], the vote namespace
 [^crosslink-slash-forks-vote-namespace]). Let $V$ be the voting roster of the BFT height $H$ of the
 TFC (the voting roster [^crosslink-staking-voting-roster]) and $S$ the sum of the stakes of its
 members, as the roster fixes them at that height. A fat pointer for a TFC at height $H$ is valid
 only if all of the following hold.
 
 1. Its BFT height is $H$, and its round has the precommit bit set.
-2. The signers are members of $V$, with no member twice, and they appear in the order of $V$: by
-   stake, largest first, with ties going to the larger finalizer key. Duplicates, strangers and
-   disorder are refused together.
+2. Bit $i$ of the bitmap names the member at position $i$ of $V$, whose order is by stake, largest
+   first, with ties going to the larger finalizer identity. No set bit is at or past the length of
+   $V$.
 3. The stake of the signers is at least $\lfloor 2S/3 \rfloor + 1$, that is, more than two thirds of
    $S$.
-4. Every signature is valid under the hot key of its signer in force at $H$, over the precommit vote
+4. Every signature is valid under the hot key that $V$ names for its signer, over the precommit vote
    for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of
-   $H$ unless that is all zero.
-5. It has no more signatures than $V$ has seats.
+   $H$.
+5. No bit of its bitmap is set at position $\mathsf{ROSTER\_SIZE}$ or above (the voting roster
+   [^crosslink-staking-voting-roster]).
 
 If $S$ is 0, because $V$ is empty, the only valid fat pointer is the one for the genesis TFC.
 
@@ -679,15 +652,17 @@ one TFC that name different rounds or carry different signers are both valid, an
 
 A fat pointer has a variable number of signatures, and any set of signers that satisfies the rules
 is valid, including supersets of a minimal quorum. A miner that holds more precommits than a quorum
-MAY include them all.
+MAY include them all in a block that names a TFC its parent does not name (see Validity of
+proof-of-work blocks).
 
 A certificate does not carry the public keys of its signers. It names each signer by its position in
-$V$, and the keys come from the roster and from the rotations in force at $H$. Hot public keys are
+$V$, and the keys come from the roster. Hot public keys are
 1,344 bytes, and carrying them would double a certificate.
 
-The null fat pointer names no TFC. It is all zero bytes in its fixed part, with no signatures. The
-fat pointer that names the genesis TFC has height 0 and round 0 and no signatures: the genesis TFC
-is decided without votes, and is valid by construction when it is the genesis TFC the node derives.
+The null fat pointer names no TFC. It is all zero bytes in its fixed part and its bitmap, with no
+signatures. The fat pointer that names the genesis TFC has height 0 and round 0 and no signatures:
+the genesis TFC is decided without votes, and is valid by construction when it is the genesis TFC
+the node derives.
 
 A TFC stands as decided on one valid fat pointer; further fat pointers for the same TFC change
 nothing.
@@ -700,9 +675,13 @@ The fixed part of a fat pointer is
 | BFT height | 8 | unsigned integer | The BFT height of the TFC. |
 | Round | 4 | unsigned integer | The round that decided it, with its highest bit set. The bit marks the vote as a precommit; the other 31 bits are the round. |
 
-The signatures follow the fixed part, preceded by their number as a 2-byte unsigned integer. A
-decoder refuses a number above the seats of the largest roster the network allows, before it reads
-the signatures, and the roster rule (5 above) is then checked against the roster of the BFT height.
+The certificate follows the fixed part: the bitmap, $\mathsf{CERTIFICATE\_SEATS} / 8$ bytes with no
+length before it, then one signature for each set bit, in increasing position.
+$\mathsf{CERTIFICATE\_SEATS}$ is 128, and $\mathsf{ROSTER\_SIZE}$ MUST NOT exceed it. Position $i$
+is bit $i \bmod 8$ of byte $\lfloor i/8 \rfloor$, counting from the least significant bit. If no
+finalizer signed, the bitmap is all zero and no signature follows. A decoder reads as many
+signatures as bits are set, so a bitmap whose bits do not count the signatures does not decode. Rule
+5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of the BFT height.
 
 TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (2,484 bytes of hot signature each).
 
@@ -737,15 +716,15 @@ The leaf for a fat pointer is the BLAKE2b-256 hash, personalized with "ZcashCLFP
 | Field | Size | Type | Meaning |
 |---|---|---|---|
 | Fixed part | 44 | bytes | The fixed part of the fat pointer, as under Fat pointer. |
-| Signers | 32 | bytes | A bitmap of the voting roster of the BFT height. The signer at position $i$ of the roster, counted from 0, sets bit $i \bmod 8$ of byte $\lfloor i / 8 \rfloor$, bit 0 being the least significant. |
-| Signature digest | 32 | bytes | The BLAKE2b-256 hash, personalized with "ZcashCLFatPtrSig", of the signatures alone, in the order of the fat pointer. |
+| Signers | 32 | bytes | The bitmap of the fat pointer, as under Fat pointer, followed by zero bytes. |
+| Signature digest | 32 | bytes | The BLAKE2b-256 hash, personalized with "ZcashCLFatPtrSig", of the signatures alone, in increasing position, each with its scheme tag. |
 
 The root of a history is the root of a binary Merkle tree of depth 32 whose leaves are the leaves of
 its fat pointers in order, followed by unoccupied leaves of 32 zero bytes. A node of the tree is the
 BLAKE2b-256 hash of its left child followed by its right child, personalized with "ZcashCLPoWFPNode"
 in the history of a proof-of-work branch and "ZcashCLBFTFPNode" in the history of the BFT chain.
 
-TODO: The encoding of the signatures under the signature digest in the post-quantum scheme, and the format of a proof that a fat pointer is in a history.
+TODO: The format of a proof that a fat pointer is in a history.
 
 TODO: Where in the block the fat pointer is carried, and how a block marks that it carries one (GitHub issue #550).
 
@@ -792,10 +771,11 @@ with parent $P$ is valid only if all of the following hold.
    $H$ itself, since a TFC names a block that exists before it.
 5. **Slash fork activation height.** If its fat pointer is not null, the height of $H$ is at least
    the slash fork activation height of $\mathsf{LF}(H)$.
+6. **Same Certificate.** If its fat pointer names the TFC that the fat pointer of $P$ names, it is
+   the fat pointer of $P$, byte for byte.
 
 The null pointer is therefore valid in a block at any height above $h_2$ only if its parent's is
-null too. Naming the TFC that $P$ names always satisfies Extension, Last Final Snapshot and the
-slash fork activation height, since $P$ already did.
+null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P$ already did.
 
 #### Determinability
 
@@ -813,8 +793,8 @@ The pointer is a certificate and not only a hash: a block whose pointer names a 
 whose signatures do not satisfy the quorum rule is invalid.
 
 A miner SHOULD name, in each block, the latest decided TFC that satisfies these rules on the chain
-it extends. Naming the parent's TFC always satisfies them. A miner that builds a block from a
-template made before the latest decision cites an older TFC and adds a block of lag to local
+it extends. Carrying the parent's fat pointer always satisfies them. A miner that builds a block
+from a template made before the latest decision cites an older TFC and adds a block of lag to local
 finality.
 
 A node that holds a block it cannot yet determine MAY drop it without prejudice; it is not rejected
@@ -1112,11 +1092,11 @@ A light client cannot check $\mathsf{fin}$, which is a node's private memory, so
 server is that server's claim. It can check this statement instead: a block is at or below the
 snapshot of a TFC whose fat pointer is valid and bound by a header of the client's best header
 chain. A TFC is about $\sigma$ headers (1,487 bytes each with the Equihash solution), plus its slash
-forks and key rotations, so a client downloads that much for each fat pointer it checks.
+forks, so a client downloads that much for each fat pointer it checks.
 
-The roster of height $H$ comes from the bonds at the snapshot of the TFC at $H - 1$, and the hot
-keys in force come from key rotations in TFCs. A light client holds neither, so for check 4 it takes
-them from the server.
+The roster of height $H$ and its hot keys come from the bonds and hot-key certificates at the
+snapshot of the TFC at $H - 1$. A light client holds neither, so for check 4 it takes them from the
+server.
 
 TODO: What commitment, in a TFC or a header, lets a light client check the roster and the hot keys in force at a BFT height without trusting the server?
 
@@ -1171,18 +1151,16 @@ the network. It has these contents.
 - The slash forks that the network's configuration schedules at BFT height 0, and a slash fork
   activation height set as for any TFC.
 - The root of an empty fat-pointer history.
-- No key rotations.
 
 It is decided without votes. Its fat pointer names it at BFT height 0 and round 0 and has no
 signatures, and it is valid by construction. The first TFC that is voted on is BFT height 1. Its
 roster is the roster at the snapshot of the genesis TFC, the block at $h_1$ (the voting roster
-[^crosslink-staking-voting-roster]), with the hot keys that the network's bootstrap configuration
-gives. The TFC at BFT height 1 may have the block at $h_1$ as its snapshot, repeating the genesis
-TFC's, as Linearity allows for a child of the genesis TFC.
+[^crosslink-staking-voting-roster]), with the hot keys in force there. The TFC at BFT height 1 may
+have the block at $h_1$ as its snapshot, repeating the genesis TFC's, as Linearity allows for a
+child of the genesis TFC.
 
-The bootstrap configuration is part of the network's consensus parameters and is the same on every
-node: a list of pairs, a finalizer's cold key and its hot key in force at BFT height 1. A finalizer
-that the list does not name has no hot key in force at height 1 and is not counted.
+A finalizer whose certificate no block at or below $h_1$ carries has no hot key in force at height 1
+and is not counted.
 
 If the roster of BFT height 1 is empty, because no stake is bonded to a finalizer with a hot key at
 the block at $h_1$, no TFC after the genesis TFC is ever decided. The roster of height 1 is fixed by
@@ -1329,10 +1307,10 @@ The best chain is not restricted by its distance from $\mathsf{fin}$: block prod
 transactions continue in a stall of the BFT chain. A rule that stopped or restricted the chain at a
 distance from finality would let an attacker who can stall the BFT chain stop the coin, which is a
 bigger harm than the lag it prevents. Two costs follow. A miner with enough hash rate to dominate
-the best chain can withhold the progress of finality at no cost in validity, because naming the
-parent's TFC is always valid. And an application that wants more than confirmation depth and less
-than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$ except the
-best chain itself.
+the best chain can withhold the progress of finality at no cost in validity, because carrying the
+parent's fat pointer is always valid. And an application that wants more than confirmation depth
+and less than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$
+except the best chain itself.
 
 Honest nodes reach one chain through different histories, so their local finalities are
 prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
@@ -1380,29 +1358,27 @@ its $\mathsf{fin}$ is at or above that block, and the time of $\mathsf{fin}$ is 
 
 A hash-based cold key survives a break of the hot schemes and can sign a finalizer's move to a
 replacement scheme. A hot key is a hybrid so that a break of one scheme alone does not forge a vote.
-The cold signature covers every field of a rotation, since signing only the new hot key would let an
-old signed key be attached to a new key number and put a stolen key back in force; the network is
-signed so a rotation on a test network does not replay on another. A retired hot key keeps its force
-for evidence of equivocation, and the one-third bound counts every ballot of the whole execution, so
-an honest finalizer securely deletes a key when it retires it.
+The cold signature covers every field of a certificate, since signing only the new hot key would let
+an old signed key be attached to a new key version and put a stolen key back in force; the genesis
+block hash is signed so a certificate on a test network does not replay on another. A retired hot key
+keeps its force for evidence of equivocation, and the one-third bound counts every ballot of the
+whole execution, so an honest finalizer securely deletes a key when it retires it.
 
-A rotation in a transaction would take effect only from finalized state, and finality can lag far
-behind. A rotation in a TFC is in force from the next BFT height. It is not in force at the height
-that carries it, because a height also has nil votes, votes on other proposals and later rounds, and
-a vote's key would then depend on the proposal it names. The thief of a hot key would still hold a
-valid key for every proposal that leaves the rotation out, so the height would not be revoked
-anyway, and every check of a vote would first have to read the proposal it names. Waiting one height
-costs one TFC.
+A certificate is a proof-of-work staking action so that a roster stays a function of its
+proof-of-work snapshot alone, and nothing that decides validity enters the BFT chain. A TFC could
+carry rotations and put them in force one BFT height later, but rosters would then depend on the BFT
+chain's history. The cost is the time from a certificate's block to the first roster whose snapshot
+holds it, in which a thief of the old hot key can still sign valid votes: one identity's stake acting
+faultily, which Tenderlink tolerates while the faulty stake stays under a third.
 
-Any key number higher than one more would let a briefly held or coerced cold key sign the maximum
-number and end rotation for that finalizer. Exactly one more limits a thief to the rotations it got
-signed, which it can race against the owner one number at a time. A rotation is therefore never
-signed ahead and left on the machine that votes.
+Versions may skip, so that a certificate that a thief got the cold key to sign for the next version
+need not take effect before the owner's own.
 
-No proof-of-work action registers a finalizer; a bond only names one. A finalizer with no hot key
-stays off the roster. Counting it would let stake retargeted to a new cold key leave too little
-stake able to vote to decide the TFC that carries its first rotation, and the BFT chain would stop
-for good. Off the roster, that stake waits a TFC or two, like stake outside the top finalizers.
+No proof-of-work action registers a finalizer; a bond only names one, and a certificate only gives
+it a hot key. A finalizer with no hot key stays off the roster. Counting it would let stake
+retargeted to a new cold key leave too little stake able to vote, and the BFT chain would stop for
+good. Off the roster, that stake waits for a roster whose snapshot holds the finalizer's certificate,
+like stake outside the top finalizers.
 
 ## Rationale for genesis from proof-of-work state
 
@@ -1593,6 +1569,8 @@ Zcash Trailing Finality Layer book [^tfl-book].
 [^crosslink-staking-deployment]: [Draft ZIP: Crosslink: Staking, section "Deployment"](draft-shieldedlabs-crosslink-staking.md#deployment)
 
 [^crosslink-staking-finalizers]: [Draft ZIP: Crosslink: Staking, section "Finalizers"](draft-shieldedlabs-crosslink-staking.md#finalizers)
+
+[^crosslink-staking-publish-hot-key]: [Draft ZIP: Crosslink: Staking, section "Publish hot key"](draft-shieldedlabs-crosslink-staking.md#publish-hot-key)
 
 [^crosslink-staking-rewards]: [Draft ZIP: Crosslink: Staking, section "Rewards"](draft-shieldedlabs-crosslink-staking.md#rewards)
 

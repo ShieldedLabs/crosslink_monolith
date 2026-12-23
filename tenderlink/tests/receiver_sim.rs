@@ -46,10 +46,7 @@ fn config(weights: &[u64]) -> Config {
         weights
             .iter()
             .enumerate()
-            .map(|(i, &weight)| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight,
-            })
+            .map(|(i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1 << 20,
         RHO,
@@ -81,12 +78,12 @@ impl Packet {
         Self {
             target,
             message: frame.message,
-            outer: frame.outer.copied(),
-            proposal: frame.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: frame.outer.cloned(),
+            proposal: frame.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: frame
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         }
     }
@@ -217,7 +214,7 @@ fn lane(packet: &Packet) -> Lane {
     if packet.bulk() {
         return Lane::Evidence;
     }
-    match packet.outer.unwrap().content.kind {
+    match packet.outer.as_ref().unwrap().content.kind {
         VoteKind::Enter => Lane::Enter,
         VoteKind::Prevote => Lane::Prevote,
         VoteKind::Precommit => Lane::Precommit,
@@ -502,7 +499,7 @@ struct Net {
     counts: Counts,
     decisions: Vec<Option<u64>>,
     seen_bodies: BTreeSet<(usize, u64, Id)>,
-    seen_records: BTreeSet<(usize, [u8; 64])>,
+    seen_records: BTreeSet<(usize, Vec<u8>)>,
     seen_bulk: BTreeSet<(usize, [u8; 32])>,
 }
 impl Net {
@@ -632,8 +629,8 @@ impl Net {
                 self.counts.processed_duplicate_body_bytes += body.len() as u64;
             }
             self.counts.processed_duplicate_records +=
-                (!self.seen_records.insert((to, header.signature))) as u64;
-            hash.update(&header.signature);
+                (!self.seen_records.insert((to, header.signature.as_bytes().to_vec()))) as u64;
+            hash.update(header.signature.as_bytes());
         }
         for vote in packet
             .outer
@@ -641,8 +638,8 @@ impl Net {
             .chain(packet.groups.iter().flat_map(|g| &g.1))
         {
             self.counts.processed_duplicate_records +=
-                (!self.seen_records.insert((to, vote.signature))) as u64;
-            hash.update(&vote.signature);
+                (!self.seen_records.insert((to, vote.signature.as_bytes().to_vec()))) as u64;
+            hash.update(vote.signature.as_bytes());
         }
         for (kind, _) in &packet.groups {
             hash.update(format!("{kind:?}").as_bytes());

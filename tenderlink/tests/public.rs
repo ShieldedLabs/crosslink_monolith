@@ -9,10 +9,7 @@ fn config(ids: &[u8], weights: &[u64]) -> Config {
         [42; 32],
         ids.iter()
             .zip(weights)
-            .map(|(&i, &weight)| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight,
-            })
+            .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1024,
         3,
@@ -96,12 +93,12 @@ impl Sink for Recorder {
         self.packets.push(Packet {
             target,
             message: f.message,
-            outer: f.outer.copied(),
-            proposal: f.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: f.outer.cloned(),
+            proposal: f.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: f
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         });
     }
@@ -144,7 +141,7 @@ fn strict_thresholds_and_configuration_bound_signatures() {
     let v = vote(&a, 1, 1, 9, 7, VoteKind::Prevote, None);
     assert!(v.verify(&a));
     assert!(!v.verify(&config(&[0, 1, 2, 3], &[5, 3, 1, 1])));
-    let mut changed = v;
+    let mut changed = v.clone();
     changed.content.id = Some([0; 32]);
     assert!(!changed.verify(&a));
     changed = v;
@@ -162,7 +159,7 @@ fn future_fragments_do_not_accumulate_but_one_package_jumps() {
             .unwrap();
     }
     assert_eq!(e.view().unwrap().round, 0);
-    let votes = [a, b];
+    let votes = [a.clone(), b];
     let groups = [Group {
         kind: CertKind::Row {
             round: 9,
@@ -211,7 +208,7 @@ fn malformed_group_does_not_discard_valid_outer_vote() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
     let (mut e, mut s) = engine(&c, 0, 0);
     let a = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, None);
-    let duplicate = [a, a];
+    let duplicate = [a.clone(), a.clone()];
     let groups = [Group {
         kind: CertKind::Row {
             round: 0,
@@ -254,7 +251,7 @@ fn complete_quorum_repairs_conflicting_cached_rows() {
     )
     .unwrap();
     for i in 1..4 {
-        assert_eq!(e.prevotes()[i].unwrap().content.id, Some(id));
+        assert_eq!(e.prevotes()[i].as_ref().unwrap().content.id, Some(id));
     }
 }
 #[test]
@@ -299,7 +296,7 @@ fn valid_round_proposal_waits_for_exact_form_a() {
     e.receive(ordinary(None, Some(p), &groups), Some(Status::Valid), &mut s)
         .unwrap();
     assert!(e.view().unwrap().justified);
-    assert_eq!(e.prevotes()[2].unwrap().content.id, Some(h.content.id));
+    assert_eq!(e.prevotes()[2].as_ref().unwrap().content.id, Some(h.content.id));
 }
 #[test]
 fn fresh_valid_decision_resolves_exact_unanswered_slot_before_start() {
@@ -466,7 +463,7 @@ fn lossy_simulation(c: Config, delayed_proposer: bool) {
                     let class = if packet.message == Message::Dec {
                         4
                     } else {
-                        match packet.outer.map(|v| v.content.kind) {
+                        match packet.outer.as_ref().map(|v| v.content.kind) {
                             Some(VoteKind::Enter) => 0,
                             Some(VoteKind::Prevote) => 2,
                             Some(VoteKind::Precommit) => 3,
@@ -931,7 +928,7 @@ fn review_regression_no_proposal_reply_after_decision() {
     let h = s
         .packets
         .iter()
-        .find_map(|p| p.proposal.as_ref().map(|(h, _)| *h))
+        .find_map(|p| p.proposal.as_ref().map(|(h, _)| h.clone()))
         .unwrap();
     s.packets.clear();
     let pcs: Vec<_> = (1..4)
@@ -1039,7 +1036,7 @@ fn deterministic_mixed_evidence_trace() {
             votes[1].content.id = Some([9; 32]);
         }
         let mut sparse = vec![None; n];
-        sparse[n - 1] = Some(votes[2]);
+        sparse[n - 1] = Some(votes[2].clone());
         let groups = [
             Group {
                 kind: CertKind::Row { round: r, kind },
@@ -1103,10 +1100,14 @@ fn deterministic_mixed_evidence_trace() {
     assert!(e.is_active());
     // Every third step withholds the host answer. Only the Rule 6 deadlines
     // can time it out. All 128 state/effect digests match the e47278a4 core
-    // with just the two-tick expiry disabled.
+    // with just the two-tick expiry disabled. Re-captured when each member's
+    // identity became its key's hash, which changes every signed vote's bytes,
+    // again when that hash became BLAKE3's, and again when the single-key
+    // identity took a context of its own (`single_key_identity`), and again
+    // when the Rule 6 deadlines met those changes.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "3ab90a2e060960f3928cfca1f9b5853e9a95294d5e3aa95c6c6bd59221ebb11c"
+        "faa943e02ad1a7ec6a62e2786a1b79a9548b9f542883ced3d30c4b17811434c6"
     );
 }
 
@@ -1118,10 +1119,7 @@ fn continuing_control_delivery_does_not_replace_proposal_service() {
     let c = Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            })
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,

@@ -99,10 +99,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
     let members = weights
         .into_iter()
         .enumerate()
-        .map(|(i, weight)| Member {
-            public_key: VerificationKeyBytes::from(&key(i)).into(),
-            weight,
-        })
+        .map(|(i, weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
         .collect();
     let timeouts = Timeouts {
         propose: 30,
@@ -289,7 +286,7 @@ impl Sink for Out {
             assert_eq!(d.intents[vote_index(v.content.kind)], Some(v.content));
             assert_eq!(store.own(v.content.kind), Some(v));
             assert!(v.verify(store.config().unwrap()));
-            self.votes.push(*v);
+            self.votes.push(v.clone());
         }
         if let Some(p) = frame.proposal {
             assert_proposal(&store, p);
@@ -297,7 +294,7 @@ impl Sink for Out {
                 assert_eq!(d.proposal_intent.unwrap().content, p.header.content);
                 assert!(d.proposal_published);
                 assert_eq!(store.own_header(), Some(p.header));
-                self.proposals.push(*p.header);
+                self.proposals.push(p.header.clone());
             }
         }
         if frame.message == Message::Dec {
@@ -317,11 +314,11 @@ impl Sink for Out {
                 .region_rows(region)
                 .iter()
                 .flatten()
-                .copied()
+                .cloned()
                 .collect::<Vec<_>>(),
-            certificate.votes.iter().copied().collect::<Vec<_>>()
+            certificate.votes.iter().cloned().collect::<Vec<_>>()
         );
-        self.decisions.push(*proposal.header);
+        self.decisions.push(proposal.header.clone());
     }
     fn acquire(&mut self, tag: ProposalTag) {
         let store = self.observe();
@@ -432,7 +429,7 @@ fn buffered_barriers_preserve_complete_signing_lock_and_decision_state() {
             assert_eq!(e.view().unwrap().step, Step::Precommit);
             assert_eq!(e.view().unwrap().locked_id, Some(id));
             let saved = disk.loaded().descriptor().unwrap().clone();
-            let own = *e.storage().own(VoteKind::Precommit).unwrap();
+            let own = e.storage().own(VoteKind::Precommit).unwrap().clone();
             let mut e = recover(e.into_storage().into_backend(), 0, emission, &mut out);
             assert_eq!(e.view(), Some(&saved));
             assert_eq!(e.storage().own(VoteKind::Precommit), Some(&own));
@@ -554,7 +551,7 @@ fn staged_body_and_certificate_rows_are_discarded_without_a_barrier() {
     let row = vote(&c, 1, 0, VoteKind::Prevote, Some(h.content.id));
     store.write_body(2, &body).unwrap();
     store.write_header(2, h).unwrap();
-    store.write_region_row(3, 1, Some(row)).unwrap();
+    store.write_region_row(3, 1, Some(row.clone())).unwrap();
     assert_eq!(store.body(2), body);
     assert_eq!(store.region_rows(3)[1], Some(row));
     assert_eq!(disk.count(), count);

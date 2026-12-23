@@ -120,7 +120,8 @@ pub fn block_check_header(
     Ok(())
 }
 
-/// The body checks: bind the transactions to the header, then the block-level subsidy rules.
+/// The body checks: the certificate's signature count, then bind the transactions to the header,
+/// then the block-level subsidy rules.
 ///
 /// The merkle check here is what makes the rest of the block trustworthy — until it passes,
 /// the transactions (and therefore `coinbase_height()`) are not committed to by the PoW'd
@@ -134,6 +135,7 @@ pub fn block_check_body(
     header_height: Height,
 ) -> Result<CheapBlockChecks, BlockVerifyError> {
     let hash = block.hash();
+    // First: the certificate follows the header, and bounding its signatures needs nothing else.
     check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;
 
     let height = block

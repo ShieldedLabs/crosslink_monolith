@@ -86,7 +86,9 @@ fn key(i: usize) -> SigningKey {
 fn roster(n: usize) -> Vec<SortedRosterMember> {
     (0..n)
         .map(|i| SortedRosterMember {
-            pub_key: PubKeyID(VerificationKeyBytes::from(&key(i)).into()),
+            hot_key: tenderlink::engine::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
+            key_version: 0,
+            pub_key: PubKeyID(tenderlink::engine::single_key_identity(&tenderlink::engine::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })
@@ -132,10 +134,7 @@ fn core_config(config: &RuntimeConfig) -> Config {
         config
             .initial_roster
             .iter()
-            .map(|m| Member {
-                public_key: m.pub_key.0,
-                weight: m.stake,
-            })
+            .map(|m| Member { identity: m.pub_key.0, hot_key: m.hot_key.clone(), key_version: m.key_version, weight: m.stake })
             .collect(),
         config.max_body,
         config.rho,
@@ -1083,4 +1082,189 @@ fn empty_roster_observer_does_not_initialize_signing_state() {
         task.abort();
         let _ = task.await;
     });
+}
+
+/// What a run of [`localhost_heights_with_hot_keys`] measured.
+struct HeightsRun {
+    /// From start until the chain holds height 1: connections, keys and the first height.
+    first: Duration,
+    /// From then until it holds the last height.
+    rest: Duration,
+    /// How many heights each node decided and pushed itself, not learnt from the chain.
+    pushed: Vec<u64>,
+    keys: Vec<engine::HotKeys>,
+}
+
+/// Four real localhost runtimes decide consecutive heights with hot keys derived for `scheme`, in
+/// payload mode `mode`. They share one host chain, as nodes that sync blocks do: a node that
+/// falls behind a height reads its decision from the chain instead of waiting for votes nobody
+/// still sends. Each push checks its certificate under the roster's hot keys first.
+fn localhost_heights_with_hot_keys(
+    scheme: zcash_primitives::bft::scheme::Scheme,
+    mode: runtime::PayloadMode,
+    heights: u64,
+) -> HeightsRun {
+    use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, VoteNamespace};
+    let namespace = VoteNamespace([11; 32]);
+    executor().block_on(async {
+        let keys: Vec<_> = (0..4u8)
+            .map(|i| engine::HotKeys::derived([0x40 + i; 32], scheme, [0x50 + i; 32], 0))
+            .collect();
+        let roster: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| SortedRosterMember {
+                pub_key: PubKeyID(k.identity()),
+                hot_key: k.public_key(0).unwrap(),
+                key_version: 0,
+                stake: 1,
+                cumulative_stake: i as u64 + 1,
+            })
+            .collect();
+        let nodes: Vec<_> = (0..4).map(|_| node()).collect();
+        let seeds: Vec<_> = nodes.iter().map(|(_, address)| address.clone()).collect();
+        let chain = Arc::new(Mutex::new((0u64, FatPointerToTFC::null())));
+        let pushed: Vec<_> = (0..4).map(|_| Arc::new(AtomicU64::new(0))).collect();
+        let host_tip = {
+            let roster = roster.clone();
+            move |(height, certificate): &(u64, FatPointerToTFC)| HostTip {
+                height: BftHeight64(*height),
+                certificate: certificate.clone(),
+                next_roster: roster.clone(),
+                next_vote_namespace: namespace,
+            }
+        };
+        let started = Instant::now();
+        let mut tasks = Vec::new();
+        for (i, (transport, _)) in nodes.into_iter().enumerate() {
+            transport.dial_only(seeds.iter().map(STPAddress::connection_key).collect());
+            let peers = seeds
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, a)| a.clone())
+                .collect();
+            // The node's own constants: the fast test ones replay every vote every 60 ms, too
+            // often for votes kilobytes long on loopback STP.
+            let mut config = RuntimeConfig::new(1, roster.clone(), [11; 32], 4, transport, peers);
+            config.payload_mode = mode;
+            let disk = Disk::new(&config);
+            let callbacks = HostCallbacks {
+                propose: ClosureToProposeNewBlock(Arc::new({
+                    let chain = chain.clone();
+                    move || {
+                        let height = chain.lock().unwrap().0 + 1;
+                        Box::pin(async move { Some(value(height as u32)) })
+                    }
+                })),
+                validate: ClosureToValidateProposedBlock(Arc::new(|_| {
+                    Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
+                })),
+                push_decided: ClosureToPushDecidedBlock(Arc::new({
+                    let (chain, roster, host_tip) = (chain.clone(), roster.clone(), host_tip.clone());
+                    let pushed = pushed[i].clone();
+                    move |_, pointer| {
+                        assert!(pointer.validate_signatures_with(&namespace, |i| roster.get(i).map(|m| (m.pub_key, &m.hot_key))));
+                        pushed.fetch_add(1, Ordering::SeqCst);
+                        let mut chain = chain.lock().unwrap();
+                        let height = pointer.get_vote_template().height.0;
+                        if height > chain.0 {
+                            *chain = (height, pointer);
+                        }
+                        let reply = host_tip(&chain);
+                        Box::pin(async move { reply })
+                    }
+                })),
+                read_tip: ClosureToReadDecidedTip(Arc::new({
+                    let (chain, host_tip) = (chain.clone(), host_tip.clone());
+                    move |_| Some(host_tip(&chain.lock().unwrap()))
+                })),
+                update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+                votes_for: Default::default(),
+                access: AccessEngine::default(),
+            };
+            tasks.push(tokio::spawn(runtime::run(keys[i].clone(), disk, config, callbacks)));
+        }
+        let wait = |height: u64| {
+            let chain = chain.clone();
+            tokio::time::timeout(Duration::from_secs(30 + 2 * heights), async move {
+                while chain.lock().unwrap().0 < height {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+        };
+        wait(1).await.expect("no first height");
+        let first = started.elapsed();
+        if wait(heights).await.is_err() {
+            let own: Vec<_> = pushed.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            panic!("chain holds {}; nodes pushed {own:?}", chain.lock().unwrap().0);
+        }
+        let rest = started.elapsed() - first;
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        let pushed = pushed.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+        HeightsRun {
+            first,
+            rest,
+            pushed,
+            keys,
+        }
+    })
+}
+
+fn report_heights(label: &str, heights: u64, run: &HeightsRun) {
+    let signatures: u64 = run.keys.iter().map(|k| k.signatures()).sum();
+    let signing: Duration = run.keys.iter().map(|k| k.signing_time()).sum();
+    eprintln!(
+        "{label}: height 1 after {:?}, then {:?} a height to {heights}; nodes decided {:?} \
+         themselves; {signatures} signatures ({:.1} a node a height), {:?} each (with key derivation)",
+        run.first,
+        run.rest / (heights - 1) as u32,
+        run.pushed,
+        signatures as f64 / 4.0 / heights as f64,
+        signing / signatures.max(1) as u32,
+    );
+}
+
+const HOT_KEY_HEIGHTS: u64 = 20;
+
+fn payload_modes() -> [runtime::PayloadMode; 3] {
+    [
+        runtime::PayloadMode::Inline,
+        runtime::PayloadMode::Outlined,
+        runtime::PayloadMode::Merkle {
+            leaf_bytes: engine::merkle::MIN_LEAF_BYTES,
+        },
+    ]
+}
+
+#[test]
+fn four_real_localhost_finalizers_decide_heights_with_derived_ed25519_hot_keys_in_each_payload_mode() {
+    for mode in payload_modes() {
+        let run = localhost_heights_with_hot_keys(
+            zcash_primitives::bft::scheme::Scheme::Ed25519,
+            mode,
+            HOT_KEY_HEIGHTS,
+        );
+        report_heights(&format!("Ed25519 {mode:?}"), HOT_KEY_HEIGHTS, &run);
+    }
+}
+
+#[test]
+fn four_real_localhost_finalizers_decide_heights_with_hybrid_hot_keys_in_each_payload_mode() {
+    use zcash_primitives::bft::scheme::Scheme;
+    for mode in payload_modes() {
+        let run = localhost_heights_with_hot_keys(Scheme::MlDsa44Ed25519, mode, HOT_KEY_HEIGHTS);
+        report_heights(&format!("hybrid {mode:?}"), HOT_KEY_HEIGHTS, &run);
+    }
+    let key = engine::HotKeys::derived([1; 32], Scheme::MlDsa44Ed25519, [2; 32], 0);
+    let public = key.public_key(0).unwrap();
+    let signature = key.sign(0, b"bench", b"message").unwrap();
+    let started = Instant::now();
+    for _ in 0..100 {
+        assert!(signature.verify(&public, b"bench", b"message"));
+    }
+    eprintln!("hybrid verify: {:?}", started.elapsed() / 100);
 }

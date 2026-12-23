@@ -472,6 +472,27 @@ pub enum ValidateContextError {
     #[error("invalid delegation bond operation: {0}")]
     #[non_exhaustive]
     InvalidDelegationBond(String),
+
+    #[error("hot-key certificate for {identity} has version {key_version}, not above version {in_force} in force")]
+    #[non_exhaustive]
+    StaleHotKeyCertificate {
+        identity: zcash_primitives::bft::PubKeyID,
+        key_version: u64,
+        in_force: u64,
+    },
+
+    #[error("hot-key certificate for {identity} is refused: no active bond targets that identity and its reward bank is empty")]
+    #[non_exhaustive]
+    UnstakedHotKeyCertificate {
+        identity: zcash_primitives::bft::PubKeyID,
+    },
+
+    #[error("finalizer reward conversion is not authorized by finalizer {finalizer}: {reason}")]
+    #[non_exhaustive]
+    UnauthorizedRewardConversion {
+        finalizer: zcash_primitives::bft::PubKeyID,
+        reason: &'static str,
+    },
 }
 
 impl From<sprout::tree::NoteCommitmentTreeError> for ValidateContextError {

@@ -1201,7 +1201,7 @@ fn zip_0233() {
 #[cfg(test)]
 mod staking_action {
     use super::TestUnauthorized;
-    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress};
     use crate::transaction::{
         sighash::{signature_hash, SignableInput},
         txid::{to_txid, BlockTxCommitmentDigester, TxIdDigester},
@@ -1218,10 +1218,7 @@ mod staking_action {
             amount_zats: 100_000,
             unique_pubkey: PUBKEY,
             bond_salt: BondSalt(bond_salt),
-            target_finalizer: FinalizerAddress {
-                pub_key: PubKeyID([0xf0; 32]),
-                sig: TMSig([0u8; 64]),
-            },
+            target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
             signature: BondSignature::NIL,
         }
     }
@@ -1229,7 +1226,7 @@ mod staking_action {
     fn crosslink_digest(action: &StakingAction) -> [u8; 32] {
         let digest = <TxIdDigester as TransactionDigest<Authorized>>::digest_crosslink(
             &TxIdDigester,
-            &Some(*action),
+            &Some(action.clone()),
         );
 
         let mut bytes = [0u8; 32];
@@ -1240,7 +1237,7 @@ mod staking_action {
     fn block_commitment_digest(action: &StakingAction) -> [u8; 32] {
         let digest = <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_crosslink(
             &BlockTxCommitmentDigester,
-            &Some(*action),
+            &Some(action.clone()),
         );
 
         let mut bytes = [0u8; 32];
@@ -1254,7 +1251,7 @@ mod staking_action {
         let action = create_action(SALT);
 
         let mut bytes = Vec::new();
-        StakingAction::write(&Some(action), &mut bytes).expect("serializes");
+        StakingAction::write(&Some(action.clone()), &mut bytes).expect("serializes");
 
         let read = StakingAction::read(&mut bytes.as_slice())
             .expect("deserializes")
@@ -1277,7 +1274,7 @@ mod staking_action {
             amount_zats: 100_000,
             unique_pubkey: BondKey(key),
             bond_salt: BondSalt(salt),
-            target_finalizer: FinalizerAddress { pub_key: PubKeyID([0xf0; 32]), sig: TMSig([0u8; 64]) },
+            target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
             signature: BondSignature(signature),
         };
         let shown = alloc::format!("{}", action);
@@ -1302,7 +1299,7 @@ mod staking_action {
     #[test]
     fn signature_is_outside_the_txid_but_inside_the_block_commitment() {
         let unsigned = create_action(SALT);
-        let mut signed = unsigned;
+        let mut signed = unsigned.clone();
         signed.set_signature(BondSignature([0x5c; 64]));
 
         assert_eq!(crosslink_digest(&unsigned), crosslink_digest(&signed));

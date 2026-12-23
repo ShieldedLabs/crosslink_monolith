@@ -14,22 +14,74 @@ workspace.
 - `bft::finalizer_key_from_node_secret`
 - `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
   `wallet_basic_send` and `wallet_staking_action` RPCs return.
+- `bft::scheme::{derive, SIGNING_KEY_CONTEXT}`
+- `bft::scheme::{Scheme::MlDsa44Ed25519, PublicKey::MlDsa44Ed25519, Signature::MlDsa44Ed25519,
+  SecretKey::MlDsa44Ed25519, HybridPublicKey, HybridSecretKey, PublicKey::ed25519_part, hash,
+  composite_message, HYBRID_LABEL, HYBRID_ED25519_CONTEXT, HYBRID_ML_DSA_CONTEXT,
+  HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES}`: the Ed25519 + ML-DSA-44 hybrid.
+- `bft::scheme::{Scheme::Blincs, Scheme::is_hot, ColdPublicKey, ColdSignature, ColdSecretKey,
+  BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SEED_CONTEXT, Error::ColdSalt,
+  Error::NotHot}`: BLINCS cold keys. `ColdSecretKey` is behind the new `cold-signing` feature.
+- `bft::identity`: `K`, the intent commitment, the identity and the zfinv2 work stamp.
+- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed, node_cold_key}`
+  (`node_cold_key` behind `cold-signing`)
+- `block::Block::{certificate, fat_pointer_to_tfc}`
+- `bft::address::{AddressError, finalizer_address_prefix}`, with `AddressError` re-exported as
+  `bft::AddressError`.
+- `bft::hot_key::{UnsignedHotKeyCertificate, HotKeyCertificate::unsigned}`
+- `bft::cold_sign`: cold-key sign requests and responses and the `ColdSigner` trait
+  (`SeedColdSigner` behind `cold-signing`).
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
-- `bft::SlashForkConfig` config parsing takes only verified 134-character `zfinv1`
-  finalizer addresses, and refuses 64-character hex keys. Serialized rules and BFT
-  blocks still contain only public keys.
 - `bft::FatPointerToBftBlock::try_from_bytes` now decodes valid encodings without
-  panicking and rejects truncated input, trailing bytes, and signature counts above
-  `bft::FAT_POINTER_SIGNATURES_MAX`.
+  panicking and rejects truncated input, trailing bytes, and a signer bitmap whose set
+  bits do not count its signatures.
 
 ### Changed
+- A finalizer reward conversion is signed by the finalizer's hot key through `bft::scheme`:
+  `bft::sign_finalizer_reward_conversion` takes a `bft::scheme::SecretKey`, the chain's genesis
+  block hash and the finalizer and returns a `bft::scheme::TaggedSignature`;
+  `bft::verify_finalizer_reward_conversion` takes the hot key as a `bft::scheme::PublicKey`,
+  the chain and the finalizer; `bft::finalizer_reward_conversion_msg` is the chain, the
+  finalizer, the bond key and the amount, signed under `bft::FINALIZER_REWARD_CONVERSION_CONTEXT`.
+  `transaction::StakingAction::ConvertFinalizerRewardToDelegationBond::finalizer_signature` is a
+  `bft::scheme::TaggedSignature`, encoded as its tag and its scheme's bytes.
+  `bft::FINALIZER_REWARD_CONVERSION_MSG` and `bft::verify_finalizer_reward_conversion_at` are
+  removed.
+- `bft::Certificate` is a fixed 16-byte signer bitmap (`bft::SIGNER_BITMAP_LEN`, one
+  bit for each of `bft::CERTIFICATE_SEATS`, 128) followed by one tagged signature per
+  set bit, with no length prefix; nobody signed is the all-zero bitmap.
+  `bft::FAT_POINTER_SIGNATURES_MAX`, `bft::SIGNER_BITMAP_MAX_LEN` and
+  `bft::signer_bitmap_len` are removed.
+- `block::BlockHeaderData::fat_pointer_to_tfc` is replaced by `block::BlockHeaderData::bft_info`,
+  a `bft::BftInfo`: a block's certificate is the block's (`block::Block::certificate`), not its
+  header's. `block::Block::from_parts` takes the certificate.
 - `transaction::RosterMember::pub_key` and `transaction::StakeTxId::txid` serialize to JSON
   as byte-reversed hex, as `bft::PubKeyID` and txids are shown elsewhere. Their binary
   encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.
 
+- `bft::FinalizerAddress` (now `bft::address::FinalizerAddress`, re-exported) is a zfinv2
+  address: `cold_key_hash` (`K`) and `intent_secret` (`r`), 48 bytes in binary
+  (`FinalizerAddress::{to_bytes, from_bytes, read, write}`) and a bech32m text form under the
+  network's `zcash_protocol::constants::*::HRP_FINALIZER_ADDRESS`
+  (`FinalizerAddress::encode` takes the network; `FinalizerAddress::decode` takes the network and
+  the chain's genesis block hash and returns `Result<_, AddressError>`). The identity it names
+  is `FinalizerAddress::identity` or, checking the work stamp, `FinalizerAddress::checked_identity`.
+  Its JSON is the 48 bytes as hex.
+- `transaction::StakingAction::target_finalizer_pk` is replaced by
+  `transaction::StakingAction::target_finalizer`, which takes the chain's genesis block hash.
+- `transaction::StakingAction::bond_terms` returns the 32 bytes a bond's key derives from (a
+  Create's `K`, a Convert's identity) in place of a `bft::PubKeyID`.
+- `transaction::StakingActionRequest::{CreateNewDelegationBond, RetargetDelegationBond}` carry
+  the target as a finalizer address's text form (`String`).
+- `transaction::RosterMember`'s binary encoding carries a member's finalizer address as its 48
+  bytes, read back without a check.
+
 ### Removed
+- `bft::FINALIZER_ADDRESS_MSG`, `bft::small_order_finalizer_keys_refused_at` and
+  `bft::FinalizerAddress::{pub_key, sig, create, verify, verify_at, verify_on, of_identity,
+  is_identity_form, decode_and_verify}`: zfinv1 addresses.
 - `bft::finalizer_key_from_seed`. Use `bft::finalizer_key_from_node_secret` with a 32-byte secret.
 - `bft::serde_as::pub_key_id_stored_hex` and `bft::serde_as::txid_stored_hex`, which nothing
   uses any more.

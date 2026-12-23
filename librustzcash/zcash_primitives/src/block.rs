@@ -386,12 +386,13 @@ impl Block {
     #[cfg(feature = "test-dependencies")]
     pub fn from_parts(
         header: BlockHeader,
+        fat_pointer_to_tfc: bft::FatPointerToTFC,
         vtx: NonEmpty<Transaction>,
         claimed_height: BlockHeight,
     ) -> Self {
         Block {
             header,
-            fat_pointer_to_tfc: bft::FatPointerToTFC::null(),
+            fat_pointer_to_tfc,
             vtx,
             claimed_height,
         }
@@ -436,10 +437,18 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, BlockHeader};
+    use super::{Block, BlockHeader, Digest, Sha256};
+    use crate::bft::{
+        scheme, BftHeight64, BftInfo, Certificate, PubKeyID, TFCHash, Vote, VoteNamespace,
+        VOTE_SIGNATURE_CONTEXT,
+    };
     use alloc::vec::Vec;
     use zcash_protocol::consensus::MAIN_NETWORK;
 
+    /// Zcash mainnet block 415,000 as upstream Zcash encodes it: its header (the first
+    /// [`HEADER_415000_LEN`] bytes), then its one transaction, the coinbase. A header below
+    /// version 5 carries no fat pointer, so Crosslink reads this block as it is, and
+    /// [`crosslink_block_415000`] builds a Crosslink block from its parts.
     const BLOCK_MAINNET_415000: [u8; 1640] = [
         0x04, 0x00, 0x00, 0x00, 0x52, 0x74, 0xb4, 0x3b, 0x9e, 0x4a, 0xd8, 0xf4, 0x3e, 0x93, 0xf7,
         0x84, 0x63, 0xd2, 0x4d, 0xcf, 0xe5, 0x31, 0xae, 0xb4, 0x71, 0x98, 0x19, 0xf4, 0xf9, 0x7f,
@@ -553,15 +562,72 @@ mod tests {
         0x00, 0x00, 0x00, 0x00, 0x00,
     ];
 
+    /// The length of mainnet block 415,000's header, a Zcash header, as a Crosslink header is.
+    const HEADER_415000_LEN: usize = 1487;
+    const HASH_415000: &str = "0000000001ab37793ce771262b2ffa082519aa3fe891250a1adb43baaf856168";
+
+    /// The precommit the test block's fat pointer cites, without its signer.
+    fn cited_vote() -> Vote {
+        Vote {
+            validator_address: PubKeyID([0; 32]),
+            value: TFCHash([5; 32]),
+            height: BftHeight64(40),
+            typ: true,
+            round: 1,
+        }
+    }
+
+    fn cited_bft_info() -> BftInfo {
+        let vote = cited_vote();
+        BftInfo::from_parts(vote.value, vote.height, vote.round as u32)
+    }
+
+    /// The signers of the test block's certificate: a roster position, and the key that signs
+    /// there, of each scheme a hot key can have. Positions 0 and 9 sign with hybrid keys, 5 with
+    /// Ed25519.
+    fn signers() -> Vec<(usize, scheme::SecretKey)> {
+        [(0, scheme::Scheme::MlDsa44Ed25519), (5, scheme::Scheme::Ed25519), (9, scheme::Scheme::MlDsa44Ed25519)]
+            .into_iter()
+            .map(|(position, scheme)| {
+                let key = scheme::SecretKey::derive(scheme, &[position as u8 + 1; 32], 0).unwrap();
+                (position, key)
+            })
+            .collect()
+    }
+
+    /// Each signer's identity, named by its key's Ed25519 part as the test roster has it.
+    fn identity(key: &scheme::SecretKey) -> PubKeyID {
+        PubKeyID(key.public_key().ed25519_part())
+    }
+
+    /// A Crosslink block, and the certificate it carries. Its coinbase is mainnet block
+    /// 415,000's ([`BLOCK_MAINNET_415000`]), so its height is known: that block's header with
+    /// version 5, then its fat pointer, the `bft_info` of [`cited_vote`] and a certificate of
+    /// [`signers`]' tagged signatures of that vote, then 415,000's transactions. The signatures
+    /// are deterministic, so the bytes are the same on every run.
+    fn crosslink_block_415000() -> (Vec<u8>, Certificate) {
+        let signed = signers().into_iter().map(|(position, key)| {
+            let vote = Vote { validator_address: identity(&key), ..cited_vote() };
+            let signed_bytes = VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes());
+            let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap();
+            (position, scheme::TaggedSignature::from(&signature))
+        });
+        let certificate = Certificate::from_signers(signed).unwrap();
+
+        let mut bytes = BLOCK_MAINNET_415000[..HEADER_415000_LEN].to_vec();
+        bytes[..4].copy_from_slice(&5u32.to_le_bytes());
+        bytes.extend_from_slice(&cited_bft_info().0);
+        certificate.write(&mut bytes).unwrap();
+        bytes.extend_from_slice(&BLOCK_MAINNET_415000[HEADER_415000_LEN..]);
+        (bytes, certificate)
+    }
+
     #[test]
     fn header_read_write() {
-        let header_mainnet_415000 = &BLOCK_MAINNET_415000[..1487];
+        let header_mainnet_415000 = &BLOCK_MAINNET_415000[..HEADER_415000_LEN];
 
         let header = BlockHeader::read(header_mainnet_415000).unwrap();
-        assert_eq!(
-            format!("{}", header.hash()),
-            "0000000001ab37793ce771262b2ffa082519aa3fe891250a1adb43baaf856168"
-        );
+        assert_eq!(format!("{}", header.hash()), HASH_415000);
         let mut encoded = Vec::with_capacity(header_mainnet_415000.len());
         header.write(&mut encoded).unwrap();
         assert_eq!(header_mainnet_415000, &encoded[..]);
@@ -570,15 +636,57 @@ mod tests {
     #[test]
     fn block_read_write() {
         let block = Block::read(&BLOCK_MAINNET_415000[..], &MAIN_NETWORK).unwrap();
-        assert_eq!(
-            format!("{}", block.header().hash()),
-            "0000000001ab37793ce771262b2ffa082519aa3fe891250a1adb43baaf856168"
-        );
+        assert_eq!(format!("{}", block.header().hash()), HASH_415000);
         assert_eq!(block.claimed_height(), 415000.into());
         assert_eq!(block.vtx().len(), 1);
+        assert_eq!(block.fat_pointer_to_tfc(), &crate::bft::FatPointerToTFC::null());
 
         let mut encoded = Vec::with_capacity(BLOCK_MAINNET_415000.len());
         block.write(&mut encoded).unwrap();
         assert_eq!(&BLOCK_MAINNET_415000[..], &encoded[..]);
+    }
+
+    /// A header of version 5 is still a Zcash header, hashed whole; its block carries the fat
+    /// pointer between the header and the transactions.
+    #[test]
+    fn crosslink_block_read_write() {
+        let (block_bytes, certificate) = crosslink_block_415000();
+
+        let block = Block::read(&block_bytes[..], &MAIN_NETWORK).unwrap();
+        let header_bytes = &block_bytes[..HEADER_415000_LEN];
+        let mut encoded_header = Vec::with_capacity(HEADER_415000_LEN);
+        block.header().write(&mut encoded_header).unwrap();
+        assert_eq!(header_bytes, &encoded_header[..]);
+        let mut sha256d = [0u8; 32];
+        sha256d.copy_from_slice(&Sha256::digest(Sha256::digest(header_bytes)));
+        assert_eq!(block.header().hash().0, sha256d);
+        assert_eq!(block.claimed_height(), 415000.into());
+        assert_eq!(block.vtx().len(), 1);
+        assert_eq!(block.fat_pointer_to_tfc().bft_info(), cited_bft_info());
+        let certificate_read = &block.fat_pointer_to_tfc().certificate;
+        assert_eq!(certificate_read, &certificate);
+        assert_eq!(certificate_read.positions().collect::<Vec<_>>(), [0, 5, 9]);
+        let schemes: Vec<_> = certificate_read.signatures().iter().map(|s| s.scheme()).collect();
+        assert_eq!(
+            schemes,
+            [scheme::Scheme::MlDsa44Ed25519, scheme::Scheme::Ed25519, scheme::Scheme::MlDsa44Ed25519]
+        );
+
+        // The certificate read back certifies the pointer's `bft_info` under the signers' keys.
+        let roster: Vec<(usize, PubKeyID, scheme::PublicKey)> = signers()
+            .iter()
+            .map(|(position, key)| (*position, identity(key), key.public_key()))
+            .collect();
+        let member = |position| {
+            roster
+                .iter()
+                .find(|(at, _, _)| *at == position)
+                .map(|(_, identity, key)| (*identity, key))
+        };
+        assert!(block.fat_pointer_to_tfc().validate_signatures_with(&VoteNamespace::NIL, member));
+
+        let mut encoded = Vec::with_capacity(block_bytes.len());
+        block.write(&mut encoded).unwrap();
+        assert_eq!(block_bytes, encoded);
     }
 }

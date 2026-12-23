@@ -3,26 +3,27 @@
 //! them, however it is made, fails here first.
 
 use zcash_primitives::bft::{
-    BftHeight64, TFCHash, ConflictingQuorum, FatPointerSignature, FatPointerToTFC, FinalizerAddress,
-    FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
+    BftHeight64, TFCHash, Certificate, ConflictingQuorum, FatPointerToTFC,
+    FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus,
 };
-use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
+use zcash_primitives::transaction::{StakeTxId, TxId};
 use zebra_chain::amount::Amount;
 use zebra_state::crosslink::TFLBlockFinality;
 
-use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusResponse, TFLStakerZec};
+use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusResponse, TFLRosterMember, TFLStakerZec};
 
-/// A 2-signer pointer with fixed placeholder signatures; JSON does not check them.
+/// A mainnet finalizer address's text form (`zcash_primitives::bft::address`'s known answer). JSON
+/// carries the text the RPC wrote; it does not decode it.
+const ADDRESS_TEXT: &str = "zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl";
+
+/// A 2-signer pointer with fixed placeholder signatures at positions 0 and 1; JSON does not check
+/// them.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    FatPointerToTFC::from_parts(
-        TFCHash([0x5a; 32]),
-        BftHeight64(9),
-        2,
-        &[
-            FatPointerSignature { pub_key: PubKeyID(std::array::from_fn(|i| i as u8)), vote_signature: [0xaa; 64] },
-            FatPointerSignature { pub_key: PubKeyID([0x02; 32]), vote_signature: [0xbb; 64] },
-        ],
-    )
+    let signed = [
+        (0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xaa; 64])),
+        (1, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xbb; 64])),
+    ];
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::from_signers(signed).unwrap())
 }
 
 /// `getbondinfo` for each status code the state sends: 0 active, 1 unbonding, 2 withdrawn,
@@ -45,32 +46,32 @@ fn kat_json_tfl_staker_zec() {
 }
 
 /// `get_tfl_roster_zats` and `get_tfl_roster_with_addresses`: one member without and one with a
-/// finalizer address, whose JSON form is the `zfinv1` string. Keys and txids are reversed hex.
+/// finalizer address, in its network's text form. Identities and txids are reversed hex.
 #[test]
 fn kat_json_roster_members() {
     let roster = vec![
-        RosterMember {
+        TFLRosterMember {
             pub_key: PubKeyID(std::array::from_fn(|i| i as u8)),
             voting_power: 1_000_000_000,
             txids: vec![StakeTxId { txid: TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8)), zats: 1_000_000_000 }],
             finalizer_address: None,
         },
-        RosterMember {
+        TFLRosterMember {
             pub_key: PubKeyID([0x2d; 32]),
             voting_power: 500_000_000,
             txids: Vec::new(),
-            finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID([0x2d; 32]), sig: TMSig([0x3c; 64]) }),
+            finalizer_address: Some(ADDRESS_TEXT.to_string()),
         },
     ];
-    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfinv1LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS08PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}]"#);
+    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl"}]"#);
 }
 
 /// `get_tfl_fat_pointer_to_bft_chain_tip`, null and 2-signer: the template as a byte array and
 /// each signer's key as a reversed-hex string.
 #[test]
 fn kat_json_fat_pointer() {
-    assert_eq!(serde_json::to_string(&FatPointerToTFC::null()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signatures":[]}"#);
-    assert_eq!(serde_json::to_string(&kat_fat_pointer()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,9,0,0,0,0,0,0,0,2,0,0,128],"signatures":[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","vote_signature":[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170]},{"pub_key":"0202020202020202020202020202020202020202020202020202020202020202","vote_signature":[187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187]}]}"#);
+    assert_eq!(serde_json::to_string(&FatPointerToTFC::null()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"certificate":{"signers":"00000000000000000000000000000000","signatures":[]}}"#);
+    assert_eq!(serde_json::to_string(&kat_fat_pointer()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,9,0,0,0,0,0,0,0,2,0,0,128],"certificate":{"signers":"03000000000000000000000000000000","signatures":[[1,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170],[1,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187]]}}"#);
 }
 
 /// `get_tfl_block_finality_from_hash` and `get_tfl_tx_finality_from_hash`: the variant name as a
@@ -84,7 +85,7 @@ fn kat_json_tfl_block_finality() {
 }
 
 /// `get_tfl_recency_status` with one finalizer, which is keyed by its reversed-hex public key,
-/// and one conflicting quorum. `finalizer_addresses`, last, maps that key to its `zfinv1` address
+/// and one conflicting quorum. `finalizer_addresses`, last, maps that identity to its address text
 /// or to null; every other field is the snapshot's own.
 #[test]
 fn kat_json_tfl_recency_status() {
@@ -116,12 +117,12 @@ fn kat_json_tfl_recency_status() {
             other_signers: vec![PubKeyID([0x44; 32])],
         }],
     };
-    let address = FinalizerAddress { pub_key: PubKeyID([0x01; 32]), sig: TMSig([0x3c; 64]) };
+    let address = ADDRESS_TEXT.to_string();
     let response = |address| TFLRecencyStatusResponse {
         status: status.clone(),
         finalizer_addresses: [(PubKeyID([0x01; 32]), address)].into_iter().collect(),
     };
-    assert_eq!(serde_json::to_string(&response(Some(address))).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}],"finalizer_addresses":{"0101010101010101010101010101010101010101010101010101010101010101":"zfinv1AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}}"#);
+    assert_eq!(serde_json::to_string(&response(Some(address))).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}],"finalizer_addresses":{"0101010101010101010101010101010101010101010101010101010101010101":"zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl"}}"#);
     // An address the chain has not revealed is null.
     let unrevealed = serde_json::to_value(response(None)).unwrap();
     assert_eq!(unrevealed["finalizer_addresses"], serde_json::json!({ "0101010101010101010101010101010101010101010101010101010101010101": null }));

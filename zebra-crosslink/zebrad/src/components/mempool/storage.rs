@@ -96,6 +96,11 @@ pub enum SameEffectsTipRejectionError {
         "transaction rejected because another transaction in the mempool already converts its finalizer's reward bank"
     )]
     RewardBankConflict,
+
+    #[error(
+        "transaction removed because a hot-key certificate of a higher version for the same identity replaced it"
+    )]
+    SupersededHotKeyCertificate,
 }
 
 /// Transactions rejected based only on their effects (spends, outputs, transaction header).
@@ -455,22 +460,29 @@ impl Storage {
 
         // Then, we try to insert into the pool. If this fails the transaction is rejected.
         let mut result = Ok(unmined_tx_id);
-        if let Err(rejection_error) = self.verified.insert(
+        match self.verified.insert(
             tx,
             spent_mempool_outpoints,
             &mut self.pending_outputs,
             height,
         ) {
-            tracing::debug!(
-                ?tx_id,
-                ?rejection_error,
-                stored_transaction_count = ?self.verified.transaction_count(),
-                "insertion error for transaction",
-            );
+            Ok(replaced) => {
+                for replaced in replaced {
+                    self.reject(replaced.transaction.id, SameEffectsTipRejectionError::SupersededHotKeyCertificate.into());
+                }
+            }
+            Err(rejection_error) => {
+                tracing::debug!(
+                    ?tx_id,
+                    ?rejection_error,
+                    stored_transaction_count = ?self.verified.transaction_count(),
+                    "insertion error for transaction",
+                );
 
-            // We could return here, but we still want to check the mempool size
-            self.reject(unmined_tx_id, rejection_error.clone().into());
-            result = Err(rejection_error.into());
+                // We could return here, but we still want to check the mempool size
+                self.reject(unmined_tx_id, rejection_error.clone().into());
+                result = Err(rejection_error.into());
+            }
         }
 
         // Once inserted, we evict transactions over the pool size limit per [ZIP-401];
@@ -958,7 +970,9 @@ impl Storage {
 }
 
 /// Returns how `a` and `b` conflict, if they do: the same check as [`Storage::conflict`], between
-/// two transactions instead of one and the mempool.
+/// two transactions instead of one and the mempool, and the same both ways round. Two hot-key
+/// certificates for one identity conflict only at one version: of two different versions the
+/// mempool keeps the higher, whichever it is given first.
 pub fn transactions_conflict(a: &UnminedTx, b: &UnminedTx) -> Option<SameEffectsTipRejectionError> {
     fn overlap<T: Eq + std::hash::Hash>(a: impl Iterator<Item = T>, mut b: impl Iterator<Item = T>) -> bool {
         let a: HashSet<T> = a.collect();
@@ -974,6 +988,14 @@ pub fn transactions_conflict(a: &UnminedTx, b: &UnminedTx) -> Option<SameEffects
         return Some(SameEffectsTipRejectionError::SpendConflict);
     }
     let (a, b) = (a.staking_action()?, b.staking_action()?);
+    match (a.hot_key_certificate(), b.hot_key_certificate()) {
+        (Some(a), Some(b)) => {
+            return (a.identity() == b.identity() && a.key_version == b.key_version)
+                .then_some(SameEffectsTipRejectionError::BondActionConflict);
+        }
+        (Some(_), None) | (None, Some(_)) => return None,
+        (None, None) => {}
+    }
     if a.bond_key() == b.bond_key() {
         return Some(SameEffectsTipRejectionError::BondActionConflict);
     }

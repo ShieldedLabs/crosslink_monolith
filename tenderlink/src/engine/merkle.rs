@@ -15,7 +15,7 @@
 //! body length, leaf size and tree position. Only the tree stores O(leaves)
 //! hashes; it owns no body bytes. Verification allocates nothing.
 
-use ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
+use super::{HotKeys, Member, Sig, keys};
 use std::{fmt, ops::Range};
 
 pub type Hash = [u8; 32];
@@ -571,10 +571,11 @@ pub struct HolderContext {
 /// context, but cannot establish that its root corresponds to its chain body ID.
 /// Roster membership, holder authorization and exact-header authentication are
 /// the runtime's responsibility; this helper changes no chain signing format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HolderAttestation {
+    /// The holder's identity.
     pub holder: [u8; 32],
-    pub signature: [u8; 64],
+    pub signature: Sig,
 }
 
 fn holder_message(context: &HolderContext, manifest: &Manifest, holder: &[u8; 32]) -> Hash {
@@ -593,38 +594,49 @@ fn holder_message(context: &HolderContext, manifest: &Manifest, holder: &[u8; 32
 }
 
 impl HolderAttestation {
+    /// Signs with `key`'s version-`key_version` key, which must be the one the holder's roster
+    /// entry names.
     pub fn sign(
         context: &HolderContext,
         manifest: &Manifest,
-        key: &SigningKey,
+        key: impl Into<HotKeys>,
+        key_version: u64,
         max_body: usize,
     ) -> Result<Self> {
         manifest.validate(max_body)?;
-        let holder = VerificationKeyBytes::from(key).into();
-        let signature = key.sign(&holder_message(context, manifest, &holder)).into();
+        let key = key.into();
+        let holder = key.identity();
+        let signature = key
+            .sign(
+                key_version,
+                keys::context::MERKLE_HOLDER,
+                &holder_message(context, manifest, &holder),
+            )
+            .map_err(|_| Error::Holder)?;
         Ok(Self { holder, signature })
     }
 
-    /// `authenticated_holder` must be a key the runtime has authenticated and
+    /// `authenticated_holder` must be a member the runtime has authenticated and
     /// admitted in the active roster, not a copy of this untrusted claim's key.
     pub fn verify(
         &self,
         context: &HolderContext,
         manifest: &Manifest,
-        authenticated_holder: &[u8; 32],
+        authenticated_holder: &Member,
         max_body: usize,
     ) -> Result<()> {
         manifest.validate(max_body)?;
-        if &self.holder != authenticated_holder {
+        if self.holder != authenticated_holder.identity {
             return Err(Error::Holder);
         }
-        let key = VerificationKey::try_from(VerificationKeyBytes::from(self.holder))
-            .map_err(|_| Error::Holder)?;
-        key.verify(
-            &Signature::from(self.signature),
+        if !self.signature.verify(
+            &authenticated_holder.hot_key,
+            keys::context::MERKLE_HOLDER,
             &holder_message(context, manifest, &self.holder),
-        )
-        .map_err(|_| Error::Signature)
+        ) {
+            return Err(Error::Signature);
+        }
+        Ok(())
     }
 }
 
@@ -644,10 +656,11 @@ impl HolderAttestation {
 /// the root and claimed body ID describe the same bytes, nor that the body is
 /// canonical or host-valid. Reconstructed bytes still require the existing keyed
 /// chain body-ID check and canonical/host validation before consensus admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposerAttestation {
+    /// The proposer's identity.
     pub proposer: [u8; 32],
-    pub signature: [u8; 64],
+    pub signature: Sig,
 }
 
 fn proposer_message(context: &HolderContext, manifest: &Manifest, proposer: &[u8; 32]) -> Hash {
@@ -666,17 +679,27 @@ fn proposer_message(context: &HolderContext, manifest: &Manifest, proposer: &[u8
 }
 
 impl ProposerAttestation {
-    /// Sign bounded geometry without allocating a tree or body. The caller must
-    /// establish the exact header, proposer role and manifest/body relationship.
+    /// Sign bounded geometry without allocating a tree or body, with `key`'s
+    /// version-`key_version` key, the one the proposer's roster entry names. The
+    /// caller must establish the exact header, proposer role and manifest/body
+    /// relationship.
     pub fn sign(
         context: &HolderContext,
         manifest: &Manifest,
-        key: &SigningKey,
+        key: impl Into<HotKeys>,
+        key_version: u64,
         max_body: usize,
     ) -> Result<Self> {
         manifest.validate(max_body)?;
-        let proposer = VerificationKeyBytes::from(key).into();
-        let signature = key.sign(&proposer_message(context, manifest, &proposer)).into();
+        let key = key.into();
+        let proposer = key.identity();
+        let signature = key
+            .sign(
+                key_version,
+                keys::context::MERKLE_PROPOSER,
+                &proposer_message(context, manifest, &proposer),
+            )
+            .map_err(|_| Error::Proposer)?;
         Ok(Self {
             proposer,
             signature,
@@ -691,19 +714,20 @@ impl ProposerAttestation {
         &self,
         context: &HolderContext,
         manifest: &Manifest,
-        expected_proposer: &[u8; 32],
+        expected_proposer: &Member,
         max_body: usize,
     ) -> Result<()> {
         manifest.validate(max_body)?;
-        if &self.proposer != expected_proposer {
+        if self.proposer != expected_proposer.identity {
             return Err(Error::Proposer);
         }
-        let key = VerificationKey::try_from(VerificationKeyBytes::from(self.proposer))
-            .map_err(|_| Error::Proposer)?;
-        key.verify(
-            &Signature::from(self.signature),
+        if !self.signature.verify(
+            &expected_proposer.hot_key,
+            keys::context::MERKLE_PROPOSER,
             &proposer_message(context, manifest, &self.proposer),
-        )
-        .map_err(|_| Error::Signature)
+        ) {
+            return Err(Error::Signature);
+        }
+        Ok(())
     }
 }

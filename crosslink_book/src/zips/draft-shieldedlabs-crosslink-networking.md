@@ -479,10 +479,16 @@ message (type byte 0x44) for its finalized tip, the tip of the chain it no longe
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | Height | 4 | unsigned integer | The height of the tip. 0 means that the sender has no proof to offer, and nothing follows. |
-| Header | variable | length and header | A 4-byte length and the block header of the tip in its consensus serialization. |
+| Header | variable | length, header and opening | A 4-byte length, then the block header of the tip in its consensus serialization, then its opening. |
 | Authorizing data root | 32 | byte string | The block's authorizing data root, which the header commits to together with the history tree root. |
 | Root count | 1 | unsigned integer | The number of history trees that lead to the tip: one for each network upgrade at or after the first that has a history tree, as of ZIP 221. |
 | Roots | variable | length and node | For each tree, a 2-byte length and the root node in the serialization of ZIP 221 for that upgrade. |
+
+The opening is what the header's block commitments take of the block beyond the header. Where the
+block commits to a certificate history, it is that history's 32-byte root. Otherwise, for a header
+of version 5 or above, it is 92 bytes: the fat pointer's fixed part, its bitmap, and the 32-byte
+digest of the rest of the fat pointer that the block commitments take
+[^crosslink-finality-block-commitments]. For an earlier header it is empty.
 
 A receiver checks the claim before it asks for any sample: that there is one root for each upgrade,
 that each root covers exactly the heights of its upgrade's tree, that the header carries valid proof
@@ -518,7 +524,8 @@ The prover answers with a proof message (type byte 0x46), on the bulk channel:
 | Count | 2 | unsigned integer | The number of samples; 0 if the prover cannot prove that tip. |
 | Samples | variable | samples | Each as below. |
 
-A sample is the block's height (4 bytes), its header (a 4-byte length and the serialization), its
+A sample is the block's height (4 bytes), its header (a 4-byte length, the serialization and the
+opening, as in a tip), its
 authorizing data root (32 bytes), its leaf (a 2-byte length and the node), and a path (a 1-byte
 count and that many nodes, each a 2-byte length and the node).
 
@@ -551,17 +558,14 @@ follow such a chain, even a heavier one.
 ## Peer identity and handshake
 
 Each node has an STP key, which is its identity as a peer. A node that holds a voting key shows it
-to each peer, on each connection, with a finalizer hello. The hello is one message and has no
-acknowledgement.
-
-| Field | Size (bytes) | Type | Meaning |
-|---|---|---|---|
-| Tag | 1 | byte | 0xB0. |
-| Version | 1 | unsigned integer | 1. |
-| Voting key | 32 | Ed25519 public key | The voting key the sender holds. |
-| Signature | 64 | Ed25519 signature | By the voting key, over the 32 bytes that BLAKE3 key derivation gives from the connection's 64-byte handshake hash, with a context string. |
-
-The finalizer hello is 98 bytes.
+to each peer, on each connection, with a finalizer hello (tag 0xB0): one message, with no
+acknowledgement, that names the sender's finalizer identity and hot key and is signed by that key
+over the connection's handshake hash. Its encoding, which hellos a receiver accepts, and which
+connection a receiver uses when several show the same member of its voting roster
+[^crosslink-staking-voting-roster] are specified by the finalizer discovery and connections of
+Crosslink: BFT Protocol [^crosslink-bft-protocol-finalizer-discovery-and-connections].
+A connection whose hello the receiver accepted has the BFT identity of that roster member; any other
+connection has none.
 
 TODO: The context string of the hello, and the encodings of the key and signature under the post-quantum voting keys.
 
@@ -570,19 +574,7 @@ Rules:
 - **H1.** A node that holds a voting key MUST send a finalizer hello on every connection it holds.
   It SHOULD send it again from time to time, about once a second, so that a peer that started
   tracking the connection late, or lost its state, learns the key.
-- **H2.** A receiver of a finalizer hello MUST ignore it if its length is not 98 bytes, its tag or
-  version is not as above, its key is the receiver's own voting key, its key is not a valid Ed25519
-  key, or its signature does not verify against the receiver's own handshake hash of the connection.
-- **H3.** A receiver that accepts a hello records the key as the connection's key, and treats the
-  connection as that of the member of its current voting roster [^crosslink-staking-voting-roster]
-  whose hot key it is. If the key is on no seat, the connection has no BFT identity and the receiver
-  ignores every BFT-family message from it.
-- **H4.** A receiver MUST hold at most one connection for each seat, and ignores a hello for a seat
-  that another connection holds. A receiver MUST ignore a hello with a key other than the one it
-  already recorded for the connection.
-- **H5.** A receiver MUST ignore every BFT-family message, other than a finalizer hello, from a
-  connection that has no BFT identity.
-- **H6.** A receiver forgets the identity of a connection when the connection closes, when a new
+- **H2.** A receiver forgets the identity of a connection when the connection closes, when a new
   handshake replaces it, and when a change of voting roster removes its seat.
 
 The hello says that the sender holds the voting key. A node learns a finalizer's address as it
@@ -592,7 +584,7 @@ key on a connection only after a hello.
 ## BFT messages
 
 Messages in the BFT family have a first byte whose highest bit is 1; the byte is the tag. The tag is
-followed by a version byte, 1. Three tags are used.
+followed by a version byte, 2. Three tags are used.
 
 | Tag | Name | Channel | Meaning |
 |---|---|---|---|
@@ -776,6 +768,8 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 [^crosslink-finality-encoding-of-a-trailing-finality-certificate]: [Draft ZIP: Crosslink: Trailing Finality, section "Encoding of a trailing finality certificate"](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate)
 
 [^crosslink-finality-fat-pointer]: [Draft ZIP: Crosslink: Trailing Finality, section "Fat pointer"](draft-shieldedlabs-crosslink-finality.md#fat-pointer)
+
+[^crosslink-finality-block-commitments]: [Draft ZIP: Crosslink: Trailing Finality, section "Block commitments"](draft-shieldedlabs-crosslink-finality.md#block-commitments)
 
 [^crosslink-finality-conflicting-trailing-finality-certificates]: [Draft ZIP: Crosslink: Trailing Finality, section "Conflicting trailing finality certificates"](draft-shieldedlabs-crosslink-finality.md#conflicting-trailing-finality-certificates)
 

@@ -339,23 +339,20 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     }
 }
 
+pub use zcash_primitives::bft::{BFT_INFO_SIZE, SIGNER_BITMAP_LEN};
+
 /// `H(bft_info ‖ K ‖ S)`, with `bft_info` the BFT block hash, height and round, `K`
 /// [`fat_pointer_signers_digest`] and `S` [`fat_pointer_signatures_digest`].
 ///
 /// A local name for one exact certificate, used by traces and the non-finalized backup. No
 /// consensus rule reads it.
 pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
-    let signers: Vec<block::PubKeyID> = fat_pointer
-        .signatures
-        .iter()
-        .map(|signature| signature.pub_key)
-        .collect();
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrCmt")
         .to_state()
-        .update(&fat_pointer.vote_for_block_without_finalizer_public_key)
-        .update(&fat_pointer_signers_digest(&signers))
+        .update(&fat_pointer.bft_info().0)
+        .update(&fat_pointer_signers_digest(fat_pointer.certificate.signer_bitmap()))
         .update(&fat_pointer_signatures_digest(fat_pointer))
         .finalize()
         .as_bytes()
@@ -363,29 +360,26 @@ pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
         .expect("32 byte array")
 }
 
-/// `K`: BLAKE2b-256 of the signer count (`u16`, little-endian) and each signer's 32-byte public
-/// key, in pointer order.
-pub fn fat_pointer_signers_digest(signers: &[block::PubKeyID]) -> [u8; 32] {
-    let count = u16::try_from(signers.len()).expect("a fat pointer has at most u16::MAX signers");
-    let mut state = blake2b_simd::Params::new()
+/// `K`: BLAKE2b-256 of the certificate's 16-byte signer bitmap over the roster's positions.
+pub fn fat_pointer_signers_digest(signer_bitmap: &[u8; SIGNER_BITMAP_LEN]) -> [u8; 32] {
+    blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrKey")
-        .to_state();
-    state.update(&count.to_le_bytes());
-    for signer in signers {
-        state.update(&signer.0);
-    }
-    state.finalize().as_bytes().try_into().expect("32 byte array")
+        .hash(signer_bitmap)
+        .as_bytes()
+        .try_into()
+        .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the 64-byte signatures alone, in pointer order. `K` fixes their count.
+/// `S`: BLAKE2b-256 of the tagged signatures alone, in roster order. `K` fixes their count, and
+/// each signature's tag fixes its length.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let mut state = blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrSig")
         .to_state();
-    for signature in &fat_pointer.signatures {
-        state.update(&signature.vote_signature);
+    for signature in fat_pointer.certificate.signatures() {
+        state.update(signature.as_bytes());
     }
     state.finalize().as_bytes().try_into().expect("32 byte array")
 }

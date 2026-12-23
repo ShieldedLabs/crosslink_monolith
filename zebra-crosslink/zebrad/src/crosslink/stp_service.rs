@@ -196,7 +196,13 @@ pub fn printed_addresses(listen: SocketAddr, public_ip: Option<IpAddr>, keypair:
 }
 
 /// The node's finalizer (tenderlink) signing key.
-pub type FinalizerKey = ed25519_zebra::SigningKey;
+#[derive(Clone)]
+pub struct FinalizerKey {
+    /// The identity's hot keys and the cold key that certifies them.
+    pub keys: zebra_state::new_network::bft::NodeFinalizerKeys,
+    /// The network's genesis block hash, which a hot-key certificate names.
+    pub chain_id: [u8; 32],
+}
 
 /// What the STP service needs from zebrad.
 pub struct StpSetup {
@@ -206,8 +212,8 @@ pub struct StpSetup {
     pub control_keys: Vec<Vec<u8>>,
     /// Sent to every `Discover`.
     pub discovery: Discovery,
-    /// The node's finalizer (tenderlink signing) key; it never leaves the node.
-    pub finalizer_key: Option<ed25519_zebra::SigningKey>,
+    /// The node's finalizer keys; they never leave the node.
+    pub finalizer_key: Option<FinalizerKey>,
     /// The best chain tip, whose changes push visualizer updates.
     pub latest_chain_tip: zebra_state::LatestChainTip,
 }
@@ -278,6 +284,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
         discovery: setup.discovery,
         finalizer_key: setup.finalizer_key,
         latest_chain_tip: setup.latest_chain_tip,
+        cold_requests: PendingColdRequests::default(),
     });
     let service_thread = {
         let stop = stop.clone();
@@ -369,8 +376,40 @@ struct Shared {
     handle: NodeHandle,
     control_keys: Vec<Vec<u8>>,
     discovery: Discovery,
-    finalizer_key: Option<ed25519_zebra::SigningKey>,
+    finalizer_key: Option<FinalizerKey>,
     latest_chain_tip: zebra_state::LatestChainTip,
+    cold_requests: PendingColdRequests,
+}
+
+/// How many prepared cold sign requests a node keeps unanswered; the oldest goes first.
+const MAX_PENDING_COLD_REQUESTS: usize = 16;
+
+/// The cold sign requests this node prepared and has not had answered, newest last, at most
+/// [MAX_PENDING_COLD_REQUESTS]: a response names its request only by digest. A restart forgets
+/// them, and preparing again makes the same request, which the same response answers.
+#[derive(Default)]
+struct PendingColdRequests(std::sync::Mutex<Vec<zcash_primitives::bft::cold_sign::ColdSignRequest>>);
+
+impl PendingColdRequests {
+    /// Keeps `request` as the newest, once; past the bound the oldest is forgotten.
+    fn remember(&self, request: zcash_primitives::bft::cold_sign::ColdSignRequest) {
+        let mut pending = self.0.lock().unwrap();
+        pending.retain(|held| *held != request);
+        pending.push(request);
+        if pending.len() > MAX_PENDING_COLD_REQUESTS {
+            pending.remove(0);
+        }
+    }
+
+    /// The kept request whose digest is `digest`.
+    fn find(&self, digest: &[u8; 32]) -> Option<zcash_primitives::bft::cold_sign::ColdSignRequest> {
+        self.0.lock().unwrap().iter().find(|held| held.digest() == *digest).cloned()
+    }
+
+    /// Forgets `request`, now answered.
+    fn forget(&self, request: &zcash_primitives::bft::cold_sign::ColdSignRequest) {
+        self.0.lock().unwrap().retain(|held| held != request);
+    }
 }
 
 /// The visualizer subscription messages of one peer not yet taken by its worker. Each says
@@ -443,6 +482,14 @@ impl PeerQueues {
             return ControlResult::Failed("peer disconnected".into());
         }
         apply()
+    }
+
+    /// Whether the peer is still connected. A command that signs checks this before its key
+    /// signs, off the worker, as well as after through [PeerQueues::while_connected], so a call
+    /// popped after disconnect makes no key sign. A disconnect while the key signs is caught
+    /// only after it.
+    fn connected(&self) -> bool {
+        !self.inbox.lock().expect("unpoisoned").closed
     }
 
     fn push(&self, request: ToNode) {
@@ -755,27 +802,120 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
             }
         }
         ControlCmd::FinalizerPubKey => match &shared.finalizer_key {
-            Some(key) => ControlResult::FinalizerPubKey(finalizer_pub_key(key)),
+            Some(key) => ControlResult::FinalizerPubKey(key.keys.identity()),
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
+        // The identity's current hot key signs: the one its best chain last published, which is
+        // the key consensus checks a conversion against at the next block.
         ControlCmd::SignFinalizerRewardConversion { bond_key, amount_zats } => match &shared.finalizer_key {
-            Some(key) => queues.while_connected(|| {
-                let signature = bft::sign_finalizer_reward_conversion(key, &bft::BondKey(bond_key), amount_zats);
-                ControlResult::FinalizerRewardConversionSignature {
-                    finalizer: finalizer_pub_key(key),
-                    signature: signature.0,
+            Some(key) => {
+                let identity = key.keys.identity();
+                let published = match shared.handle.call.clone().read_state(zebra_state::ReadRequest::PublishedHotKey(identity)).await {
+                    Ok(zebra_state::ReadResponse::PublishedHotKey(published)) => published,
+                    other => return ControlResult::Failed(format!("could not read the published hot key: {other:?}")),
+                };
+                let Some(published) = published else {
+                    return ControlResult::Failed(format!("finalizer {identity} has published no hot key, so nothing can authorize a conversion"));
+                };
+                if key.keys.hot_keys.public_key(published.key_version).as_ref() != Some(&published.hot_key) {
+                    return ControlResult::Failed(format!(
+                        "this node does not hold hot key version {} that finalizer {identity} last published",
+                        published.key_version
+                    ));
                 }
-            }),
+                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats);
+                let hot_keys = key.keys.hot_keys.clone();
+                if !queues.connected() {
+                    return ControlResult::Failed("peer disconnected".into());
+                }
+                match tokio::task::spawn_blocking(move || hot_keys.sign(published.key_version, bft::FINALIZER_REWARD_CONVERSION_CONTEXT, &msg)).await {
+                    Ok(Ok(signature)) => queues.while_connected(|| ControlResult::FinalizerRewardConversionSignature {
+                        finalizer: identity,
+                        signature: signature.as_bytes().to_vec(),
+                    }),
+                    Ok(Err(error)) => ControlResult::Failed(format!("the hot key did not sign: {error:?}")),
+                    Err(error) => ControlResult::Failed(format!("signing the conversion stopped: {error}")),
+                }
+            }
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::PrepareHotKeyCertificate { key_version } => match &shared.finalizer_key {
+            // Off the async worker: preparing derives the hybrid hot key it certifies.
+            Some(key) => match {
+                let keys = key.keys.clone();
+                tokio::task::spawn_blocking(move || keys.prepare_hot_key_certificate(key_version))
+                    .await
+                    .unwrap_or_else(|error| Err(format!("preparing the certificate stopped: {error}")))
+            } {
+                Ok(request) => {
+                    let zcash_primitives::bft::cold_sign::ColdSignKind::HotKeyCertificate(unsigned) = &request.kind;
+                    // The fingerprint the request's summary shows, for the operator to compare.
+                    tracing::info!(
+                        name: "finalizer.cold_sign_request",
+                        identity = %key.keys.identity(),
+                        key_version,
+                        hot_key_fingerprint = %hex::encode(zcash_primitives::bft::cold_sign::hot_key_fingerprint(&unsigned.hot_key)),
+                        request = %hex::encode(request.digest()),
+                        "prepared a hot-key certificate's cold sign request",
+                    );
+                    let bytes = request.to_bytes();
+                    queues.while_connected(|| {
+                        shared.cold_requests.remember(request);
+                        ControlResult::ColdSignRequest(bytes)
+                    })
+                }
+                Err(error) => ControlResult::Failed(error),
+            },
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::SignColdRequestWithNodeKey(bytes) => match &shared.finalizer_key {
+            // The node's own cold key (PoC shortcut S5) signs off the async worker, as every node
+            // signature is, and only a request the node prepares, for one of its own hot keys.
+            Some(key) => {
+                let Some(request) = zcash_primitives::bft::cold_sign::ColdSignRequest::from_bytes(&bytes) else {
+                    return ControlResult::Failed("the cold sign request does not parse".to_owned());
+                };
+                let keys = key.keys.clone();
+                if !queues.connected() {
+                    return ControlResult::Failed("peer disconnected".into());
+                }
+                match tokio::task::spawn_blocking(move || keys.sign_own_cold_request(&request)).await {
+                    Ok(Ok(response)) => queues.while_connected(|| ControlResult::ColdSignResponse(response.to_bytes())),
+                    Ok(Err(error)) => ControlResult::Failed(error),
+                    Err(error) => ControlResult::Failed(format!("signing the request stopped: {error}")),
+                }
+            }
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::SubmitColdSigned(bytes) => match &shared.finalizer_key {
+            Some(key) => {
+                let Some(response) = zcash_primitives::bft::cold_sign::ColdSignResponse::from_bytes(&bytes) else {
+                    return ControlResult::Failed("the cold sign response does not parse".to_owned());
+                };
+                let Some(request) = shared.cold_requests.find(&response.request_digest) else {
+                    return ControlResult::Failed(format!(
+                        "this node prepared no request {} (or forgot it, on a restart): prepare it again",
+                        hex::encode(response.request_digest)
+                    ));
+                };
+                queues.while_connected(|| match key.keys.submit_cold_signed(&request, &response) {
+                    Ok(certificate) => {
+                        shared.cold_requests.forget(&request);
+                        tracing::info!(
+                            name: "finalizer.hot_key_certificate",
+                            identity = %key.keys.identity(),
+                            key_version = certificate.key_version,
+                            scheme = ?certificate.hot_key.scheme(),
+                            "took a cold-signed hot-key certificate; this node co-signs with that key once the certificate is in its best chain, until its roster names it",
+                        );
+                        ControlResult::HotKeyCertificate(certificate.to_bytes())
+                    }
+                    Err(error) => ControlResult::Failed(error),
+                })
+            }
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
     }
-}
-
-/// The finalizer's public key id, as the wallet and the BFT roster name it.
-pub fn finalizer_pub_key(key: &ed25519_zebra::SigningKey) -> zcash_primitives::bft::PubKeyID {
-    zcash_primitives::bft::PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(
-        ed25519_zebra::VerificationKey::from(key),
-    )))
 }
 
 /// Turns the internal miner on or off.
@@ -931,5 +1071,44 @@ mod tests {
         assert_eq!(load_or_create_seed(None, &dir).unwrap(), first);
         assert_eq!(load_or_create_seed(Some("configured"), &dir).unwrap(), "configured");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A request with a cold key of `n`'s bytes for a hot key of version `version`: enough for the
+    /// table, which only compares requests and their digests.
+    fn cold_request(n: u8, version: u64) -> zcash_primitives::bft::cold_sign::ColdSignRequest {
+        use zcash_primitives::bft::{hot_key::UnsignedHotKeyCertificate, scheme::{ColdPublicKey, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES}};
+        zcash_primitives::bft::cold_sign::ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
+            chain_id: [1; 32],
+            key_version: version,
+            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[2; 32], 0).unwrap().public_key(),
+            cold_key: ColdPublicKey::Blincs([n; BLINCS_PUBLIC_KEY_BYTES]),
+            intent_commitment: [3; 32],
+        })
+    }
+
+    /// A response finds its request by digest; preparing again keeps one copy as the newest; past
+    /// the bound the oldest goes; an answered request is forgotten.
+    #[test]
+    fn pending_cold_requests_are_found_by_digest_and_bounded() {
+        let pending = PendingColdRequests::default();
+        let first = cold_request(0, 0);
+        pending.remember(first.clone());
+        assert_eq!(pending.find(&first.digest()), Some(first.clone()));
+        assert_eq!(pending.find(&cold_request(0, 1).digest()), None);
+
+        for version in 1..MAX_PENDING_COLD_REQUESTS as u64 {
+            pending.remember(cold_request(0, version));
+        }
+        // Prepared again, the first is the newest, so the next one past the bound drops the
+        // second instead.
+        pending.remember(first.clone());
+        assert_eq!(pending.0.lock().unwrap().len(), MAX_PENDING_COLD_REQUESTS);
+        pending.remember(cold_request(1, 0));
+        assert_eq!(pending.find(&first.digest()), Some(first.clone()));
+        assert_eq!(pending.find(&cold_request(0, 1).digest()), None);
+        assert_eq!(pending.0.lock().unwrap().len(), MAX_PENDING_COLD_REQUESTS);
+
+        pending.forget(&first);
+        assert_eq!(pending.find(&first.digest()), None);
     }
 }

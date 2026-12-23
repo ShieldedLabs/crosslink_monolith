@@ -70,12 +70,12 @@ impl Packet {
         Self {
             target,
             message: frame.message,
-            outer: frame.outer.copied(),
-            proposal: frame.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: frame.outer.cloned(),
+            proposal: frame.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: frame
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         }
     }
@@ -210,7 +210,7 @@ impl World<'_> {
         let Outbox { packets, decisions } = std::mem::take(&mut self.nodes[i].outbox);
         let honest = !self.nodes[i].faulty;
         for packet in packets {
-            if let Some(vote) = packet.outer {
+            if let Some(vote) = &packet.outer {
                 let v = vote.content;
                 if honest && v.signer as usize == i {
                     let slot = (i, v.height, v.round, v.kind);
@@ -576,9 +576,8 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
     let members = keys
         .iter()
         .zip(&weights)
-        .map(|(key, &weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(),
-            weight,
+        .map(|(key, &weight)| {
+            Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight)
         })
         .collect();
     let timeouts = Timeouts {
