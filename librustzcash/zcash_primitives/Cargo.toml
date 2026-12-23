@@ -118,6 +118,8 @@ zcash_protocol = { workspace = true, features = ["local-consensus", "test-depend
 zip32.workspace = true
 # A second ML-DSA implementation, to cross-check the hybrid's ML-DSA half against.
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa44"] }
+# The quorum prover's own reader and checker of its inputs, for `bft::proof_input`'s tests.
+pq-statement = { path = "../../pq-fat-pointer/statement" }
 # BLINCS signing for the tests, as `blincs-signing` enables it.
 blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
 

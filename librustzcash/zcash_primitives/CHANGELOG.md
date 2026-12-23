@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `bft::proof_input::{statement, prover_input, STATEMENT_BYTES}`
 - `bft::fat_pointer_history`, `bft::tfc_body_id` and `bft::Certificate::signatures_digest`
 - `bft::TFC::{fat_pointer_history_path, write_ledger_bytes, from_canonical_bytes,
   history_root_holds_parent_pointer, set_parent_history}`. A TFC's hash is over its ledger bytes,

@@ -76,7 +76,7 @@ fn hybrid_sizes_are_the_drafts() {
 
 /// What a BLINCS hot key signs for a vote is what `pq-fat-pointer` proves. `prover_message` is
 /// `Vote::message` of `pq-fat-pointer/statement/src/lib.rs`, written out here with the reference
-/// `blake3` crate because the two workspaces share no crate. Votes, namespaces and keys are
+/// `blake3` crate. Votes, namespaces and keys are
 /// random; a signature of a random vote verifies over the prover's 32 bytes alone, and refuses a
 /// change to anything but the signer's identity, which the message leaves out.
 #[test]
@@ -94,17 +94,17 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
         *blake3::keyed_hash(h.finalize().as_bytes(), key).as_bytes()
     };
     let random_vote = |rng: &mut StdRng| Vote {
-        validator_address: PubKeyID(rng.gen()),
-        value: TFCHash(rng.gen()),
-        height: BftHeight64(rng.gen::<u64>() >> rng.gen_range(0..64)),
-        typ: rng.gen(),
-        round: (rng.gen::<u32>() >> rng.gen_range(1..32)) as i32,
+        validator_address: PubKeyID(rng.r#gen()),
+        value: TFCHash(rng.r#gen()),
+        height: BftHeight64(rng.r#gen::<u64>() >> rng.gen_range(0..64)),
+        typ: rng.r#gen(),
+        round: (rng.r#gen::<u32>() >> rng.gen_range(1..32)) as i32,
     };
 
     for _ in 0..100_000 {
         let mut key = [0; BLINCS_PUBLIC_KEY_BYTES];
         rng.fill(&mut key[..]);
-        let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.gen()));
+        let (vote, namespace) = (random_vote(&mut rng), VoteNamespace(rng.r#gen()));
         assert_eq!(
             blincs_vote_message(&key, &namespace.signed_vote_bytes(&vote.to_bytes())),
             prover_message(&key, &vote, &namespace.0),
@@ -115,15 +115,15 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
 
     let mut refused = [0u32; 5];
     while refused.iter().any(|&count| count < 8) {
-        let key = SecretKey::derive(Scheme::Blincs, &rng.gen(), rng.gen()).unwrap();
+        let key = SecretKey::derive(Scheme::Blincs, &rng.r#gen(), rng.r#gen()).unwrap();
         let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
         for _ in 0..4 {
-            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.gen()));
+            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.r#gen()));
             let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
             let Signature::Blincs(body) = &signature else { unreachable!() };
             let id = blincs_verify::SignetId::from_bytes(&public);
             assert!(id.verify(&prover_message(&public, &vote, &namespace.0), body).is_ok());
-            vote.validator_address = PubKeyID(rng.gen());
+            vote.validator_address = PubKeyID(rng.r#gen());
             let verifies = |vote: &Vote, namespace: &VoteNamespace| {
                 key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
             };
