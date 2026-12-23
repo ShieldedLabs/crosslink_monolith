@@ -31,8 +31,6 @@ fn transaction_read_ignores_blocks_above_its_chain_snapshot() {
     let finalized = FinalizedState::new(
         &Config::ephemeral(),
         &Mainnet,
-        #[cfg(feature = "elasticsearch")]
-        false,
     )
     .unwrap();
     finalized.set_finalized_value_pool(ValueBalance::<NonNegative>::fake_populated_pool());
@@ -97,4 +95,10 @@ fn transaction_read_ignores_blocks_above_its_chain_snapshot() {
         None,
         "a database block above the captured chain tip has no depth in that view",
     );
+}
+
+thread_local! {
+    /// Commits a block between a missing-header read and the height-membership check.
+    pub(super) static AFTER_MISSING_HEADER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }

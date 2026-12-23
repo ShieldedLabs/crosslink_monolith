@@ -3,7 +3,7 @@
 //! [RFC0005]: https://zebra.zfnd.org/dev/rfcs/0005-state-updates.html
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,13 +13,16 @@ use tokio::sync::watch;
 use zcash_primitives::bft::BlockHeight64;
 use zebra_chain::{
     block::{self, Block},
-    parameters::Network,
+    parameters::{Network, ShieldedPoolFreezes},
     sprout::{self},
     transparent,
 };
 
 use crate::{
-    constants::MAX_NON_FINALIZED_CHAIN_FORKS,
+    constants::{
+        MAX_BLOCK_REORG_HEIGHT, MAX_NON_FINALIZED_CHAIN_FORKS,
+        MIN_NON_FINALIZED_BLOCKS_OVER_INDEX_LIMIT,
+    },
     request::{ContextuallyVerifiedBlock, FinalizableBlock},
     service::{
         check,
@@ -65,6 +68,9 @@ pub struct NonFinalizedState {
     /// drives slash burns; set at init
     pub(crate) slashfork_schedule: std::sync::Arc<zebra_chain::parameters::slashfork::SlashForkSchedule>,
 
+    /// The maximum [`Self::index_entry_count`] of all chains, if any.
+    max_index_entries: Option<usize>,
+
     // Diagnostics
     //
     /// Configures the non-finalized state to count metrics.
@@ -106,6 +112,7 @@ impl Clone for NonFinalizedState {
             chain_set: self.chain_set.clone(),
             network: self.network.clone(),
             slashfork_schedule: self.slashfork_schedule.clone(),
+            max_index_entries: self.max_index_entries,
             should_count_metrics: self.should_count_metrics,
             // Don't track progress in clones.
             #[cfg(feature = "progress-bar")]
@@ -137,6 +144,9 @@ impl NonFinalizedState {
             chain_set: Default::default(),
             network: network.clone(),
             slashfork_schedule,
+            // Upstream's limit finalizes blocks as little as 100 below the tip, which would break
+            // the reorganization limit that Crosslink's fork choice relies on.
+            max_index_entries: None,
             should_count_metrics: true,
             #[cfg(feature = "progress-bar")]
             chain_count_bar: None,
@@ -167,12 +177,42 @@ impl NonFinalizedState {
     ///   backup cache with the latest non-finalized state sent to the returned watch channel.
     ///
     /// Returns the non-finalized state with a watch channel sender and receiver.
+    ///
+    /// Doesn't restore a block with a component in a pool that the shielded pool freeze heights
+    /// built into this release freeze at its height.
     pub async fn with_backup(
         self,
         backup_dir_path: Option<PathBuf>,
         finalized_state: &ZebraDb,
         should_restore_backup: bool,
         skip_backup_task: bool,
+    ) -> (
+        Self,
+        watch::Sender<NonFinalizedState>,
+        WatchReceiver<NonFinalizedState>,
+        Option<BackupTask>,
+    ) {
+        let shielded_pool_freezes = ShieldedPoolFreezes::builtin(&self.network);
+
+        self.with_backup_and_shielded_pool_freezes(
+            backup_dir_path,
+            finalized_state,
+            should_restore_backup,
+            skip_backup_task,
+            shielded_pool_freezes,
+        )
+        .await
+    }
+
+    /// Does what [`Self::with_backup`] does, but doesn't restore a block with a component in a
+    /// pool that `shielded_pool_freezes` freezes at its height.
+    pub(crate) async fn with_backup_and_shielded_pool_freezes(
+        self,
+        backup_dir_path: Option<PathBuf>,
+        finalized_state: &ZebraDb,
+        should_restore_backup: bool,
+        skip_backup_task: bool,
+        shielded_pool_freezes: ShieldedPoolFreezes,
     ) -> (
         Self,
         watch::Sender<NonFinalizedState>,
@@ -217,7 +257,12 @@ impl NonFinalizedState {
                     .expect("failed to create non-finalized state backup directory");
 
                 if should_restore_backup {
-                    backup::restore_backup(self, &backup_dir_path, &finalized_state)
+                    backup::restore_backup(
+                        self,
+                        &backup_dir_path,
+                        &finalized_state,
+                        &shielded_pool_freezes,
+                    )
                 } else {
                     self
                 }
@@ -281,7 +326,7 @@ impl NonFinalizedState {
     }
 
     /// Insert `chain` into `self.chain_set`, apply `chain_filter` to the chains,
-    /// then limit the number of tracked chains.
+    /// then limit the number of tracked chains and the size of their indexes.
     fn insert_with<F>(&mut self, chain: Arc<Chain>, chain_filter: F)
     where
         F: FnOnce(&mut Vec<Arc<Chain>>),
@@ -295,41 +340,80 @@ impl NonFinalizedState {
             .take_while(|c| c.partial_cumulative_work == chain.partial_cumulative_work)
             .any(|c| c == &chain)
         {
-            self.chain_set.insert(index, chain);
+            self.chain_set.insert(index, chain.clone());
         }
 
         chain_filter(&mut self.chain_set);
 
         // The chain holding `bft_final_snapshot` is exempt: dropping it would lose the only copy
         // of a block Π_bft has decided, which this node may still have to switch to
-        // (Rule B3 of the Trailing Finality ZIP). Every other chain is still dropped lowest-work
-        // first, so the exemption costs at most one extra chain.
+        // (Rule B3 of the Trailing Finality ZIP).
         let decided = crate::new_network::bft::bft_chain()
             .read()
             .unwrap()
             .bft_final_snapshot()
             .map(|snapshot| snapshot.hash);
 
-        while self.chain_set.len() > MAX_NON_FINALIZED_CHAIN_FORKS {
-            // The chains are ordered by work, so the first one that may be dropped is the
-            // lowest-work chain that does not hold the decided block.
-            let drop_me = self
-                .chain_set
-                .iter()
-                .position(|chain| decided.map_or(true, |hash| !chain.contains_block_hash(hash)));
+        loop {
+            let over_index_limit = self
+                .max_index_entries
+                .is_some_and(|max_index_entries| self.index_entry_count() > max_index_entries);
+            if self.chain_set.len() <= MAX_NON_FINALIZED_CHAIN_FORKS && !over_index_limit {
+                break;
+            }
 
-            // Every remaining chain holds the decided block, so none of them may be dropped.
+            // Keep the inserted chain and the best chain, so late forks can grow. Drop the
+            // lowest-work chain, and on a work tie the one admitted first.
+            let best = self.chain_set.len() - 1;
+            let drop_me = (0..best)
+                .rev()
+                .filter(|&i| {
+                    self.chain_set[i] != chain
+                        && decided.map_or(true, |hash| !self.chain_set[i].contains_block_hash(hash))
+                })
+                .min_by_key(|&i| self.chain_set[i].partial_cumulative_work);
+
+            // Every other chain is one that has to be kept.
             let Some(drop_me) = drop_me else { break };
 
-            self.chain_set.remove(drop_me);
+            let evicted = self.chain_set.remove(drop_me);
+            if self.should_count_metrics() {
+                metrics::counter!("state.memory.fork.evicted.count").increment(1);
+            }
+            tracing::warn!(
+                tip = ?evicted.non_finalized_tip_hash(),
+                height = ?evicted.non_finalized_tip_height(),
+                "the fork limit evicted a chain: if the node stops advancing, restart it"
+            );
         }
 
         self.update_metrics_bars();
     }
 
+    /// Sets the maximum [`Self::index_entry_count`] of all chains.
+    #[cfg(test)]
+    pub(crate) fn set_max_index_entries(&mut self, max_index_entries: Option<usize>) {
+        self.max_index_entries = max_index_entries;
+    }
+
     /// Insert `chain` into `self.chain_set`, then limit the number of tracked chains.
     fn insert(&mut self, chain: Arc<Chain>) {
         self.insert_with(chain, |_ignored_chain| { /* no filter */ })
+    }
+
+    /// Returns `true` if the best chain's root block should be finalized: when the best chain is
+    /// longer than the reorg limit, or when the chains pass the index entry limit and the best
+    /// chain is longer than [`MIN_NON_FINALIZED_BLOCKS_OVER_INDEX_LIMIT`].
+    pub(crate) fn should_finalize_root(&self) -> bool {
+        let Some(best_chain_len) = self.best_chain_len() else {
+            return false;
+        };
+
+        best_chain_len > MAX_BLOCK_REORG_HEIGHT
+            || (best_chain_len > MIN_NON_FINALIZED_BLOCKS_OVER_INDEX_LIMIT
+                && self
+                    .max_index_entries
+                    .is_some_and(|max_index_entries| self.index_entry_count() > max_index_entries))
     }
 
     /// Finalize the lowest height block in the non-finalized portion of the best
@@ -353,6 +437,9 @@ impl NonFinalizedState {
         // also obtain its associated treestate, bond rewards, and unbonding amounts.
         let (best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts) = mut_best_chain.pop_root();
 
+        // Side chains rebuild their maps from the best chain's, so they keep sharing them.
+        let shared_best_chain = best_chain.clone();
+
         // add best_chain back to `self.chain_set`
         if !best_chain.is_empty() {
             self.insert(best_chain);
@@ -374,8 +461,20 @@ impl NonFinalizedState {
             let mut_side_chain = Arc::make_mut(&mut side_chain);
 
             // remove the first block from `chain`
+            //
+            // Popping the root separately from the best chain stops sharing its map paths.
+            mut_side_chain.detach_index_entries_at(best_chain_root.height);
             let (side_chain_root, _treestate, _side_rewards, _side_commissions, _side_burns, _side_bank_burns, _side_unbonding) = mut_side_chain.pop_root();
             assert_eq!(side_chain_root.hash, best_chain_root.hash);
+
+            // Rebuilding costs about the entries the chains don't share, so wait until the chain
+            // has removed that many separately since its last rebuild.
+            if mut_side_chain
+                .divergent_index_entries(&shared_best_chain)
+                .is_some_and(|divergent| mut_side_chain.index_removals_since_rebuild >= divergent)
+            {
+                mut_side_chain.share_indexes_with(&shared_best_chain);
+            }
 
             // add the chain back to `self.chain_set`
             if !side_chain.is_empty() {
@@ -386,7 +485,7 @@ impl NonFinalizedState {
         self.update_metrics_for_chains();
 
         // Add the treestate, bond rewards, and unbonding amounts to the finalized block.
-        FinalizableBlock::new(best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts)
+        FinalizableBlock::new(Arc::unwrap_or_clone(best_chain_root), root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts)
     }
 
     // ALT: return height
@@ -395,7 +494,7 @@ impl NonFinalizedState {
     pub fn crosslink_finalize(
         &mut self,
         hash: block::Hash,
-    ) -> Option<Vec<ContextuallyVerifiedBlock>> {
+    ) -> Option<Vec<Arc<ContextuallyVerifiedBlock>>> {
         if let Some(chain_containing_finalized_block) =
             self.find_chain(|chain| chain.height_by_hash(hash).is_some())
         {
@@ -461,6 +560,7 @@ impl NonFinalizedState {
 
         Ok(())
     }
+
 
     /// Commit block to the non-finalized state as a new chain where its parent
     /// is the finalized tip.
@@ -542,7 +642,7 @@ impl NonFinalizedState {
         // TODO: if these disk reads show up in profiles, run them in parallel, using std::thread::spawn()
         let spent_utxos = check::utxo::transparent_spend(
             &prepared,
-            &new_chain.unspent_utxos(),
+            &new_chain,
             &new_chain.spent_utxos,
             finalized_state,
         )?;
@@ -610,21 +710,46 @@ impl NonFinalizedState {
             &prepared,
         );
 
-        // Quick check that doesn't read from disk
-        let mut contextual = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+        let block_hash = prepared.hash;
+        let transaction_count = prepared.block.transactions.len();
+        let spent_utxo_count = spent_utxos.len();
+        let deferred_pool_balance_change = calculate_deferred_pool_balance_change(
+            height,
+            &self.network,
+            new_chain.chain_value_pools,
+        )
+        .map_err(|subsidy_error| ValidateContextError::InvalidSubsidy {
+            subsidy_error: subsidy_error.into(),
+            height,
+            block_hash,
+        })?;
+
+        let (mut contextual, block_fees) = ContextuallyVerifiedBlock::with_block_spent_utxos_and_fees(
             prepared.clone(),
-            spent_utxos.clone(),
-            calculate_deferred_pool_balance_change(prepared.height, &self.network),
+            spent_utxos,
+            deferred_pool_balance_change,
+            &self.network,
+            new_chain.chain_value_pools,
         )
         .map_err(|value_balance_error| {
             ValidateContextError::CalculateBlockChainValueChange {
                 value_balance_error,
-                height: prepared.height,
-                block_hash: prepared.hash,
-                transaction_count: prepared.block.transactions.len(),
-                spent_utxo_count: spent_utxos.len(),
+                height,
+                block_hash,
+                transaction_count,
+                spent_utxo_count,
             }
         })?;
+
+        // The semantic verifier defers parent-dependent payouts to this exact-parent check.
+        if zebra_chain::parameters::subsidy::nsm_reissuance_is_active(height, &self.network) {
+            check::nsm_subsidy_is_valid(
+                &contextual,
+                &self.network,
+                new_chain.chain_value_pools,
+                block_fees.expect("reissuance starts no earlier than NU7 fee accounting"),
+            )?;
+        }
 
         {
             let chain;
@@ -706,7 +831,11 @@ impl NonFinalizedState {
                 // https://github.com/rust-lang/rust/issues/93610
                 let new_chain = Arc::try_unwrap(new_chain)
                     .unwrap_or_else(|shared_chain| (*shared_chain).clone());
-                chain_push_result = Some(new_chain.push(contextual).map(Arc::new));
+                chain_push_result = Some(
+                    new_chain
+                        .push(contextual)
+                        .map(Arc::new),
+                );
             });
         });
 
@@ -732,9 +861,24 @@ impl NonFinalizedState {
             .map(|chain| chain.non_finalized_root_height())
     }
 
+    /// Returns the index entries in all chains, counting the entries of blocks that chains share
+    /// once, and the entries that chains have stopped sharing.
+    pub(crate) fn index_entry_count(&self) -> usize {
+        let mut seen_blocks = HashSet::new();
+        let mut entries = 0;
+        for chain in &self.chain_set {
+            entries += chain.detached_index_entry_count();
+            for block in chain.blocks.values() {
+                if seen_blocks.insert(Arc::as_ptr(block)) {
+                    entries += chain.block_index_entry_count(block);
+                }
+            }
+        }
+        entries
+    }
+
     /// Returns `true` if `hash` is contained in the non-finalized portion of any
     /// known chain.
-    #[allow(dead_code)]
     pub fn any_chain_contains(&self, hash: &block::Hash) -> bool {
         self.chain_set
             .iter()
@@ -987,6 +1131,35 @@ impl NonFinalizedState {
         metrics::gauge!("state.memory.chain.count").set(self.chain_set.len() as f64);
         metrics::gauge!("state.memory.best.chain.length",)
             .set(self.best_chain_len().unwrap_or_default() as f64);
+        // Index entry counts are far below the integers f64 represents exactly.
+        metrics::gauge!("state.memory.index.entries").set(self.index_entry_count() as f64);
+        metrics::gauge!("state.memory.best.chain.index.entries").set(
+            self.best_chain()
+                .map_or(0, |chain| chain.index_entry_count()) as f64,
+        );
+
+        if let Some(best_chain) = self.best_chain() {
+            let value_pools = best_chain.chain_value_pools;
+            metrics::gauge!("zcash.pool.value.zatoshis", "name" => "transparent")
+                .set(u64::from(value_pools.transparent_amount()) as f64);
+            metrics::gauge!("zcash.pool.value.zatoshis", "name" => "sprout")
+                .set(u64::from(value_pools.sprout_amount()) as f64);
+            metrics::gauge!("zcash.pool.value.zatoshis", "name" => "sapling")
+                .set(u64::from(value_pools.sapling_amount()) as f64);
+            metrics::gauge!("zcash.pool.value.zatoshis", "name" => "orchard")
+                .set(u64::from(value_pools.orchard_amount()) as f64);
+            metrics::gauge!("zcash.pool.value.zatoshis", "name" => "ironwood")
+                .set(u64::from(value_pools.ironwood_amount()) as f64);
+
+            metrics::gauge!("zcash.pool.notes.created", "name" => "sprout")
+                .set(best_chain.sprout_note_commitment_tree_for_tip().count() as f64);
+            metrics::gauge!("zcash.pool.notes.created", "name" => "sapling")
+                .set(best_chain.sapling_note_commitment_tree_for_tip().count() as f64);
+            metrics::gauge!("zcash.pool.notes.created", "name" => "orchard")
+                .set(best_chain.orchard_note_commitment_tree_for_tip().count() as f64);
+            metrics::gauge!("zcash.pool.notes.created", "name" => "ironwood")
+                .set(best_chain.ironwood_note_commitment_tree_for_tip().count() as f64);
+        }
     }
 
     /// Update the progress bars after any chain is modified.
@@ -1073,11 +1246,9 @@ impl NonFinalizedState {
                 // For now, we don't show any work here, see the deleted code in PR #7087.
                 let mut desc = String::new();
 
-                if let Some(recent_fork_height) = chain.recent_fork_height() {
-                    let recent_fork_length = chain
-                        .recent_fork_length()
-                        .expect("just checked recent fork height");
-
+                if let Some((recent_fork_height, recent_fork_length)) =
+                    chain.recent_fork_height().zip(chain.recent_fork_length())
+                {
                     let mut plural = "s";
                     if recent_fork_length == 1 {
                         plural = "";

@@ -17,7 +17,7 @@ use bond_accel::index::Index;
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::ILLUSTRATIVE_POS_TOTAL;
 use bond_accel::{BankEarns, Dust, Model, Policy};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
@@ -65,7 +65,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
     let mut active: Vec<u32> = Vec::with_capacity(bonds as usize);
     let t = Instant::now();
     for b in 0..bonds {
-        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+        model.create(b, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
         active.push(b);
     }
     let setup_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -80,17 +80,17 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
     for _ in 0..BLOCKS {
         let t = Instant::now();
         for _ in 0..5 {
-            model.create(next, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+            model.create(next, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
             active.push(next);
             next += 1;
         }
         for _ in 0..5 {
-            let i = rng.gen_range(0..active.len());
+            let i = rng.random_range(0..active.len());
             model.unbond(active.swap_remove(i));
         }
         for _ in 0..10 {
-            let i = rng.gen_range(0..active.len());
-            model.redelegate(active[i], rng.gen_range(0..finalizers));
+            let i = rng.random_range(0..active.len());
+            model.redelegate(active[i], rng.random_range(0..finalizers));
         }
         act += t.elapsed().as_secs_f64();
         actions += 20;
@@ -116,7 +116,7 @@ fn pencilled(n: usize, roster_index: bool) -> SharePool {
 fn quiet(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> (f64, f64, f64) {
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
     for b in 0..bonds {
-        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+        model.create(b, 10u64.pow(rng.random_range(6..=11)), rng.random_range(0..finalizers));
     }
     for _ in 0..20 {
         model.pay(ILLUSTRATIVE_POS_TOTAL);

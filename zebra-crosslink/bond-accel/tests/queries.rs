@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{apply_action, Block, Spec};
 use bond_accel::{BankEarns, Dust, FinId, Policy};
-use rand::seq::SliceRandom;
-use rand::{Rng, SeedableRng};
+use rand::seq::{IndexedRandom, SliceRandom};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 fn configs() -> Vec<(Policy, Options)> {
@@ -111,7 +111,7 @@ fn queries_agree_with_consensus_and_each_other() {
             let n = blocks.len() as u32;
             let mut asks: Vec<(u32, u32)> = (0..400)
                 .filter_map(|_| {
-                    let h = rng.gen_range(0..n);
+                    let h = rng.random_range(0..n);
                     let bonds = m.bonds_at(h);
                     bonds.choose(&mut rng).map(|&b| (b, h))
                 })
@@ -183,7 +183,7 @@ fn reorgs_and_two_views_stay_coherent() {
             for block in &blocks {
                 apply(&mut m, block);
             }
-            let d = rng.gen_range(1..=30.min(n));
+            let d = rng.random_range(1..=30.min(n));
             let fork = n - d;
             let before: Vec<Vec<(u32, Option<u64>)>> =
                 (0..fork).map(|h| m.bonds_at(h as u32).into_iter().map(|b| (b, m.value_at(b, h as u32))).collect()).collect();

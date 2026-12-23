@@ -77,7 +77,7 @@ pub struct StpConfig {
     /// Seed text of the node's STP identity (any text; hashed with blake3 `derive_key`,
     /// context "crosslink zebrad STP identity seed v1"). Unset: a random seed is generated
     /// once and kept in the state directory as `crosslink_stp_seed.txt`.
-    pub seed: Option<zebra_state::RedactedString>,
+    pub seed: Option<zebra_rpc::config::rpc::RedactedString>,
     /// Wallets allowed to make control calls (pause BFT, mining, load a test, export the
     /// chain, finalizer signatures): each an STP address, or its base64 public key, or that key
     /// as hex. Any STP peer may discover and view.
@@ -118,7 +118,7 @@ pub fn load_or_create_seed(configured: Option<&str>, state_dir: &Path) -> std::i
         Err(err) => return Err(err),
     }
     let mut bytes = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
     let text = hex::encode(bytes);
     std::fs::create_dir_all(state_dir)?;
     write_private(&path, text.as_bytes())?;

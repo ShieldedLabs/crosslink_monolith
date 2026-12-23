@@ -34,17 +34,16 @@
 //!        matters for the mempool, so there is no fallback path here.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
-use rand::thread_rng;
 
 use zebra_state::new_network::{BlockVerifyError, CheapBlockChecks};
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
     block::{self, Block, Height},
-    parameters::{Network, NetworkUpgrade},
+    parameters::{Network, NetworkUpgrade, ShieldedPoolFreezes},
     transparent,
 };
 use zebra_script::CachedFfiTransaction;
@@ -52,10 +51,22 @@ use zebra_script::CachedFfiTransaction;
 use crate::{
     block::{check, VerifyBlockError, MAX_BLOCK_SIGOPS},
     error::{BlockError, TransactionError},
-    primitives::{halo2, sapling::SAPLING},
+    primitives::{
+        halo2::{self, QueueBatchVerify},
+        sapling::SAPLING,
+    },
     transaction as tx,
 };
 
+/// The shielded pool freeze heights this node applies, or empty for the built-in ones. Callers
+/// reach these functions through plain function pointers, which carry no configuration.
+static SHIELDED_POOL_FREEZES: OnceLock<ShieldedPoolFreezes> = OnceLock::new();
+
+/// Applies `freezes` instead of the built-in shielded pool freeze heights. Only the first call has
+/// an effect, so it must come before any block is verified.
+pub fn set_shielded_pool_freezes(freezes: ShieldedPoolFreezes) {
+    let _ = SHIELDED_POOL_FREEZES.set(freezes);
+}
 
 /// Bridge from the consensus error types to the shared, crate-agnostic one.
 ///
@@ -143,6 +154,10 @@ pub fn block_check_body(
         .ok_or(BlockError::MissingHeight(hash))
         .map_err(VerifyBlockError::from)?;
 
+    // The height picks the network upgrade the checks below use, so check that the header commits
+    // to it before anything reads it. See `SemanticBlockVerifier`.
+    check::coinbase_height_is_committed(block, height).map_err(VerifyBlockError::from)?;
+
     // Computed once here and handed back: the merkle check needs them now, sighashing needs
     // them later, and re-deriving them means re-hashing every transaction in the block.
     let transaction_hashes: Arc<[_]> = block.transactions.iter().map(|t| t.hash()).collect();
@@ -160,14 +175,28 @@ pub fn block_check_body(
         });
     }
 
+    // Bounds the shielded work of the checks after it.
+    check::shielded_action_limits_are_valid(block, network, height, hash)
+        .map_err(VerifyBlockError::from)?;
+
     let coinbase_tx = check::coinbase_is_first(block).map_err(VerifyBlockError::from)?;
 
-    let expected_block_subsidy = zebra_chain::parameters::subsidy::block_subsidy(height, network)
-        .map_err(|e| VerifyBlockError::from(BlockError::from(e)))?;
+    // From the NSM reissuance height, the subsidy depends on the pools after the parent block,
+    // which these checks don't have, so the state checks it in contextual validation.
+    let expected_subsidy_and_deferred_pool_balance_change =
+        if zebra_chain::parameters::subsidy::nsm_reissuance_is_active(height, network) {
+            None
+        } else {
+            let expected_block_subsidy =
+                zebra_chain::parameters::subsidy::block_subsidy(height, network)
+                    .map_err(|e| VerifyBlockError::from(BlockError::from(e)))?;
 
-    let deferred_pool_balance_change =
-        check::subsidy_is_valid(block, network, expected_block_subsidy)
-            .map_err(VerifyBlockError::from)?;
+            let deferred_pool_balance_change =
+                check::subsidy_is_valid(block, network, expected_block_subsidy)
+                    .map_err(VerifyBlockError::from)?;
+
+            Some((expected_block_subsidy, deferred_pool_balance_change))
+        };
 
     tx::check::coinbase_outputs_are_decryptable(&coinbase_tx, network, height)
         .map_err(VerifyBlockError::Transaction)?;
@@ -177,8 +206,7 @@ pub fn block_check_body(
         height,
         transaction_hashes,
         coinbase_tx,
-        expected_block_subsidy,
-        deferred_pool_balance_change,
+        expected_subsidy_and_deferred_pool_balance_change,
     })
 }
 
@@ -265,49 +293,75 @@ fn block_verify_expensive_with_shutdown(
     let transaction_error = |err: TransactionError| BlockVerifyError::from(VerifyBlockError::Transaction(err));
 
     let nu = NetworkUpgrade::current(network, cheap.height);
+    let block_context = tx::BlockContext {
+        height: cheap.height,
+        time: block.header.time,
+        network_upgrade: nu,
+    };
+    let freezes = SHIELDED_POOL_FREEZES
+        .get()
+        .copied()
+        .unwrap_or_else(|| ShieldedPoolFreezes::builtin(network));
 
     // Outputs created by earlier transactions in this same block. Spends of these can never be
     // resolved by the caller — they are not in any committed chain yet.
     let known_utxos = transparent::new_ordered_outputs(block, &cheap.transaction_hashes);
 
-    let mut sapling_bundles = Vec::new();
+    let mut sapling_items = Vec::new();
     let mut orchard_batches: Vec<(&'static halo2::ItemVerifyingKey, orchard::bundle::BatchValidator)> = Vec::new();
 
     let mut block_sigops: u32 = 0;
     let mut block_miner_fees = Amount::<NonNegative>::zero();
 
-    for tx in block.transactions.iter() {
+    let load_utxo = |outpoint: transparent::OutPoint| {
+        known_utxos
+            .get(&outpoint)
+            .map(|ordered| ordered.utxo.clone())
+            .or_else(|| lookup_utxo(&outpoint))
+            .ok_or_else(|| BlockVerifyError {
+                msg: format!("could not load the output spent by transparent input {outpoint:?}"),
+                misbehavior_score: 0,
+            })
+    };
+
+    for (tx, &transaction_hash) in block.transactions.iter().zip(cheap.transaction_hashes.iter()) {
         check_shutdown()?;
-        tx::check_block_transaction(tx, cheap.height, block.header.time, network).map_err(transaction_error)?;
+        tx::check_block_context_rules(tx, &block_context, network, &freezes).map_err(transaction_error)?;
 
         // Resolve the outputs this transaction spends. Coinbase inputs have a null prevout and
-        // spend nothing, so they contribute no entries.
+        // spend nothing, so they contribute no entries. A legacy input spends only a legacy coin,
+        // and a post-quantum (PQ) input only a PQ coin.
         let mut spent_utxos = HashMap::new();
-        let mut spent_outputs = Vec::with_capacity(tx.inputs().len());
-        for input in tx.inputs() {
-            let outpoint = match input {
-                transparent::Input::PrevOut { outpoint, .. } => outpoint,
-                transparent::Input::Coinbase { .. } => continue,
+        let mut spent_outputs = Vec::new();
+        for (input_index, input) in tx.inputs().iter().enumerate() {
+            let transparent::Input::PrevOut { outpoint, .. } = input else {
+                continue;
             };
-
-            let utxo = known_utxos
-                .get(outpoint)
-                .map(|ordered| ordered.utxo.clone())
-                .or_else(|| lookup_utxo(outpoint))
-                .ok_or_else(|| BlockVerifyError {
-                    msg: format!("could not load the output spent by transparent input {outpoint:?}"),
-                    misbehavior_score: 0,
-                })?;
-
+            let utxo = load_utxo(*outpoint)?;
+            if utxo.is_pq() {
+                return Err(transaction_error(TransactionError::LegacyInputSpendsPqCoin { input_index }));
+            }
             spent_outputs.push(utxo.output.clone());
             spent_utxos.insert(*outpoint, utxo);
         }
 
+        let mut pq_spent_outputs = Vec::new();
+        for (pq_input_index, outpoint) in tx.pq_spent_outpoints().enumerate() {
+            let utxo = load_utxo(outpoint)?;
+            let pq_output = utxo
+                .pq_output()
+                .ok_or_else(|| transaction_error(TransactionError::PqInputSpendsLegacyCoin { pq_input_index }))?;
+            pq_spent_outputs.push((outpoint, pq_output));
+            spent_utxos.insert(outpoint, utxo);
+        }
+
+        tx::check::transparent_delta_matches_spent_coins(tx, &spent_utxos).map_err(transaction_error)?;
+
         // The sighash for v5+ binds the spent outputs (ZIP-244), so this has to be built even
         // for a shielded-only transaction.
         let cached = Arc::new(
-            CachedFfiTransaction::new(tx.clone(), Arc::new(spent_outputs), nu)
-                .map_err(|_| transaction_error(TransactionError::UnsupportedByNetworkUpgrade(tx.version(), nu)))?,
+            CachedFfiTransaction::new(tx.clone(), Arc::new(spent_outputs), Arc::new(pq_spent_outputs), nu)
+                .map_err(|error| transaction_error(tx::sighasher_error(error, tx.version(), nu)))?,
         );
 
         let (miner_fee, sigops) =
@@ -327,16 +381,15 @@ fn block_verify_expensive_with_shutdown(
             })?;
         }
 
-        let items = tx::transaction_crypto_items(tx, nu, cached).map_err(transaction_error)?;
+        let tx_id = tx::unmined_id(tx, transaction_hash);
+        let items = tx::transaction_crypto_items(tx, nu, cached, tx_id).map_err(transaction_error)?;
 
         check_shutdown()?;
         items.verify_unbatched().map_err(transaction_error)?;
 
-        if let Some(bundle) = items.sapling_bundle {
-            sapling_bundles.push((bundle, items.sighash));
-        }
+        sapling_items.extend(items.sapling);
 
-        for (bundle, circuit) in items.orchard_bundles {
+        for (item, circuit) in items.orchard {
             check_shutdown()?;
             let key = circuit.verifying_key();
             check_shutdown()?;
@@ -348,10 +401,10 @@ fn block_verify_expensive_with_shutdown(
                 }
             };
 
-            // `add_bundle` rejects a bundle whose cross-address restriction is not supported by
-            // this circuit's verifying key. Ignoring that would accept an invalid bundle.
+            // `queue` rejects a bundle whose cross-address restriction is not supported by this
+            // circuit's verifying key. Ignoring that would accept an invalid bundle.
             batch
-                .add_bundle(&bundle, items.sighash.0)
+                .queue(item)
                 .map_err(|_| transaction_error(TransactionError::Halo2VerificationFailed))?;
         }
     }
@@ -366,40 +419,44 @@ fn block_verify_expensive_with_shutdown(
         .into());
     }
 
-    check::miner_fees_are_valid(
-        &cheap.coinbase_tx,
-        cheap.height,
-        block_miner_fees,
-        cheap.expected_block_subsidy,
-        cheap.deferred_pool_balance_change,
-        network,
-    )
-    .map_err(VerifyBlockError::from)?;
+    if let Some((expected_block_subsidy, deferred_pool_balance_change)) =
+        cheap.expected_subsidy_and_deferred_pool_balance_change
+    {
+        check::miner_fees_are_valid(
+            &cheap.coinbase_tx,
+            cheap.height,
+            block_miner_fees,
+            expected_block_subsidy,
+            deferred_pool_balance_change,
+            network,
+        )
+        .map_err(VerifyBlockError::from)?;
+    }
 
     // A crypto batch itself is indivisible: finish it, then observe cancellation.
     // No state write has started, and the writer must still check before committing.
     check_shutdown()?;
-    if !sapling_bundles.is_empty() {
+    if !sapling_items.is_empty() {
         let mut validator = sapling_crypto::BatchValidator::new();
 
-        for (bundle, sighash) in sapling_bundles {
+        for item in sapling_items {
             check_shutdown()?;
-            // check_bundle does the structural/queueing half and can reject immediately.
-            if !validator.check_bundle(bundle, sighash.into()) {
+            // `queue` does the structural half and can reject immediately.
+            if !item.queue(&mut validator) {
                 return Err(transaction_error(TransactionError::SaplingVerificationFailed));
             }
         }
 
         let (spend_vk, output_vk) = SAPLING.verifying_keys();
         check_shutdown()?;
-        if !validator.validate(&spend_vk, &output_vk, thread_rng()) {
+        if !validator.validate(&spend_vk, &output_vk, rand::rng()) {
             return Err(transaction_error(TransactionError::SaplingVerificationFailed));
         }
     }
 
     for (_key, validator) in orchard_batches {
         check_shutdown()?;
-        if !validator.validate(thread_rng()) {
+        if !validator.validate(rand::rng()) {
             return Err(transaction_error(TransactionError::Halo2VerificationFailed));
         }
     }

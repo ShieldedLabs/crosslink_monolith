@@ -1,15 +1,17 @@
 //! Fixed test vectors for the ReadStateService.
 
-use std::sync::Arc;
+use std::{iter, sync::Arc};
 
 use tower::ServiceExt;
 use zebra_chain::{
     block::{Block, Hash, Height, MAX_BLOCK_LOCATOR_LENGTH},
     orchard,
+    parallel::tree::NoteCommitmentTrees,
     parameters::Network::*,
-    serialization::ZcashDeserializeInto,
+    serialization::{ZcashDeserializeInto, ZcashSerialize},
     subtree::{NoteCommitmentSubtree, NoteCommitmentSubtreeData, NoteCommitmentSubtreeIndex},
     transaction,
+    value_balance::ValueBalance,
 };
 
 use zebra_test::{
@@ -18,13 +20,14 @@ use zebra_test::{
 };
 
 use crate::{
+    arbitrary::Prepare,
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
     init_test_services, populated_state,
     response::MinedTx,
     service::{
         finalized_state::{DiskWriteBatch, ZebraDb, STATE_COLUMN_FAMILIES_IN_CODE},
         non_finalized_state::Chain,
-        read::{orchard_subtrees, sapling_subtrees},
+        read::{self, orchard_subtrees, sapling_subtrees},
     },
     Config, ReadRequest, ReadResponse,
 };
@@ -104,6 +107,14 @@ async fn populated_read_state_responds_correctly() -> Result<()> {
                 ReadRequest::Block(block.coinbase_height().unwrap().into()),
                 Ok(ReadResponse::Block(Some(block.clone()))),
             ),
+            (
+                ReadRequest::RawBlock(block.hash().into()),
+                Ok(ReadResponse::RawBlock(Some(block.as_ref().into()))),
+            ),
+            (
+                ReadRequest::RawBlock(block.coinbase_height().unwrap().into()),
+                Ok(ReadResponse::RawBlock(Some(block.as_ref().into()))),
+            ),
         ];
 
         let block_cases = Transcript::from(block_cases);
@@ -140,7 +151,88 @@ async fn populated_read_state_responds_correctly() -> Result<()> {
 
             let transaction_cases = Transcript::from(transaction_cases);
             transaction_cases.check(read_state.clone()).await?;
+
+            let raw_transaction_cases = Transcript::from(vec![(
+                ReadRequest::AnyChainRawTransaction(transaction.hash()),
+                Ok(ReadResponse::RawTransaction(Some(
+                    transaction.as_ref().into(),
+                ))),
+            )]);
+            raw_transaction_cases.check(read_state.clone()).await?;
         }
+    }
+
+    Ok(())
+}
+
+/// Tests that raw block and transaction reads serialize non-finalized blocks identically.
+#[test]
+fn raw_reads_from_non_finalized_chain() -> Result<()> {
+    let _init_guard = zebra_test::init();
+
+    let block: Arc<Block> =
+        zebra_test::vectors::BLOCK_MAINNET_434873_BYTES.zcash_deserialize_into()?;
+    let block_bytes = block.zcash_serialize_to_vec()?;
+
+    let chain = Chain::new(
+        &Mainnet,
+        Height(0),
+        NoteCommitmentTrees::default(),
+        Default::default(),
+        ValueBalance::fake_populated_pool(),
+        std::iter::empty(),
+        std::iter::empty(),
+        std::iter::empty(),
+    )
+    .push(block.clone().prepare().test_with_zero_spent_utxos())?;
+    let chain = Arc::new(chain);
+    let db = new_ephemeral_db();
+
+    for hash_or_height in [block.hash().into(), block.coinbase_height().unwrap().into()] {
+        let raw = read::raw_block(Some(chain.clone()), &db, hash_or_height)
+            .expect("stored block is complete")
+            .expect("block is in the chain");
+        assert_eq!(raw.as_ref(), block_bytes.as_slice());
+    }
+    assert_eq!(
+        read::raw_block(None::<Arc<Chain>>, &db, block.hash().into()).expect("empty db reads"),
+        None
+    );
+
+    for tx in &block.transactions {
+        let raw = read::any_raw_transaction(iter::once(&chain), &db, tx.hash())
+            .expect("empty db reads")
+            .expect("transaction is in the chain");
+        assert_eq!(raw.as_ref(), tx.zcash_serialize_to_vec()?.as_slice());
+    }
+
+    // A side chain: its block is not in the best chain, but its transactions are in some chain.
+    let side_block: Arc<Block> =
+        zebra_test::vectors::BLOCK_MAINNET_419201_BYTES.zcash_deserialize_into()?;
+    let side_chain = Arc::new(
+        Chain::new(
+            &Mainnet,
+            Height(0),
+            NoteCommitmentTrees::default(),
+            Default::default(),
+            ValueBalance::fake_populated_pool(),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .push(side_block.clone().prepare().test_with_zero_spent_utxos())?,
+    );
+    assert_eq!(
+        read::raw_block(Some(chain.clone()), &db, side_block.hash().into())
+            .expect("empty db reads"),
+        None,
+        "raw blocks are only read from the best chain"
+    );
+    for tx in &side_block.transactions {
+        let raw = read::any_raw_transaction([&chain, &side_chain].into_iter(), &db, tx.hash())
+            .expect("empty db reads")
+            .expect("transaction is in a side chain");
+        assert_eq!(raw.as_ref(), tx.zcash_serialize_to_vec()?.as_slice());
     }
 
     Ok(())
@@ -397,6 +489,18 @@ fn empty_state_test_cases() -> Vec<(ReadRequest, Result<ReadResponse, ExpectedTr
             Ok(ReadResponse::Block(None)),
         ),
         (
+            ReadRequest::RawBlock(block.hash().into()),
+            Ok(ReadResponse::RawBlock(None)),
+        ),
+        (
+            ReadRequest::RawBlock(block.coinbase_height().unwrap().into()),
+            Ok(ReadResponse::RawBlock(None)),
+        ),
+        (
+            ReadRequest::AnyChainRawTransaction(transaction::Hash([0; 32])),
+            Ok(ReadResponse::RawTransaction(None)),
+        ),
+        (
             ReadRequest::FindForkPoint {
                 known_blocks: vec![block.hash()],
             },
@@ -512,17 +616,23 @@ async fn any_chain_block_test() -> Result<()> {
     Ok(())
 }
 
-/// Test that AnyChainBlock finds blocks in side chains, while Block does not.
-#[tokio::test(flavor = "multi_thread")]
-async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
+/// A non-finalized state with two chains forked from the same genesis block.
+struct SideChainFixture {
+    non_finalized_state: crate::service::non_finalized_state::NonFinalizedState,
+    finalized_state: crate::service::finalized_state::FinalizedState,
+    best_hash: Hash,
+    side_hash: Hash,
+}
+
+/// Returns a [`SideChainFixture`] whose genesis block is extended by a best chain block
+/// and by a lower-work side chain block.
+fn side_chain_fixture() -> Result<SideChainFixture> {
     use crate::{
         arbitrary::Prepare,
         service::{finalized_state::FinalizedState, non_finalized_state::NonFinalizedState},
         tests::FakeChainHelper,
     };
     use zebra_chain::{amount::NonNegative, value_balance::ValueBalance};
-
-    let _init_guard = zebra_test::init();
 
     let network = Mainnet;
 
@@ -538,23 +648,15 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
     // because difficulty_threshold is part of the header
     let best_hash = best_chain_block.hash();
     let side_hash = side_chain_block.hash();
-
-    // If hashes are the same, we can't test side chains properly
-    // This would mean our fake block generation isn't working as expected
-    if best_hash == side_hash {
-        tracing::warn!("unable to create different block hashes, skipping side chain test");
-        return Ok(());
-    }
+    assert_ne!(
+        best_hash, side_hash,
+        "unable to create different block hashes"
+    );
 
     // Create state with a finalized and non-finalized component
     let mut non_finalized_state = NonFinalizedState::new(&network, Default::default());
-    let finalized_state = FinalizedState::new(
-        &Config::ephemeral(),
-        &network,
-        #[cfg(feature = "elasticsearch")]
-        false,
-    )
-    .expect("opening an ephemeral database should succeed");
+    let finalized_state = FinalizedState::new(&Config::ephemeral(), &network)
+        .expect("opening an ephemeral database should succeed");
 
     let fake_value_pool = ValueBalance::<NonNegative>::fake_populated_pool();
     finalized_state.set_finalized_value_pool(fake_value_pool);
@@ -563,10 +665,10 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
     non_finalized_state.commit_new_chain(genesis.prepare(), &finalized_state)?;
 
     // Commit best chain block (higher work) - extends the genesis chain
-    non_finalized_state.commit_block(best_chain_block.clone().prepare(), &finalized_state)?;
+    non_finalized_state.commit_block(best_chain_block.prepare(), &finalized_state)?;
 
     // Commit side chain block (lower work) - also tries to extend genesis, creating a fork
-    non_finalized_state.commit_block(side_chain_block.clone().prepare(), &finalized_state)?;
+    non_finalized_state.commit_block(side_chain_block.prepare(), &finalized_state)?;
 
     // Verify we have 2 chains (genesis extended by best_chain_block, and genesis extended by side_chain_block)
     assert_eq!(
@@ -575,16 +677,34 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
         "Should have 2 competing chains"
     );
 
-    // Now test with the read interface
-    // We'll use the low-level block lookup functions directly
+    Ok(SideChainFixture {
+        non_finalized_state,
+        finalized_state,
+        best_hash,
+        side_hash,
+    })
+}
+
+/// Test that AnyChainBlock finds blocks in side chains, while Block does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
     use crate::service::read::block::{any_block, block};
+
+    let _init_guard = zebra_test::init();
+
+    let SideChainFixture {
+        non_finalized_state,
+        finalized_state,
+        best_hash,
+        side_hash,
+    } = side_chain_fixture()?;
 
     // Test 1: any_block with all chains should find the side chain block by hash
     let found = any_block(
         non_finalized_state.chain_iter(),
         &finalized_state.db,
         side_hash.into(),
-    );
+    )?;
     assert!(
         found.is_some(),
         "any_block should find side chain block by hash"
@@ -596,7 +716,7 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
         non_finalized_state.best_chain(),
         &finalized_state.db,
         side_hash.into(),
-    );
+    )?;
     assert!(
         found.is_none(),
         "block should NOT find side chain block by hash"
@@ -607,7 +727,7 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
         non_finalized_state.chain_iter(),
         &finalized_state.db,
         best_hash.into(),
-    );
+    )?;
     assert!(
         found.is_some(),
         "any_block should find best chain block by hash"
@@ -619,12 +739,299 @@ async fn any_chain_block_finds_side_chain_blocks() -> Result<()> {
         non_finalized_state.best_chain(),
         &finalized_state.db,
         best_hash.into(),
-    );
+    )?;
     assert!(
         found.is_some(),
         "block should find best chain block by hash"
     );
     assert_eq!(found.unwrap().hash(), best_hash);
+
+    Ok(())
+}
+
+/// Test that the any-chain treestate lookups return the tree of the chain containing the
+/// requested block, including side chains, while the best-chain-only lookups do not find
+/// side chain trees.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_chain_treestate_finds_side_chain_trees() -> Result<()> {
+    use hex::FromHex;
+    use zebra_chain::sapling;
+
+    use crate::service::read::tree::{
+        any_ironwood_tree, any_orchard_tree, any_sapling_tree, ironwood_tree, orchard_tree,
+        sapling_tree,
+    };
+
+    let _init_guard = zebra_test::init();
+
+    let SideChainFixture {
+        non_finalized_state,
+        finalized_state,
+        best_hash,
+        side_hash,
+    } = side_chain_fixture()?;
+    let db = &finalized_state.db;
+
+    // The fake blocks have no shielded data, so both chains have the same empty trees.
+    // Give each chain distinct trees at its tip, so a lookup that returns the wrong
+    // chain's tree fails the root comparisons below.
+    let chain_with_distinct_trees = |hash: Hash, seed: u64| -> Arc<Chain> {
+        let mut chain = non_finalized_state
+            .find_chain(|chain| chain.contains_block_hash(hash))
+            .expect("fixture chains contain their tip blocks")
+            .as_ref()
+            .clone();
+        let height = chain
+            .height_by_hash(hash)
+            .expect("the chain was found by this hash");
+
+        let mut sapling_tree = sapling::tree::NoteCommitmentTree::default();
+        let cm_u = <[u8; 32]>::from_hex(
+            "225747f3b5d5dab4e5a424f81f85c904ff43286e0f3fd07ef0b8c6a627b11458",
+        )
+        .expect("the test vector is valid hex");
+        let cm_u = sapling_crypto::note::ExtractedNoteCommitment::from_bytes(&cm_u)
+            .expect("the test vector is a valid Sapling note commitment");
+        for _ in 0..seed {
+            sapling_tree.append(cm_u).expect("the tree is not full");
+        }
+
+        let mut orchard_tree = orchard::tree::NoteCommitmentTree::default();
+        orchard_tree
+            .append(seed.into())
+            .expect("the tree is not full");
+
+        let mut ironwood_tree = orchard::tree::NoteCommitmentTree::default();
+        ironwood_tree
+            .append((seed + 100).into())
+            .expect("the tree is not full");
+
+        chain
+            .sapling_trees_by_height
+            .insert(height, Arc::new(sapling_tree));
+        chain
+            .orchard_trees_by_height
+            .insert(height, Arc::new(orchard_tree));
+        chain
+            .ironwood_trees_by_height
+            .insert(height, Arc::new(ironwood_tree));
+
+        Arc::new(chain)
+    };
+
+    // Best chain first, like `NonFinalizedState::chain_iter()`.
+    let best_chain = chain_with_distinct_trees(best_hash, 1);
+    let side_chain = chain_with_distinct_trees(side_hash, 2);
+    let chains = [best_chain.clone(), side_chain.clone()];
+
+    let sapling_root = |chain: &Chain| chain.sapling_note_commitment_tree_for_tip().root();
+    let orchard_root = |chain: &Chain| chain.orchard_note_commitment_tree_for_tip().root();
+    let ironwood_root = |chain: &Chain| chain.ironwood_note_commitment_tree_for_tip().root();
+
+    assert_ne!(sapling_root(&best_chain), sapling_root(&side_chain));
+    assert_ne!(orchard_root(&best_chain), orchard_root(&side_chain));
+    assert_ne!(ironwood_root(&best_chain), ironwood_root(&side_chain));
+
+    for (hash, chain) in [(best_hash, &best_chain), (side_hash, &side_chain)] {
+        assert_eq!(
+            any_sapling_tree(chains.iter(), db, hash).map(|tree| tree.root()),
+            Some(sapling_root(chain)),
+            "any_sapling_tree should find the treestate of the chain containing the block",
+        );
+        assert_eq!(
+            any_orchard_tree(chains.iter(), db, hash).map(|tree| tree.root()),
+            Some(orchard_root(chain)),
+            "any_orchard_tree should find the treestate of the chain containing the block",
+        );
+        assert_eq!(
+            any_ironwood_tree(chains.iter(), db, hash).map(|tree| tree.root()),
+            Some(ironwood_root(chain)),
+            "any_ironwood_tree should find the treestate of the chain containing the block",
+        );
+    }
+
+    // The best-chain lookups find the best chain trees, but not the side chain trees.
+    assert_eq!(
+        sapling_tree(Some(&best_chain), db, best_hash.into()).map(|tree| tree.root()),
+        Some(sapling_root(&best_chain)),
+    );
+    assert_eq!(
+        orchard_tree(Some(&best_chain), db, best_hash.into()).map(|tree| tree.root()),
+        Some(orchard_root(&best_chain)),
+    );
+    assert_eq!(
+        ironwood_tree(Some(&best_chain), db, best_hash.into()).map(|tree| tree.root()),
+        Some(ironwood_root(&best_chain)),
+    );
+    assert!(
+        sapling_tree(Some(&best_chain), db, side_hash.into()).is_none(),
+        "sapling_tree should NOT find side chain treestate by hash"
+    );
+    assert!(
+        orchard_tree(Some(&best_chain), db, side_hash.into()).is_none(),
+        "orchard_tree should NOT find side chain treestate by hash"
+    );
+    assert!(
+        ironwood_tree(Some(&best_chain), db, side_hash.into()).is_none(),
+        "ironwood_tree should NOT find side chain treestate by hash"
+    );
+
+    // The unmodified non-finalized state resolves the same way.
+    assert!(any_sapling_tree(non_finalized_state.chain_iter(), db, side_hash).is_some());
+    assert!(any_orchard_tree(non_finalized_state.chain_iter(), db, side_hash).is_some());
+    assert!(any_ironwood_tree(non_finalized_state.chain_iter(), db, side_hash).is_some());
+
+    // A block in no chain has no treestate.
+    let unknown_hash = Hash([0xff; 32]);
+    assert!(any_sapling_tree(chains.iter(), db, unknown_hash).is_none());
+    assert!(any_orchard_tree(chains.iter(), db, unknown_hash).is_none());
+    assert!(any_ironwood_tree(chains.iter(), db, unknown_hash).is_none());
+
+    Ok(())
+}
+
+/// Test that the ReadStateService answers the any-chain treestate requests with the
+/// matching response variant and the same trees as the best-chain requests, for blocks
+/// in the finalized state.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_chain_treestate_requests_find_finalized_trees() -> Result<()> {
+    let _init_guard = zebra_test::init();
+
+    let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+        .values()
+        .map(|block_bytes| block_bytes.zcash_deserialize_into().unwrap())
+        .collect();
+
+    let (_state, read_state, _latest_chain_tip, _chain_tip_change) =
+        populated_state(blocks.clone(), &Mainnet).await;
+
+    let call = |request: ReadRequest| {
+        let read_state = read_state.clone();
+        async move {
+            read_state
+                .oneshot(request)
+                .await
+                .expect("read requests should succeed")
+        }
+    };
+
+    for block in &blocks {
+        let hash = block.hash();
+
+        let (ReadResponse::SaplingTree(Some(expected)), ReadResponse::SaplingTree(Some(found))) = (
+            call(ReadRequest::SaplingTree(hash.into())).await,
+            call(ReadRequest::AnyChainSaplingTree(hash)).await,
+        ) else {
+            panic!("AnyChainSaplingTree should return a Sapling tree for a committed block");
+        };
+        assert_eq!(expected.root(), found.root());
+
+        let (ReadResponse::OrchardTree(Some(expected)), ReadResponse::OrchardTree(Some(found))) = (
+            call(ReadRequest::OrchardTree(hash.into())).await,
+            call(ReadRequest::AnyChainOrchardTree(hash)).await,
+        ) else {
+            panic!("AnyChainOrchardTree should return an Orchard tree for a committed block");
+        };
+        assert_eq!(expected.root(), found.root());
+
+        let (ReadResponse::IronwoodTree(Some(expected)), ReadResponse::IronwoodTree(Some(found))) = (
+            call(ReadRequest::IronwoodTree(hash.into())).await,
+            call(ReadRequest::AnyChainIronwoodTree(hash)).await,
+        ) else {
+            panic!("AnyChainIronwoodTree should return an Ironwood tree for a committed block");
+        };
+        assert_eq!(expected.root(), found.root());
+    }
+
+    let unknown_hash = Hash([0xff; 32]);
+    assert!(matches!(
+        call(ReadRequest::AnyChainSaplingTree(unknown_hash)).await,
+        ReadResponse::SaplingTree(None)
+    ));
+    assert!(matches!(
+        call(ReadRequest::AnyChainOrchardTree(unknown_hash)).await,
+        ReadResponse::OrchardTree(None)
+    ));
+    assert!(matches!(
+        call(ReadRequest::AnyChainIronwoodTree(unknown_hash)).await,
+        ReadResponse::IronwoodTree(None)
+    ));
+
+    Ok(())
+}
+
+/// A limited tx ID query across finalized and non-finalized blocks keeps the first
+/// `max_entries` transactions in chain order, without duplicates.
+#[test]
+fn address_tx_ids_limit_spans_finalized_and_non_finalized_blocks() -> Result<()> {
+    use std::collections::HashSet;
+
+    use zebra_chain::{parameters::NetworkKind, transparent};
+
+    use crate::{
+        arbitrary::Prepare,
+        service::read::{transparent_tx_ids, ADDRESS_HEIGHTS_FULL_RANGE},
+        tests::setup::new_state_with_mainnet_genesis,
+        CheckpointVerifiedBlock,
+    };
+
+    let _init_guard = zebra_test::init();
+    let (mut finalized_state, mut non_finalized_state, _genesis) = new_state_with_mainnet_genesis();
+
+    // Pay odd-height coinbases to a second address, so both addresses have entries in both states.
+    let other = transparent::Address::from_pub_key_hash(NetworkKind::Mainnet, [7; 20]);
+    let mut addresses = HashSet::from([other]);
+    for (&height, bytes) in zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS.range(1..=10) {
+        let mut block: Arc<Block> = bytes.zcash_deserialize_into()?;
+        let coinbase = Arc::make_mut(&mut Arc::make_mut(&mut block).transactions[0]);
+        let mut outputs = coinbase.outputs().to_vec();
+        for output in &mut outputs {
+            if let Some(address) = output.address(&Mainnet) {
+                addresses.insert(address);
+                if height % 2 == 1 {
+                    output.lock_script = other.script();
+                }
+            }
+        }
+        coinbase.set_outputs(outputs);
+
+        // Finalize blocks 1..=5, and keep 6..=10 in the non-finalized chain.
+        if height <= 5 {
+            finalized_state.commit_finalized_direct(
+                CheckpointVerifiedBlock::from(block).into(),
+                None,
+                "test",
+            )?;
+        } else if height == 6 {
+            non_finalized_state.commit_new_chain(block.prepare(), &finalized_state.db)?;
+        } else {
+            non_finalized_state.commit_block(block.prepare(), &finalized_state.db)?;
+        }
+    }
+    assert_eq!(addresses.len(), 2);
+
+    let query = |max_entries| {
+        transparent_tx_ids(
+            || non_finalized_state.best_chain(),
+            &finalized_state.db,
+            addresses.clone(),
+            ADDRESS_HEIGHTS_FULL_RANGE,
+            max_entries,
+        )
+    };
+
+    let all: Vec<_> = query(None).expect("query succeeds").into_iter().collect();
+    assert!(all.iter().any(|(location, _)| location.height <= Height(5)));
+    assert!(all.iter().any(|(location, _)| location.height > Height(5)));
+
+    // Small limits cut each address's finalized scan, larger ones cut after the merge.
+    for limit in 1..all.len() {
+        let limited: Vec<_> = query(Some(limit))
+            .expect("query succeeds")
+            .into_iter()
+            .collect();
+        assert_eq!(limited, all[..limit], "limit {limit}");
+    }
 
     Ok(())
 }

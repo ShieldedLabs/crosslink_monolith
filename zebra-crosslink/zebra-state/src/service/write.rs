@@ -616,12 +616,7 @@ impl WriteBlockWorkerTask {
         let tip_block = ChainTipBlock::from(self.non_finalized_state.best_tip_block()
             .expect("just successfully inserted a non-finalized block above").clone());
 
-        while self
-            .non_finalized_state
-            .best_chain_len()
-            .expect("just successfully inserted a non-finalized block above")
-            > MAX_BLOCK_REORG_HEIGHT
-        {
+        while self.non_finalized_state.should_finalize_root() {
             self.crosslink_drop_bft_if_commit_conflicts();
 
             tracing::trace!("finalizing block past the reorg limit");

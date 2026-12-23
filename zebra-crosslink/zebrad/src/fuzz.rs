@@ -21,7 +21,7 @@
 //!
 //! Two nondeterminism sources remain on this path and must be controlled before a crash
 //! reproduces from the input alone: the wall clock read into `block_check_header`'s time check
-//! (`zebra_debug_time::now()`), and `thread_rng()` in Sapling/Orchard batch verification. Both
+//! (`zebra_debug_time::now()`), and `rng()` in Sapling/Orchard batch verification. Both
 //! are follow-on work.
 
 use std::mem::ManuallyDrop;
@@ -122,7 +122,13 @@ impl Ingest {
             // It returns the block_writer that sync() must own -- which the init_test/
             // init_test_services helpers discard, so they can't be used here.
             let (_state, read_state, latest_chain_tip, _tip_change, block_writer) =
-                zebra_state::spawn_init(config.clone(), &network, Height::MAX, 0)
+                zebra_state::spawn_init(
+                    config.clone(),
+                    &network,
+                    Height::MAX,
+                    zebra_chain::parameters::ShieldedPoolFreezes::builtin(&network),
+                    0,
+                )
                     .await
                     .expect("state init task");
 

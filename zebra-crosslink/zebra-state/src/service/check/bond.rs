@@ -32,12 +32,12 @@ pub fn validate_bonds(
     let mut in_block = InBlockBonds::default();
     for (index, (transaction, transaction_hash)) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()).enumerate() {
         if let Some(staking_action) = transaction.staking_action() {
-            let result = in_block.apply(staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state);
+            let result = in_block.apply(&staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state);
             network_trace::staking::record(|| {
                 let block = semantically_verified;
                 let header = &block.block.header;
                 let tx = TxId::from(*transaction_hash);
-                let a = staking_action;
+                let a = &staking_action;
                 let key = blake3::hash(&a.bond_key().0);
                 let chain_id = non_finalized_chain.network().genesis_hash().0;
                 let from = a.from_finalizer_address().map_or_else(|| "-".into(), |x| blake3::hash(&x.identity(&chain_id).0).to_string());
@@ -857,8 +857,6 @@ mod tests {
         FinalizedState::new(
             &Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         )
         .expect("opening an ephemeral database should succeed")
     }

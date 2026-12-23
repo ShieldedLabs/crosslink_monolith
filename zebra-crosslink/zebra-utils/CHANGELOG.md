@@ -1,11 +1,69 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [11.1.2] - 2026-12-15
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [11.1.1] - 2026-12-11
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [11.1.0] - 2026-12-10
+
+### Changed
+
+- Raised the MSRV to 1.91.
+
+## [11.0.2] - 2026-12-07
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [11.0.1] - 2026-12-01
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [11.0.0] - 2026-11-16
+
+### Breaking Changes
+
+- Remove the unused `zcash_primitives` Cargo feature and optional dependency; remove this feature from dependency declarations.
+
+## [10.0.4] - 2026-10-22
+
+### Changed
+
+- Raised the MSRV to 1.89.
+
+## [10.0.3] - 2026-10-01
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [10.0.2] - 2026-09-23
+
+### Changed
+
+- Updated the following local packages: zebra-node-services, zebra-chain, zebra-rpc
+
+## [10.0.1] - 2026-08-10
+
+### Changed
+
+- Updated the following local packages: zebra-chain, zebra-rpc, zebra-node-services
 
 ## [10.0.0] - 2026-07-27
 

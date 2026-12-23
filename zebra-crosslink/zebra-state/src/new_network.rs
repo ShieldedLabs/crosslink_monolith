@@ -23,7 +23,7 @@ pub use peer_networking::{
     MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE, MAX_PEERS_PER_BUCKET, MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE,
     MAX_RECENT_BUCKETS, MAX_SENDER_BUCKETS,
 };
-use rand::{seq::SliceRandom, Rng};
+use rand::{seq::SliceRandom, RngExt};
 use static_assertions::const_assert;
 
 use zebra_chain::block::{self, Block, Hash, Height};
@@ -1640,8 +1640,13 @@ pub struct CheapBlockChecks {
     pub height: Height,
     pub transaction_hashes: std::sync::Arc<[zebra_chain::transaction::Hash]>,
     pub coinbase_tx: std::sync::Arc<zebra_chain::transaction::Transaction>,
-    pub expected_block_subsidy: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
-    pub deferred_pool_balance_change: zebra_chain::amount::DeferredPoolBalanceChange,
+    /// The block subsidy and the change it makes to the deferred pool, or `None` once the subsidy
+    /// depends on the pools after the parent block. The state then checks the subsidy, funding
+    /// streams and miner fees in contextual validation.
+    pub expected_subsidy_and_deferred_pool_balance_change: Option<(
+        zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
+        zebra_chain::amount::DeferredPoolBalanceChange,
+    )>,
 }
 
 /// A block verification failure.
@@ -2306,12 +2311,12 @@ pub fn sync(
             // A random port that a probe could bind: another process, or another node on this
             // machine, may hold any one of them, and the transport aborts on a port it cannot
             // bind. The probe and the transport's bind can still race, but rarely.
-            use rand::RngCore;
+            use rand::Rng;
             let free = |port: u16| {
                 std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, port)).is_ok()
                     && std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).is_ok()
             };
-            let random_port = || rand::thread_rng().next_u32() as u16 % 45869 + 2000;
+            let random_port = || rand::rng().next_u32() as u16 % 45869 + 2000;
             (0..64).map(|_| random_port()).find(|&port| free(port)).unwrap_or_else(random_port)
         } else {
             config.network_local_port
@@ -2443,8 +2448,8 @@ pub fn sync(
     let mut blocks_to_send:    Vec<(ConnectionKey, Hash, u32, usize)> = Vec::new();
     let mut serialized_blocks = SerializedBlocks::new(config.network_serialized_block_cache_bytes);
 
-    let mut peer_rng = rand::thread_rng();
-    let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.gen());
+    let mut peer_rng = rand::rng();
+    let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.random());
     if let Some(capture) = &seed_capture {
         peer_manager.set_seed_trace(capture.observer());
     }
@@ -2982,7 +2987,7 @@ pub fn sync(
 
             let mut peer_random_keys: Vec<ConnectionKey> = peers.keys().cloned().collect();
             // shuffle in-place
-            peer_random_keys.shuffle(&mut rand::thread_rng());
+            peer_random_keys.shuffle(&mut rand::rng());
 
             let mut count_of_peers_we_started_download_from = 0;
             'send_to_peers: for connection_key in peer_random_keys {
@@ -3336,7 +3341,7 @@ pub fn sync(
         peer_manager.expire_selections(clock());
 
         // @@@ @Todo @@@: We need speculative queueing ASAP!
-        // packets_to_send.shuffle(&mut rand::thread_rng());
+        // packets_to_send.shuffle(&mut rand::rng());
 
         // Synthetic peers are served here instead of by the network thread, which never hears of
         // them: their packets leave and arrive around it, and they are re-added to the connection
@@ -4122,7 +4127,7 @@ pub fn sync(
                 }
 
             } else if packet_type == PACKET_TYPE_FLY_TIP {
-                let uniform = || rand::Rng::gen::<f64>(&mut rand::thread_rng());
+                let uniform = || rand::RngExt::random::<f64>(&mut rand::rng());
                 match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
                     Ok(Some(packet)) => packets_to_send.push((connection_key, packet)),
                     Ok(None) => {}
@@ -4634,21 +4639,21 @@ mod tests {
     /// serving forged bytes can never keep the hash from a peer with the real block.
     #[test]
     fn fuzz_rejected_servers() {
-        use rand::{Rng, SeedableRng};
-        let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().gen());
+        use rand::{RngExt, SeedableRng};
+        let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
         let (mut excluded_after_backoff, mut asked_after_backoff, mut evictions) = (0, 0, 0);
         for case in 0..200 {
-            let hashes: Vec<Hash> = (0..rng.gen_range(1..4u8)).map(|i| Hash([i; 32])).collect();
-            let servers: Vec<ConnectionKey> = (0..rng.gen_range(1..40u16))
+            let hashes: Vec<Hash> = (0..rng.random_range(1..4u8)).map(|i| Hash([i; 32])).collect();
+            let servers: Vec<ConnectionKey> = (0..rng.random_range(1..40u16))
                 .map(|port| ConnectionKey { ip: std::net::Ipv6Addr::LOCALHOST, port, key_15_bits: 0 })
                 .collect();
             let mut rejections: HashMap<Hash, Rejection> = HashMap::new();
             let mut model: HashMap<Hash, (u32, bool, Vec<ConnectionKey>)> = HashMap::new(); // strikes, backing off, servers
-            for op in 0..rng.gen_range(1..300) {
-                let hash = hashes[rng.gen_range(0..hashes.len())];
-                let server = servers[rng.gen_range(0..servers.len())];
-                match rng.gen_range(0..4) {
+            for op in 0..rng.random_range(1..300) {
+                let hash = hashes[rng.random_range(0..hashes.len())];
+                let server = servers[rng.random_range(0..servers.len())];
+                match rng.random_range(0..4) {
                     0 | 1 => {
                         note_rejected_server(note_rejection(&mut rejections, hash), server);
                         let (strikes, backing_off, served) = model.entry(hash).or_default();

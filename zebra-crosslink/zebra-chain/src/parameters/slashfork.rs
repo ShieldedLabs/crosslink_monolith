@@ -232,7 +232,7 @@ impl SlashForkSchedule {
 mod tests {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand::{seq::{IndexedMutRandom, IndexedRandom, SliceRandom}, Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use zcash_primitives::bft::{BftHeight64, PubKeyID};
 
@@ -241,7 +241,7 @@ mod tests {
     /// `rules` as one source of a merge might list them: in a random order, some of them twice.
     fn listed(rules: &[SlashForkConfig], rng: &mut ChaCha20Rng) -> Vec<SlashForkConfig> {
         let mut source = rules.to_vec();
-        if !source.is_empty() && rng.gen_bool(0.2) {
+        if !source.is_empty() && rng.random_bool(0.2) {
             source.push(source.choose(rng).unwrap().clone());
         }
         source.shuffle(rng);
@@ -257,38 +257,38 @@ mod tests {
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|seed| seed.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let (mut merged, mut overlapping, mut conflicts, mut inversions, mut interleavings) = (0, 0, 0, 0, 0);
 
         for case in 0..3_000 {
             let (mut pow_height, mut bft_height) = (0u64, 0u64);
-            let mut rules: Vec<SlashForkConfig> = (0..rng.gen_range(0..10))
+            let mut rules: Vec<SlashForkConfig> = (0..rng.random_range(0..10))
                 .map(|_| {
-                    pow_height += rng.gen_range(1..5u64);
-                    bft_height += rng.gen_range(0..3u64);
-                    let mut keys: Vec<PubKeyID> = (0..rng.gen_range(1..4)).map(|_| PubKeyID(rng.gen())).collect();
+                    pow_height += rng.random_range(1..5u64);
+                    bft_height += rng.random_range(0..3u64);
+                    let mut keys: Vec<PubKeyID> = (0..rng.random_range(1..4)).map(|_| PubKeyID(rng.random())).collect();
                     keys.sort();
                     SlashForkConfig {
                         pow_activation_height: BlockHeight64(pow_height),
-                        bft_certificate_height: if rng.gen_bool(0.25) { SlashForkConfig::NEVER } else { BftHeight64(bft_height) },
+                        bft_certificate_height: if rng.random_bool(0.25) { SlashForkConfig::NEVER } else { BftHeight64(bft_height) },
                         terminated_finalizers: keys,
                     }
                 })
                 .collect();
-            if rules.len() > 1 && rng.gen_bool(0.2) {
-                let (a, b) = (rng.gen_range(0..rules.len()), rng.gen_range(0..rules.len()));
+            if rules.len() > 1 && rng.random_bool(0.2) {
+                let (a, b) = (rng.random_range(0..rules.len()), rng.random_range(0..rules.len()));
                 let height = rules[a].bft_certificate_height;
                 rules[a].bft_certificate_height = rules[b].bft_certificate_height;
                 rules[b].bft_certificate_height = height;
             }
 
-            let mut cuts: Vec<usize> = (0..4).map(|_| rng.gen_range(0..=rules.len())).collect();
+            let mut cuts: Vec<usize> = (0..4).map(|_| rng.random_range(0..=rules.len())).collect();
             cuts.sort();
             // The two sources overlap, one holds the other, they are apart, or each rule goes to
             // either or both by chance.
-            let (user, shipped) = match rng.gen_range(0..5) {
+            let (user, shipped) = match rng.random_range(0..5) {
                 0 => (rules[cuts[1]..cuts[3]].to_vec(), rules[cuts[0]..cuts[2]].to_vec()),
                 1 => (rules[cuts[0]..cuts[3]].to_vec(), rules[cuts[1]..cuts[2]].to_vec()),
                 2 => (rules[cuts[2]..cuts[3]].to_vec(), rules[cuts[0]..cuts[1]].to_vec()),
@@ -296,7 +296,7 @@ mod tests {
                 _ => {
                     let (mut user, mut shipped) = (Vec::new(), Vec::new());
                     for rule in &rules {
-                        let holders = rng.gen_range(0..3);
+                        let holders = rng.random_range(0..3);
                         if holders != 0 { user.push(rule.clone()); }
                         if holders != 1 { shipped.push(rule.clone()); }
                     }
@@ -304,8 +304,8 @@ mod tests {
                 }
             };
             let (mut user, shipped) = (listed(&user, &mut rng), listed(&shipped, &mut rng));
-            if !user.is_empty() && rng.gen_bool(0.15) {
-                user.choose_mut(&mut rng).unwrap().terminated_finalizers.push(PubKeyID(rng.gen()));
+            if !user.is_empty() && rng.random_bool(0.15) {
+                user.choose_mut(&mut rng).unwrap().terminated_finalizers.push(PubKeyID(rng.random()));
             }
 
             let canonical = |rule: &SlashForkConfig| {

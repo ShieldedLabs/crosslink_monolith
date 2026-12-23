@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
@@ -35,8 +35,8 @@ fn node_payout_cost() {
         let mut map: HashMap<BondKey, (Bond, BondStatusInChain)> = HashMap::with_capacity(bonds as usize);
         for b in 0..bonds {
             let bond = Bond {
-                amount: Amount::<NonNegative>::try_from(10u64.pow(rng.gen_range(6..=11))).expect("valid amount"),
-                target_finalizer: PubKeyID(key(2, rng.gen_range(0..finalizers))),
+                amount: Amount::<NonNegative>::try_from(10u64.pow(rng.random_range(6..=11))).expect("valid amount"),
+                target_finalizer: PubKeyID(key(2, rng.random_range(0..finalizers))),
                 created_at: TransactionLocation::from_usize(Height(1), 0),
                 bond_txid: None,
             };

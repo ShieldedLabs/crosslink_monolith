@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    ops::{Deref, DerefMut, RangeInclusive},
+    ops::{Bound, Deref, DerefMut, RangeBounds, RangeInclusive},
     sync::Arc,
 };
 
@@ -20,15 +20,11 @@ use zebra_chain::{
     parallel::tree::NoteCommitmentTrees,
     parameters::Network,
     primitives::zcash_history::BlockCommitmentTreeRoots,
-    primitives::Groth16Proof,
     sapling,
     serialization::ZcashSerialize as _,
     sprout,
     subtree::{NoteCommitmentSubtree, NoteCommitmentSubtreeData, NoteCommitmentSubtreeIndex},
-    transaction::{
-        self,
-        Transaction::{self, *},
-    },
+    transaction::{self, Transaction},
     transparent,
     value_balance::ValueBalance,
     work::difficulty::PartialCumulativeWork,
@@ -52,7 +48,7 @@ use crate::{
 #[cfg(feature = "indexer")]
 use crate::request::Spend;
 
-use self::index::TransparentTransfers;
+use self::index::{AddressBlockTransfers, BlockTransparentTransfers, TransferKey};
 
 pub mod index;
 
@@ -84,6 +80,22 @@ pub struct Chain {
     /// diagnostics only use the best chain, and others need to modify the Chain state, but that's
     /// difficult with `Arc<Chain>`s.
     pub(super) last_fork_height: Option<Height>,
+
+    /// Estimates of the transaction, spend, and nullifier entries this chain no longer shares
+    /// with other chains, because it removed blocks from its maps separately from them, or
+    /// rebuilt them. Keyed by the chain's tip height when the entries were detached.
+    ///
+    /// Once the chain finalizes past that height, it has removed every entry it held at the time,
+    /// rewriting the map paths it detached, so the estimate is retired.
+    ///
+    /// It is not checked for equality.
+    detached_index_entries: BTreeMap<block::Height, usize>,
+
+    /// The transaction, spend, and nullifier entries this chain removed separately from the best
+    /// chain since it last rebuilt its maps from it.
+    ///
+    /// It is not checked for equality.
+    pub(crate) index_removals_since_rebuild: usize,
 }
 
 /// Spending transaction id type when the `indexer` feature is selected.
@@ -146,28 +158,27 @@ pub struct ChainInner {
     // Blocks, heights, hashes, and transaction locations
     //
     /// The contextually valid blocks which form this non-finalized partial chain, in height order.
-    pub(crate) blocks: BTreeMap<block::Height, ContextuallyVerifiedBlock>,
+    ///
+    /// Records are immutable once pushed, so snapshots share them.
+    pub(crate) blocks: BTreeMap<block::Height, Arc<ContextuallyVerifiedBlock>>,
 
     /// An index of block heights for each block hash in `blocks`.
     pub height_by_hash: HashMap<block::Hash, block::Height>,
 
+    // Indexes that grow with the transactions, spends, and nullifiers in `blocks` are persistent
+    // maps. Every commit and fork clones its parent chain, because readers' snapshots still hold
+    // it, and these clones share the unchanged entries instead of copying them.
+    //
     /// An index of [`TransactionLocation`]s for each transaction hash in `blocks`.
-    pub tx_loc_by_hash: HashMap<transaction::Hash, TransactionLocation>,
+    pub(crate) tx_loc_by_hash: imbl::HashMap<transaction::Hash, TransactionLocation>,
 
     // Transparent outputs and spends
     //
-    /// The [`transparent::Utxo`]s created by `blocks`.
-    ///
-    /// Note that these UTXOs may not be unspent.
-    /// Outputs can be spent by later transactions or blocks in the chain.
-    //
-    // TODO: replace OutPoint with OutputLocation?
-    pub(crate) created_utxos: HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
     /// The spending transaction ids by [`transparent::OutPoint`]s spent by `blocks`,
     /// including spent outputs created by earlier transactions or blocks in the chain.
     ///
     /// Note: Spending transaction ids are only tracked when the `indexer` feature is selected.
-    pub(crate) spent_utxos: HashMap<transparent::OutPoint, SpendingTransactionId>,
+    pub(crate) spent_utxos: imbl::HashMap<transparent::OutPoint, SpendingTransactionId>,
 
     // Bonds
     //
@@ -326,22 +337,26 @@ pub struct ChainInner {
     //
     /// The Sprout nullifiers revealed by `blocks` and, if the `indexer` feature is selected,
     /// the id of the transaction that revealed them.
-    pub(crate) sprout_nullifiers: HashMap<sprout::Nullifier, SpendingTransactionId>,
+    pub(crate) sprout_nullifiers: imbl::HashMap<sprout::Nullifier, SpendingTransactionId>,
     /// The Sapling nullifiers revealed by `blocks` and, if the `indexer` feature is selected,
     /// the id of the transaction that revealed them.
-    pub(crate) sapling_nullifiers: HashMap<sapling::Nullifier, SpendingTransactionId>,
+    pub(crate) sapling_nullifiers: imbl::HashMap<sapling::Nullifier, SpendingTransactionId>,
     /// The Orchard nullifiers revealed by `blocks` and, if the `indexer` feature is selected,
     /// the id of the transaction that revealed them.
-    pub(crate) orchard_nullifiers: HashMap<orchard::Nullifier, SpendingTransactionId>,
+    pub(crate) orchard_nullifiers: imbl::HashMap<orchard::Nullifier, SpendingTransactionId>,
     /// The Ironwood nullifiers revealed by `blocks` and, if the `indexer` feature is selected,
     /// the id of the transaction that revealed them.
-    pub(crate) ironwood_nullifiers: HashMap<ironwood::Nullifier, SpendingTransactionId>,
+    pub(crate) ironwood_nullifiers: imbl::HashMap<ironwood::Nullifier, SpendingTransactionId>,
 
     // Transparent Transfers
     // TODO: move to the transparent section
     //
-    /// Partial transparent address index data from `blocks`.
-    pub(super) partial_transparent_transfers: HashMap<transparent::Address, TransparentTransfers>,
+    /// The transparent address changes of each block in `blocks`, shared with every chain that
+    /// contains the block.
+    pub(crate) transparent_transfers_by_height: BTreeMap<Height, Arc<BlockTransparentTransfers>>,
+
+    /// The transaction, spend, and nullifier index entries that each block in `blocks` adds.
+    pub(crate) index_entries_by_height: BTreeMap<Height, usize>,
 
     // Chain Work
     //
@@ -407,7 +422,6 @@ impl Chain {
             blocks: Default::default(),
             height_by_hash: Default::default(),
             tx_loc_by_hash: Default::default(),
-            created_utxos: Default::default(),
             spent_utxos: Default::default(),
             bonds,
             bond_rewards: Vec::new(),
@@ -440,7 +454,8 @@ impl Chain {
             sapling_nullifiers: Default::default(),
             orchard_nullifiers: Default::default(),
             ironwood_nullifiers: Default::default(),
-            partial_transparent_transfers: Default::default(),
+            transparent_transfers_by_height: Default::default(),
+            index_entries_by_height: Default::default(),
             partial_cumulative_work: Default::default(),
             history_trees_by_height: Default::default(),
             chain_value_pools: finalized_tip_chain_value_pools,
@@ -451,6 +466,8 @@ impl Chain {
             network: network.clone(),
             inner,
             last_fork_height: None,
+            detached_index_entries: Default::default(),
+            index_removals_since_rebuild: 0,
         };
 
         chain.add_sprout_tree_and_anchor(finalized_tip_height, sprout_note_commitment_tree);
@@ -497,15 +514,20 @@ impl Chain {
     ///
     /// If the block is invalid, drops this chain, and returns an error.
     ///
-    /// Note: a [`ContextuallyVerifiedBlock`] isn't actually contextually valid until
-    /// [`Self::update_chain_tip_with`] returns success.
+    /// The state service must also complete its other contextual checks, including reserve-funded
+    /// subsidy and miner fees. This method validates the chain updates in
+    /// [`Self::update_chain_tip_with`]; success alone does not establish contextual validity.
     #[instrument(level = "debug", skip(self, block), fields(block = %block.block))]
     pub fn push(mut self, block: ContextuallyVerifiedBlock) -> Result<Chain, ValidateContextError> {
         // update cumulative data members
-        self.update_chain_tip_with(&block)?;
+        let entries_before = self.shared_map_entry_count();
+        self.update_chain_tip_with_block_parallel(&block)?;
+        let block_entries = self.shared_map_entry_count() - entries_before;
+        self.index_entries_by_height
+            .insert(block.height, block_entries);
 
         tracing::debug!(block = %block.block, "adding block to chain");
-        self.blocks.insert(block.height, block);
+        self.blocks.insert(block.height, Arc::new(block));
 
         Ok(self)
     }
@@ -514,7 +536,7 @@ impl Chain {
     /// and returns it with its associated treestate, bond rewards, finalizer commissions,
     /// burned bonds, and unbonding amounts for that block.
     #[instrument(level = "debug", skip(self))]
-    pub(crate) fn pop_root(&mut self) -> (ContextuallyVerifiedBlock, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<PubKeyID>, Vec<(BondKey, u64)>) {
+    pub(crate) fn pop_root(&mut self) -> (Arc<ContextuallyVerifiedBlock>, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<PubKeyID>, Vec<(BondKey, u64)>) {
         // Obtain the lowest height.
         let block_height = self.non_finalized_root_height();
 
@@ -540,6 +562,7 @@ impl Chain {
             .blocks
             .remove(&block_height)
             .expect("only called while blocks is populated");
+        self.index_entries_by_height.remove(&block_height);
 
         // Extract bond rewards for this block BEFORE revert_chain_with discards them
         let bond_rewards = if !self.bond_rewards.is_empty() {
@@ -595,30 +618,16 @@ impl Chain {
             }
         }
 
-        // Update cumulative data members (this no longer discards bond_rewards since we extracted them above)
-        self.revert_chain_with(&block, RevertPosition::Root);
+        // Update cumulative data members.
+        self.revert_chain_with(block.as_ref(), RevertPosition::Root);
+
+        if let Some(root_height) = self.blocks.keys().next().copied() {
+            self.detached_index_entries = self.detached_index_entries.split_off(&root_height);
+        } else {
+            self.detached_index_entries.clear();
+        }
 
         (block, treestate, bond_rewards, finalizer_commissions, bond_burns, bank_burns, unbonding_amounts)
-    }
-
-    /// Returns the block at the provided height and all of its descendant blocks.
-    pub fn child_blocks(&self, block_height: &block::Height) -> Vec<ContextuallyVerifiedBlock> {
-        self.blocks
-            .range(block_height..)
-            .map(|(_h, b)| b.clone())
-            .collect()
-    }
-
-    /// Returns a new chain without the invalidated block or its descendants.
-    pub fn invalidate_block(
-        &self,
-        block_hash: block::Hash,
-    ) -> Option<(Self, Vec<ContextuallyVerifiedBlock>)> {
-        let block_height = self.height_by_hash(block_hash)?;
-        let mut new_chain = self.fork(block_hash)?;
-        new_chain.pop_tip();
-        new_chain.last_fork_height = self.last_fork_height.min(Some(block_height));
-        Some((new_chain, self.child_blocks(&block_height)))
     }
 
     /// Returns the height of the chain root.
@@ -641,6 +650,7 @@ impl Chain {
 
         // Revert blocks above the fork
         while forked.non_finalized_tip_hash() != fork_tip {
+            forked.detach_index_entries_at(forked.non_finalized_tip_height());
             forked.pop_tip();
 
             forked.last_fork_height = Some(forked.non_finalized_tip_height());
@@ -660,7 +670,7 @@ impl Chain {
         let height =
             hash_or_height.height_or_else(|hash| self.height_by_hash.get(&hash).cloned())?;
 
-        self.blocks.get(&height)
+        self.blocks.get(&height).map(Arc::as_ref)
     }
 
     /// Returns the [`Transaction`] with [`transaction::Hash`], if it exists in this chain.
@@ -689,7 +699,6 @@ impl Chain {
 
     /// Returns the [`transaction::Hash`] for the transaction at [`TransactionLocation`],
     /// if it exists in this chain.
-    #[allow(dead_code)]
     pub fn transaction_hash_by_loc(
         &self,
         tx_loc: TransactionLocation,
@@ -1665,6 +1674,7 @@ impl Chain {
             .blocks
             .remove(&block_height)
             .expect("only called while blocks is populated");
+        self.index_entries_by_height.remove(&block_height);
 
         // If the popped block completed a Sapling or Orchard subtree, remove the corresponding
         // subtree from this chain too. Subtrees are inserted by `push` keyed by the highest subtree
@@ -1697,7 +1707,7 @@ impl Chain {
             "Non-finalized chains must have at least one block to be valid"
         );
 
-        self.revert_chain_with(&block, RevertPosition::Tip);
+        self.revert_chain_with(block.as_ref(), RevertPosition::Tip);
     }
 
     /// Return the non-finalized tip height for this chain.
@@ -1720,7 +1730,7 @@ impl Chain {
     /// Return the non-finalized tip block for this chain,
     /// or `None` if `self.blocks` is empty.
     pub fn tip_block(&self) -> Option<&ContextuallyVerifiedBlock> {
-        self.blocks.values().next_back()
+        self.blocks.values().next_back().map(Arc::as_ref)
     }
 
     /// Returns true if the non-finalized part of this chain is empty.
@@ -1734,16 +1744,229 @@ impl Chain {
         self.blocks.len()
     }
 
+    /// Returns the number of blocks, transactions, transparent outputs and spends, and
+    /// nullifiers in this chain.
+    pub(crate) fn index_entry_count(&self) -> usize {
+        self.blocks
+            .values()
+            .map(|block| self.block_index_entry_count(block))
+            .sum()
+    }
+
+    /// Returns the index entries that `block` adds to this chain, counting the block itself.
+    ///
+    /// Chains that contain the same block share these entries.
+    pub(crate) fn block_index_entry_count(&self, block: &ContextuallyVerifiedBlock) -> usize {
+        1 + block.new_outputs.len()
+            + self
+                .index_entries_by_height
+                .get(&block.height)
+                .copied()
+                .unwrap_or_default()
+    }
+
+    /// Records that this chain is about to remove the transaction, spend, and nullifier entries
+    /// of the block at `height` separately from other chains.
+    pub(crate) fn detach_index_entries_at(&mut self, height: Height) {
+        let entries = self
+            .index_entries_by_height
+            .get(&height)
+            .copied()
+            .unwrap_or_default();
+        *self
+            .detached_index_entries
+            .entry(self.non_finalized_tip_height())
+            .or_default() += entries;
+        self.index_removals_since_rebuild += entries;
+    }
+
+    /// Returns an estimate of the transaction, spend, and nullifier entries this chain doesn't
+    /// share with other chains.
+    ///
+    /// A chain can't hold more unshared entries than it has.
+    pub(crate) fn detached_index_entry_count(&self) -> usize {
+        self.detached_index_entries
+            .values()
+            .sum::<usize>()
+            .min(self.shared_map_entry_count())
+    }
+
+    /// Returns the height of the highest block that this chain and `other` share, if they share
+    /// their root block.
+    fn common_tip_height(&self, other: &Chain) -> Option<Height> {
+        self.blocks
+            .iter()
+            .zip(other.blocks.iter())
+            .take_while(|((height, block), (other_height, other_block))| {
+                height == other_height && block.hash == other_block.hash
+            })
+            .last()
+            .map(|((height, _), _)| *height)
+    }
+
+    /// Returns the transaction, spend, and nullifier entries in the blocks above `height`.
+    fn index_entries_above(&self, height: Height) -> usize {
+        self.index_entries_by_height
+            .range((Bound::Excluded(height), Bound::Unbounded))
+            .map(|(_, entries)| entries)
+            .sum()
+    }
+
+    /// Returns the transaction, spend, and nullifier entries in the blocks that this chain and
+    /// `other` don't share, or `None` if they don't share their root block.
+    pub(crate) fn divergent_index_entries(&self, other: &Chain) -> Option<usize> {
+        let common_tip = self.common_tip_height(other)?;
+        Some(self.index_entries_above(common_tip) + other.index_entries_above(common_tip))
+    }
+
+    /// Rebuilds this chain's transaction, spend, and nullifier maps from `other`'s, so they share
+    /// the entries of the blocks the chains have in common.
+    ///
+    /// The maps keep the same contents. Does nothing if the chains don't share their root block.
+    pub(crate) fn share_indexes_with(&mut self, other: &Chain) {
+        let Some(common_tip) = self.common_tip_height(other) else {
+            return;
+        };
+        let above = (Bound::Excluded(common_tip), Bound::Unbounded);
+        let other_blocks: Vec<_> = other.blocks.range(above).map(|(_, block)| block).collect();
+        let own_blocks: Vec<_> = self.blocks.range(above).map(|(_, block)| block).collect();
+        let transactions = |blocks: &[&Arc<ContextuallyVerifiedBlock>]| -> Vec<Arc<Transaction>> {
+            blocks
+                .iter()
+                .flat_map(|block| block.block.transactions.iter().cloned())
+                .collect()
+        };
+        let (other_transactions, own_transactions) =
+            (transactions(&other_blocks), transactions(&own_blocks));
+
+        let tx_loc_by_hash = rebase_map(
+            &other.tx_loc_by_hash,
+            &self.tx_loc_by_hash,
+            other_blocks
+                .iter()
+                .flat_map(|block| block.transaction_hashes.iter().copied()),
+            own_blocks
+                .iter()
+                .flat_map(|block| block.transaction_hashes.iter().copied()),
+        );
+        let spent_utxos = rebase_map(
+            &other.spent_utxos,
+            &self.spent_utxos,
+            other_transactions
+                .iter()
+                .flat_map(|tx| tx.spent_outpoints()),
+            own_transactions.iter().flat_map(|tx| tx.spent_outpoints()),
+        );
+        let sprout_nullifiers = rebase_map(
+            &other.sprout_nullifiers,
+            &self.sprout_nullifiers,
+            other_transactions
+                .iter()
+                .flat_map(|tx| tx.sprout_nullifiers()),
+            own_transactions
+                .iter()
+                .flat_map(|tx| tx.sprout_nullifiers()),
+        );
+        let sapling_nullifiers = rebase_map(
+            &other.sapling_nullifiers,
+            &self.sapling_nullifiers,
+            other_transactions
+                .iter()
+                .flat_map(|tx| tx.sapling_nullifiers()),
+            own_transactions
+                .iter()
+                .flat_map(|tx| tx.sapling_nullifiers()),
+        );
+        let orchard_nullifiers = rebase_map(
+            &other.orchard_nullifiers,
+            &self.orchard_nullifiers,
+            other_transactions
+                .iter()
+                .flat_map(|tx| tx.orchard_nullifiers()),
+            own_transactions
+                .iter()
+                .flat_map(|tx| tx.orchard_nullifiers()),
+        );
+        let ironwood_nullifiers = rebase_map(
+            &other.ironwood_nullifiers,
+            &self.ironwood_nullifiers,
+            other_transactions
+                .iter()
+                .flat_map(|tx| tx.ironwood_nullifiers()),
+            own_transactions
+                .iter()
+                .flat_map(|tx| tx.ironwood_nullifiers()),
+        );
+
+        self.tx_loc_by_hash = tx_loc_by_hash;
+        self.spent_utxos = spent_utxos;
+        self.sprout_nullifiers = sprout_nullifiers;
+        self.sapling_nullifiers = sapling_nullifiers;
+        self.orchard_nullifiers = orchard_nullifiers;
+        self.ironwood_nullifiers = ironwood_nullifiers;
+
+        // The installed maps keep the copies `other` detached even if `other` is evicted, so this
+        // chain counts them too. Removing `other`'s blocks also copied the paths to their
+        // entries, and this chain's own entries above the common tip are now only in its maps.
+        // Other chains that contain those blocks may hold their own copies, so they are counted
+        // for each chain.
+        let tip_height = self
+            .non_finalized_tip_height()
+            .max(other.non_finalized_tip_height());
+        self.detached_index_entries = other.detached_index_entries.clone();
+        *self.detached_index_entries.entry(tip_height).or_default() +=
+            other.index_entries_above(common_tip) + self.index_entries_above(common_tip);
+        self.index_removals_since_rebuild = 0;
+    }
+
+    /// Returns the number of entries in the transaction, spend, and nullifier indexes.
+    fn shared_map_entry_count(&self) -> usize {
+        self.tx_loc_by_hash.len()
+            + self.spent_utxos.len()
+            + self.sprout_nullifiers.len()
+            + self.sapling_nullifiers.len()
+            + self.orchard_nullifiers.len()
+            + self.ironwood_nullifiers.len()
+    }
+
     /// Returns the unspent transaction outputs (UTXOs) in this non-finalized chain.
     ///
     /// Callers should also check the finalized state for available UTXOs.
     /// If UTXOs remain unspent when a block is finalized, they are stored in the finalized state,
     /// and removed from the relevant chain(s).
+    #[cfg(test)]
     pub fn unspent_utxos(&self) -> HashMap<transparent::OutPoint, transparent::OrderedUtxo> {
-        let mut unspent_utxos = self.created_utxos.clone();
-        unspent_utxos.retain(|outpoint, _utxo| !self.spent_utxos.contains_key(outpoint));
+        self.blocks
+            .values()
+            .flat_map(|block| block.new_outputs.iter())
+            .filter(|(outpoint, _)| self.created_ordered_utxo(outpoint).is_some())
+            .filter(|(outpoint, _)| !self.spent_utxos.contains_key(*outpoint))
+            .map(|(outpoint, utxo)| (*outpoint, utxo.as_ref().clone()))
+            .collect()
+    }
 
-        unspent_utxos
+    /// Returns the output created by this chain at `outpoint`, including outputs that this chain
+    /// already spends.
+    ///
+    /// Outputs stay in the block that created them, which every chain containing the block
+    /// shares, so the chain doesn't keep its own copy of each output.
+    pub(crate) fn created_ordered_utxo(
+        &self,
+        outpoint: &transparent::OutPoint,
+    ) -> Option<&Arc<transparent::OrderedUtxo>> {
+        let location = self.tx_loc_by_hash.get(&outpoint.hash)?;
+        let block = self.blocks.get(&location.height)?;
+
+        // `new_outputs` can also contain unrelated outputs, which are ignored. Post-quantum
+        // outputs follow the legacy outputs.
+        let output_count = block.block.transactions[location.index.as_usize()]
+            .transparent_bundle()
+            .map_or(0, |bundle| bundle.vout().len() + bundle.pq_outputs().len());
+        if usize::try_from(outpoint.index).ok()? >= output_count {
+            return None;
+        }
+
+        block.new_outputs.get(outpoint)
     }
 
     /// Returns the [`transparent::Utxo`] pointed to by the given
@@ -1751,8 +1974,7 @@ impl Chain {
     ///
     /// UTXOs are returned regardless of whether they have been spent.
     pub fn created_utxo(&self, outpoint: &transparent::OutPoint) -> Option<transparent::Utxo> {
-        self.created_utxos
-            .get(outpoint)
+        self.created_ordered_utxo(outpoint)
             .map(|utxo| utxo.utxo.clone())
     }
 
@@ -1771,25 +1993,18 @@ impl Chain {
         .cloned()
     }
 
-    // Address index queries
+    // Address and PQ key index queries
 
-    /// Returns the transparent transfers for `addresses` in this non-finalized chain.
-    ///
-    /// If none of the addresses have an address index, returns an empty iterator.
-    ///
-    /// # Correctness
-    ///
-    /// Callers should apply the returned indexes to the corresponding finalized state indexes.
-    ///
-    /// The combined result will only be correct if the chains match.
-    /// The exact type of match varies by query.
-    pub fn partial_transparent_indexes<'a>(
+    /// Returns the transparent transfers of `keys` in the blocks of this chain at `heights`, in
+    /// chain order. The keys are addresses or PQ locks.
+    fn transfers<'a, K: TransferKey>(
         &'a self,
-        addresses: &'a HashSet<transparent::Address>,
-    ) -> impl Iterator<Item = &'a TransparentTransfers> {
-        addresses
-            .iter()
-            .flat_map(|address| self.partial_transparent_transfers.get(address))
+        keys: &'a HashSet<K>,
+        heights: impl RangeBounds<Height>,
+    ) -> impl Iterator<Item = &'a AddressBlockTransfers> + 'a {
+        self.transparent_transfers_by_height
+            .range(heights)
+            .flat_map(move |(_height, transfers)| transfers.for_keys(keys))
     }
 
     /// Returns a tuple of the transparent balance change and the total received funds for
@@ -1807,20 +2022,66 @@ impl Chain {
         &self,
         addresses: &HashSet<transparent::Address>,
     ) -> (Amount<NegativeAllowed>, u64) {
-        let (balance, received) = self.partial_transparent_indexes(addresses).fold(
-            (Ok(Amount::zero()), 0u64),
+        self.partial_transparent_balance_change_from(addresses, self.non_finalized_root_height())
+    }
+
+    /// Returns the transparent balance change and the total received funds for `addresses` in
+    /// the blocks of this chain at `min_height` and above.
+    ///
+    /// Readers use this when the finalized state already contains the blocks below `min_height`,
+    /// so they are counted once.
+    pub(crate) fn partial_transparent_balance_change_from(
+        &self,
+        addresses: &HashSet<transparent::Address>,
+        min_height: Height,
+    ) -> (Amount<NegativeAllowed>, u64) {
+        self.balance_change_from(addresses, min_height)
+    }
+
+    /// Returns the balance change and the total received funds for the PQ coins locked to `keys`
+    /// in the blocks of this chain at `min_height` and above.
+    ///
+    /// # Correctness
+    ///
+    /// Callers should apply this change to the finalized balance of `keys`, under the same
+    /// conditions as [`Self::partial_transparent_balance_change_from`].
+    pub(crate) fn partial_pq_balance_change_from(
+        &self,
+        keys: &HashSet<transparent::PqLock>,
+        min_height: Height,
+    ) -> (Amount<NegativeAllowed>, u64) {
+        self.balance_change_from(keys, min_height)
+    }
+
+    /// Returns the balance change and the total received funds for `keys` in the blocks of this
+    /// chain at `min_height` and above.
+    fn balance_change_from<K: TransferKey>(
+        &self,
+        keys: &HashSet<K>,
+        min_height: Height,
+    ) -> (Amount<NegativeAllowed>, u64) {
+        // Sum in i128, so partial sums can't overflow before the total is checked.
+        let (balance, received) = self.transfers(keys, min_height..).fold(
+            (0i128, 0u64),
             |(balance, received), transfers| {
-                let balance = balance + transfers.balance();
-                // Saturate: each per-address `received()` can already reach `u64::MAX`, so
-                // summing several of them could overflow. Matches the finalized path (#10556).
-                (balance, received.saturating_add(transfers.received()))
+                (
+                    balance + i128::from(transfers.balance().zatoshis()),
+                    // Saturate like the finalized path (#10556).
+                    received.saturating_add(transfers.received()),
+                )
             },
         );
 
-        (balance.expect("unexpected amount overflow"), received)
+        (
+            Amount::try_from(balance).expect("unexpected amount overflow"),
+            received,
+        )
     }
 
-    /// Returns the transparent UTXO changes for `addresses` in this non-finalized chain.
+    /// Returns the transparent UTXO changes for `addresses` in this non-finalized chain:
+    /// - the UTXOs created by this chain in `query_height_range` that it doesn't spend,
+    ///   at most `max_entries` of them, the first in chain order, and
+    /// - the outputs this chain spends.
     ///
     /// If the UTXOs don't change for any of the addresses, returns empty lists.
     ///
@@ -1833,30 +2094,126 @@ impl Chain {
     ///
     /// Specifically, a block in the partial chain must be a child block of the finalized tip.
     /// (But the child block does not have to be the partial chain root.)
+    ///
+    /// Combining these UTXOs with finalized UTXOs, removing the spent outputs, and keeping the
+    /// first `max_entries` gives the same result as using all the created UTXOs: the unspent
+    /// UTXOs this method leaves out are all after the ones it returns.
     pub fn partial_transparent_utxo_changes(
         &self,
         addresses: &HashSet<transparent::Address>,
+        query_height_range: &RangeInclusive<Height>,
+        max_entries: Option<usize>,
     ) -> (
         BTreeMap<OutputLocation, transparent::Output>,
         BTreeSet<OutputLocation>,
     ) {
-        let created_utxos = self
-            .partial_transparent_indexes(addresses)
-            .flat_map(|transfers| transfers.created_utxos())
-            .map(|(out_loc, output)| (*out_loc, output.clone()))
-            .collect();
-
-        let spent_utxos = self
-            .partial_transparent_indexes(addresses)
-            .flat_map(|transfers| transfers.spent_utxos())
-            .cloned()
+        let (created_utxos, spent_utxos) =
+            self.utxo_changes(addresses, query_height_range, max_entries);
+        let created_utxos = created_utxos
+            .into_iter()
+            .map(|(out_loc, utxo)| (out_loc, utxo.utxo.output.clone()))
             .collect();
 
         (created_utxos, spent_utxos)
     }
 
+    /// Returns the UTXO changes for the PQ coins locked to `keys` in this non-finalized chain:
+    /// - the PQ coins created by this chain in `query_height_range` that it doesn't spend,
+    ///   at most `max_entries` of them, the first in chain order, and
+    /// - the PQ coins this chain spends.
+    ///
+    /// # Correctness
+    ///
+    /// Callers should apply these changes to the finalized state UTXOs, under the same
+    /// conditions as [`Self::partial_transparent_utxo_changes`].
+    pub fn partial_pq_utxo_changes(
+        &self,
+        keys: &HashSet<transparent::PqLock>,
+        query_height_range: &RangeInclusive<Height>,
+        max_entries: Option<usize>,
+    ) -> (
+        BTreeMap<OutputLocation, transparent::PqOutput>,
+        BTreeSet<OutputLocation>,
+    ) {
+        let (created_utxos, spent_utxos) = self.utxo_changes(keys, query_height_range, max_entries);
+        let created_utxos = created_utxos
+            .into_iter()
+            .map(|(out_loc, utxo)| {
+                let output = utxo
+                    .utxo
+                    .pq_output()
+                    .expect("the PQ key index only holds PQ coins");
+                (out_loc, output)
+            })
+            .collect();
+
+        (created_utxos, spent_utxos)
+    }
+
+    /// Returns the UTXOs created by this chain for `keys` in `query_height_range` that it
+    /// doesn't spend, at most `max_entries` of them, the first in chain order, and the outputs
+    /// of `keys` this chain spends.
+    fn utxo_changes<'a, K: TransferKey>(
+        &'a self,
+        keys: &'a HashSet<K>,
+        query_height_range: &RangeInclusive<Height>,
+        max_entries: Option<usize>,
+    ) -> (
+        BTreeMap<OutputLocation, &'a Arc<transparent::OrderedUtxo>>,
+        BTreeSet<OutputLocation>,
+    ) {
+        let spent_utxos: BTreeSet<OutputLocation> = self
+            .transfers(keys, ..)
+            .flat_map(|transfers| transfers.spent())
+            .copied()
+            .collect();
+
+        // `BTreeMap::range` panics on a range that ends before it starts.
+        if query_height_range.is_empty() {
+            return (BTreeMap::new(), spent_utxos);
+        }
+
+        // Only keep the outputs that can be in the result, so the memory used by this query is
+        // bounded by `max_entries`, not by the number of outputs the keys received.
+        let mut created_utxos = BTreeMap::new();
+        for transfers in self.transfers(keys, query_height_range.clone()) {
+            for (out_loc, utxo) in transfers.created() {
+                if !spent_utxos.contains(out_loc) {
+                    insert_within_limit(&mut created_utxos, *out_loc, utxo, max_entries);
+                }
+            }
+        }
+
+        (created_utxos, spent_utxos)
+    }
+
+    /// Returns the number of UTXOs that `addresses` spend in this partial non-finalized chain.
+    ///
+    /// A limited finalized UTXO query has to over-fetch by this many entries, because any of
+    /// the UTXOs it returns can turn out to be spent here.
+    pub fn partial_transparent_spent_utxo_count(
+        &self,
+        addresses: &HashSet<transparent::Address>,
+    ) -> usize {
+        self.spent_utxo_count(addresses)
+    }
+
+    /// Returns the number of PQ coins locked to `keys` that this partial non-finalized chain
+    /// spends. See [`Self::partial_transparent_spent_utxo_count`].
+    pub fn partial_pq_spent_utxo_count(&self, keys: &HashSet<transparent::PqLock>) -> usize {
+        self.spent_utxo_count(keys)
+    }
+
+    /// Returns the number of UTXOs of `keys` that this chain spends.
+    fn spent_utxo_count<K: TransferKey>(&self, keys: &HashSet<K>) -> usize {
+        self.transfers(keys, ..)
+            .map(|transfers| transfers.spent().len())
+            .sum()
+    }
+
     /// Returns the [`transaction::Hash`]es used by `addresses` to receive or spend funds,
-    /// in the non-finalized chain, filtered using the `query_height_range`.
+    /// in the non-finalized chain, filtered using the `query_height_range`,
+    /// at most `max_entries` of them, the first in chain order.
     ///
     /// If none of the addresses receive or spend funds in this partial chain, returns an empty list.
     ///
@@ -1878,19 +2235,74 @@ impl Chain {
         &self,
         addresses: &HashSet<transparent::Address>,
         query_height_range: RangeInclusive<Height>,
+        max_entries: Option<usize>,
     ) -> BTreeMap<TransactionLocation, transaction::Hash> {
-        self.partial_transparent_indexes(addresses)
-            .flat_map(|transfers| {
-                transfers.tx_ids(&self.tx_loc_by_hash, query_height_range.clone())
-            })
-            .collect()
+        self.tx_ids(addresses, query_height_range, max_entries)
+    }
+
+    /// Returns the [`transaction::Hash`]es that send to or spend from the PQ coins locked to
+    /// `keys` in this non-finalized chain, filtered using the `query_height_range`, at most
+    /// `max_entries` of them, the first in chain order.
+    ///
+    /// # Correctness
+    ///
+    /// Callers should combine these transactions with the finalized state transactions, under
+    /// the same conditions as [`Self::partial_transparent_tx_ids`].
+    pub fn partial_pq_tx_ids(
+        &self,
+        keys: &HashSet<transparent::PqLock>,
+        query_height_range: RangeInclusive<Height>,
+        max_entries: Option<usize>,
+    ) -> BTreeMap<TransactionLocation, transaction::Hash> {
+        self.tx_ids(keys, query_height_range, max_entries)
+    }
+
+    /// Returns the [`transaction::Hash`]es that send to or spend from `keys` in this chain,
+    /// within `query_height_range`, at most `max_entries` of them, the first in chain order.
+    fn tx_ids<K: TransferKey>(
+        &self,
+        keys: &HashSet<K>,
+        query_height_range: RangeInclusive<Height>,
+        max_entries: Option<usize>,
+    ) -> BTreeMap<TransactionLocation, transaction::Hash> {
+        // `BTreeMap::range` panics on a range that ends before it starts.
+        if query_height_range.is_empty() {
+            return BTreeMap::new();
+        }
+
+        // Keep the result bounded by `max_entries`, not by the number of transactions the
+        // keys have in this chain.
+        let mut tx_ids = BTreeMap::new();
+        for transfers in self.transfers(keys, query_height_range) {
+            for (tx_loc, tx_hash) in transfers.transactions() {
+                insert_within_limit(&mut tx_ids, *tx_loc, *tx_hash, max_entries);
+            }
+        }
+
+        tx_ids
+    }
+
+    /// Returns the tip's note commitment trees and subtrees, which a new block's trees extend.
+    pub(crate) fn note_commitment_trees_for_tip(&self) -> NoteCommitmentTrees {
+        NoteCommitmentTrees {
+            sprout: self.sprout_note_commitment_tree_for_tip(),
+            sapling: self.sapling_note_commitment_tree_for_tip(),
+            sapling_subtree: self.sapling_subtree_for_tip(),
+            orchard: self.orchard_note_commitment_tree_for_tip(),
+            orchard_subtree: self.orchard_subtree_for_tip(),
+            ironwood: self.ironwood_note_commitment_tree_for_tip(),
+            ironwood_subtree: self.ironwood_subtree_for_tip(),
+        }
     }
 
     /// Update the chain tip with the `contextually_valid` block,
     /// running note commitment tree updates in parallel with other updates.
     ///
     /// Used to implement `update_chain_tip_with::<ContextuallyVerifiedBlock>`.
-    #[instrument(skip(self, contextually_valid), fields(block = %contextually_valid.block))]
+    #[instrument(
+        skip(self, contextually_valid),
+        fields(height = ?contextually_valid.height, hash = %contextually_valid.hash)
+    )]
     #[allow(clippy::unwrap_in_result)]
     fn update_chain_tip_with_block_parallel(
         &mut self,
@@ -1899,15 +2311,7 @@ impl Chain {
         let height = contextually_valid.height;
 
         // Prepare data for parallel execution
-        let mut nct = NoteCommitmentTrees {
-            sprout: self.sprout_note_commitment_tree_for_tip(),
-            sapling: self.sapling_note_commitment_tree_for_tip(),
-            sapling_subtree: self.sapling_subtree_for_tip(),
-            orchard: self.orchard_note_commitment_tree_for_tip(),
-            orchard_subtree: self.orchard_subtree_for_tip(),
-            ironwood: self.ironwood_note_commitment_tree_for_tip(),
-            ironwood_subtree: self.ironwood_subtree_for_tip(),
-        };
+        let mut nct = self.note_commitment_trees_for_tip();
 
         let mut tree_result = None;
         let mut partial_result = None;
@@ -2089,27 +2493,20 @@ impl Chain {
         }
     }
 
-    #[instrument(skip(self, contextually_valid), fields(block = %contextually_valid.block))]
+    /// Used to implement `update_chain_tip_with::<ContextuallyVerifiedBlock>`.
+    #[instrument(
+        skip(self, contextually_valid),
+        fields(height = ?contextually_valid.height, hash = %contextually_valid.hash)
+    )]
     #[allow(clippy::unwrap_in_result)]
     fn update_chain_tip_with_block_except_trees(
         &mut self,
         contextually_valid: &ContextuallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
-        let (
-            block,
-            hash,
-            height,
-            new_outputs,
-            spent_outputs,
-            transaction_hashes,
-            chain_value_pool_change,
-            pos_payout,
-        ) = (
+        let (block, hash, height, transaction_hashes, chain_value_pool_change, pos_payout) = (
             contextually_valid.block.as_ref(),
             contextually_valid.hash,
             contextually_valid.height,
-            &contextually_valid.new_outputs,
-            &contextually_valid.spent_outputs,
             &contextually_valid.transaction_hashes,
             &contextually_valid.chain_value_pool_change,
             contextually_valid.pos_payout,
@@ -2144,112 +2541,48 @@ impl Chain {
             .zip(transaction_hashes.iter().cloned())
             .enumerate()
         {
-            let (
-                inputs,
-                outputs,
-                joinsplit_data,
-                sapling_shielded_data_per_spend_anchor,
-                sapling_shielded_data_shared_anchor,
-                orchard_shielded_data,
-                ironwood_shielded_data,
-            ) = match transaction.deref() {
-                V4 {
-                    inputs,
-                    outputs,
-                    joinsplit_data,
-                    sapling_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    joinsplit_data,
-                    sapling_shielded_data,
-                    &None,
-                    None,
-                    None,
-                ),
-                V5 {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref(),
-                    None,
-                ),
-                V6 {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ironwood_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref().map(|data| data.data()),
-                    ironwood_shielded_data.as_ref(),
-                ),
-
-                // Crosslink carries the v6 body, so its bundles have the same shapes as V6.
-                VCrosslink {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ironwood_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref().map(|data| data.data()),
-                    ironwood_shielded_data.as_ref(),
-                ),
-
-                V1 { .. } | V2 { .. } | V3 { .. } => unreachable!(
-                    "older transaction versions only exist in finalized blocks, because of the mandatory canopy checkpoint",
-                ),
-            };
-
             // Shielded-data updates run before the transparent updates and
             // the `tx_loc_by_hash` insert so that a duplicate transaction
             // (same hash → same nullifiers) is rejected with a clean
-            // `Duplicate{Sprout|Sapling|Orchard}Nullifier` error by
+            // `Duplicate{Sprout|Sapling|Orchard|Ironwood}Nullifier` error by
             // `add_to_non_finalized_chain_unique` before reaching the
-            // defense-in-depth assertions on `tx_loc_by_hash`,
-            // `created_utxos`, and `spent_utxos` below.
+            // defense-in-depth assertions on `tx_loc_by_hash` and
+            // `spent_utxos` below.
             {
                 #[cfg(not(feature = "indexer"))]
                 let transaction_hash = ();
 
-                self.update_chain_tip_with(&(joinsplit_data, &transaction_hash))?;
-                self.update_chain_tip_with(&(
-                    sapling_shielded_data_per_spend_anchor,
-                    &transaction_hash,
-                ))?;
-                self.update_chain_tip_with(&(
-                    sapling_shielded_data_shared_anchor,
-                    &transaction_hash,
-                ))?;
-                self.update_chain_tip_with(&(orchard_shielded_data, &transaction_hash))?;
+                // Sprout nullifiers
+                let sprout_nfs: Vec<_> = transaction.sprout_nullifiers().collect();
+                check::nullifier::add_to_non_finalized_chain_unique(
+                    &mut self.sprout_nullifiers,
+                    sprout_nfs,
+                    transaction_hash,
+                )?;
 
-                // The Ironwood pool reuses orchard::ShieldedData, so its nullifiers are applied
-                // through a distinct UpdateWith impl keyed on the ironwood::ShieldedData newtype
-                // (which doesn't collide with the Orchard impl). It flows through the version match
-                // above so a new tx version cannot silently skip it.
-                self.update_chain_tip_with(&(ironwood_shielded_data, &transaction_hash))?;
+                // Sapling nullifiers
+                let sapling_nfs: Vec<_> = transaction.sapling_nullifiers().collect();
+                check::nullifier::add_to_non_finalized_chain_unique(
+                    &mut self.sapling_nullifiers,
+                    sapling_nfs,
+                    transaction_hash,
+                )?;
+
+                // Orchard nullifiers
+                let orchard_nfs: Vec<_> = transaction.orchard_nullifiers().collect();
+                check::nullifier::add_to_non_finalized_chain_unique(
+                    &mut self.orchard_nullifiers,
+                    orchard_nfs,
+                    transaction_hash,
+                )?;
+
+                // Ironwood nullifiers
+                let ironwood_nfs: Vec<_> = transaction.ironwood_nullifiers().collect();
+                check::nullifier::add_to_non_finalized_chain_unique(
+                    &mut self.ironwood_nullifiers,
+                    ironwood_nfs,
+                    transaction_hash,
+                )?;
             }
 
             // add key `transaction.hash` and value `(height, tx_index)` to `tx_loc_by_hash`
@@ -2262,21 +2595,24 @@ impl Chain {
                 "transactions must be unique within a single chain"
             );
 
-            // add the utxos this produced
-            self.update_chain_tip_with(&(outputs, &transaction_hash, new_outputs))?;
             // delete the utxos this consumed
-            self.update_chain_tip_with(&(inputs, &transaction_hash, spent_outputs))?;
+            self.add_spent_outpoints(transaction, &transaction_hash);
 
             // process bonds if this transaction has a staking action
             if let Some(staking_action) = transaction.staking_action() {
                 self.update_chain_tip_with_bond(
-                    staking_action,
+                    &staking_action,
                     &transaction_hash,
                     transaction_location,
                 )?;
             }
 
         }
+
+        // Index the block's address changes once, for every chain that will contain the block.
+        let transfers = BlockTransparentTransfers::new(contextually_valid, &self.network);
+        self.transparent_transfers_by_height
+            .insert(height, Arc::new(transfers));
 
         // update the chain value pool balances
         let size = block.zcash_serialized_size();
@@ -2379,7 +2715,7 @@ impl Chain {
         let slash_analysis_window = self.network().crosslink_parameters().staking.slash_analysis_window();
         let window_blocks = slash_window(activation, slash_analysis_window).map(|height| {
             self.block(crate::HashOrHeight::Height(height)).map(|cvb| cvb.block.clone())
-                .or_else(|| db.block(crate::HashOrHeight::Height(height)))
+                .or_else(|| db.block(crate::HashOrHeight::Height(height)).expect("finalized blocks are readable"))
                 .expect("every height below activation is finalized or in this chain")
         });
 
@@ -2399,6 +2735,52 @@ impl Chain {
     pub(crate) fn record_slash_burns(&mut self, reverts: SlashBurnReverts) {
         self.inner.bond_burns.last_mut().expect("the activation block was just pushed").extend(reverts.bonds);
         self.inner.bank_burns.last_mut().expect("the activation block was just pushed").extend(reverts.banks);
+    }
+}
+
+/// Returns `base` without the `removed` keys, and with the `added` keys and their values in `own`.
+///
+/// The result shares its other entries with `base`. In tests, it must equal `own`.
+fn rebase_map<K, V>(
+    base: &imbl::HashMap<K, V>,
+    own: &imbl::HashMap<K, V>,
+    removed: impl IntoIterator<Item = K>,
+    added: impl IntoIterator<Item = K>,
+) -> imbl::HashMap<K, V>
+where
+    K: Clone + Eq + std::hash::Hash + std::fmt::Debug,
+    V: Clone + Eq + std::fmt::Debug,
+{
+    let mut rebased = base.clone();
+    for key in removed {
+        rebased.remove(&key);
+    }
+    for key in added {
+        let value = own
+            .get(&key)
+            .expect("a chain indexes the entries of its own blocks")
+            .clone();
+        rebased.insert(key, value);
+    }
+
+    #[cfg(test)]
+    assert_eq!(&rebased, own, "rebuilt maps keep their contents");
+
+    rebased
+}
+
+/// Inserts `key` and `value` into `map`, then removes its last entry if it has more than
+/// `limit` entries.
+fn insert_within_limit<K: Ord, V>(
+    map: &mut BTreeMap<K, V>,
+    key: K,
+    value: V,
+    limit: Option<usize>,
+) {
+    map.insert(key, value);
+
+    if limit.is_some_and(|limit| map.len() > limit) {
+        map.pop_last();
     }
 }
 
@@ -2448,16 +2830,22 @@ pub(crate) trait UpdateWith<T> {
 }
 
 impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
-    #[instrument(skip(self, contextually_valid), fields(block = %contextually_valid.block))]
+    #[instrument(
+        skip(self, contextually_valid),
+        fields(height = ?contextually_valid.height, hash = %contextually_valid.hash)
+    )]
     #[allow(clippy::unwrap_in_result)]
     fn update_chain_tip_with(
         &mut self,
         contextually_valid: &ContextuallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
-        self.update_chain_tip_with_block_parallel(contextually_valid)
+        self.update_chain_tip_with_block_parallel(contextually_valid, None)
     }
 
-    #[instrument(skip(self, contextually_valid), fields(block = %contextually_valid.block))]
+    #[instrument(
+        skip(self, contextually_valid),
+        fields(height = ?contextually_valid.height, hash = %contextually_valid.hash)
+    )]
     fn revert_chain_with(
         &mut self,
         contextually_valid: &ContextuallyVerifiedBlock,
@@ -2539,20 +2927,10 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             }
         }
 
-        let (
-            block,
-            hash,
-            height,
-            new_outputs,
-            spent_outputs,
-            transaction_hashes,
-            chain_value_pool_change,
-        ) = (
+        let (block, hash, height, transaction_hashes, chain_value_pool_change) = (
             contextually_valid.block.as_ref(),
             contextually_valid.hash,
             contextually_valid.height,
-            &contextually_valid.new_outputs,
-            &contextually_valid.spent_outputs,
             &contextually_valid.transaction_hashes,
             &contextually_valid.chain_value_pool_change,
         );
@@ -2561,6 +2939,14 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         assert!(
             self.height_by_hash.remove(&hash).is_some(),
             "hash must be present if block was added to chain"
+        );
+
+        // remove the block's address changes, which other chains may still share
+        assert!(
+            self.transparent_transfers_by_height
+                .remove(&height)
+                .is_some(),
+            "address changes must be present if block was added to chain"
         );
 
         // TODO: move this to a Work or block header UpdateWith.revert...()?
@@ -2576,93 +2962,12 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         for (transaction, transaction_hash) in
             block.transactions.iter().zip(transaction_hashes.iter())
         {
-            let (
-                inputs,
-                outputs,
-                joinsplit_data,
-                sapling_shielded_data_per_spend_anchor,
-                sapling_shielded_data_shared_anchor,
-                orchard_shielded_data,
-                ironwood_shielded_data,
-            ) = match transaction.deref() {
-                V4 {
-                    inputs,
-                    outputs,
-                    joinsplit_data,
-                    sapling_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    joinsplit_data,
-                    sapling_shielded_data,
-                    &None,
-                    None,
-                    None,
-                ),
-                V5 {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref(),
-                    None,
-                ),
-                V6 {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ironwood_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref().map(|data| data.data()),
-                    ironwood_shielded_data.as_ref(),
-                ),
-
-                // Crosslink carries the v6 body, so its bundles have the same shapes as V6.
-                VCrosslink {
-                    inputs,
-                    outputs,
-                    sapling_shielded_data,
-                    orchard_shielded_data,
-                    ironwood_shielded_data,
-                    ..
-                } => (
-                    inputs,
-                    outputs,
-                    &None,
-                    &None,
-                    sapling_shielded_data,
-                    orchard_shielded_data.as_ref().map(|data| data.data()),
-                    ironwood_shielded_data.as_ref(),
-                ),
-
-                V1 { .. } | V2 { .. } | V3 { .. } => unreachable!(
-                    "older transaction versions only exist in finalized blocks, because of the mandatory canopy checkpoint",
-                ),
-            };
-
-            // remove the utxos this produced
-            self.revert_chain_with(&(outputs, transaction_hash, new_outputs), position);
             // reset the utxos this consumed
-            self.revert_chain_with(&(inputs, transaction_hash, spent_outputs), position);
+            self.remove_spent_outpoints(transaction);
 
             // revert bonds if this transaction had a staking action
             if let Some(staking_action) = transaction.staking_action() {
-                self.revert_bond(staking_action, position);
+                self.revert_bond(&staking_action, position);
             }
 
             // TODO: move this to the history tree UpdateWith.revert...()?
@@ -2672,26 +2977,35 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 "transactions must be present if block was added to chain"
             );
 
-            // remove the shielded data
+            // remove the shielded nullifiers
 
-            #[cfg(not(feature = "indexer"))]
-            let transaction_hash = &();
-
-            self.revert_chain_with(&(joinsplit_data, transaction_hash), position);
-            self.revert_chain_with(
-                &(sapling_shielded_data_per_spend_anchor, transaction_hash),
-                position,
+            // Sprout nullifiers
+            let sprout_nfs: Vec<_> = transaction.sprout_nullifiers().collect();
+            check::nullifier::remove_from_non_finalized_chain(
+                &mut self.sprout_nullifiers,
+                sprout_nfs,
             );
-            self.revert_chain_with(
-                &(sapling_shielded_data_shared_anchor, transaction_hash),
-                position,
-            );
-            self.revert_chain_with(&(orchard_shielded_data, transaction_hash), position);
 
-            // Revert the Ironwood nullifiers through the matching UpdateWith impl (see
-            // `update_chain_tip_with_block_except_trees`). It flows through the version match above
-            // so the revert stays in lockstep with the update for every tx version.
-            self.revert_chain_with(&(ironwood_shielded_data, transaction_hash), position);
+            // Sapling nullifiers
+            let sapling_nfs: Vec<_> = transaction.sapling_nullifiers().collect();
+            check::nullifier::remove_from_non_finalized_chain(
+                &mut self.sapling_nullifiers,
+                sapling_nfs,
+            );
+
+            // Orchard nullifiers
+            let orchard_nfs: Vec<_> = transaction.orchard_nullifiers().collect();
+            check::nullifier::remove_from_non_finalized_chain(
+                &mut self.orchard_nullifiers,
+                orchard_nfs,
+            );
+
+            // Ironwood nullifiers
+            let ironwood_nfs: Vec<_> = transaction.ironwood_nullifiers().collect();
+            check::nullifier::remove_from_non_finalized_chain(
+                &mut self.ironwood_nullifiers,
+                ironwood_nfs,
+            );
         }
 
         // TODO: move these to the shielded UpdateWith.revert...()?
@@ -2709,131 +3023,18 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
     }
 }
 
-// Created UTXOs
-//
-// TODO: replace arguments with a struct
-impl
-    UpdateWith<(
-        // The outputs from a transaction in this block
-        &Vec<transparent::Output>,
-        // The hash of the transaction that the outputs are from
-        &transaction::Hash,
-        // The UTXOs for all outputs created by this transaction (or block)
-        &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-    )> for Chain
-{
-    #[allow(clippy::unwrap_in_result)]
-    fn update_chain_tip_with(
-        &mut self,
-        &(created_outputs, creating_tx_hash, block_created_outputs): &(
-            &Vec<transparent::Output>,
-            &transaction::Hash,
-            &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        for output_index in 0..created_outputs.len() {
-            let outpoint = transparent::OutPoint {
-                hash: *creating_tx_hash,
-                index: output_index.try_into().expect("valid indexes fit in u32"),
-            };
-            let created_utxo = block_created_outputs
-                .get(&outpoint)
-                .expect("new_outputs contains all created UTXOs");
-
-            // Update the chain's created UTXOs
-            let previous_entry = self.created_utxos.insert(outpoint, created_utxo.clone());
-            assert_eq!(
-                previous_entry, None,
-                "unexpected created output: duplicate update or duplicate UTXO",
-            );
-
-            // Update the address index with this UTXO
-            if let Some(receiving_address) = created_utxo.utxo.output.address(&self.network) {
-                let address_transfers = self
-                    .partial_transparent_transfers
-                    .entry(receiving_address)
-                    .or_default();
-
-                address_transfers.update_chain_tip_with(&(&outpoint, created_utxo))?;
-            }
-        }
-
-        Ok(())
-    }
-
-    fn revert_chain_with(
-        &mut self,
-        &(created_outputs, creating_tx_hash, block_created_outputs): &(
-            &Vec<transparent::Output>,
-            &transaction::Hash,
-            &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-        ),
-        position: RevertPosition,
-    ) {
-        for output_index in 0..created_outputs.len() {
-            let outpoint = transparent::OutPoint {
-                hash: *creating_tx_hash,
-                index: output_index.try_into().expect("valid indexes fit in u32"),
-            };
-            let created_utxo = block_created_outputs
-                .get(&outpoint)
-                .expect("new_outputs contains all created UTXOs");
-
-            // Revert the chain's created UTXOs
-            let removed_entry = self.created_utxos.remove(&outpoint);
-            assert!(
-                removed_entry.is_some(),
-                "unexpected revert of created output: duplicate revert or duplicate UTXO",
-            );
-
-            // Revert the address index for this UTXO
-            if let Some(receiving_address) = created_utxo.utxo.output.address(&self.network) {
-                let address_transfers = self
-                    .partial_transparent_transfers
-                    .get_mut(&receiving_address)
-                    .expect("block has previously been applied to the chain");
-
-                address_transfers.revert_chain_with(&(&outpoint, created_utxo), position);
-
-                // Remove this transfer if it is now empty
-                if address_transfers.is_empty() {
-                    self.partial_transparent_transfers
-                        .remove(&receiving_address);
-                }
-            }
-        }
-    }
-}
-
 // Transparent inputs
-//
-// TODO: replace arguments with a struct
-impl
-    UpdateWith<(
-        // The inputs from a transaction in this block
-        &Vec<transparent::Input>,
-        // The hash of the transaction that the inputs are from
-        // (not the transaction the spent output was created by)
-        &transaction::Hash,
-        // The outputs for all inputs spent in this transaction (or block)
-        &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-    )> for Chain
-{
-    fn update_chain_tip_with(
+impl Chain {
+    /// Indexes the outpoints that `transaction`, with hash `spending_tx_hash`, spends.
+    fn add_spent_outpoints(
         &mut self,
-        &(spending_inputs, spending_tx_hash, spent_outputs): &(
-            &Vec<transparent::Input>,
-            &transaction::Hash,
-            &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        for spending_input in spending_inputs.iter() {
-            let spent_outpoint = if let Some(spent_outpoint) = spending_input.outpoint() {
-                spent_outpoint
-            } else {
-                continue;
-            };
+        transaction: &Transaction,
+        spending_tx_hash: &transaction::Hash,
+    ) {
+        #[cfg(not(feature = "indexer"))]
+        let _ = spending_tx_hash;
 
+        for spent_outpoint in transaction.spent_outpoints() {
             #[cfg(feature = "indexer")]
             let insert_value = *spending_tx_hash;
             #[cfg(not(feature = "indexer"))]
@@ -2848,289 +3049,17 @@ impl
                 was_spend_newly_inserted,
                 "unexpected duplicate spent output: should be checked earlier"
             );
-
-            // TODO: fix tests to supply correct spent outputs, then turn this into an expect()
-            let spent_output = if let Some(spent_output) = spent_outputs.get(&spent_outpoint) {
-                spent_output
-            } else if !cfg!(test) {
-                panic!("unexpected missing spent output: all spent outputs must be indexed");
-            } else {
-                continue;
-            };
-
-            // Index the spent output for the address
-            if let Some(spending_address) = spent_output.utxo.output.address(&self.network) {
-                let address_transfers = self
-                    .partial_transparent_transfers
-                    .entry(spending_address)
-                    .or_default();
-
-                address_transfers.update_chain_tip_with(&(
-                    spending_input,
-                    spending_tx_hash,
-                    spent_output,
-                ))?;
-            }
         }
-
-        Ok(())
     }
 
-    fn revert_chain_with(
-        &mut self,
-        &(spending_inputs, spending_tx_hash, spent_outputs): &(
-            &Vec<transparent::Input>,
-            &transaction::Hash,
-            &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
-        ),
-        position: RevertPosition,
-    ) {
-        for spending_input in spending_inputs.iter() {
-            let spent_outpoint = if let Some(spent_outpoint) = spending_input.outpoint() {
-                spent_outpoint
-            } else {
-                continue;
-            };
-
+    /// Removes the outpoints that `transaction` spends from the index.
+    fn remove_spent_outpoints(&mut self, transaction: &Transaction) {
+        for spent_outpoint in transaction.spent_outpoints() {
             // Revert the spent outpoint in the chain
             let was_spent_outpoint_removed = self.spent_utxos.remove(&spent_outpoint).is_some();
             assert!(
                 was_spent_outpoint_removed,
                 "spent_utxos must be present if block was added to chain"
-            );
-
-            // TODO: fix tests to supply correct spent outputs, then turn this into an expect()
-            let spent_output = if let Some(spent_output) = spent_outputs.get(&spent_outpoint) {
-                spent_output
-            } else if !cfg!(test) {
-                panic!(
-                    "unexpected missing reverted spent output: all spent outputs must be indexed"
-                );
-            } else {
-                continue;
-            };
-
-            // Revert the spent output for the address
-            if let Some(receiving_address) = spent_output.utxo.output.address(&self.network) {
-                let address_transfers = self
-                    .partial_transparent_transfers
-                    .get_mut(&receiving_address)
-                    .expect("block has previously been applied to the chain");
-
-                address_transfers
-                    .revert_chain_with(&(spending_input, spending_tx_hash, spent_output), position);
-
-                // Remove this transfer if it is now empty
-                if address_transfers.is_empty() {
-                    self.partial_transparent_transfers
-                        .remove(&receiving_address);
-                }
-            }
-        }
-    }
-}
-
-impl
-    UpdateWith<(
-        &Option<transaction::JoinSplitData<Groth16Proof>>,
-        &SpendingTransactionId,
-    )> for Chain
-{
-    #[instrument(skip(self, joinsplit_data))]
-    fn update_chain_tip_with(
-        &mut self,
-        &(joinsplit_data, revealing_tx_id): &(
-            &Option<transaction::JoinSplitData<Groth16Proof>>,
-            &SpendingTransactionId,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        if let Some(joinsplit_data) = joinsplit_data {
-            // We do note commitment tree updates in parallel rayon threads.
-
-            check::nullifier::add_to_non_finalized_chain_unique(
-                &mut self.sprout_nullifiers,
-                joinsplit_data.nullifiers().copied(),
-                *revealing_tx_id,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// # Panics
-    ///
-    /// Panics if any nullifier is missing from the chain when we try to remove it.
-    ///
-    /// See [`check::nullifier::remove_from_non_finalized_chain`] for details.
-    #[instrument(skip(self, joinsplit_data))]
-    fn revert_chain_with(
-        &mut self,
-        &(joinsplit_data, _revealing_tx_id): &(
-            &Option<transaction::JoinSplitData<Groth16Proof>>,
-            &SpendingTransactionId,
-        ),
-        _position: RevertPosition,
-    ) {
-        if let Some(joinsplit_data) = joinsplit_data {
-            // Note commitments are removed from the Chain during a fork,
-            // by removing trees above the fork height from the note commitment index.
-            // This happens when reverting the block itself.
-
-            check::nullifier::remove_from_non_finalized_chain(
-                &mut self.sprout_nullifiers,
-                joinsplit_data.nullifiers().copied(),
-            );
-        }
-    }
-}
-
-impl<AnchorV>
-    UpdateWith<(
-        &Option<sapling::ShieldedData<AnchorV>>,
-        &SpendingTransactionId,
-    )> for Chain
-where
-    AnchorV: sapling::AnchorVariant + Clone,
-{
-    #[instrument(skip(self, sapling_shielded_data))]
-    fn update_chain_tip_with(
-        &mut self,
-        &(sapling_shielded_data, revealing_tx_id): &(
-            &Option<sapling::ShieldedData<AnchorV>>,
-            &SpendingTransactionId,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        if let Some(sapling_shielded_data) = sapling_shielded_data {
-            // We do note commitment tree updates in parallel rayon threads.
-
-            check::nullifier::add_to_non_finalized_chain_unique(
-                &mut self.sapling_nullifiers,
-                sapling_shielded_data.nullifiers().copied(),
-                *revealing_tx_id,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// # Panics
-    ///
-    /// Panics if any nullifier is missing from the chain when we try to remove it.
-    ///
-    /// See [`check::nullifier::remove_from_non_finalized_chain`] for details.
-    #[instrument(skip(self, sapling_shielded_data))]
-    fn revert_chain_with(
-        &mut self,
-        &(sapling_shielded_data, _revealing_tx_id): &(
-            &Option<sapling::ShieldedData<AnchorV>>,
-            &SpendingTransactionId,
-        ),
-        _position: RevertPosition,
-    ) {
-        if let Some(sapling_shielded_data) = sapling_shielded_data {
-            // Note commitments are removed from the Chain during a fork,
-            // by removing trees above the fork height from the note commitment index.
-            // This happens when reverting the block itself.
-
-            check::nullifier::remove_from_non_finalized_chain(
-                &mut self.sapling_nullifiers,
-                sapling_shielded_data.nullifiers().copied(),
-            );
-        }
-    }
-}
-
-impl UpdateWith<(Option<&orchard::ShieldedData>, &SpendingTransactionId)> for Chain {
-    #[instrument(skip(self, orchard_shielded_data))]
-    fn update_chain_tip_with(
-        &mut self,
-        &(orchard_shielded_data, revealing_tx_id): &(
-            Option<&orchard::ShieldedData>,
-            &SpendingTransactionId,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        if let Some(orchard_shielded_data) = orchard_shielded_data {
-            // We do note commitment tree updates in parallel rayon threads.
-
-            check::nullifier::add_to_non_finalized_chain_unique(
-                &mut self.orchard_nullifiers,
-                orchard_shielded_data.nullifiers().copied(),
-                *revealing_tx_id,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// # Panics
-    ///
-    /// Panics if any nullifier is missing from the chain when we try to remove it.
-    ///
-    /// See [`check::nullifier::remove_from_non_finalized_chain`] for details.
-    #[instrument(skip(self, orchard_shielded_data))]
-    fn revert_chain_with(
-        &mut self,
-        (orchard_shielded_data, _revealing_tx_id): &(
-            Option<&orchard::ShieldedData>,
-            &SpendingTransactionId,
-        ),
-        _position: RevertPosition,
-    ) {
-        if let Some(orchard_shielded_data) = orchard_shielded_data {
-            // Note commitments are removed from the Chain during a fork,
-            // by removing trees above the fork height from the note commitment index.
-            // This happens when reverting the block itself.
-
-            check::nullifier::remove_from_non_finalized_chain(
-                &mut self.orchard_nullifiers,
-                orchard_shielded_data.nullifiers().copied(),
-            );
-        }
-    }
-}
-
-impl UpdateWith<(Option<&ironwood::ShieldedData>, &SpendingTransactionId)> for Chain {
-    #[instrument(skip(self, ironwood_shielded_data))]
-    fn update_chain_tip_with(
-        &mut self,
-        &(ironwood_shielded_data, revealing_tx_id): &(
-            Option<&ironwood::ShieldedData>,
-            &SpendingTransactionId,
-        ),
-    ) -> Result<(), ValidateContextError> {
-        if let Some(ironwood_shielded_data) = ironwood_shielded_data {
-            // The Ironwood pool reuses orchard::ShieldedData but commits to a disjoint nullifier
-            // set, so its nullifiers are wrapped in the ironwood::Nullifier newtype.
-            check::nullifier::add_to_non_finalized_chain_unique(
-                &mut self.ironwood_nullifiers,
-                ironwood_shielded_data
-                    .data()
-                    .nullifiers()
-                    .map(|nullifier| ironwood::Nullifier::from(*nullifier)),
-                *revealing_tx_id,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// # Panics
-    ///
-    /// Panics if any nullifier is missing from the chain when we try to remove it.
-    ///
-    /// See [`check::nullifier::remove_from_non_finalized_chain`] for details.
-    #[instrument(skip(self, ironwood_shielded_data))]
-    fn revert_chain_with(
-        &mut self,
-        (ironwood_shielded_data, _revealing_tx_id): &(
-            Option<&ironwood::ShieldedData>,
-            &SpendingTransactionId,
-        ),
-        _position: RevertPosition,
-    ) {
-        if let Some(ironwood_shielded_data) = ironwood_shielded_data {
-            check::nullifier::remove_from_non_finalized_chain(
-                &mut self.ironwood_nullifiers,
-                ironwood_shielded_data
-                    .data()
-                    .nullifiers()
-                    .map(|nullifier| ironwood::Nullifier::from(*nullifier)),
             );
         }
     }
@@ -3278,7 +3207,7 @@ mod bond_status_tests {
 /// path are checked against each other: a block the validator accepts must push cleanly.
 #[cfg(test)]
 mod staking_pool_fuzz {
-    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand::{seq::IndexedRandom, Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use zcash_primitives::{
         bft::{BondSalt, BondSignature, FinalizerAddress},
@@ -3320,11 +3249,11 @@ mod staking_pool_fuzz {
 
     /// A value up to `max`, with every bit length as likely as any other.
     fn log_uniform(rng: &mut ChaCha20Rng, max: u64) -> u64 {
-        let bits = rng.gen_range(0..=64 - max.leading_zeros());
+        let bits = rng.random_range(0..=64 - max.leading_zeros());
         if bits == 0 {
             return 0;
         }
-        rng.gen_range(0..=(u64::MAX >> (64 - bits))).min(max)
+        rng.random_range(0..=(u64::MAX >> (64 - bits))).min(max)
     }
 
     fn random_key(rng: &mut ChaCha20Rng) -> BondKey {
@@ -3340,20 +3269,13 @@ mod staking_pool_fuzz {
     /// The template's coinbase at `height` on top of `parent`, followed by `staking`.
     fn block_at(template: &Block, height: Height, parent: block::Hash, staking: Vec<Arc<Transaction>>) -> Arc<Block> {
         let mut block = template.clone();
-        let mut coinbase = block.transactions.remove(0);
-        let input = match Arc::make_mut(&mut coinbase) {
-            V1 { inputs, .. } => &mut inputs[0],
-            V2 { inputs, .. } => &mut inputs[0],
-            V3 { inputs, .. } => &mut inputs[0],
-            V4 { inputs, .. } => &mut inputs[0],
-            V5 { inputs, .. } => &mut inputs[0],
-            V6 { inputs, .. } => &mut inputs[0],
-            VCrosslink { inputs, .. } => &mut inputs[0],
-        };
-        match input {
+        let coinbase = Transaction::clone(&block.transactions.remove(0));
+        let mut inputs = coinbase.inputs();
+        match &mut inputs[0] {
             transparent::Input::Coinbase { height: coinbase_height, .. } => *coinbase_height = height,
             _ => panic!("the template's first transaction is its coinbase"),
         }
+        let coinbase = Arc::new(coinbase.with_transparent_inputs(inputs));
         block.transactions = std::iter::once(coinbase).chain(staking).collect();
         Arc::make_mut(&mut block.header).previous_block_hash = parent;
         Arc::new(block)
@@ -3431,7 +3353,7 @@ mod staking_pool_fuzz {
         let BlockContext { chain, db, finalizers, .. } = *block;
         let finalizer = |rng: &mut ChaCha20Rng| -> FinalizerAddress {
             let address = *finalizers.choose(rng).expect("every run has a finalizer");
-            if rng.gen_ratio(1, 25) {
+            if rng.random_ratio(1, 25) {
                 FinalizerAddress { intent_secret: [9; 16], ..address }
             } else {
                 address
@@ -3439,33 +3361,33 @@ mod staking_pool_fuzz {
         };
         // Leans towards the oldest bonds, the ones past the staking action delay.
         let pick = |rng: &mut ChaCha20Rng, preferred: &[BondKey]| -> BondKey {
-            let from = if !preferred.is_empty() && rng.gen_ratio(4, 5) { preferred } else { &block.keys[..] };
-            if from.is_empty() || rng.gen_ratio(1, 30) {
+            let from = if !preferred.is_empty() && rng.random_ratio(4, 5) { preferred } else { &block.keys[..] };
+            if from.is_empty() || rng.random_ratio(1, 30) {
                 return random_key(rng);
             }
-            let limit = rng.gen_range(0..from.len());
-            from[rng.gen_range(0..=limit)]
+            let limit = rng.random_range(0..from.len());
+            from[rng.random_range(0..=limit)]
         };
         let spends = |rng: &mut ChaCha20Rng, key: BondKey| -> TxId {
             let current = in_block_txids.get(&key).copied().or_else(|| {
                 chain.bonds.get(&key).map(|(bond, _status)| check::bond::bond_txid(bond, Some(chain), db))
             });
             match current {
-                Some(current) if !rng.gen_ratio(1, 25) => current,
+                Some(current) if !rng.random_ratio(1, 25) => current,
                 _ => TxId::from_bytes(random_key(rng).0),
             }
         };
         let signature = BondSignature::NIL;
         let bond_salt = BondSalt([0; 32]);
 
-        match rng.gen_range(0..100) {
+        match rng.random_range(0..100) {
             0..=24 => {
-                let amount_zats = if !rng.gen_ratio(1, 20) {
-                    10u64.pow(rng.gen_range(0..=10))
+                let amount_zats = if !rng.random_ratio(1, 20) {
+                    10u64.pow(rng.random_range(0..=10))
                 } else {
                     log_uniform(rng, 10u64.pow(10))
                 };
-                let unique_pubkey = if rng.gen_ratio(1, 30) { pick(rng, &block.keys) } else { random_key(rng) };
+                let unique_pubkey = if rng.random_ratio(1, 30) { pick(rng, &block.keys) } else { random_key(rng) };
                 StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer(rng), signature }
             }
             25..=44 => {
@@ -3475,7 +3397,7 @@ mod staking_pool_fuzz {
             45..=64 => {
                 let unique_pubkey = pick(rng, &block.unbonding);
                 let amount = chain.bonds.get(&unique_pubkey).map_or(0, |(bond, _status)| u64::from(bond.amount));
-                let amount_zats = match rng.gen_range(0..20) {
+                let amount_zats = match rng.random_range(0..20) {
                     0 => amount + 1,
                     1 => amount.saturating_sub(1),
                     _ => amount,
@@ -3486,7 +3408,7 @@ mod staking_pool_fuzz {
                 let unique_pubkey = pick(rng, &block.active);
                 let target = chain.bonds.get(&unique_pubkey).map(|(bond, _status)| bond.target_finalizer);
                 let from_finalizer = match finalizers.iter().find(|address| Some(address.identity(&chain.network().genesis_hash().0)) == target) {
-                    Some(address) if !rng.gen_ratio(1, 15) => *address,
+                    Some(address) if !rng.random_ratio(1, 15) => *address,
                     _ => finalizer(rng),
                 };
                 StakingAction::Redelegate {
@@ -3500,11 +3422,11 @@ mod staking_pool_fuzz {
             _ => {
                 let this_finalizer = finalizers.choose(rng).expect("every run has a finalizer").identity(&chain.network().genesis_hash().0);
                 let bank = chain.finalizer_rewards.get(&this_finalizer).copied().unwrap_or(0);
-                let amount_zats = match rng.gen_range(0..10) {
+                let amount_zats = match rng.random_range(0..10) {
                     0 => bank + 1,
                     1 => 0,
                     2..=4 => bank,
-                    _ => rng.gen_range(0..=bank),
+                    _ => rng.random_range(0..=bank),
                 };
                 StakingAction::ConvertFinalizerReward {
                     unique_pubkey: random_key(rng),
@@ -3531,7 +3453,7 @@ mod staking_pool_fuzz {
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
@@ -3542,8 +3464,6 @@ mod staking_pool_fuzz {
         let finalized_state = FinalizedState::new(
             &Config::ephemeral(),
             &network,
-            #[cfg(feature = "elasticsearch")]
-            false,
         )
         .expect("opening an ephemeral database should succeed");
         let db = &finalized_state.db;
@@ -3556,25 +3476,25 @@ mod staking_pool_fuzz {
             // A long run outlasts two staking action delays, so a bond it creates can unbond
             // and withdraw inside it.
             let long = run < LONG_RUNS;
-            let steps: u32 = if long { rng.gen_range(5 * delay..=5 * delay + 1_000) } else { rng.gen_range(10..=150) };
+            let steps: u32 = if long { rng.random_range(5 * delay..=5 * delay + 1_000) } else { rng.random_range(10..=150) };
 
-            let start = rng.gen_range(pos_start + 1..pos_start + 1_000_000);
+            let start = rng.random_range(pos_start + 1..pos_start + 1_000_000);
             let context = format!("seed {seed} run {run} start {start}");
 
-            let finalizers_n = rng.gen_range(1..=20);
+            let finalizers_n = rng.random_range(1..=20);
             let finalizers: Vec<FinalizerAddress> = address_pool(&network)
-                .choose_multiple(&mut rng, finalizers_n)
+                .sample(&mut rng, finalizers_n)
                 .copied()
                 .collect();
 
             let mut burned_from: HashMap<BondKey, BondStatusInChain> = HashMap::new();
             let (mut bonded, mut unbonded) = (0u64, 0u64);
             let mut bonds = Vec::new();
-            for _ in 0..rng.gen_range(0..=40) {
+            for _ in 0..rng.random_range(0..=40) {
                 let key = random_key(&mut rng);
                 let past = |rng: &mut ChaCha20Rng| {
-                    let height = start.saturating_sub(rng.gen_range(1..=2 * delay)).max(1);
-                    TransactionLocation::from_usize(Height(height), rng.gen_range(1..4))
+                    let height = start.saturating_sub(rng.random_range(1..=2 * delay)).max(1);
+                    TransactionLocation::from_usize(Height(height), rng.random_range(1..4))
                 };
                 let amount = log_uniform(&mut rng, 10u64.pow(13));
                 let target = finalizers.choose(&mut rng).expect("every run has a finalizer").identity(&network.genesis_hash().0);
@@ -3582,7 +3502,7 @@ mod staking_pool_fuzz {
                     bond_txid: Some(TxId::from_bytes(random_key(&mut rng).0)),
                     ..disk_format::Bond::new(zats(amount), target, past(&mut rng))
                 };
-                let status = match rng.gen_range(0..10) {
+                let status = match rng.random_range(0..10) {
                     0..=4 => {
                         bonded += amount;
                         disk_format::BondStatus::Active
@@ -3602,7 +3522,7 @@ mod staking_pool_fuzz {
             }
             let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
             for address in &finalizers {
-                if rng.gen_bool(0.5) {
+                if rng.random_bool(0.5) {
                     banks.push((address.identity(&network.genesis_hash().0), log_uniform(&mut rng, 10u64.pow(12))));
                 }
             }
@@ -3633,7 +3553,7 @@ mod staking_pool_fuzz {
 
             for _ in 0..steps {
                 let len = chain.blocks.len();
-                let op = rng.gen_range(0..100);
+                let op = rng.random_range(0..100);
 
                 if len >= 2 && (op < 8 || len > 30) {
                     let (block, treestate, bond_rewards, commissions, burns, bank_burns, unbonding_amounts) = chain.pop_root();
@@ -3694,13 +3614,13 @@ mod staking_pool_fuzz {
                     // The live path burns before it validates the block's actions, and files
                     // the burns under the block once it is pushed.
                     let mut burns = Vec::new();
-                    if rng.gen_ratio(1, 25) {
-                        let chance = rng.gen_range(0.02..0.5);
+                    if rng.random_ratio(1, 25) {
+                        let chance = rng.random_range(0.02..0.5);
                         let burn_set: BTreeSet<BondKey> = bonds_by_age(&chain, |status| {
                             matches!(status, BondStatusInChain::Active | BondStatusInChain::Unbonding { .. })
                         })
                         .into_iter()
-                        .filter(|_| rng.gen_bool(chance))
+                        .filter(|_| rng.random_bool(chance))
                         .collect();
                         burns = crate::service::burn_bonds(&mut chain.inner.bonds, &burn_set);
                         burned_from.extend(burns.iter().copied());
@@ -3715,26 +3635,23 @@ mod staking_pool_fuzz {
                         active: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Active)),
                         unbonding: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Unbonding { .. })),
                     };
-                    let lag = if rng.gen_ratio(1, 5) { 2 * delay } else { 20 };
-                    let finalized_height = rng.gen_ratio(9, 10).then(|| Height(tip.saturating_sub(rng.gen_range(0..=lag))));
+                    let lag = if rng.random_ratio(1, 5) { 2 * delay } else { 20 };
+                    let finalized_height = rng.random_ratio(9, 10).then(|| Height(tip.saturating_sub(rng.random_range(0..=lag))));
                     let mut in_block_txids: HashMap<BondKey, TxId> = HashMap::new();
                     let mut candidates = Vec::new();
                     let mut transactions = Vec::new();
                     let mut invalid = Vec::new();
-                    for i in 0..rng.gen_range(0..=6) {
+                    for i in 0..rng.random_range(0..=6) {
                         let action = candidate(&mut rng, &block_context, &in_block_txids);
                         unique += 1;
-                        let transaction = Arc::new(VCrosslink {
-                            network_upgrade: NetworkUpgrade::Nu6,
-                            lock_time: LockTime::unlocked(),
-                            expiry_height: Height(unique),
-                            inputs: Vec::new(),
-                            outputs: Vec::new(),
-                            sapling_shielded_data: None,
-                            orchard_shielded_data: None,
-                            ironwood_shielded_data: None,
-                            staking_action: Some(action.clone()),
-                        });
+                        let transaction = Arc::new(Transaction::test_v7_with_staking(
+                            NetworkUpgrade::Nu8,
+                            Vec::new(),
+                            Vec::new(),
+                            LockTime::unlocked(),
+                            Height(unique),
+                            Some(action.clone()),
+                        ));
                         let hash = transaction.hash();
                         let bond_key = action.bond_key();
                         candidates.push((action, hash));

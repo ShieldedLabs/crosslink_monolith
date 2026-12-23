@@ -2,28 +2,30 @@
 
 use std::{sync::Arc, time::Duration};
 
-
+use futures::FutureExt;
 use proptest::{
     num::usize::BinarySearch,
     prelude::*,
     strategy::{NewTree, ValueTree},
     test_runner::TestRunner,
 };
-use tower::{buffer::Buffer, util::BoxService};
+use tower::{buffer::Buffer, service_fn, util::BoxService, Service};
 
 use zebra_chain::{
     block::{Block, Height},
     fmt::SummaryDebug,
     history_tree::HistoryTree,
-    parameters::{Network, NetworkUpgrade},
+    parameters::{Network, NetworkUpgrade, ShieldedPoolFreezes},
     primitives::zcash_history::BlockCommitmentTreeRoots,
     LedgerState,
 };
 
 use crate::{
     arbitrary::Prepare,
-    service::{check, ReadStateService, StateService},
-    BoxError, ChainTipChange, Config, LatestChainTip, Request, Response, SemanticallyVerifiedBlock,
+    service::{check, write::WriteBlockWorkerTask, ReadStateService, StateService},
+    BoxError, ChainTipChange, CheckpointVerifiedBlock, CommitBlockError,
+    CommitSemanticallyVerifiedError, Config, LatestChainTip, Request, Response,
+    SemanticallyVerifiedBlock,
 };
 
 pub use zebra_chain::block::arbitrary::MAX_PARTIAL_CHAIN_BLOCKS;
@@ -200,6 +202,71 @@ impl Strategy for PreparedChain {
     }
 }
 
+/// Joins `state` to its block writer, so the service commits the blocks it is asked to.
+///
+/// In a node, `new_network` owns the writer and the state service refuses blocks. A test that
+/// drives a block verifier has no `new_network`. A block whose parent isn't in the state is an
+/// error here, because there is no queue for it to wait in.
+fn committing(
+    mut state: StateService,
+    read_state: ReadStateService,
+    mut block_writer: WriteBlockWorkerTask,
+) -> BoxService<Request, Response, BoxError> {
+    BoxService::new(service_fn(move |request| match request {
+        Request::CommitCheckpointVerifiedBlock(block) => {
+            let result = block_writer
+                .commit_checkpoint_verified(block)
+                .map(Response::Committed);
+            std::future::ready(result).boxed()
+        }
+        Request::CommitSemanticallyVerifiedBlock(block) => {
+            let hash = block.hash;
+            let result = match read_state.known_block(hash) {
+                Some(location) => Err(CommitBlockError::Duplicate {
+                    hash_or_height: Some(hash.into()),
+                    location,
+                }
+                .into()),
+                None => block_writer
+                    .handle_commit(block)
+                    .map(|()| Response::Committed(hash))
+                    .map_err(CommitSemanticallyVerifiedError::from),
+            };
+            std::future::ready(result.map_err(BoxError::from)).boxed()
+        }
+        request => state.call(request),
+    }))
+}
+
+/// Like [`crate::init`], but the returned service commits blocks itself, for tests that have no
+/// `new_network` to own the block writer.
+pub async fn init_committing(
+    config: Config,
+    network: &Network,
+    max_checkpoint_height: Height,
+    shielded_pool_freezes: ShieldedPoolFreezes,
+    checkpoint_verify_concurrency_limit: usize,
+) -> (
+    BoxService<Request, Response, BoxError>,
+    ReadStateService,
+    LatestChainTip,
+    ChainTipChange,
+) {
+    let (state, read_state, latest_chain_tip, chain_tip_change, block_writer) =
+        StateService::new_with_debug(
+            config,
+            network,
+            max_checkpoint_height,
+            shielded_pool_freezes,
+            checkpoint_verify_concurrency_limit,
+            false,
+        )
+        .await;
+    let state = committing(state, read_state.clone(), block_writer);
+
+    (state, read_state, latest_chain_tip, chain_tip_change)
+}
+
 /// Initialize a state service with blocks, and return:
 /// - a read-write [`StateService`]
 /// - a read-only [`ReadStateService`]
@@ -214,10 +281,32 @@ pub async fn populated_state(
     LatestChainTip,
     ChainTipChange,
 ) {
+    populated_state_with_debug(blocks, network, false).await
+}
+
+/// Like [`populated_state`], with optional format checks disabled for corruption tests.
+pub async fn populated_state_with_debug(
+    blocks: impl IntoIterator<Item = Arc<Block>>,
+    network: &Network,
+    debug_skip_format_upgrades: bool,
+) -> (
+    Buffer<BoxService<Request, Response, BoxError>, Request>,
+    ReadStateService,
+    LatestChainTip,
+    ChainTipChange,
+) {
     // TODO: write a test that checks the finalized to non-finalized transition with UTXOs,
     //       and set max_checkpoint_height and checkpoint_verify_concurrency_limit correctly.
-    let (state, read_state, latest_chain_tip, chain_tip_change, mut block_writer) =
-        StateService::new(Config::ephemeral(), network, Height::MAX, 0).await;
+    let (state, read_state, latest_chain_tip, mut chain_tip_change, mut block_writer) =
+        StateService::new_with_debug(
+            Config::ephemeral(),
+            network,
+            Height::MAX,
+            ShieldedPoolFreezes::builtin(network),
+            0,
+            debug_skip_format_upgrades,
+        )
+        .await;
 
     // Commit straight through the writer, the way new_network does. The state service does not
     // accept blocks any more, and there is no separate write thread left to wait on, so this
@@ -228,7 +317,11 @@ pub async fn populated_state(
             .expect("unexpected block commit failure");
     }
 
-    let state = Buffer::new(BoxService::new(state), 1);
+    let state = committing(state, read_state.clone(), block_writer);
+    let state = Buffer::new(state, 1);
+
+    // Mark the current tip as seen, so callers only see tip changes after these blocks.
+    let _ = chain_tip_change.last_tip_change();
 
     (state, read_state, latest_chain_tip, chain_tip_change)
 }

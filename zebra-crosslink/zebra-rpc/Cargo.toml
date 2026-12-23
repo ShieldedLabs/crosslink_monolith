@@ -1,6 +1,6 @@
 [package]
 name = "zebra-rpc"
-version = "15.0.0"
+version = "25.0.0"
 authors.workspace = true
 description = "A Zebra JSON Remote Procedure Call (JSON-RPC) interface"
 license.workspace = true
@@ -41,7 +41,7 @@ proptest-impl = [
 
 
 [dependencies]
-chrono = { workspace = true, features = ["clock", "std"] }
+chrono = { workspace = true }
 futures = { workspace = true }
 
 jsonrpsee = { workspace = true, features = ["server"] }
@@ -49,6 +49,8 @@ jsonrpsee-types = { workspace = true }
 jsonrpsee-proc-macros = { workspace = true }
 hyper = { workspace = true }
 http-body-util = { workspace = true }
+bytes = { workspace = true }
+memchr = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_with = { workspace = true, features = ["hex"] }
@@ -63,7 +65,7 @@ strum_macros = { workspace = true }
 # RPC endpoint basic auth
 base64 = { workspace = true }
 rand = { workspace = true }
-# Constant-time cookie comparison to prevent a timing oracle on RPC auth.
+sha2 = { workspace = true }
 subtle = { workspace = true }
 
 # Error handling
@@ -109,17 +111,13 @@ zcash_transparent = { workspace = true }
 # Test-only feature proptest-impl
 proptest = { workspace = true, optional = true }
 
-zebra-chain = { path = "../zebra-chain", version = "11.3.0", features = [
-    "json-conversion",
-] }
-zebra-consensus = { path = "../zebra-consensus", version = "14.0.1" }
-zebra-network = { path = "../zebra-network", version = "11.0.0" }
-zebra-node-services = { path = "../zebra-node-services", version = "9.1.2", features = [
-    "rpc-client",
-] }
-zebra-script = { path = "../zebra-script", version = "10.1.2" }
+zebra-chain = { path = "../zebra-chain", version = "20.0.0" }
+zebra-consensus = { path = "../zebra-consensus", version = "24.0.0" }
+zebra-network = { path = "../zebra-network", version = "21.0.0" }
+zebra-node-services = { path = "../zebra-node-services", version = "19.0.0" }
+zebra-script = { path = "../zebra-script", version = "20.0.0" }
 zebra-debug-time = { workspace = true, features = ["timers"] }
-zebra-state = { path = "../zebra-state", version = "12.0.1" }
+zebra-state = { path = "../zebra-state", version = "22.0.0" }
 
 [build-dependencies]
 openrpsee = { workspace = true }
@@ -127,7 +125,6 @@ tonic-prost-build = { workspace = true }
 which = { workspace = true }
 
 [dev-dependencies]
-bytes = { workspace = true }
 http-body = { workspace = true }
 insta = { workspace = true, features = ["redactions", "json", "ron"] }
 anyhow = { workspace = true }

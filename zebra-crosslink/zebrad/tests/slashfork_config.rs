@@ -1,4 +1,4 @@
-use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+use rand::{seq::{IndexedMutRandom, IndexedRandom, SliceRandom}, Rng, RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use zcash_primitives::bft::{BftHeight64, BlockHeight64, FinalizerAddress, PubKeyID};
 use zcash_primitives::transaction::STAKING_PERIOD;
@@ -37,16 +37,16 @@ const FAULTS: [Fault; 7] = [
 /// An identity as an operator copies it from an RPC: its bytes reversed, in hex of either case.
 fn text(identity: &PubKeyID, rng: &mut ChaCha20Rng) -> String {
     let reversed: Vec<u8> = identity.0.iter().rev().copied().collect();
-    if rng.gen_bool(0.8) { hex::encode(reversed) } else { hex::encode_upper(reversed) }
+    if rng.random_bool(0.8) { hex::encode(reversed) } else { hex::encode_upper(reversed) }
 }
 
 /// Puts `fault` in `rule` and returns what the config's error must say.
 fn break_rule(rule: &mut Rule, fault: Fault, rng: &mut ChaCha20Rng) -> &'static str {
     let period = u64::from(STAKING_PERIOD);
-    let at = rng.gen_range(0..rule.finalizers.len());
+    let at = rng.random_range(0..rule.finalizers.len());
     match fault {
         Fault::MisalignedHeight => {
-            rule.pow_height += rng.gen_range(1..period);
+            rule.pow_height += rng.random_range(1..period);
             "must be a multiple of the staking period"
         }
         Fault::ZeroHeight => {
@@ -59,22 +59,22 @@ fn break_rule(rule: &mut Rule, fault: Fault, rng: &mut ChaCha20Rng) -> &'static 
         }
         Fault::DuplicateFinalizer => {
             let copy = rule.finalizers[at].clone();
-            rule.finalizers.insert(rng.gen_range(0..=rule.finalizers.len()), copy);
+            rule.finalizers.insert(rng.random_range(0..=rule.finalizers.len()), copy);
             "duplicate finalizer"
         }
         Fault::FinalizerAddress => {
             // An address names an identity only on a chain, which a rule does not know.
-            let address = FinalizerAddress { cold_key_hash: rng.gen(), intent_secret: rng.gen() };
+            let address = FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
             let network = *[NetworkType::Main, NetworkType::Test, NetworkType::Regtest].choose(rng).unwrap();
             rule.finalizers[at] = address.encode(network);
             "64 hex characters"
         }
         Fault::WrongLength => {
             let entry = &mut rule.finalizers[at];
-            if rng.gen_bool(0.5) {
-                entry.truncate(rng.gen_range(0..entry.len()));
+            if rng.random_bool(0.5) {
+                entry.truncate(rng.random_range(0..entry.len()));
             } else {
-                for _ in 0..rng.gen_range(1..100) {
+                for _ in 0..rng.random_range(1..100) {
                     entry.push(char::from(*b"0123456789abcdef".choose(rng).unwrap()));
                 }
             }
@@ -82,7 +82,7 @@ fn break_rule(rule: &mut Rule, fault: Fault, rng: &mut ChaCha20Rng) -> &'static 
         }
         Fault::NotHex => {
             let mut entry = rule.finalizers[at].clone().into_bytes();
-            let i = rng.gen_range(0..entry.len());
+            let i = rng.random_range(0..entry.len());
             entry[i] = *b"ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ-_+=".choose(rng).unwrap();
             rule.finalizers[at] = String::from_utf8(entry).unwrap();
             "Invalid character"
@@ -99,7 +99,7 @@ fn slashfork_configs_load_exactly_or_name_their_fault() {
     let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
         .ok()
         .and_then(|seed| seed.parse().ok())
-        .unwrap_or_else(|| rand::thread_rng().next_u64());
+        .unwrap_or_else(|| rand::rng().next_u64());
     eprintln!("CROSSLINK_FUZZ_SEED={seed}");
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
@@ -110,16 +110,16 @@ fn slashfork_configs_load_exactly_or_name_their_fault() {
     let mut refused = [0; FAULTS.len()];
 
     for case in 0..600 {
-        let pool: Vec<PubKeyID> = (0..rng.gen_range(1..10)).map(|_| PubKeyID(rng.gen())).collect();
-        let fault = rng.gen_bool(0.7).then(|| rng.gen_range(0..FAULTS.len()));
+        let pool: Vec<PubKeyID> = (0..rng.random_range(1..10)).map(|_| PubKeyID(rng.random())).collect();
+        let fault = rng.random_bool(0.7).then(|| rng.random_range(0..FAULTS.len()));
 
         let (mut pow_height, mut bft_height) = (0u64, 0u64);
         let (mut rules, mut expected) = (Vec::new(), Vec::new());
-        for _ in 0..rng.gen_range(usize::from(fault.is_some())..6) {
-            pow_height += period * rng.gen_range(1..1_000u64);
-            bft_height += rng.gen_range(0..3u64) * rng.gen_range(0..100_000u64);
-            let count = rng.gen_range(1..=pool.len());
-            let mut keys: Vec<PubKeyID> = pool.choose_multiple(&mut rng, count).copied().collect();
+        for _ in 0..rng.random_range(usize::from(fault.is_some())..6) {
+            pow_height += period * rng.random_range(1..1_000u64);
+            bft_height += rng.random_range(0..3u64) * rng.random_range(0..100_000u64);
+            let count = rng.random_range(1..=pool.len());
+            let mut keys: Vec<PubKeyID> = pool.sample(&mut rng, count).copied().collect();
             rules.push(Rule { pow_height, bft_height, finalizers: keys.iter().map(|key| text(key, &mut rng)).collect() });
 
             keys.sort();

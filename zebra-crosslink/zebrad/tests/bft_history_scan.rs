@@ -235,7 +235,7 @@ fn scan_bft_history() {
     let mut pow_unresolved = 0u64;
     let mut cited = false;
     for pow_height in 1..=pow_tip_height.0 {
-        let Some(pow_block) = db.block(Height(pow_height).into()) else {
+        let Some(pow_block) = db.block(Height(pow_height).into()).expect("finalized blocks are readable") else {
             failures.push("pow-missing", format!("PoW {pow_height}: no block in the finalized state"));
             continue;
         };

@@ -2701,16 +2701,13 @@ impl BlockGen {
             TransparentAddress::ScriptHash(hash) => [&[0xa9, 0x14][..], &hash[..], &[0x87]].concat(),
         };
         let data = BlockGen::miner_params(network, miner_addr).data().as_ref().map(|data| data.to_bytes()).unwrap_or_default();
-        Some(Transaction::V6 {
-            network_upgrade: NetworkUpgrade::current(network, height),
-            lock_time: LockTime::unlocked(),
-            expiry_height: height,
-            inputs: vec![zebra_chain::transparent::Input::Coinbase { height, data, sequence: u32::MAX }],
-            outputs: vec![zebra_chain::transparent::Output::new(miner_reward, zebra_chain::transparent::Script::new(&lock_script))],
-            sapling_shielded_data: None,
-            orchard_shielded_data: None,
-            ironwood_shielded_data: None,
-        })
+        Some(Transaction::test_v6(
+            NetworkUpgrade::current(network, height),
+            vec![zebra_chain::transparent::Input::Coinbase { height, data, sequence: u32::MAX }],
+            vec![zebra_chain::transparent::Output::new(miner_reward, zebra_chain::transparent::Script::new(&lock_script))],
+            LockTime::unlocked(),
+            height,
+        ))
     }
 
     pub fn create_block(
@@ -3009,17 +3006,14 @@ fn with_forged_signature(block: &Block) -> Block {
 
 /// `spend` with one byte of its first unlock script flipped: same txid, invalid signature.
 fn forged_signature(spend: &Transaction) -> Transaction {
-    let mut tx = spend.clone();
-    let Transaction::VCrosslink { inputs, .. } = &mut tx else {
-        panic!("post-genesis regtest transactions are VCrosslink");
-    };
+    let mut inputs = spend.inputs();
     let zebra_chain::transparent::Input::PrevOut { unlock_script, .. } = &mut inputs[0] else {
         panic!("a spend's input names a previous output");
     };
     let mut bytes = unlock_script.as_raw_bytes().to_vec();
     bytes[8] ^= 1;
     *unlock_script = zebra_chain::transparent::Script::new(&bytes);
-    tx
+    spend.clone().with_transparent_inputs(inputs)
 }
 
 /// Loads blocks mined to `key` until `count` of its coinbase outputs are spendable by the next
@@ -3649,9 +3643,9 @@ impl TestKey {
     fn new(seed: &[u8]) -> Self {
         use sha2::Digest;
 
-        let secret = secp256k1::SecretKey::from_slice(&sha2::Sha256::digest(seed))
+        let secret = secp256k1::SecretKey::from_secret_bytes(sha2::Sha256::digest(seed).into())
             .expect("a SHA-256 digest is a valid secret key");
-        let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret);
+        let public = secp256k1::PublicKey::from_secret_key(&secret);
         TestKey { secret, public }
     }
 
@@ -3674,8 +3668,8 @@ impl TestKey {
 
     /// A P2PKH unlock script: the signature over `sighash` (SIGHASH_ALL), then the public key.
     fn unlock_script(&self, sighash: &[u8]) -> zebra_chain::transparent::Script {
-        let message = secp256k1::Message::from_digest_slice(sighash).expect("a sighash is 32 bytes");
-        let signature = secp256k1::Secp256k1::new().sign_ecdsa(&message, &self.secret).serialize_der();
+        let message = secp256k1::Message::from_digest(sighash.try_into().expect("a sighash is 32 bytes"));
+        let signature = secp256k1::ecdsa::sign(message, &self.secret).serialize_der();
         let public = self.public.serialize();
 
         let mut script = Vec::new();
@@ -3688,13 +3682,12 @@ impl TestKey {
     }
 }
 
-/// A VCrosslink transaction spending `inputs`, all locked to `key`, into `outputs`, optionally
+/// A version 7 transaction spending `inputs`, all locked to `key`, into `outputs`, optionally
 /// carrying a staking action signed by the bond key its seed names. The fee is whatever the inputs
 /// leave over; the caller picks it by choosing the outputs.
 ///
-/// Signing order doesn't matter: the staking action signs the sighash with no input selected,
-/// which commits to the inputs' outpoints and amounts but not their unlock scripts, and each input
-/// signs a sighash that covers the staking action without its signature.
+/// Signing order doesn't matter: the bond key and each input sign digests that cover the action and
+/// the inputs' outpoints and amounts, and no digest covers a signature or an unlock script.
 ///
 /// `upgrade` must be the network upgrade at the height of the block the transaction goes in: its
 /// consensus branch id is signed over and checked. `BlockGen::next_upgrade` gives it for the next
@@ -3710,6 +3703,12 @@ fn signed_tx(
     use zebra_chain::transaction::HashType;
 
     let network_upgrade = upgrade;
+    let total = |values: &mut dyn Iterator<Item = &zebra_chain::transparent::Output>| -> i64 {
+        values.map(|output| i64::from(output.value)).sum()
+    };
+    let transparent_delta = (total(&mut inputs.iter().map(|(_, output)| output)) - total(&mut outputs.iter()))
+        .try_into()
+        .expect("test amounts are valid amounts");
     let build = |unlock_scripts: &[zebra_chain::transparent::Script], staking_signature: zcash_primitives::bft::BondSignature| {
         let inputs = inputs
             .iter()
@@ -3724,30 +3723,28 @@ fn signed_tx(
             let bond_pub_key = zebrad::crosslink::test_format::test_finalizer_key(bond_seed).1;
             action(zcash_primitives::bft::BondKey(bond_pub_key.0), staking_signature)
         });
-        Arc::new(Transaction::VCrosslink {
+        Arc::new(Transaction::test_v7_with_staking_deltas(
             network_upgrade,
-            lock_time: LockTime::unlocked(),
-            expiry_height: BlockHeight(expiry_height),
             inputs,
-            outputs: outputs.clone(),
-            sapling_shielded_data: None,
-            orchard_shielded_data: None,
-            ironwood_shielded_data: None,
+            outputs.clone(),
+            LockTime::unlocked(),
+            BlockHeight(expiry_height),
             staking_action,
-        })
+            Some(transparent_delta),
+        ))
     };
 
     let blank_scripts = vec![zebra_chain::transparent::Script::new(&[]); inputs.len()];
     let previous_outputs = Arc::new(inputs.iter().map(|(_, output)| output.clone()).collect::<Vec<_>>());
 
-    // The sighash covers the action without its signature (`sa.unsigned().tree_hash()` in
-    // sighash.rs), so signing what the unsigned transaction hashes to leaves that hash unchanged.
     let staking_signature = match staking {
         Some((bond_seed, _)) => {
             let bond_signing_key = zebrad::crosslink::test_format::test_finalizer_key(bond_seed).0;
             let sighash = build(&blank_scripts, zcash_primitives::bft::BondSignature::NIL)
-                .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), None)
-                .expect("a VCrosslink transaction has a sighash");
+                .sighasher(network_upgrade, previous_outputs.clone(), Default::default())
+                .expect("each input has its previous output")
+                .v7_staking_sighash()
+                .expect("the transaction has a staking action");
             zcash_primitives::bft::BondSignature(<[u8; 64]>::from(bond_signing_key.sign(sighash.as_ref())))
         }
         None => zcash_primitives::bft::BondSignature::NIL,
@@ -3761,8 +3758,8 @@ fn signed_tx(
             let key = key.expect("a transaction with inputs needs the key they are locked to");
             let script_code = output.lock_script.as_raw_bytes().to_vec();
             let sighash = unsigned
-                .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), Some((index, script_code)))
-                .expect("a VCrosslink transaction has a sighash");
+                .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), Default::default(), Some((index, script_code)))
+                .expect("each input has its previous output");
             key.unlock_script(sighash.as_ref())
         })
         .collect();
@@ -3771,10 +3768,6 @@ fn signed_tx(
 
 /// The fee a test transaction pays for the mempool to accept it: the ZIP-317 conventional fee, and
 /// at least the cap of the size-based minimum relay fee.
-///
-/// The floor matters today: `conventional_actions` counts a VCrosslink transaction without a
-/// staking action as 0 actions (STAKING_AUDIT S8), so its conventional fee is 0 and only the relay
-/// fee rule applies. Once S8 is fixed the conventional fee takes over.
 fn mempool_fee(draft: &Transaction) -> zebra_chain::amount::Amount<zebra_chain::amount::NonNegative> {
     use zebra_chain::transaction::zip317;
 
@@ -4972,7 +4965,7 @@ fn crosslink_reject_pow_block_with_oversized_staking_amount() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// `coinbase` rebuilt as a VCrosslink transaction that also creates a bond of `amount_zats`, signed
+/// `coinbase` rebuilt as a version 7 transaction that also creates a bond of `amount_zats`, signed
 /// by the bond key. Its outputs are unchanged, so nothing pays for the bond.
 fn coinbase_creating_bond(
     coinbase: &Transaction,
@@ -4981,31 +4974,29 @@ fn coinbase_creating_bond(
     target_finalizer: zcash_primitives::bft::FinalizerAddress,
     amount_zats: u64,
 ) -> Transaction {
-    use zebra_chain::transaction::HashType;
     use zcash_primitives::transaction::StakingAction;
 
     let (bond_signing_key, bond_pub_key) = zebrad::crosslink::test_format::test_finalizer_key(bond_seed);
-    let build = |signature: zcash_primitives::bft::BondSignature| Transaction::VCrosslink {
-        network_upgrade: upgrade,
-        lock_time: LockTime::unlocked(),
-        expiry_height: coinbase.expiry_height().expect("a coinbase expires at its own height"),
-        inputs: coinbase.inputs().to_vec(),
-        outputs: coinbase.outputs().to_vec(),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-        ironwood_shielded_data: None,
-        staking_action: Some(StakingAction::Create {
+    let build = |signature: zcash_primitives::bft::BondSignature| Transaction::test_v7_with_staking(
+        upgrade,
+        coinbase.inputs(),
+        coinbase.outputs(),
+        LockTime::unlocked(),
+        coinbase.expiry_height().expect("a coinbase expires at its own height"),
+        Some(StakingAction::Create {
             amount_zats,
             unique_pubkey: zcash_primitives::bft::BondKey(bond_pub_key.0),
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             target_finalizer,
             signature,
         }),
-    };
+    );
 
     let sighash = build(zcash_primitives::bft::BondSignature::NIL)
-        .sighash(upgrade, HashType::ALL, Arc::new(Vec::new()), None)
-        .expect("a VCrosslink transaction has a sighash");
+        .sighasher(upgrade, Default::default(), Default::default())
+        .expect("a coinbase spends no previous output")
+        .v7_staking_sighash()
+        .expect("the transaction has a staking action");
     build(zcash_primitives::bft::BondSignature(<[u8; 64]>::from(bond_signing_key.sign(sighash.as_ref()))))
 }
 
@@ -8321,17 +8312,14 @@ fn bond_to_fixture(tf: &mut TF, gen: &mut BlockGen, key: &TestKey, seed: &[u8]) 
 /// A transaction carrying `certificate` alone: a hot-key certificate authorizes itself, so it needs
 /// no input, output or bond signature, and moves no value.
 fn hot_key_tx(upgrade: NetworkUpgrade, certificate: zcash_primitives::bft::hot_key::HotKeyCertificate) -> Arc<Transaction> {
-    Arc::new(Transaction::VCrosslink {
-        network_upgrade: upgrade,
-        lock_time: LockTime::unlocked(),
-        expiry_height: BlockHeight(0),
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        sapling_shielded_data: None,
-        orchard_shielded_data: None,
-        ironwood_shielded_data: None,
-        staking_action: Some(zcash_primitives::transaction::StakingAction::PublishHotKey(Arc::new(certificate))),
-    })
+    Arc::new(Transaction::test_v7_with_staking(
+        upgrade,
+        Vec::new(),
+        Vec::new(),
+        LockTime::unlocked(),
+        BlockHeight(0),
+        Some(zcash_primitives::transaction::StakingAction::PublishHotKey(Arc::new(certificate))),
+    ))
 }
 
 /// The certificate the cold key of the fixture finalizer named `seed` signs for its hot

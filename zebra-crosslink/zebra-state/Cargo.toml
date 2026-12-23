@@ -1,6 +1,6 @@
 [package]
 name = "zebra-state"
-version = "12.0.1"
+version = "22.0.0"
 authors.workspace = true
 description = "State contextual verification and storage code for Zebra"
 license.workspace = true
@@ -33,31 +33,25 @@ proptest-impl = [
     "zebra-chain/proptest-impl"
 ]
 
-# Experimental elasticsearch support
-elasticsearch = [
-    "dep:elasticsearch",
-    "dep:serde_json",
-    "zebra-chain/elasticsearch",
-]
-
 [dependencies]
 network-trace.workspace = true
 zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
-ed25519-zebra = { workspace = true }
+# The version zcash_primitives and tenderlink use for finalizer and bond keys.
+ed25519-zebra = "4.0.3"
 static_assertions = "1.1.0"
 blake3 = "1.8.2"
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 bincode = { workspace = true }
-chrono = { workspace = true, features = ["clock", "std"] }
-dirs = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
 hex-literal = { workspace = true }
 humantime-serde = { workspace = true }
 human_bytes = { workspace = true }
+imbl = { workspace = true }
 indexmap = { workspace = true }
 itertools = { workspace = true }
 lazy_static = { workspace = true }
@@ -86,20 +80,15 @@ zcash_history = { workspace = true }
 zcash_primitives = { workspace = true, features = ["blincs-signing"] }
 zcash_protocol = { workspace = true }
 
-# elasticsearch specific dependencies.
-# Security: avoid default dependency on openssl
-elasticsearch = { workspace = true, features = ["rustls-tls"], optional = true }
-serde_json = { workspace = true, optional = true }
-
-zebra-node-services = { path = "../zebra-node-services", version = "9.1.2" }
-zebra-chain = { path = "../zebra-chain", version = "11.3.0", features = ["async-error"] }
+zebra-node-services = { path = "../zebra-node-services", version = "19.0.0" }
+zebra-chain = { path = "../zebra-chain", version = "20.0.0", features = ["async-error"] }
 zebra-debug-time = { workspace = true, features = ["timers"] }
 
 # prod feature progress-bar
 howudoin = { workspace = true, optional = true }
 
 # test feature proptest-impl
-zebra-test = { path = "../zebra-test/", version = "4.0.0", optional = true }
+zebra-test = { path = "../zebra-test/", version = "6.2.0", optional = true }
 proptest = { workspace = true, optional = true }
 proptest-derive = { workspace = true, optional = true }
 derive-getters.workspace = true
@@ -119,8 +108,7 @@ proptest = { workspace = true }
 proptest-derive = { workspace = true }
 rand = { workspace = true }
 
-halo2 = { package = "halo2_proofs", version = "0.3" }
-jubjub = { workspace = true }
+halo2 = { workspace = true }
 
 tokio = { workspace = true, features = ["full", "tracing", "test-util"] }
 

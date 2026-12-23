@@ -337,10 +337,10 @@ impl DiskWriteBatch {
     /// database's chain before it is written, under the identity it names there, so
     /// checkpoint-verified blocks (which skip the transaction checks) can never plant one that
     /// fails it.
-    pub fn prepare_finalizer_addresses_batch<'a>(
+    pub fn prepare_finalizer_addresses_batch(
         &mut self,
         db: &ZebraDb,
-        actions: impl IntoIterator<Item = &'a StakingAction>,
+        actions: impl IntoIterator<Item = impl std::borrow::Borrow<StakingAction>>,
     ) {
         let finalizer_address_by_key_cf = db.db.cf_handle(FINALIZER_ADDRESS_BY_KEY).unwrap();
         let mut indexed: HashSet<PubKeyID> = HashSet::new();
@@ -348,7 +348,7 @@ impl DiskWriteBatch {
 
         for address in actions
             .into_iter()
-            .flat_map(staking_action_finalizer_addresses)
+            .flat_map(|action| staking_action_finalizer_addresses(std::borrow::Borrow::borrow(&action)))
             .flatten()
         {
             let Some(key) = address.checked_identity(&chain_id) else {
@@ -804,8 +804,6 @@ mod finalizer_address_tests {
         FinalizedState::new(
             &Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         )
         .expect("opening an ephemeral database should succeed")
     }

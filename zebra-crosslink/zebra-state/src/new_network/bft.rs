@@ -4310,8 +4310,6 @@ mod tests {
         crate::service::finalized_state::FinalizedState::new(
             &crate::Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         ).expect("an ephemeral database opens")
     }
 
@@ -4360,8 +4358,6 @@ mod tests {
         let open = || crate::service::finalized_state::FinalizedState::new(
             &config,
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         ).unwrap();
         {
             let db = open().db;
@@ -4649,8 +4645,7 @@ mod tests {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let config = crate::Config::ephemeral();
             let network = host_network(bootstrap);
-            let state = crate::service::finalized_state::FinalizedState::new(&config, &network,
-                #[cfg(feature = "elasticsearch")] false).unwrap();
+            let state = crate::service::finalized_state::FinalizedState::new(&config, &network).unwrap();
             let non_finalized = NonFinalizedState::new(&network, Default::default());
             let (sender, receiver) = tokio::sync::watch::channel(non_finalized.clone());
             let read = ReadState::new(&state, None, crate::service::watch_receiver::WatchReceiver::new(receiver));
@@ -4772,11 +4767,11 @@ mod tests {
                     // The nonfinalized writer accepts Sapling-or-later transactions.
                     // Retain the fixture coinbase data, but encode it for this network.
                     for tx in &mut block_data.transactions {
-                        if let zebra_chain::transaction::Transaction::V1 { inputs, outputs, lock_time } = tx.as_ref() {
-                            *tx = Arc::new(zebra_chain::transaction::Transaction::V4 {
-                                inputs: inputs.clone(), outputs: outputs.clone(), lock_time: *lock_time,
-                                expiry_height: Height(0), joinsplit_data: None, sapling_shielded_data: None,
-                            });
+                        if tx.version() == 1 {
+                            let lock_time = tx.lock_time().unwrap_or(zebra_chain::transaction::LockTime::unlocked());
+                            *tx = Arc::new(zebra_chain::transaction::Transaction::test_v4(
+                                tx.inputs(), tx.outputs(), lock_time, Height(0),
+                            ));
                         }
                     }
                 }
@@ -5198,8 +5193,7 @@ mod tests {
 
         let _init = zebra_test::init();
         let network = host_network(BftBootstrap::Supplied);
-        let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network,
-            #[cfg(feature = "elasticsearch")] false).unwrap();
+        let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network).unwrap();
         let mut trees = None;
         for height in 0..=2 {
             let block = crate::CheckpointVerifiedBlock::from(host_pow_block(height));
@@ -5220,23 +5214,20 @@ mod tests {
         let coinbase = &host_pow_block(1).transactions[0];
         let (index, funding) = coinbase.outputs().iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
         assert!(u64::from(funding.value) >= 1000);
-        let bond = Arc::new(Transaction::VCrosslink {
-            network_upgrade: zebra_chain::parameters::NetworkUpgrade::Nu6_3,
-            lock_time: LockTime::unlocked(),
-            expiry_height: Height(0),
-            inputs: vec![zebra_chain::transparent::Input::PrevOut {
+        let bond = Arc::new(Transaction::test_v7_with_staking(
+            zebra_chain::parameters::NetworkUpgrade::Nu8,
+            vec![zebra_chain::transparent::Input::PrevOut {
                 outpoint: zebra_chain::transparent::OutPoint { hash: coinbase.hash(), index: u32::try_from(index).unwrap() },
                 unlock_script: zebra_chain::transparent::Script::new(&[]),
                 sequence: u32::MAX,
             }],
-            outputs: Vec::new(),
-            sapling_shielded_data: None,
-            orchard_shielded_data: None,
-            ironwood_shielded_data: None,
-            staking_action: Some(StakingAction::Create {
+            Vec::new(),
+            LockTime::unlocked(),
+            Height(0),
+            Some(StakingAction::Create {
                 amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
             }),
-        });
+        ));
         let mut staking = zebra_chain::block::Block::clone(&host_pow_block(3));
         staking.transactions.push(bond);
         let root = staking.transactions.iter().map(|tx| tx.hash()).collect();
@@ -5660,13 +5651,13 @@ mod tests {
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
-        use rand::{Rng, RngCore, SeedableRng};
+        use rand::{Rng, RngExt, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
@@ -5676,17 +5667,17 @@ mod tests {
         // vote once.
         let mut pool: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..12)
             .map(|_| {
-                zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &rng.gen::<[u8; 32]>(), 0)
+                zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &rng.random::<[u8; 32]>(), 0)
                     .expect("a hot key derives from any seed")
             })
             .collect();
-        let namespaces = [VoteNamespace::NIL, VoteNamespace(rng.gen()), VoteNamespace(rng.gen())];
+        let namespaces = [VoteNamespace::NIL, VoteNamespace(rng.random()), VoteNamespace(rng.random())];
 
         for _ in 0..200 {
-            let namespace = namespaces[rng.gen_range(0..namespaces.len())];
-            let n = rng.gen_range(1..=12);
-            let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..n).map(|_| pool.swap_remove(rng.gen_range(0..pool.len()))).collect();
-            let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, rng.gen_range(1..=1_000))).collect();
+            let namespace = namespaces[rng.random_range(0..namespaces.len())];
+            let n = rng.random_range(1..=12);
+            let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..n).map(|_| pool.swap_remove(rng.random_range(0..pool.len()))).collect();
+            let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, rng.random_range(1..=1_000))).collect();
             let roster = tenderlink_roster_for(&stakes, &HashSet::new());
             let keys = in_roster_order(keys, &roster);
             let total: u64 = roster.iter().map(|member| member.stake).sum();
@@ -5697,7 +5688,7 @@ mod tests {
             // certificate names its signers by a bitmap, so they have no other order.
             let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
                 loop {
-                    let signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    let signers: Vec<usize> = (0..n).filter(|_| rng.random_bool(0.7)).collect();
                     if !quorum {
                         return signers;
                     }
@@ -5710,22 +5701,22 @@ mod tests {
                 if tfc == 0 {
                     return FatPointerToTFC::null();
                 }
-                let height = if quorum { 1 } else { rng.gen_range(0..4) };
-                let mut template = template(height, rng.gen_range(0..4u32) | 0x8000_0000);
+                let height = if quorum { 1 } else { rng.random_range(0..4) };
+                let mut template = template(height, rng.random_range(0..4u32) | 0x8000_0000);
                 template[..32].fill(tfc);
                 certificate(template, &keys, &random_signers(rng, quorum), &namespace)
             };
 
             for _ in 0..50 {
-                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
-                let quorum = rng.gen_bool(0.7);
+                let parent_tfc = if rng.random_bool(0.1) { 0 } else { rng.random_range(1..=3u8) };
+                let quorum = rng.random_bool(0.7);
                 let parent = random_pointer(&mut rng, parent_tfc, quorum);
-                let child = match rng.gen_range(0..6) {
+                let child = match rng.random_range(0..6) {
                     0 | 1 => parent.clone(),
                     2 if parent_tfc != 0 => {
                         let mut template = parent.vote_for_block_without_finalizer_public_key;
-                        if rng.gen_bool(0.5) {
-                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.gen_range(0..3u32));
+                        if rng.random_bool(0.5) {
+                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.random_range(0..3u32));
                             template[40..44].copy_from_slice(&round.to_le_bytes());
                             let signers: Vec<usize> = parent.certificate.positions().collect();
                             certificate(template, &keys, &signers, &namespace)
@@ -5735,12 +5726,12 @@ mod tests {
                     }
                     3 => {
                         let mut bytes = parent.to_bytes();
-                        let at = rng.gen_range(0..bytes.len());
-                        bytes[at] ^= 1 << rng.gen_range(0..8);
+                        let at = rng.random_range(0..bytes.len());
+                        bytes[at] ^= 1 << rng.random_range(0..8);
                         FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| parent.clone())
                     }
                     _ => {
-                        let tfc = rng.gen_range(0..=3u8);
+                        let tfc = rng.random_range(0..=3u8);
                         random_pointer(&mut rng, tfc, quorum)
                     }
                 };
@@ -5920,13 +5911,13 @@ mod tests {
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_snapshot_is_as_deep_as_the_blocks_above_it_in_the_best_chain() {
-        use rand::{Rng, RngCore, SeedableRng};
+        use rand::{Rng, RngExt, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let id = |block: usize| block_id(0, block as u32);
@@ -5934,12 +5925,12 @@ mod tests {
 
         for _ in 0..2_000 {
             // Block 0 is the root, and every other block's parent comes before it.
-            let n = rng.gen_range(1..=60);
+            let n = rng.random_range(1..=60);
             let mut parent = vec![usize::MAX];
             let mut height = vec![0u32];
             for block in 1..n {
-                let near = block - 1 - rng.gen_range(0..block.min(3));
-                let p = if rng.gen_bool(0.8) { near } else { rng.gen_range(0..block) };
+                let near = block - 1 - rng.random_range(0..block.min(3));
+                let p = if rng.random_bool(0.8) { near } else { rng.random_range(0..block) };
                 parent.push(p);
                 height.push(height[p] + 1);
             }
@@ -5957,17 +5948,17 @@ mod tests {
             };
 
             for _ in 0..20 {
-                let tip = (!rng.gen_bool(0.05)).then(|| rng.gen_range(0..n));
+                let tip = (!rng.random_bool(0.05)).then(|| rng.random_range(0..n));
                 let snapshot = match tip {
-                    _ if rng.gen_bool(0.1) => n + rng.gen_range(0..5),
-                    Some(tip) if rng.gen_bool(0.6) => {
+                    _ if rng.random_bool(0.1) => n + rng.random_range(0..5),
+                    Some(tip) if rng.random_bool(0.6) => {
                         let mut at = tip;
-                        for _ in 0..rng.gen_range(0..=height[tip]) {
+                        for _ in 0..rng.random_range(0..=height[tip]) {
                             at = parent[at];
                         }
                         at
                     }
-                    _ => rng.gen_range(0..n),
+                    _ => rng.random_range(0..n),
                 };
                 let depth = best_chain_depth(
                     id(snapshot),

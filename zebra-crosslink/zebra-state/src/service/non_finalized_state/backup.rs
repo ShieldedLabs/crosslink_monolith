@@ -4,13 +4,14 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use hex::ToHex;
 use zebra_chain::{
     amount::Amount,
     block::{self, fat_pointer_history::Leaf, Block, Height},
+    parameters::ShieldedPoolFreezes,
     serialization::{ZcashDeserializeInto, ZcashSerialize},
 };
 
@@ -34,20 +35,65 @@ const TIED_TIP: &str = "tied-tip";
 /// Looks for blocks above the finalized tip height in the backup directory (if a path was provided) and
 /// attempts to commit them to the non-finalized state.
 ///
+/// Doesn't restore a block with a component in a pool that `shielded_pool_freezes` freezes at its
+/// height, or the blocks after it in its chain. Restoring doesn't verify transactions, and the
+/// block write task can finalize the restored blocks before Zebra checks its stored chain.
+///
 /// Returns the resulting non-finalized state.
 pub(super) fn restore_backup(
     mut non_finalized_state: NonFinalizedState,
     backup_dir_path: &Path,
     finalized_state: &ZebraDb,
+    shielded_pool_freezes: &ShieldedPoolFreezes,
 ) -> NonFinalizedState {
+    let started = Instant::now();
+    let mut restored_blocks: usize = 0;
     let mut store = BTreeMap::<Height, Vec<_>>::new();
+    // The blocks with a component in a frozen pool, and the blocks after them in their chains.
+    let mut frozen_chain_blocks: HashSet<block::Hash> = HashSet::new();
+    let mut blocks_after_frozen_blocks: usize = 0;
 
     for (block, leaf) in read_non_finalized_blocks_from_backup(backup_dir_path, finalized_state) {
         store.entry(block.height).or_default().push((block, leaf));
     }
 
-    for (height, blocks) in store {
+    'restore: for (height, blocks) in store {
         for (block, leaf) in blocks {
+            // Restoring can't finalize blocks, so a backup that is over the limits, such as one
+            // written before the index entry limit, would be rebuilt in memory whole. The block
+            // write task finalizes the restored blocks, and the rest are downloaded again.
+            if non_finalized_state.should_finalize_root() {
+                tracing::warn!(
+                    ?height,
+                    "the non-finalized backup is over the non-finalized state limits: \
+                     not restoring its remaining blocks"
+                );
+                break 'restore;
+            }
+
+            // A block can't be committed without its parent, and a failed commit logs the whole
+            // block, so skip the blocks after a block in a frozen pool here. Blocks are restored
+            // in height order, so a parent is always checked before its children.
+            if frozen_chain_blocks.contains(&block.block.header.previous_block_hash) {
+                frozen_chain_blocks.insert(block.hash);
+                blocks_after_frozen_blocks += 1;
+                continue;
+            }
+
+            if let Some((pool, freeze)) = block.block.transactions.iter().find_map(|transaction| {
+                shielded_pool_freezes.frozen_pool_used_by(transaction, height)
+            }) {
+                tracing::warn!(
+                    ?height,
+                    hash = ?block.hash,
+                    %pool,
+                    freeze_height = ?freeze.height,
+                    "not restoring a non-finalized block from the backup directory: it has a \
+                     component in a frozen shielded pool"
+                );
+                frozen_chain_blocks.insert(block.hash);
+                continue;
+            }
             #[cfg(test)]
             let commit_result = if non_finalized_state
                 .any_chain_contains(&block.block.header.previous_block_hash)
@@ -68,6 +114,8 @@ pub(super) fn restore_backup(
                     ?height,
                     "failed to commit non-finalized block from backup directory"
                 );
+            } else {
+                restored_blocks += 1;
             }
         }
     }
@@ -84,6 +132,18 @@ pub(super) fn restore_backup(
             }
         }
     }
+    if blocks_after_frozen_blocks > 0 {
+        tracing::warn!(
+            blocks_after_frozen_blocks,
+            "not restoring the non-finalized blocks in the backup directory that come after a \
+             block with a component in a frozen shielded pool"
+        );
+    }
+
+    // A restore holds far fewer blocks than f64 represents exactly.
+    metrics::gauge!("state.memory.backup.restored.block.count").set(restored_blocks as f64);
+    metrics::gauge!("state.memory.backup.restore.duration_seconds")
+        .set(started.elapsed().as_secs_f64());
 
     non_finalized_state
 }
@@ -107,8 +167,7 @@ pub(super) fn update_non_finalized_state_backup(
     for block in non_finalized_state
         .chain_iter()
         .flat_map(|chain| chain.blocks.values())
-        // Chains hold every block below where they fork, so a block is met once per chain: the
-        // first meeting takes it out of `backup_blocks`, and a later one would write it again.
+        // Chains share the blocks below their fork point, so only check each block once.
         .filter(|block| seen.insert(block.hash))
         // Remove blocks from `backup_blocks` that are present in the non-finalized state
         .filter(|block| backup_blocks.remove(&block.hash).is_none())

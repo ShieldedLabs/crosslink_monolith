@@ -705,11 +705,11 @@ fn calculate_sapling_subtree(
         //       because we don't use the block header data at all.
         let block = read_db
             .block(end_height.into())
+            .expect("subtree reconstruction requires complete stored block bodies")
             .expect("height with note commitment tree should have block");
         let sapling_note_commitments = block
             .sapling_note_commitments()
             .take(prev_remaining_notes)
-            .cloned()
             .collect();
 
         // This takes less than 1 second per tree, so we don't need to make it cancellable.
@@ -830,11 +830,11 @@ fn calculate_orchard_subtree(
         //       because we don't use the block header data at all.
         let block = read_db
             .block(end_height.into())
+            .expect("subtree reconstruction requires complete stored block bodies")
             .expect("height with note commitment tree should have block");
         let orchard_note_commitments = block
             .orchard_note_commitments()
             .take(prev_remaining_notes)
-            .cloned()
             .collect();
 
         // This takes less than 1 second per tree, so we don't need to make it cancellable.

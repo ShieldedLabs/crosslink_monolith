@@ -10,7 +10,9 @@ use tower::util::ServiceExt;
 use tracing::Span;
 use zebra_chain::{block, chain_tip::ChainTip, serialization::BytesInDisplayOrder};
 use zebra_node_services::mempool::MempoolChangeKind;
-use zebra_state::{ReadRequest, ReadResponse, ReadState, MAX_NON_FINALIZED_CHAIN_FORKS};
+use zebra_state::{
+    ReadRequest, ReadResponse, ReadState, MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS,
+};
 
 use super::{
     indexer_server::Indexer, server::IndexerRPC, BlockAndHash, BlockHashAndHeight, BlockRequest,
@@ -131,20 +133,6 @@ where
             };
 
             loop {
-                // A full listener buffer means the state-side task is blocked sending into it,
-                // so it may already have missed non-finalized state updates. The stream can no
-                // longer guarantee completeness, so drop the subscription instead of silently
-                // missing blocks.
-                if non_finalized_state_change.capacity() == 0 {
-                    span.in_scope(|| {
-                        tracing::warn!(
-                            "slow consumer, dropping non_finalized_state_change stream after \
-                             buffer filled"
-                        );
-                    });
-                    return;
-                }
-
                 let Some((hash, block)) = non_finalized_state_change.recv().await else {
                     break;
                 };
@@ -282,13 +270,29 @@ where
         match self
             .read_state
             .clone()
-            .oneshot(ReadRequest::Block(hash_or_height))
+            .oneshot(ReadRequest::RawBlock(hash_or_height))
             .await
         {
-            Ok(ReadResponse::Block(Some(block))) => {
-                Ok(Response::new(BlockAndHash::new(block.hash(), block)))
+            Ok(ReadResponse::RawBlock(Some(block))) => {
+                let (response, hash) =
+                    BlockAndHash::try_from_serialized(block).map_err(|error| {
+                        Status::internal(format!(
+                            "failed to deserialize stored block header: {error}"
+                        ))
+                    })?;
+
+                if let zebra_state::HashOrHeight::Hash(expected) = hash_or_height {
+                    if hash != expected {
+                        return Err(Status::internal(format!(
+                            "stored block header hash {hash} does not match requested hash \
+                             {expected}"
+                        )));
+                    }
+                }
+
+                Ok(Response::new(response))
             }
-            Ok(ReadResponse::Block(None)) => Err(Status::not_found("block not found")),
+            Ok(ReadResponse::RawBlock(None)) => Err(Status::not_found("block not found")),
             Ok(_) => unreachable!("unexpected response type from ReadStateService"),
             Err(error) => Err(Status::unavailable(format!(
                 "failed to read block: {error}"
@@ -306,16 +310,16 @@ where
 /// # Errors
 ///
 /// Returns an [`invalid_argument`](Status::invalid_argument) status if there are more hashes than
-/// the non-finalized state can hold chains ([`MAX_NON_FINALIZED_CHAIN_FORKS`]), or if any hash is
-/// not exactly 32 bytes long.
+/// the non-finalized state can hold chains ([`MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS`]), or
+/// if any hash is not exactly 32 bytes long.
 fn decode_known_chain_tips(chain_tip_hashes: Vec<Vec<u8>>) -> Result<HashSet<block::Hash>, Status> {
-    // The non-finalized state holds at most `MAX_NON_FINALIZED_CHAIN_FORKS` chains, so a caller can
-    // never legitimately have more chain tips than that. Bound the untrusted input up front rather
-    // than allocating a set sized by the request.
-    if chain_tip_hashes.len() > MAX_NON_FINALIZED_CHAIN_FORKS {
+    // Test networks keep the most chains, so a caller can't legitimately send more tips than that.
+    // Bound the untrusted input before allocating.
+    if chain_tip_hashes.len() > MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS {
         return Err(Status::invalid_argument(format!(
-            "too many chain tip hashes: got {}, expected at most {MAX_NON_FINALIZED_CHAIN_FORKS}",
+            "too many chain tip hashes: got {}, expected at most {}",
             chain_tip_hashes.len(),
+            MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS,
         )));
     }
 
@@ -387,13 +391,26 @@ mod tests {
     }
 
     #[test]
-    fn decode_known_chain_tips_rejects_too_many() {
-        let encoded = (0..=MAX_NON_FINALIZED_CHAIN_FORKS as u8)
+    fn decode_known_chain_tips_accepts_test_network_forks() {
+        let encoded = (0..MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS as u8)
             .map(|b| hash(b).bytes_in_display_order().to_vec())
             .collect();
 
-        let status = decode_known_chain_tips(encoded)
-            .expect_err("more than MAX_NON_FINALIZED_CHAIN_FORKS hashes should be rejected");
+        let tips = decode_known_chain_tips(encoded)
+            .expect("as many hashes as test networks keep chains should be accepted");
+
+        assert!(tips.len() > zebra_state::MAX_NON_FINALIZED_CHAIN_FORKS);
+    }
+
+    #[test]
+    fn decode_known_chain_tips_rejects_too_many() {
+        let encoded = (0..=MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS as u8)
+            .map(|b| hash(b).bytes_in_display_order().to_vec())
+            .collect();
+
+        let status = decode_known_chain_tips(encoded).expect_err(
+            "more than MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS hashes should be rejected",
+        );
 
         assert_eq!(status.code(), Code::InvalidArgument);
     }

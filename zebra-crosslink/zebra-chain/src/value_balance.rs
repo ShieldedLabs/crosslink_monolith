@@ -1,6 +1,9 @@
 //! Balances in chain value pools and transaction value pools.
 
-use crate::amount::{self, Amount, Constraint, NegativeAllowed, NonNegative};
+use crate::{
+    amount::{self, Amount, Constraint, NegativeAllowed, NonNegative},
+    parameters::subsidy::SubsidyError,
+};
 
 use core::fmt;
 
@@ -18,6 +21,11 @@ mod tests;
 
 use ValueBalanceError::*;
 
+/// The number of bytes in a serialized [`ValueBalance`]: eight bytes per chain value pool.
+///
+/// Legacy records without trailing pools stay parsable, see [`ValueBalance::from_bytes`].
+pub const SERIALIZED_SIZE: usize = 88;
+
 /// A balance in each chain value pool or transaction value pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ValueBalance<C> {
@@ -27,8 +35,25 @@ pub struct ValueBalance<C> {
     orchard: Amount<C>,
     deferred: Amount<C>,
     ironwood: Amount<C>,
+
+    /// The NSM value balance, `NSMValueBalance`: value removed from circulation and not yet
+    /// reissued through block subsidies.
+    ///
+    /// It is not in circulation and is excluded from the issued supply (see [`Self::total`]).
+    nsm: Amount<C>,
+
+    /// Future Dev and Legal Defense Fund Lockbox balance.
+    fdldf: Amount<C>,
+
+    // Each of the three staking pools below has its own ZIP 248 bundle type, defined by
+    // `BundleType::STAKING` in `zcash_primitives`. A bundle type stands for one value pool, so
+    // merging two of these pools merges their bundle types too.
+    /// Crosslink: value staked in bonds.
     staking_delegated: Amount<C>,
+
+    /// Crosslink: value of unbonded bonds that is not withdrawn yet.
     staking_undelegated: Amount<C>,
+
     /// Crosslink: finalizer commissions, one tenth of every bond's block reward, held
     /// per finalizer until converted into a bond (see `finalizer_reward_by_key`).
     finalizer_rewards: Amount<C>,
@@ -74,6 +99,14 @@ where
     pub fn from_ironwood_amount(ironwood_amount: Amount<C>) -> Self {
         ValueBalance {
             ironwood: ironwood_amount,
+            ..ValueBalance::zero()
+        }
+    }
+
+    /// Creates a [`ValueBalance`] from the given NSM amount.
+    pub fn from_nsm_amount(nsm_amount: Amount<C>) -> Self {
+        ValueBalance {
+            nsm: nsm_amount,
             ..ValueBalance::zero()
         }
     }
@@ -187,6 +220,28 @@ where
         self
     }
 
+    /// Returns the Network Sustainability Mechanism amount, `NSMValueBalance`.
+    pub fn nsm_amount(&self) -> Amount<C> {
+        self.nsm
+    }
+
+    /// Sets the Network Sustainability Mechanism amount without affecting other amounts.
+    pub fn set_nsm_amount(&mut self, nsm_amount: Amount<C>) -> &Self {
+        self.nsm = nsm_amount;
+        self
+    }
+
+    /// Returns the Future Dev and Legal Defense Fund Lockbox amount.
+    pub fn fdldf_amount(&self) -> Amount<C> {
+        self.fdldf
+    }
+
+    /// Sets the Future Dev and Legal Defense Fund Lockbox amount independently of the other pools.
+    pub fn set_fdldf_amount(&mut self, amount: Amount<C>) -> &Self {
+        self.fdldf = amount;
+        self
+    }
+
     /// Returns the staking_delegated amount.
     pub fn staking_delegated_amount(&self) -> Amount<C> {
         self.staking_delegated
@@ -219,13 +274,18 @@ where
             orchard: zero,
             deferred: zero,
             ironwood: zero,
+            nsm: zero,
+            fdldf: zero,
             staking_delegated: zero,
             staking_undelegated: zero,
             finalizer_rewards: zero,
         }
     }
 
-    /// Returns the sum of all value pool balances.
+    /// Returns the sum of all chain value pool balances, `IssuedSupply`.
+    ///
+    /// The NSM value balance is not a chain value pool: it counts value that is not in circulation,
+    /// so it is excluded here and from the `MAX_MONEY` check on the issued supply.
     pub fn total(self) -> Result<Amount<C>, amount::Error> {
         let total: i128 = [
             self.transparent,
@@ -234,6 +294,10 @@ where
             self.orchard,
             self.deferred,
             self.ironwood,
+            self.fdldf,
+            self.staking_delegated,
+            self.staking_undelegated,
+            self.finalizer_rewards,
         ]
         .into_iter()
         .map(|amount| i128::from(amount.zatoshis()))
@@ -255,6 +319,8 @@ where
             orchard: self.orchard.constrain().map_err(Orchard)?,
             deferred: self.deferred.constrain().map_err(Deferred)?,
             ironwood: self.ironwood.constrain().map_err(Ironwood)?,
+            nsm: self.nsm.constrain().map_err(Nsm)?,
+            fdldf: self.fdldf.constrain().map_err(Fdldf)?,
             staking_delegated: self.staking_delegated.constrain().map_err(StakingDelegated)?,
             staking_undelegated: self.staking_undelegated.constrain().map_err(StakingUndelegated)?,
             finalizer_rewards: self.finalizer_rewards.constrain().map_err(FinalizerRewards)?,
@@ -276,12 +342,17 @@ impl ValueBalance<NegativeAllowed> {
     ///
     /// Design: <https://github.com/ZcashFoundation/zebra/blob/main/book/src/dev/rfcs/0012-value-pools.md#definitions>
     pub fn remaining_transaction_value(&self) -> Result<Amount<NonNegative>, amount::Error> {
-        // Calculated by summing the transparent, sprout, sapling, orchard, and ironwood value
-        // balances, as specified in:
+        // Calculated by summing the transparent, sprout, sapling, orchard, ironwood, and ZIP 233
+        // NSM value balances, as specified in:
         // https://zebra.zfnd.org/dev/rfcs/0012-value-pools.html#definitions
         //
         // The ironwood bundle (NU6.3 onward) contributes to the transaction value pool exactly
         // like the orchard bundle; it is zero for transactions without an ironwood bundle.
+        //
+        // From NU8 onward, a V7 transaction's ZIP 233 NSM delta is nonpositive (`-zip233_amount`):
+        // value removed from circulation leaves the transparent transaction value pool and is not
+        // available as a miner fee. It is zero before V7, preserving the existing checked `Amount`
+        // prefix-sum behavior for pre-V7 transactions.
         //
         // This will error if the remaining value in the transaction value pool is negative.
         (self.transparent
@@ -289,6 +360,7 @@ impl ValueBalance<NegativeAllowed> {
             + self.sapling
             + self.orchard
             + self.ironwood
+            + self.nsm
             + self.staking_delegated
             + self.staking_undelegated
             + self.finalizer_rewards)?
@@ -328,10 +400,16 @@ impl ValueBalance<NonNegative> {
 
         // the chain pool (unspent outputs) has the opposite sign to
         // transaction value balances (inputs - outputs)
-        let chain_value_pool_change = transaction
-            .borrow()
-            .value_balance_from_outputs(utxos)?
-            .neg();
+        let tx = transaction.borrow();
+        let transparent = tx.transparent_value_balance_from_outputs(utxos)?;
+        let sprout = tx.sprout_value_balance()?;
+        let sapling = tx.sapling_value_balance();
+        let orchard = tx.orchard_value_balance();
+        let ironwood = tx.ironwood_value_balance();
+        let nsm = tx.nsm_value_balance();
+        let staking = tx.staking_action_value_balance();
+        let chain_value_pool_change =
+            (transparent + sprout + sapling + orchard + ironwood + nsm + staking)?.neg();
 
         self.add_chain_value_pool_change(chain_value_pool_change)
     }
@@ -410,6 +488,16 @@ impl ValueBalance<NonNegative> {
             .expect("conversion from NonNegative to NegativeAllowed is always valid");
         chain_value_pool = (chain_value_pool + chain_value_pool_change)?;
 
+        // # Consensus
+        //
+        // > [NU7 onward] If NSMValueBalance(height) would become negative in the block chain created
+        // > as a result of accepting a block at height, then all nodes MUST reject the block as
+        // > invalid.
+        //
+        // https://zips.z.cash/zip-0237
+        //
+        // The `nsm` balance is constrained non-negative here with the pools. The additional block
+        // subsidy is at most the balance it is calculated from, so this cannot fail by construction.
         let chain_value_pool = chain_value_pool.constrain::<NonNegative>()?;
 
         // The sum of all chain value pools is the total monetary base, which consensus caps at
@@ -422,7 +510,7 @@ impl ValueBalance<NonNegative> {
     /// Create a fake value pool for testing purposes.
     ///
     /// The resulting [`ValueBalance`] has `MAX_MONEY / 8` on the transparent, Sprout, Sapling,
-    /// Orchard, and Ironwood pools; the deferred pool is zero. This keeps the total within the
+    /// Orchard, Ironwood, and the two bond pools; the others are zero. This keeps the total within the
     /// valid `Amount` range (see [`ValueBalance::total`]), while leaving headroom for value pool
     /// changes that tests commit on top of it.
     #[cfg(any(test, feature = "proptest-impl"))]
@@ -439,73 +527,56 @@ impl ValueBalance<NonNegative> {
             ValueBalance::from_orchard_amount(Amount::try_from(MAX_MONEY / 8).unwrap());
         let fake_ironwood_value_balance =
             ValueBalance::from_ironwood_amount(Amount::try_from(MAX_MONEY / 8).unwrap());
-        // NOTE: the Crosslink side of this test previously built both staking balances with
-        // `from_orchard_amount` and then applied them with `set_orchard_value_balance`, so the
-        // staking pools were never populated and `orchard` was overwritten three times. Each
-        // pool now gets MAX_MONEY / 8, keeping the seven-pool total under MAX_MONEY.
-        let fake_staking_delegated_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
-        let fake_staking_undelegated_amount = Amount::try_from(MAX_MONEY / 8).unwrap();
 
         fake_value_pool.set_transparent_value_balance(fake_transparent_value_balance);
         fake_value_pool.set_sprout_value_balance(fake_sprout_value_balance);
         fake_value_pool.set_sapling_value_balance(fake_sapling_value_balance);
         fake_value_pool.set_orchard_value_balance(fake_orchard_value_balance);
         fake_value_pool.set_ironwood_value_balance(fake_ironwood_value_balance);
-        fake_value_pool.set_staking_delegated_amount(fake_staking_delegated_amount);
-        fake_value_pool.set_staking_undelegated_amount(fake_staking_undelegated_amount);
+        fake_value_pool.set_staking_delegated_amount(Amount::try_from(MAX_MONEY / 8).unwrap());
+        fake_value_pool.set_staking_undelegated_amount(Amount::try_from(MAX_MONEY / 8).unwrap());
 
         fake_value_pool
     }
 
-    /// To byte array
+    /// To byte array.
     ///
-    /// Layout, 8 bytes per pool: transparent, sprout, sapling, orchard, deferred,
-    /// staking_delegated, staking_undelegated, ironwood, finalizer_rewards.
-    ///
-    /// `ironwood` is appended *last*, after the two Crosslink staking pools, rather than at
-    /// upstream's offset. Upstream writes `ironwood` at bytes[40..48], which is exactly where
-    /// Crosslink already writes `staking_delegated`; adopting upstream's layout would silently
-    /// reinterpret every existing Crosslink record's bonded stake as an Ironwood balance.
-    /// Appending instead keeps 32/40/56/64-byte records written by earlier Crosslink versions
-    /// parsable by [`Self::from_bytes`].
-    pub fn to_bytes(self) -> [u8; 72] {
-        match [
-            self.transparent.to_bytes(),
-            self.sprout.to_bytes(),
-            self.sapling.to_bytes(),
-            self.orchard.to_bytes(),
-            self.deferred.to_bytes(),
-            self.staking_delegated.to_bytes(),
-            self.staking_undelegated.to_bytes(),
-            self.ironwood.to_bytes(),
-            self.finalizer_rewards.to_bytes(),
-        ]
-        .concat()
-        .try_into()
-        {
-            Ok(bytes) => bytes,
-            _ => unreachable!(
-                "nine [u8; 8] should always concat with no error into a single [u8; 72]"
-            ),
+    /// Upstream Zebra's pools come first, in upstream's order, so its records (32 to 64 bytes)
+    /// parse with [`Self::from_bytes`]. Crosslink's three pools follow.
+    pub fn to_bytes(self) -> [u8; SERIALIZED_SIZE] {
+        let mut bytes = [0; SERIALIZED_SIZE];
+        for (destination, amount) in bytes.as_chunks_mut::<8>().0.iter_mut().zip([
+            self.transparent,
+            self.sprout,
+            self.sapling,
+            self.orchard,
+            self.deferred,
+            self.ironwood,
+            self.nsm,
+            self.fdldf,
+            self.staking_delegated,
+            self.staking_undelegated,
+            self.finalizer_rewards,
+        ]) {
+            *destination = amount.to_bytes();
         }
+        bytes
     }
 
-    /// From byte array
+    /// From byte array.
     ///
-    /// Accepts 32-byte (pre-`deferred`), 40-byte (pre-staking), 56-byte (pre-`ironwood`) and
-    /// 64-byte (pre-`finalizer_rewards`) records; missing trailing pools default to zero.
+    /// Accepts 32-byte (pre-`deferred`), 40-byte (pre-`ironwood`), 48-byte (pre-`nsm`),
+    /// 56-byte (pre-FDLDF), 64-byte (upstream Zebra), and 88-byte records; missing trailing pools
+    /// default to zero.
     #[allow(clippy::unwrap_in_result)]
     pub fn from_bytes(bytes: &[u8]) -> Result<ValueBalance<NonNegative>, ValueBalanceError> {
         let bytes_length = bytes.len();
 
         // Return an error early if bytes don't have the right length instead of panicking later.
-        match bytes_length {
-            // 48 is deliberately NOT accepted: an upstream 48-byte record has `ironwood` at
-            // bytes[40..48], where a Crosslink record has `staking_delegated`, so the two layouts
-            // are indistinguishable by length. Crosslink never writes 48-byte records.
-            32 | 40 | 56 | 64 | 72 => {}
-            _ => return Err(Unparsable),
-        };
+        // Each pool is 8 bytes, and records start at the 32-byte pre-`deferred` width.
+        if !(32..=SERIALIZED_SIZE).contains(&bytes_length) || !bytes_length.is_multiple_of(8) {
+            return Err(Unparsable);
+        }
 
         let transparent = Amount::from_bytes(
             bytes[0..8]
@@ -537,58 +608,35 @@ impl ValueBalance<NonNegative> {
 
         let deferred = match bytes_length {
             32 => Amount::zero(),
-            40 | 56 | 64 | 72 => Amount::from_bytes(
+            _ => Amount::from_bytes(
                 bytes[32..40]
                     .try_into()
                     .expect("deferred amount should be parsable"),
             )
             .map_err(Deferred)?,
-            _ => return Err(Unparsable),
-        };
-
-        let staking_delegated = match bytes_length {
-            32 | 40 => Amount::zero(),
-            56 | 64 | 72 => Amount::from_bytes(
-                bytes[40..48]
-                    .try_into()
-                    .expect("staking_delegated amount should be parsable"),
-            )
-            .map_err(StakingDelegated)?,
-            _ => return Err(Unparsable),
-        };
-
-        let staking_undelegated = match bytes_length {
-            32 | 40 => Amount::zero(),
-            56 | 64 | 72 => Amount::from_bytes(
-                bytes[48..56]
-                    .try_into()
-                    .expect("staking_undelegated amount should be parsable"),
-            )
-            .map_err(StakingUndelegated)?,
-            _ => return Err(Unparsable),
         };
 
         let ironwood = match bytes_length {
-            32 | 40 | 56 => Amount::zero(),
-            64 | 72 => Amount::from_bytes(
-                bytes[56..64]
+            32 | 40 => Amount::zero(),
+            _ => Amount::from_bytes(
+                bytes[40..48]
                     .try_into()
                     .expect("ironwood amount should be parsable"),
             )
             .map_err(Ironwood)?,
-            _ => return Err(Unparsable),
         };
 
-        let finalizer_rewards = match bytes_length {
-            32 | 40 | 56 | 64 => Amount::zero(),
-            72 => Amount::from_bytes(
-                bytes[64..72]
-                    .try_into()
-                    .expect("finalizer_rewards amount should be parsable"),
-            )
-            .map_err(FinalizerRewards)?,
-            _ => return Err(Unparsable),
+        // The pools from here on are missing from shorter records.
+        let trailing = |offset: usize| match bytes.get(offset..offset + 8) {
+            Some(amount) => Amount::from_bytes(amount.try_into().expect("the slice is eight bytes")),
+            None => Ok(Amount::zero()),
         };
+
+        let nsm = trailing(48).map_err(Nsm)?;
+        let fdldf = trailing(56).map_err(Fdldf)?;
+        let staking_delegated = trailing(64).map_err(StakingDelegated)?;
+        let staking_undelegated = trailing(72).map_err(StakingUndelegated)?;
+        let finalizer_rewards = trailing(80).map_err(FinalizerRewards)?;
 
         Ok(ValueBalance {
             transparent,
@@ -597,6 +645,8 @@ impl ValueBalance<NonNegative> {
             orchard,
             deferred,
             ironwood,
+            nsm,
+            fdldf,
             staking_delegated,
             staking_undelegated,
             finalizer_rewards,
@@ -625,8 +675,11 @@ pub enum ValueBalanceError {
     /// ironwood amount error {0}
     Ironwood(amount::Error),
 
-    /// total amount error {0}
-    Total(amount::Error),
+    /// NSM amount error {0}
+    Nsm(amount::Error),
+
+    /// FDLDF amount error {0}
+    Fdldf(amount::Error),
 
     /// staking_delegated amount error {0}
     StakingDelegated(amount::Error),
@@ -636,6 +689,12 @@ pub enum ValueBalanceError {
 
     /// finalizer_rewards amount error {0}
     FinalizerRewards(amount::Error),
+
+    /// Failed to calculate the parent-funded subsidy for a scheduled deposit.
+    BlockSubsidy(#[source] SubsidyError),
+
+    /// total amount error {0}
+    Total(amount::Error),
 
     /// ValueBalance is unparsable
     Unparsable,
@@ -650,10 +709,13 @@ impl fmt::Display for ValueBalanceError {
             Orchard(e) => format!("orchard amount err: {e}"),
             Deferred(e) => format!("deferred amount err: {e}"),
             Ironwood(e) => format!("ironwood amount err: {e}"),
-            Total(e) => format!("total amount err: {e}"),
+            Nsm(e) => format!("NSM amount err: {e}"),
+            Fdldf(e) => format!("FDLDF amount err: {e}"),
             StakingDelegated(e) => format!("staking_delegated amount err: {e}"),
             StakingUndelegated(e) => format!("staking_undelegated amount err: {e}"),
             FinalizerRewards(e) => format!("finalizer_rewards amount err: {e}"),
+            BlockSubsidy(_) => "failed to calculate block subsidy".to_string(),
+            Total(e) => format!("total amount err: {e}"),
             Unparsable => "value balance is unparsable".to_string(),
         })
     }
@@ -672,6 +734,8 @@ where
             orchard: (self.orchard + rhs.orchard).map_err(Orchard)?,
             deferred: (self.deferred + rhs.deferred).map_err(Deferred)?,
             ironwood: (self.ironwood + rhs.ironwood).map_err(Ironwood)?,
+            nsm: (self.nsm + rhs.nsm).map_err(Nsm)?,
+            fdldf: (self.fdldf + rhs.fdldf).map_err(Fdldf)?,
             staking_delegated: (self.staking_delegated + rhs.staking_delegated).map_err(StakingDelegated)?,
             staking_undelegated: (self.staking_undelegated + rhs.staking_undelegated)
                 .map_err(StakingUndelegated)?,
@@ -727,6 +791,8 @@ where
             orchard: (self.orchard - rhs.orchard).map_err(Orchard)?,
             deferred: (self.deferred - rhs.deferred).map_err(Deferred)?,
             ironwood: (self.ironwood - rhs.ironwood).map_err(Ironwood)?,
+            nsm: (self.nsm - rhs.nsm).map_err(Nsm)?,
+            fdldf: (self.fdldf - rhs.fdldf).map_err(Fdldf)?,
             staking_delegated: (self.staking_delegated - rhs.staking_delegated).map_err(StakingDelegated)?,
             staking_undelegated: (self.staking_undelegated - rhs.staking_undelegated)
                 .map_err(StakingUndelegated)?,
@@ -802,6 +868,8 @@ where
             orchard: self.orchard.neg(),
             deferred: self.deferred.neg(),
             ironwood: self.ironwood.neg(),
+            nsm: self.nsm.neg(),
+            fdldf: self.fdldf.neg(),
             staking_delegated: self.staking_delegated.neg(),
             staking_undelegated: self.staking_undelegated.neg(),
             finalizer_rewards: self.finalizer_rewards.neg(),

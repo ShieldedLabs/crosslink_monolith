@@ -20,32 +20,35 @@ use itertools::Itertools;
 
 use zebra_chain::{
     amount::NonNegative,
-    block::{self, Block, Height},
+    block::{self, Block, Height, SerializedBlock},
     orchard,
     parallel::tree::NoteCommitmentTrees,
     parameters::{Network, GENESIS_PREVIOUS_BLOCK_HASH},
     primitives::zcash_history::BlockCommitmentTreeRoots,
+    primitives::byte_array::increment_big_endian,
     sapling,
     serialization::{CompactSizeMessage, TrustedPreallocate, ZcashSerialize as _},
-    transaction::{self, Transaction},
+    transaction::{self, SerializedTransaction, Transaction},
     transparent,
     value_balance::ValueBalance,
 };
 
 use crate::ValidateContextError;
 use crate::{
-    error::CommitCheckpointVerifiedError,
+    error::{BlockReadError, CommitCheckpointVerifiedError},
     request::FinalizedBlock,
     service::finalized_state::{
         disk_db::{DiskDb, DiskWriteBatch, ReadDisk, WriteDisk},
         disk_format::{
             block::TransactionLocation,
-            transparent::{AddressBalanceLocationUpdates, OutputLocation},
+            transparent::{
+                AddressBalanceLocationUpdates, OutputLocation, PqKeyBalanceLocationUpdates,
+            },
         },
         zebra_db::{metrics::block_precommit_metrics, ZebraDb},
-        FromDisk, RawBytes,
+        FromDisk, IntoDisk, RawBytes,
     },
-    HashOrHeight,
+    HashOrHeight, ValidateContextError,
 };
 
 #[cfg(feature = "indexer")]
@@ -196,88 +199,245 @@ impl ZebraDb {
         Some(header)
     }
 
-    /// Returns the [`Block`] with [`block::Hash`] or
-    /// [`Height`], if it exists in the finalized chain.
-    //
-    // TODO: move this method to the start of the section
+    /// Splits a complete block's raw prefix into its header and citation. A secondary view's hash
+    /// index can lag behind its headers, so there a mismatch reads as an unknown block.
     #[allow(clippy::unwrap_in_result)]
-    pub fn block(&self, hash_or_height: HashOrHeight) -> Option<Arc<Block>> {
-        // Block
-        let height = hash_or_height.height_or_else(|hash| self.height(hash))?;
-        let (header, fat_pointer_to_tfc) = self.block_prefix(hash_or_height)?;
-
-        // Transactions
-
-        // TODO:
-        // - split disk reads from deserialization, and run deserialization in parallel,
-        //   this improves performance for blocks with multiple large shielded transactions
-        // - is this loop more efficient if we store the number of transactions?
-        // - is the difference large enough to matter?
-        let transactions = self
-            .transactions_by_height(height)
-            .map(|(_, tx)| tx)
-            .map(Arc::new)
-            .collect();
-
-        Some(Arc::new(Block {
-            header,
-            fat_pointer_to_tfc,
-            transactions,
-        }))
+    fn complete_prefix(
+        &self,
+        id: HashOrHeight,
+        raw: &RawBytes,
+    ) -> Result<Option<(Arc<block::Header>, block::FatPointerToTFC)>, BlockReadError> {
+        match self.checked_prefix(id, raw) {
+            Some(prefix) => Ok(Some(prefix)),
+            None if self.db.is_read_only() => Ok(None),
+            None => Err(BlockReadError::CorruptBlock {
+                height: id
+                    .height_or_else(|hash| self.height(hash))
+                    .expect("the caller read this block's header by its height"),
+            }),
+        }
     }
 
-    /// Returns the [`Block`] with [`block::Hash`] or [`Height`], if it exists
-    /// in the finalized chain, and its serialized size.
-    #[allow(clippy::unwrap_in_result)]
-    pub fn block_and_size(&self, hash_or_height: HashOrHeight) -> Option<(Arc<Block>, usize)> {
-        let (raw_header, raw_txs) = self.raw_block(hash_or_height)?;
+    /// Returns the complete block, or `None` if its hash or height is unknown.
+    ///
+    /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+    pub fn block(
+        &self,
+        hash_or_height: HashOrHeight,
+    ) -> Result<Option<Arc<Block>>, BlockReadError> {
+        let Some((raw_header, transactions)) =
+            self.complete_block(hash_or_height, |header: &RawBytes| {
+                block::Header::from_bytes(header.raw_bytes()).merkle_root
+            })?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .complete_prefix(hash_or_height, &raw_header)?
+            .map(|(header, fat_pointer_to_tfc)| {
+                Arc::new(Block {
+                    header,
+                    fat_pointer_to_tfc,
+                    transactions,
+                })
+            }))
+    }
 
-        let (header, fat_pointer_to_tfc) = self.checked_prefix(hash_or_height, &raw_header)?;
+    /// Returns the complete block and its serialized size, or `None` for an unknown block.
+    ///
+    /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+    #[allow(clippy::unwrap_in_result)]
+    pub fn block_and_size(
+        &self,
+        hash_or_height: HashOrHeight,
+    ) -> Result<Option<(Arc<Block>, usize)>, BlockReadError> {
+        let Some((raw_header, raw_txs)) = self.raw_block(hash_or_height)? else {
+            return Ok(None);
+        };
+
+        let Some((header, fat_pointer_to_tfc)) =
+            self.complete_prefix(hash_or_height, &raw_header)?
+        else {
+            return Ok(None);
+        };
         let txs: Vec<_> = raw_txs
             .iter()
             .map(|raw_tx| Arc::<Transaction>::from_bytes(raw_tx.raw_bytes()))
             .collect();
 
-        // Compute the size of the block from the size of header and size of
-        // transactions. This requires summing them all and also adding the
-        // size of the CompactSize-encoded transaction count.
-        // See https://developer.bitcoin.org/reference/block_chain.html#serialized-blocks
-        let tx_count = CompactSizeMessage::try_from(txs.len())
-            .expect("must work for a previously serialized block");
-        let tx_raw = tx_count
-            .zcash_serialize_to_vec()
-            .expect("must work for a previously serialized block");
-        let size = raw_header.raw_bytes().len()
-            + raw_txs
-                .iter()
-                .map(|raw_tx| raw_tx.raw_bytes().len())
-                .sum::<usize>()
-            + tx_raw.len();
+        let (_, size) = serialized_tx_count_and_block_size(&raw_header, &raw_txs);
 
         let block = Block {
             header,
             fat_pointer_to_tfc,
             transactions: txs,
         };
-        Some((Arc::new(block), size))
+        Ok(Some((Arc::new(block), size)))
     }
 
-    /// Returns the raw [`Block`] with [`block::Hash`] or
-    /// [`Height`], if it exists in the finalized chain.
+    /// Returns the serialized [`Block`] with [`block::Hash`] or [`Height`], if it exists in the
+    /// finalized chain, reassembled from the stored header and transaction bytes.
+    ///
+    /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+    /// The stored bytes are not parsed, so a change to how blocks serialize needs a database
+    /// upgrade to keep them equal to the serialization.
+    pub fn serialized_block(
+        &self,
+        hash_or_height: HashOrHeight,
+    ) -> Result<Option<SerializedBlock>, BlockReadError> {
+        let Some((raw_header, raw_txs)) = self.raw_block(hash_or_height)? else {
+            return Ok(None);
+        };
+
+        let (tx_count, size) = serialized_tx_count_and_block_size(&raw_header, &raw_txs);
+
+        let mut bytes = Vec::with_capacity(size);
+        bytes.extend_from_slice(raw_header.raw_bytes());
+        bytes.extend_from_slice(&tx_count);
+        for raw_tx in &raw_txs {
+            bytes.extend_from_slice(raw_tx.raw_bytes());
+        }
+
+        Ok(Some(bytes.into()))
+    }
+
+    /// Returns the complete serialized header and transactions, or `None` for an unknown block.
+    fn raw_block(
+        &self,
+        hash_or_height: HashOrHeight,
+    ) -> Result<Option<(RawBytes, Vec<RawBytes>)>, BlockReadError> {
+        self.complete_block(hash_or_height, |header: &RawBytes| {
+            block::Header::from_bytes(header.raw_bytes()).merkle_root
+        })
+    }
+
+    /// Reads one complete body without intermediate serialized copies.
+    ///
+    /// Headers and transaction indexes are retained permanently. Check the body's contiguous
+    /// locations against the final indexed location, so deletion cannot produce a partial block.
+    /// This also works on secondary databases, which do not support RocksDB snapshots.
+    /// Secondary reads also check the Merkle root because catch-up can expose partial indexes.
     #[allow(clippy::unwrap_in_result)]
-    fn raw_block(&self, hash_or_height: HashOrHeight) -> Option<(RawBytes, Vec<RawBytes>)> {
-        // Block
-        let height = hash_or_height.height_or_else(|hash| self.height(hash))?;
-        let header = self.raw_block_header(height.into())?;
+    fn complete_block<H: FromDisk, T: FromDisk>(
+        &self,
+        hash_or_height: HashOrHeight,
+        header_merkle_root: impl FnOnce(&H) -> block::merkle::Root,
+    ) -> Result<Option<(H, Vec<T>)>, BlockReadError> {
+        let Some(height) = hash_or_height.height_or_else(|hash| self.height(hash)) else {
+            return Ok(None);
+        };
+        let incomplete = |error| {
+            // Secondary catch-up is not atomic across columns, so an incomplete view is not yet
+            // visible. The retained-body floor will later distinguish genuinely pruned bodies.
+            if self.db.is_read_only() {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        };
+        let headers = self.db.cf_handle("block_header_by_height").unwrap();
+        let header = match self.db.zs_get(&headers, &height) {
+            Some(header) => header,
+            None => {
+                #[cfg(test)]
+                tests::AFTER_MISSING_HEADER.with(|hook| {
+                    if let Some(commit) = hook.borrow_mut().take() {
+                        commit();
+                    }
+                });
+                if !matches!(hash_or_height, HashOrHeight::Hash(_)) && !self.contains_height(height)
+                {
+                    return Ok(None);
+                }
+                // A commit can land between the header and height reads.
+                match self.db.zs_get(&headers, &height) {
+                    Some(header) => header,
+                    None => return incomplete(BlockReadError::CorruptBlock { height }),
+                }
+            }
+        };
 
-        // Transactions
+        let tx_by_loc = self.db.cf_handle("tx_by_loc").unwrap();
+        let hash_by_tx_loc = self.db.cf_handle("hash_by_tx_loc").unwrap();
+        let first = TransactionLocation::min_for_height(height).as_bytes();
+        let last = TransactionLocation::max_for_height(height).as_bytes();
+        let mut hashes = self
+            .db
+            .raw_iterator_cf_opt(&hash_by_tx_loc, Default::default());
+        hashes.seek_for_prev(last);
+        hashes.status().expect("unexpected database failure");
+        let Some(last_location) = hashes
+            .key()
+            .map(TransactionLocation::from_bytes)
+            .filter(|location| location.height == height)
+        else {
+            return incomplete(BlockReadError::CorruptBlock { height });
+        };
+        let expected_count = last_location.index.as_usize() + 1;
 
-        let transactions = self
-            .raw_transactions_by_height(height)
-            .map(|(_, tx)| tx)
+        let mut upper_bound = Vec::with_capacity(last.len() + 1);
+        upper_bound.extend_from_slice(&last);
+        if increment_big_endian(&mut upper_bound) {
+            upper_bound.insert(0, 1);
+        }
+        let mut options = rocksdb::ReadOptions::default();
+        options.set_iterate_upper_bound(upper_bound);
+        let mut bodies = self.db.raw_iterator_cf_opt(&tx_by_loc, options);
+        bodies.seek(first);
+        let mut transactions = Vec::with_capacity(expected_count);
+        // TODO: consider separating transaction reads from deserialization so decoding can run
+        // in parallel. Benchmark blocks with multiple large shielded transactions to check
+        // whether the speedup justifies buffering the serialized transactions.
+        while let Some(key) = bodies.key().filter(|key| *key <= last.as_ref()) {
+            let location = TransactionLocation::from_bytes(key);
+            if location.index.as_usize() != transactions.len() {
+                return incomplete(BlockReadError::BlockBodyUnavailable { height });
+            }
+            if transactions.len() >= expected_count {
+                return incomplete(BlockReadError::CorruptBlock { height });
+            }
+            transactions.push(T::from_bytes(
+                bodies.value().expect("a valid iterator has a value"),
+            ));
+            bodies.next();
+        }
+        bodies.status().expect("unexpected database failure");
+        if transactions.len() != expected_count {
+            return incomplete(BlockReadError::BlockBodyUnavailable { height });
+        }
+
+        if self.db.is_read_only() {
+            // Secondary WAL replay can expose matching prefixes of both columns. Only the header
+            // commits to the complete transaction list; primary write batches are atomically visible.
+            hashes.seek(first);
+            hashes.status().expect("unexpected database failure");
+            if hashes.key() != Some(first.as_ref()) {
+                return Ok(None);
+            }
+            let mut remaining = expected_count;
+            let root: block::merkle::Root = std::iter::from_fn(|| {
+                if remaining == 0 {
+                    return None;
+                }
+                let (key, value) = hashes.item()?;
+                if key > last.as_ref() {
+                    return None;
+                }
+                let hash = transaction::Hash::from_bytes(value);
+                remaining -= 1;
+                if remaining > 0 {
+                    hashes.next();
+                }
+                Some(hash)
+            })
             .collect();
+            hashes.status().expect("unexpected database failure");
+            if remaining != 0 || root != header_merkle_root(&header) {
+                return Ok(None);
+            }
+        }
 
-        Some((header, transactions))
+        Ok(Some((header, transactions)))
     }
 
     /// Returns the Sapling [`note commitment tree`](sapling::tree::NoteCommitmentTree) specified by
@@ -331,10 +491,14 @@ impl ZebraDb {
         self.tip().map(|(height, _)| height)
     }
 
-    /// Returns the tip block, if there is one.
-    pub fn tip_block(&self) -> Option<Arc<Block>> {
-        let (height, _hash) = self.tip()?;
-        self.block(height.into())
+    /// Returns the complete tip block, or `None` for an empty database.
+    ///
+    /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+    pub fn tip_block(&self) -> Result<Option<Arc<Block>>, BlockReadError> {
+        match self.tip() {
+            Some((height, _)) => self.block(height.into()),
+            None => Ok(None),
+        }
     }
 
     // Read transaction methods
@@ -359,6 +523,48 @@ impl ZebraDb {
             .and_then(|tx| block_time.map(|time| (tx, transaction_location.height, time)))
     }
 
+    /// Returns the stored bytes of the [`Transaction`] with [`transaction::Hash`],
+    /// if a transaction with that hash exists in the finalized chain. The bytes are not parsed,
+    /// so a change to how transactions serialize needs a database upgrade to keep them equal.
+    ///
+    /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+    #[allow(clippy::unwrap_in_result)]
+    pub fn serialized_transaction(
+        &self,
+        hash: transaction::Hash,
+    ) -> Result<Option<SerializedTransaction>, BlockReadError> {
+        let Some(location) = self.transaction_location(hash) else {
+            return Ok(None);
+        };
+        let block_header_by_height = self.db.cf_handle("block_header_by_height").unwrap();
+        if !self
+            .db
+            .zs_contains(&block_header_by_height, &location.height)
+        {
+            return if self.db.is_read_only() {
+                Ok(None)
+            } else {
+                Err(BlockReadError::CorruptBlock {
+                    height: location.height,
+                })
+            };
+        }
+        let tx_by_loc = self.db.cf_handle("tx_by_loc").unwrap();
+        let Some(raw_tx) = self.db.zs_get::<_, _, RawBytes>(&tx_by_loc, &location) else {
+            // Secondary WAL replay is not atomic across columns, so an incomplete view is not yet
+            // visible. On a primary database, a missing body for an indexed transaction is an error.
+            return if self.db.is_read_only() {
+                Ok(None)
+            } else {
+                Err(BlockReadError::BlockBodyUnavailable {
+                    height: location.height,
+                })
+            };
+        };
+
+        Ok(Some(raw_tx.into_raw_bytes().into()))
+    }
+
     /// Returns an iterator of all [`Transaction`]s for a provided block height in finalized state.
     #[allow(clippy::unwrap_in_result)]
     pub fn transactions_by_height(
@@ -366,19 +572,6 @@ impl ZebraDb {
         height: Height,
     ) -> impl Iterator<Item = (TransactionLocation, Transaction)> + '_ {
         self.transactions_by_location_range(
-            TransactionLocation::min_for_height(height)
-                ..=TransactionLocation::max_for_height(height),
-        )
-    }
-
-    /// Returns an iterator of all raw [`Transaction`]s for a provided block
-    /// height in finalized state.
-    #[allow(clippy::unwrap_in_result)]
-    fn raw_transactions_by_height(
-        &self,
-        height: Height,
-    ) -> impl Iterator<Item = (TransactionLocation, RawBytes)> + '_ {
-        self.raw_transactions_by_location_range(
             TransactionLocation::min_for_height(height)
                 ..=TransactionLocation::max_for_height(height),
         )
@@ -498,6 +691,7 @@ impl ZebraDb {
         prev_note_commitment_trees: Option<NoteCommitmentTrees>,
         network: &Network,
         source: &str,
+        phase_timer: &mut Option<std::time::Instant>,
     ) -> Result<block::Hash, CommitCheckpointVerifiedError> {
         let tx_hash_indexes: HashMap<transaction::Hash, usize> = finalized
             .transaction_hashes
@@ -522,34 +716,54 @@ impl ZebraDb {
             })
             .collect();
 
-        // Get a list of the spent UTXOs, before we delete any from the database
-        let spent_utxos: Vec<(transparent::OutPoint, OutputLocation, transparent::Utxo)> =
-            finalized
-                .block
-                .transactions
-                .iter()
-                .flat_map(|tx| tx.inputs().iter())
-                .flat_map(|input| input.outpoint())
-                .map(|outpoint| {
-                    (
+        // Get a list of the spent UTXOs, before we delete any from the database.
+        // Legacy and post-quantum inputs spend from the one UTXO set.
+        let mut spent_utxos: Vec<(transparent::OutPoint, OutputLocation, transparent::Utxo)> =
+            Vec::new();
+        for tx in &finalized.block.transactions {
+            // Pair each spend with `true` if a post-quantum input makes it.
+            let spends = tx
+                .inputs()
+                .into_iter()
+                .filter_map(|input| input.outpoint())
+                .map(|outpoint| (outpoint, false))
+                .chain(tx.pq_spent_outpoints().map(|outpoint| (outpoint, true)));
+
+            for (outpoint, pq_input) in spends {
+                let utxo = self
+                    .utxo(&outpoint)
+                    .map(|ordered_utxo| ordered_utxo.utxo)
+                    .or_else(|| {
+                        finalized
+                            .new_outputs
+                            .get(&outpoint)
+                            .map(|ordered_utxo| ordered_utxo.utxo.clone())
+                    })
+                    .expect("already checked UTXO was in state or block");
+
+                // A legacy input may spend only a legacy coin, and a PQ input only a PQ coin.
+                // The contextual checks refuse a mismatch in a semantically verified block, but
+                // a checkpointed block skips them. The address and PQ key indexes need every
+                // spend to match its coin's kind.
+                if utxo.is_pq() != pq_input {
+                    return Err(ValidateContextError::TransparentSpendKindMismatch {
                         outpoint,
-                        // Some utxos are spent in the same block, so they will be in
-                        // `tx_hash_indexes` and `new_outputs`
-                        self.output_location(&outpoint).unwrap_or_else(|| {
-                            lookup_out_loc(finalized.height, &outpoint, &tx_hash_indexes)
-                        }),
-                        self.utxo(&outpoint)
-                            .map(|ordered_utxo| ordered_utxo.utxo)
-                            .or_else(|| {
-                                finalized
-                                    .new_outputs
-                                    .get(&outpoint)
-                                    .map(|ordered_utxo| ordered_utxo.utxo.clone())
-                            })
-                            .expect("already checked UTXO was in state or block"),
-                    )
-                })
-                .collect();
+                        pq_input,
+                    }
+                    .into());
+                }
+
+                spent_utxos.push((
+                    outpoint,
+                    // Some utxos are spent in the same block, so they will be in
+                    // `tx_hash_indexes` and `new_outputs`
+                    self.output_location(&outpoint).unwrap_or_else(|| {
+                        lookup_out_loc(finalized.height, &outpoint, &tx_hash_indexes)
+                    }),
+                    utxo,
+                ));
+            }
+        }
 
         let spent_utxos_by_outpoint: HashMap<transparent::OutPoint, transparent::Utxo> =
             spent_utxos
@@ -567,6 +781,7 @@ impl ZebraDb {
             .into_iter()
             .map(|(_outpoint, out_loc, utxo)| (out_loc, utxo))
             .collect();
+        record_phase!(phase_timer, "checkpoint_spent_outputs");
 
         // Get the transparent addresses with changed balances/UTXOs
         let changed_addresses: HashSet<transparent::Address> = spent_utxos_by_out_loc
@@ -613,6 +828,14 @@ impl ZebraDb {
             }))
         };
 
+        // Get the current balances of the post-quantum (PQ) keys with changed balances/UTXOs,
+        // before the transactions in this block
+        let pq_key_balances = self.pq_key_balances_before_block(
+            new_outputs_by_out_loc.values(),
+            spent_utxos_by_out_loc.values(),
+        );
+        record_phase!(phase_timer, "checkpoint_address_balances");
+
         let mut batch = DiskWriteBatch::new();
 
         // In case of errors, propagate and do not write the batch.
@@ -626,9 +849,11 @@ impl ZebraDb {
             #[cfg(feature = "indexer")]
             out_loc_by_outpoint,
             address_balances,
+            pq_key_balances,
             self.finalized_value_pool(),
             prev_note_commitment_trees,
         )?;
+        record_phase!(phase_timer, "checkpoint_batch_build");
 
         // Track batch commit latency for observability
         let batch_start = std::time::Instant::now();
@@ -637,6 +862,7 @@ impl ZebraDb {
         }
         metrics::histogram!("zebra.state.rocksdb.batch_commit.duration_seconds")
             .record(batch_start.elapsed().as_secs_f64());
+        record_phase!(phase_timer, "checkpoint_db_write");
 
         tracing::trace!(?source, "committed block from");
 
@@ -693,6 +919,7 @@ impl DiskWriteBatch {
             OutputLocation,
         >,
         address_balances: AddressBalanceLocationUpdates,
+        pq_key_balances: PqKeyBalanceLocationUpdates,
         value_pool: ValueBalance<NonNegative>,
         prev_note_commitment_trees: Option<NoteCommitmentTrees>,
     ) -> Result<(), CommitCheckpointVerifiedError> {
@@ -729,9 +956,8 @@ impl DiskWriteBatch {
         //
         // https://zips.z.cash/protocol/protocol.pdf#txnconsensus
         //
-        // So we ignore the genesis UTXO, transparent address index, and value pool updates
-        // for the genesis block. This also ignores genesis shielded value pool updates, but there
-        // aren't any of those on mainnet or testnet.
+        // Ignore genesis UTXOs and the transparent address index. The shared block value-pool
+        // calculation also excludes these unspendable outputs; shielded updates are retained.
         let bond_overlay = if !finalized.height.is_min() {
             // Commit transaction indexes
             self.prepare_transparent_transaction_batch(
@@ -744,6 +970,7 @@ impl DiskWriteBatch {
                 #[cfg(feature = "indexer")]
                 &out_loc_by_outpoint,
                 address_balances,
+                pq_key_balances,
             );
 
             // Commit bonds
@@ -843,4 +1070,25 @@ impl DiskWriteBatch {
     pub(crate) fn insert_header_and_transactions(&mut self, zebra_db: &ZebraDb, finalized: &FinalizedBlock) {
         self.prepare_block_header_and_transaction_data_batch(&zebra_db.db, finalized);
     }
+}
+
+/// Returns the CompactSize-encoded transaction count and the serialized size of a block made of
+/// `raw_header` and `raw_txs`.
+///
+/// See <https://developer.bitcoin.org/reference/block_chain.html#serialized-blocks>
+fn serialized_tx_count_and_block_size(
+    raw_header: &RawBytes,
+    raw_txs: &[RawBytes],
+) -> (Vec<u8>, usize) {
+    let tx_count = CompactSizeMessage::try_from(raw_txs.len())
+        .expect("must work for a previously serialized block")
+        .zcash_serialize_to_vec()
+        .expect("must work for a previously serialized block");
+    let size = raw_header.raw_bytes().len()
+        + tx_count.len()
+        + raw_txs
+            .iter()
+            .map(|raw_tx| raw_tx.raw_bytes().len())
+            .sum::<usize>();
+    (tx_count, size)
 }

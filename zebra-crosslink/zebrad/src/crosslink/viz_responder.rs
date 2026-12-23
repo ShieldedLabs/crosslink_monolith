@@ -99,7 +99,6 @@ fn served_tfc_indices(
 }
 
 fn pow_inspection(block: &Block) -> BlockInspection {
-    use zebra_chain::{transaction::Transaction, transparent};
     BlockInspection::Pow(PowBlockInspection {
         hash: BlockHash(block.hash().0),
         height: block.coinbase_height().map(|h| h.0 as u64),
@@ -108,11 +107,8 @@ fn pow_inspection(block: &Block) -> BlockInspection {
         fat_pointer: block.fat_pointer_to_tfc.to_string(),
         transactions: block.transactions.iter().map(|tx| TxInspection {
             hash: format!("{}", tx.hash()),
-            is_coinbase: matches!(tx.inputs().first(), Some(transparent::Input::Coinbase { .. })),
-            staking_action: match tx.as_ref() {
-                Transaction::VCrosslink { staking_action: Some(sa), .. } => Some(format!("{sa}")),
-                _ => None,
-            },
+            is_coinbase: tx.is_coinbase(),
+            staking_action: tx.staking_action().map(|action| action.to_string()),
         }).collect(),
         serialized_hex: {
             let mut bytes = Vec::new();
@@ -539,10 +535,9 @@ impl VizResponder {
             call.mempool(MempoolRequest::FullTransactions).await
         {
             transactions.iter().map(|tx| {
-                use zebra_chain::transaction::Transaction;
                 let txid = tx.transaction.transaction.hash().to_string();
                 let mut s = format!("{}..{}", &txid[..8], &txid[txid.len() - 8..]);
-                if let Transaction::VCrosslink { staking_action: Some(sa), .. } = tx.transaction.transaction.as_ref() {
+                if let Some(sa) = tx.transaction.transaction.staking_action() {
                     s.push_str(&format!(" {sa}"));
                 }
                 s
@@ -1092,32 +1087,32 @@ mod scene_tests {
     /// checks what `served_tfc_indices` sends against what the PoW blocks justify.
     #[test]
     fn fuzz_served_tfc_indices() {
-        use rand::{Rng, RngCore, SeedableRng};
-        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().next_u64());
+        use rand::{Rng, RngExt, SeedableRng};
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
 
         fn draw_pointers(rng: &mut rand_chacha::ChaCha20Rng, chain_len: usize, full_len: usize) -> Vec<Option<usize>> {
-            let n = match rng.gen_range(0..4) { 0 => 0, 1 => rng.gen_range(1..8), _ => rng.gen_range(1..3000) };
-            let unknown_share = match rng.gen_range(0..4) { 0 => 0.0, 1 => 1.0, _ => rng.gen::<f64>() };
-            let center = rng.gen_range(0..full_len.max(1));
-            let spread = match rng.gen_range(0..3) { 0 => 1, 1 => rng.gen_range(1..64), _ => rng.gen_range(1..6000) };
+            let n = match rng.random_range(0..4) { 0 => 0, 1 => rng.random_range(1..8), _ => rng.random_range(1..3000) };
+            let unknown_share = match rng.random_range(0..4) { 0 => 0.0, 1 => 1.0, _ => rng.random::<f64>() };
+            let center = rng.random_range(0..full_len.max(1));
+            let spread = match rng.random_range(0..3) { 0 => 1, 1 => rng.random_range(1..64), _ => rng.random_range(1..6000) };
             (0..n).map(|_| {
-                let i = (center + rng.gen_range(0..spread)).saturating_sub(spread / 2).min(full_len.saturating_sub(1));
+                let i = (center + rng.random_range(0..spread)).saturating_sub(spread / 2).min(full_len.saturating_sub(1));
                 // A TFC past the held chain is never known; below it, it may still be unknown
                 // when the pointer names a TFC on a fork this node never decided.
-                (i < chain_len && !rng.gen_bool(unknown_share)).then_some(i)
+                (i < chain_len && !rng.random_bool(unknown_share)).then_some(i)
             }).collect()
         }
 
         let (mut restoring, mut fresh, mut cut, mut wanted) = (0, 0, 0, 0);
         for case_i in 0..3000 {
-            let full_len = match rng.gen_range(0..3) { 0 => rng.gen_range(0..40), 1 => rng.gen_range(0..3000), _ => rng.gen_range(0..40_000) };
+            let full_len = match rng.random_range(0..3) { 0 => rng.random_range(0..40), 1 => rng.random_range(0..3000), _ => rng.random_range(0..40_000) };
             // Mid-restore, the held chain is a prefix of the one the PoW blocks point into.
-            let chain_len = if rng.gen_bool(0.4) { rng.gen_range(0..=full_len) } else { full_len };
+            let chain_len = if rng.random_bool(0.4) { rng.random_range(0..=full_len) } else { full_len };
             let near_tip = draw_pointers(&mut rng, chain_len, full_len);
-            let jump = if rng.gen_bool(0.5) { Vec::new() } else { draw_pointers(&mut rng, chain_len, full_len) };
-            let want = match rng.gen_range(0..4) { 0 => Some(rng.gen_range(0..full_len + 10)), _ => None };
+            let jump = if rng.random_bool(0.5) { Vec::new() } else { draw_pointers(&mut rng, chain_len, full_len) };
+            let want = match rng.random_range(0..4) { 0 => Some(rng.random_range(0..full_len + 10)), _ => None };
             let served = served_tfc_indices(&near_tip, &jump, want, chain_len);
             let ctx = format!("case {case_i}: chain_len {chain_len}, near_tip {} pointers, jump {}, want {want:?}", near_tip.len(), jump.len());
 

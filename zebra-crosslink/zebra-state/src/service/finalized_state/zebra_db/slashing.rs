@@ -103,7 +103,7 @@ pub fn slash_burn_set(
                 tx.staking_action()
             {
                 if slashed.contains(&from_finalizer.identity(chain_id)) {
-                    burned.insert(*unique_pubkey);
+                    burned.insert(unique_pubkey);
                 }
             }
         }

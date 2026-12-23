@@ -15,9 +15,11 @@ use orchard::{
     bundle::BatchValidator,
     circuit::{OrchardCircuitVersion, VerifyingKey},
 };
-use rand::thread_rng;
 use zcash_protocol::value::ZatBalance;
-use zebra_chain::{parameters::NetworkUpgrade, transaction::SigHash};
+use zebra_chain::{
+    parameters::NetworkUpgrade,
+    transaction::{SigHash, UnminedTxId, WtxId},
+};
 
 use crate::{error::TransactionError, BoxError};
 use thiserror::Error;
@@ -26,7 +28,10 @@ use tower::Service;
 use tower_batch_control::{Batch, BatchControl, RequestWeight};
 use tower_fallback::Fallback;
 
-use super::{spawn_fifo, FALLBACK_PERMITS};
+use super::{
+    cache::{CacheKey, Cached, CachedItem, ShieldedPool, CACHE_CAPACITY},
+    spawn_fifo, FALLBACK_PERMITS,
+};
 
 #[cfg(test)]
 mod tests;
@@ -110,16 +115,23 @@ lazy_static::lazy_static! {
 
 /// A Halo2 verification item, used as the request type of the service.
 ///
-/// An [`Item`] is key-agnostic: it carries only the bundle and sighash. The circuit era's verifying
-/// key is supplied by whichever [`Verifier`] processes the item, so an item is always validated
-/// against exactly one key and eras are never mixed within a batch.
+/// An [`Item`] is key-agnostic: the circuit era's verifying key is supplied by whichever
+/// [`Verifier`] processes the item, so an item is always validated against exactly one key and
+/// eras are never mixed within a batch. Items built by the transaction verifier also carry a
+/// cache key derived from their transaction's [`WtxId`], sighash, and bundle pool, so a bundle
+/// verified from the mempool is not verified again when the block that mines it arrives.
 #[derive(Clone, Debug)]
 pub struct Item {
     // `Arc`-wrapped so cloning an `Item` — which `tower-fallback` does eagerly for every request —
     // shares the bundle instead of deep-copying its actions and multi-KB proof. `add_bundle` only
     // needs `&Bundle`.
     bundle: Arc<orchard::bundle::Bundle<orchard::bundle::Authorized, ZatBalance>>,
+    // If `action_sighashes` is set, this is the sighash of the binding signature only.
     sighash: SigHash,
+    // The sighash of each action's spend authorization signature, in action order, or `None` if
+    // every signature uses `sighash`. Shared for the same reason as the bundle.
+    action_sighashes: Option<Arc<[[u8; 32]]>>,
+    cache_key: Option<CacheKey>,
 }
 
 impl RequestWeight for Item {
@@ -130,6 +142,10 @@ impl RequestWeight for Item {
 
 impl Item {
     /// Creates a new [`Item`] from a bundle and sighash.
+    ///
+    /// Items constructed without their transaction's [`WtxId`] are verified normally but are not
+    /// cached. The transaction verifier supplies the witnessed transaction ID through a
+    /// crate-private constructor so its items can reuse successful results.
     pub fn new(
         bundle: orchard::bundle::Bundle<orchard::bundle::Authorized, ZatBalance>,
         sighash: SigHash,
@@ -137,6 +153,61 @@ impl Item {
         Self {
             bundle: Arc::new(bundle),
             sighash,
+            action_sighashes: None,
+            cache_key: None,
+        }
+    }
+
+    /// Creates a cacheable item using its already-computed witnessed transaction ID.
+    ///
+    /// `wtx_id` must identify the transaction containing `bundle`. The transaction verifier
+    /// passes the ID it derived from its own request, whose caller must preserve this invariant.
+    pub(crate) fn new_with_wtx_id(
+        bundle: orchard::bundle::Bundle<orchard::bundle::Authorized, ZatBalance>,
+        sighash: SigHash,
+        wtx_id: WtxId,
+    ) -> Self {
+        let pool = ShieldedPool::from(bundle.bundle_version().value_pool());
+
+        Self {
+            bundle: Arc::new(bundle),
+            sighash,
+            action_sighashes: None,
+            cache_key: Some(CacheKey::new(
+                UnminedTxId::Witnessed(wtx_id),
+                sighash.0,
+                pool,
+            )),
+        }
+    }
+
+    /// Creates a new [`Item`] from a bundle whose signatures each have their own sighash, as in
+    /// a v7 transaction ([ZIP 248]).
+    ///
+    /// `action_sighashes` holds one sighash per action, in action order. An item with any other
+    /// number of them fails verification.
+    ///
+    /// The item is only cached if `wtx_id` is given. It must then identify the transaction
+    /// containing `bundle`, and the sighashes must be the ones that transaction has in its
+    /// verification context, because the cache only keys on `binding_sighash` — see this type's
+    /// [`CachedItem`] implementation.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248#variant-0-signature-digest
+    pub(crate) fn new_with_sighashes(
+        bundle: orchard::bundle::Bundle<orchard::bundle::Authorized, ZatBalance>,
+        action_sighashes: &[SigHash],
+        binding_sighash: SigHash,
+        wtx_id: Option<WtxId>,
+    ) -> Self {
+        let pool = ShieldedPool::from(bundle.bundle_version().value_pool());
+
+        Self {
+            bundle: Arc::new(bundle),
+            sighash: binding_sighash,
+            action_sighashes: Some(action_sighashes.iter().map(|sighash| sighash.0).collect()),
+            cache_key: wtx_id.map(|wtx_id| {
+                CacheKey::new(UnminedTxId::Witnessed(wtx_id), binding_sighash.0, pool)
+            }),
         }
     }
 
@@ -148,21 +219,58 @@ impl Item {
     pub fn verify_single(self, vk: &ItemVerifyingKey) -> bool {
         let mut batch = BatchValidator::new(vk);
         // `add_bundle` rejects a bundle whose cross-address restriction is not supported by this
-        // era's verifying key; such an item is invalid under this key.
+        // era's verifying key; such an item is invalid under this key. So is an item whose number
+        // of per-action sighashes is not its number of actions.
         if batch.queue(self).is_err() {
             return false;
         }
-        batch.validate(thread_rng())
+        batch.validate(rand::rng())
     }
 }
 
-trait QueueBatchVerify {
+impl CachedItem for Item {
+    /// Returns this item's cache key, if it was constructed with a witnessed transaction ID.
+    ///
+    /// [`WtxId`] commits to the transaction's effecting and authorizing data. The sighash
+    /// additionally commits to the amounts and scripts of spent transparent outputs, which are
+    /// supplied by the verification context and are not part of the `WtxId`. The pool selects one
+    /// of the two Orchard-shaped bundles a v6 transaction can carry. The verifying key is absent
+    /// on purpose: each Orchard circuit era has its own cache, so an entry is only read back
+    /// under the key it was written against (see [`orchard_v5_verifier_for`]).
+    ///
+    /// An item with per-action sighashes is keyed on its binding sighash alone. Every ZIP 248
+    /// sighash of one bundle hashes the same transaction digest, the same digests of the spent
+    /// transparent outputs and the same bundle type. The action sighashes only add the position
+    /// of their action, so the binding sighash changes whenever any of them does.
+    ///
+    /// The txid alone is insufficient because it excludes authorizing data under ZIP 244
+    /// (CVE-2026-34377). The pool is also required because both bundles in a v6 transaction share
+    /// the same [`WtxId`].
+    fn cache_key(&self) -> Option<CacheKey> {
+        self.cache_key
+    }
+}
+
+pub(crate) trait QueueBatchVerify {
     fn queue(&mut self, item: Item) -> Result<(), orchard::bundle::BatchError>;
 }
 
 impl QueueBatchVerify for BatchValidator<'_> {
-    fn queue(&mut self, Item { bundle, sighash }: Item) -> Result<(), orchard::bundle::BatchError> {
-        self.add_bundle(bundle.as_ref(), sighash.0)
+    fn queue(
+        &mut self,
+        Item {
+            bundle,
+            sighash,
+            action_sighashes,
+            ..
+        }: Item,
+    ) -> Result<(), orchard::bundle::BatchError> {
+        match action_sighashes {
+            None => self.add_bundle(bundle.as_ref(), sighash.0),
+            Some(action_sighashes) => {
+                self.add_bundle_with_sighashes(bundle.as_ref(), &action_sighashes, sighash.0)
+            }
+        }
     }
 }
 
@@ -223,19 +331,13 @@ impl Service<Item> for OrchardFallback {
 
 /// The concrete type of a global Halo2 verification service.
 ///
-/// Each Orchard circuit version gets its own instance — see [`VERIFIER_PRE_NU6_2`],
-/// [`VERIFIER_NU6_2`], and [`VERIFIER_NU6_3_ONWARD`] — so that batches, fallbacks, and verifying
-/// keys are fully separated per circuit version. The Orchard verifier routing functions
-/// ([`orchard_v5_verifier_for`] / [`orchard_v6_verifier`]) return a borrow of the matching one.
+/// Each Orchard circuit version has its own batch worker and fallback verifier.
 pub type VerifierService = Fallback<Batch<Verifier, Item>, OrchardFallback>;
 
-/// Builds a global Halo2 verifier that validates every item against `vk`.
-///
-/// The returned service batches contemporaneous proof verifications and, if a batch fails, falls
-/// back to verifying each item individually. The batch and its fallback share the single `vk`
-/// passed here, so an item built by this verifier is always checked against exactly one era's key.
-/// Callers select the correct era's key by which `VERIFYING_KEY_*` they pass (see the two statics
-/// below); there is no runtime key resolution.
+/// A private cache around one public Halo2 verifier.
+pub(crate) type CachedVerifierService = Cached<VerifierService>;
+
+/// Builds the batching-and-fallback stack for `vk`.
 fn batch_verifier(vk: &'static ItemVerifyingKey) -> VerifierService {
     Fallback::new(
         Batch::new(
@@ -243,6 +345,7 @@ fn batch_verifier(vk: &'static ItemVerifyingKey) -> VerifierService {
             HALO2_MAX_BATCH_SIZE,
             None,
             super::MAX_BATCH_LATENCY,
+            super::MAX_BATCH_IDLE,
         ),
         OrchardFallback { vk },
     )
@@ -283,6 +386,28 @@ pub static VERIFIER_NU6_2: Lazy<VerifierService> =
 pub static VERIFIER_NU6_3_ONWARD: Lazy<VerifierService> =
     Lazy::new(|| batch_verifier(&VERIFYING_KEY_NU6_3_ONWARD));
 
+/// Cached verification before NU6.2 using the public verifier's batch worker.
+static CACHED_VERIFIER_PRE_NU6_2: Lazy<CachedVerifierService> = Lazy::new(|| {
+    Cached::new(
+        VERIFIER_PRE_NU6_2.clone(),
+        CACHE_CAPACITY,
+        "halo2_pre_nu6_2",
+    )
+});
+
+/// Cached verification at NU6.2 using the public verifier's batch worker.
+static CACHED_VERIFIER_NU6_2: Lazy<CachedVerifierService> =
+    Lazy::new(|| Cached::new(VERIFIER_NU6_2.clone(), CACHE_CAPACITY, "halo2_nu6_2"));
+
+/// Cached verification from NU6.3 onward using the public verifier's batch worker.
+static CACHED_VERIFIER_NU6_3_ONWARD: Lazy<CachedVerifierService> = Lazy::new(|| {
+    Cached::new(
+        VERIFIER_NU6_3_ONWARD.clone(),
+        CACHE_CAPACITY,
+        "halo2_nu6_3_onward",
+    )
+});
+
 /// Returns the global Halo2 verifier for the **Orchard-pool** bundle of a **v5** transaction in a
 /// block at `network_upgrade`.
 ///
@@ -307,6 +432,23 @@ pub static VERIFIER_NU6_3_ONWARD: Lazy<VerifierService> =
 /// version-comparison fallthrough and no default arm, so adding a future upgrade is a compile error
 /// here until it is bound to a key on purpose.
 pub fn orchard_v5_verifier_for(network_upgrade: NetworkUpgrade) -> &'static VerifierService {
+    orchard_v5_verifiers_for(network_upgrade).0
+}
+
+/// Returns the cache for the same circuit selected by [`orchard_v5_verifier_for`].
+pub(crate) fn cached_orchard_v5_verifier_for(
+    network_upgrade: NetworkUpgrade,
+) -> &'static CachedVerifierService {
+    orchard_v5_verifiers_for(network_upgrade).1
+}
+
+/// Routes both services together without initializing unused circuit eras.
+fn orchard_v5_verifiers_for(
+    network_upgrade: NetworkUpgrade,
+) -> (
+    &'static Lazy<VerifierService>,
+    &'static Lazy<CachedVerifierService>,
+) {
     use NetworkUpgrade::*;
 
     match network_upgrade {
@@ -314,11 +456,11 @@ pub fn orchard_v5_verifier_for(network_upgrade: NetworkUpgrade) -> &'static Veri
         // are bound to the pre-NU6.2 (insecure) verifier because that is the only key under which
         // any Orchard history before NU6.2 verifies; routing them anywhere else cannot be correct.
         Genesis | BeforeOverwinter | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5
-        | Nu6 | Nu6_1 => &VERIFIER_PRE_NU6_2,
+        | Nu6 | Nu6_1 => (&VERIFIER_PRE_NU6_2, &CACHED_VERIFIER_PRE_NU6_2),
 
         // NU6.2 ships the fixed circuit and is the only upgrade that uses it: it is active from the
         // NU6.2 activation height until NU6.3.
-        Nu6_2 => &VERIFIER_NU6_2,
+        Nu6_2 => (&VERIFIER_NU6_2, &CACHED_VERIFIER_NU6_2),
 
         // NU6.3 adds the `disableCrossAddress` constraint to the Orchard Action circuit. Every
         // Orchard Action from NU6.3 onward — including those in v5 transactions — commits to this
@@ -326,71 +468,55 @@ pub fn orchard_v5_verifier_for(network_upgrade: NetworkUpgrade) -> &'static Veri
         // restriction applies "regardless of transaction version ... so that it cannot be bypassed
         // by using a version 5 transaction". Verifying these under the NU6.2 fixed key would both
         // reject honest proofs (different key) and fail to enforce the restriction.
-        Nu6_3 | Nu7 => {
-            &VERIFIER_NU6_3_ONWARD
-        }
+        Nu6_3 | Nu7 | Nu8 => (&VERIFIER_NU6_3_ONWARD, &CACHED_VERIFIER_NU6_3_ONWARD),
 
         // `ZFuture` only exists under the `zcash_unstable = "zfuture"` cfg. It is a post-NU6.3
         // upgrade, so it inherits the NU6.3 circuit and is bound to the NU6.3-onward key here on
         // purpose (rather than via a wildcard) to keep this match exhaustive and fail-closed under
         // every build configuration.
         #[cfg(zcash_unstable = "zfuture")]
-        ZFuture => &VERIFIER_NU6_3_ONWARD,
-    }
-}
-
-/// Returns the Halo2 *verifying key* for the Orchard bundles of a block at `network_upgrade`.
-///
-/// This is the key behind [`orchard_v5_verifier_for`], exposed directly for callers that drive
-/// `orchard::bundle::BatchValidator` themselves: from orchard 0.15 the key is fixed when the batch
-/// is constructed (`BatchValidator::new(&key)`) rather than passed to `validate()`, so the era must
-/// be resolved up front.
-///
-/// Selecting by era rather than hard-coding a key matters for any chain that is not yet at NU6.3 --
-/// Crosslink's own testnets run at NU6, whose Orchard proofs do not verify under the NU6.3 key.
-/// At NU6.3 onward this returns the same key as [`orchard_v6_verifier`], so v6 Orchard and Ironwood
-/// bundles are unaffected.
-pub fn orchard_verifying_key_for(network_upgrade: NetworkUpgrade) -> &'static ItemVerifyingKey {
-    use NetworkUpgrade::*;
-
-    match network_upgrade {
-        Genesis | BeforeOverwinter | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5
-        | Nu6 | Nu6_1 => &VERIFYING_KEY_PRE_NU6_2,
-        Nu6_2 => &VERIFYING_KEY_NU6_2,
-        Nu6_3 | Nu7 => {
-            &VERIFYING_KEY_NU6_3_ONWARD
-        }
-        #[cfg(zcash_unstable = "zfuture")]
-        ZFuture => &VERIFYING_KEY_NU6_3_ONWARD,
+        ZFuture => (&VERIFIER_NU6_3_ONWARD, &CACHED_VERIFIER_NU6_3_ONWARD),
     }
 }
 
 /// The Orchard Action circuit an Orchard-pool or Ironwood-pool bundle commits to, which picks the
 /// key it verifies under.
+///
+/// The verifier services above pick the key for their callers. This is for a caller that drives
+/// [`BatchValidator`] itself, whose key is fixed when the batch is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrchardCircuit {
-    /// A v5 Orchard bundle, whose circuit is that of the network upgrade of its block.
+    /// A v5 Orchard bundle, whose circuit is that of the network upgrade of its block, as in
+    /// [`orchard_v5_verifier_for`].
     V5(NetworkUpgrade),
-    /// A v6 Orchard or Ironwood bundle, which always uses the NU6.3 circuit.
+    /// A v6 or v7 Orchard or Ironwood bundle, which always uses the NU6.3 circuit.
     V6,
 }
 
 impl OrchardCircuit {
-    /// The batch verifier service for this circuit.
-    pub fn verifier(self) -> &'static VerifierService {
-        match self {
-            OrchardCircuit::V5(network_upgrade) => orchard_v5_verifier_for(network_upgrade),
-            OrchardCircuit::V6 => orchard_v6_verifier(),
-        }
-    }
-
-    /// The verifying key for this circuit, the one behind [`OrchardCircuit::verifier`].
+    /// The verifying key for this circuit.
     pub fn verifying_key(self) -> &'static ItemVerifyingKey {
-        match self {
-            OrchardCircuit::V5(network_upgrade) => orchard_verifying_key_for(network_upgrade),
-            OrchardCircuit::V6 => &VERIFYING_KEY_NU6_3_ONWARD,
+        use NetworkUpgrade::*;
+
+        let OrchardCircuit::V5(network_upgrade) = self else {
+            return &VERIFYING_KEY_NU6_3_ONWARD;
+        };
+
+        match network_upgrade {
+            Genesis | BeforeOverwinter | Overwinter | Sapling | Blossom | Heartwood | Canopy
+            | Nu5 | Nu6 | Nu6_1 => &VERIFYING_KEY_PRE_NU6_2,
+            Nu6_2 => &VERIFYING_KEY_NU6_2,
+            Nu6_3 | Nu7 | Nu8 => &VERIFYING_KEY_NU6_3_ONWARD,
+            #[cfg(zcash_unstable = "zfuture")]
+            ZFuture => &VERIFYING_KEY_NU6_3_ONWARD,
         }
     }
+}
+
+/// Returns how many times `item` reached this verifier's inner service.
+#[cfg(test)]
+pub(crate) fn inner_calls_for(verifier: &CachedVerifierService, item: &Item) -> usize {
+    verifier.inner_calls_for(item)
 }
 
 /// Returns the global Halo2 verifier for **v6** Orchard-pool and Ironwood-pool bundles.
@@ -399,6 +525,11 @@ impl OrchardCircuit {
 /// circuit — the same [`VERIFIER_NU6_3_ONWARD`] key that v5 Orchard bundles at NU6.3 route to.
 pub fn orchard_v6_verifier() -> &'static VerifierService {
     &VERIFIER_NU6_3_ONWARD
+}
+
+/// Returns the shared Orchard and Ironwood cache for v6 transactions.
+pub(crate) fn cached_orchard_v6_verifier() -> &'static CachedVerifierService {
+    &CACHED_VERIFIER_NU6_3_ONWARD
 }
 
 /// Halo2 proof verifier implementation
@@ -451,7 +582,7 @@ impl Verifier {
     /// Synchronously process the batch (the verifying key is held by the batch), and send the
     /// result using the channel sender. This function blocks until the batch is completed.
     fn verify(batch: BatchValidator<'static>, tx: Sender) {
-        let result = batch.validate(thread_rng());
+        let result = batch.validate(rand::rng());
         let _ = tx.send(Some(result));
     }
 
@@ -471,7 +602,7 @@ impl Verifier {
     async fn flush_spawning(batch: BatchValidator<'static>, tx: Sender) {
         // Correctness: Do CPU-intensive work on a dedicated thread, to avoid blocking other futures.
         let start = std::time::Instant::now();
-        let result = spawn_fifo(move || batch.validate(thread_rng())).await;
+        let result = spawn_fifo(move || batch.validate(rand::rng())).await;
         let duration = start.elapsed().as_secs_f64();
 
         let result_label = match &result {
@@ -489,12 +620,14 @@ impl Verifier {
     }
 
     /// Verify a single item against `vk` using a thread pool, and return the result.
+    ///
+    /// The verification waits for one of `permits`, which is [`FALLBACK_PERMITS`] outside tests.
     async fn verify_single_spawning(
         item: Item,
         vk: &'static ItemVerifyingKey,
         permits: Arc<Semaphore>,
     ) -> Result<(), BoxError> {
-        // Security: see `FALLBACK_PERMITS`, which `permits` is outside tests.
+        // Security: see `FALLBACK_PERMITS`.
         let permit = permits.acquire_owned().await?;
 
         // Correctness: Do CPU-intensive work on a dedicated thread, to avoid blocking other futures.

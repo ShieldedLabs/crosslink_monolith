@@ -1,7 +1,6 @@
 //! Constants for block subsidies.
 
 pub(crate) mod mainnet;
-pub(crate) mod regtest;
 pub(crate) mod testnet;
 
 use crate::amount::COIN;
@@ -28,6 +27,24 @@ pub(crate) const PRE_BLOSSOM_HALVING_INTERVAL: HeightDiff = 840_000;
 pub(crate) const POST_BLOSSOM_HALVING_INTERVAL: HeightDiff =
     PRE_BLOSSOM_HALVING_INTERVAL * (BLOSSOM_POW_TARGET_SPACING_RATIO as HeightDiff);
 
+/// Used as a multiplier to get the new halving interval after NU7.
+///
+/// `NU7PoWTargetSpacingRatio` in [ZIP 218], calculated as
+/// `POST_BLOSSOM_POW_TARGET_SPACING / POST_NU7_POW_TARGET_SPACING`.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
+pub(crate) const NU7_POW_TARGET_SPACING_RATIO: u32 =
+    crate::parameters::NU7_POW_TARGET_SPACING_RATIO;
+
+/// After NU7 the block time is reduced to 25 seconds, so the halving interval is tripled again
+/// to keep the halving period at around 4 years.
+///
+/// `PostNU7HalvingInterval` in [ZIP 218].
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218
+pub(crate) const POST_NU7_HALVING_INTERVAL: HeightDiff =
+    POST_BLOSSOM_HALVING_INTERVAL * (NU7_POW_TARGET_SPACING_RATIO as HeightDiff);
+
 /// Denominator as described in [protocol specification §7.10.1][7.10.1].
 ///
 /// [7.10.1]: https://zips.z.cash/protocol/protocol.pdf#zip214fundingstreams
@@ -42,6 +59,10 @@ pub(crate) const FUNDING_STREAM_SPECIFICATION: &str = "https://zips.z.cash/zip-0
 ///
 /// [ZIP-1015]: https://zips.z.cash/zip-1015
 pub(crate) const LOCKBOX_SPECIFICATION: &str = "https://zips.z.cash/zip-1015";
+
+/// The specification for the Future Dev and Legal Defense Fund lockbox.
+pub(crate) const FUTURE_DEV_AND_LEGAL_DEFENSE_FUND_SPECIFICATION: &str =
+    "https://zips.z.cash/zip-1018";
 
 /// The number of blocks contained in the post-NU6 funding streams height ranges on Mainnet or Testnet, as specified
 /// in [ZIP-1015](https://zips.z.cash/zip-1015).

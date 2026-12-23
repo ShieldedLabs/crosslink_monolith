@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use rand::seq::{IteratorRandom, SliceRandom};
-use rand::Rng;
+use rand::seq::{IndexedRandom, IteratorRandom, SliceRandom};
+use rand::RngExt;
 use static_assertions::const_assert;
 use tenderlink::stp::{
     max_single_datagram_message_size, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
@@ -226,7 +226,7 @@ impl PeerManager {
         &mut self,
         now: Instant,
         current_connections: &[Connection],
-        rng: &mut impl Rng,
+        rng: &mut impl RngExt,
         initiate_connections: &mut Vec<STPAddress>,
         packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
     ) {
@@ -275,7 +275,7 @@ impl PeerManager {
 
             for (addr, _) in current_connections
                 .iter()
-                .choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_RECENTS)
+                .sample(rng, PEERS_TO_ASK_PUNCH_FOR_RECENTS)
             {
                 packets_to_send.push((addr.connection_key(), packet.clone()));
             }
@@ -304,7 +304,7 @@ impl PeerManager {
             for (addr, _) in current_connections
                 .iter()
                 .filter(|(addr, _)| addr.connection_key() != *sender_connection_key)
-                .choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS)
+                .sample(rng, PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS)
             {
                 packets_to_send.push((addr.connection_key(), packet.clone()));
             }
@@ -322,7 +322,7 @@ impl PeerManager {
     pub fn gossip(
         &self,
         current_connections: &[Connection],
-        rng: &mut impl Rng,
+        rng: &mut impl RngExt,
         packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
     ) {
         let recent_addrs_n: usize = self.recent.values().map(|m| m.len()).sum();
@@ -369,7 +369,7 @@ impl PeerManager {
         mut body: &[u8],
         sender: &STPAddress,
         current_connections: &[Connection],
-        rng: &mut impl Rng,
+        rng: &mut impl RngExt,
     ) -> Option<Result<Option<PeerAction>, &'static str>> {
         Some(match packet_type {
             PACKET_TYPE_PEER_ADDRESS_LIST => read_address_list(body)
@@ -400,7 +400,7 @@ impl PeerManager {
         &mut self,
         sender: &STPAddress,
         addresses: impl IntoIterator<Item = STPAddress>,
-        rng: &mut impl Rng,
+        rng: &mut impl RngExt,
     ) {
         let bucket = address_bucket(self.address_secret, sender) & (MAX_SENDER_BUCKETS - 1);
         for address in addresses {
@@ -677,37 +677,37 @@ mod tests {
     /// bucket never gives two, and no connected peer is dialled.
     #[test]
     fn fuzz_dials_prefer_new_address_groups() {
-        use rand::Rng;
+        use rand::RngExt;
         let seed: u64 = std::env::var("FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().gen());
+            .unwrap_or_else(|| rand::rng().random());
         let mut rng = StdRng::seed_from_u64(seed);
         let (mut preferred, mut open_to_held, mut live_candidates) = (0, 0, 0);
         for case in 0..5_000 {
-            let groups = rng.gen_range(1..12u8);
+            let groups = rng.random_range(1..12u8);
             let mut address = || {
-                let group = rng.gen_range(0..groups);
+                let group = rng.random_range(0..groups);
                 let ip = if group % 2 == 0 {
-                    std::net::Ipv4Addr::new(45, group, rng.gen(), rng.gen()).to_ipv6_mapped()
+                    std::net::Ipv4Addr::new(45, group, rng.random(), rng.random()).to_ipv6_mapped()
                 } else {
-                    let mut parts: [u16; 8] = rng.gen();
+                    let mut parts: [u16; 8] = rng.random();
                     parts[0] = 0x2600;
                     parts[1] = u16::from(group);
                     parts.into()
                 };
-                STPAddress { ip, port: rng.gen(), magic1: CRYPTO_MAGIC, key: vec![rng.gen(); 32] }
+                STPAddress { ip, port: rng.random(), magic1: CRYPTO_MAGIC, key: vec![rng.random(); 32] }
             };
             let connections: Vec<Connection> = (0..case % 6).map(|_| (address(), [0; 64])).collect();
             let mut candidates: Vec<STPAddress> = (0..case % 23).map(|_| address()).collect();
             for (live, _) in &connections {
-                if rng.gen_bool(0.2) {
+                if rng.random_bool(0.2) {
                     candidates.push(live.clone());
                     live_candidates += 1;
                 }
             }
-            let mut manager = PeerManager::new(test_address(1), Vec::new(), rng.gen());
-            let use_recent = rng.gen_bool(0.5);
+            let mut manager = PeerManager::new(test_address(1), Vec::new(), rng.random());
+            let use_recent = rng.random_bool(0.5);
             let sender = test_address(2).connection_key();
             for candidate in &candidates {
                 let bucket = (address_bucket(manager.address_secret, candidate) & (MAX_RECENT_BUCKETS - 1)) as u16;
@@ -754,11 +754,11 @@ mod tests {
     /// the address and key, and the dialled address prints as an entry that dials itself.
     #[test]
     fn fuzz_initial_peers() {
-        use rand::{Rng, SeedableRng};
+        use rand::{RngExt, SeedableRng};
         let seed: u64 = std::env::var("FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().gen());
+            .unwrap_or_else(|| rand::rng().random());
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
         let b64 = |bytes: &[u8]| tenderlink::stp::b64(bytes);
         let selectors = [
@@ -766,45 +766,45 @@ mod tests {
         ];
         let (mut dialled, mut updated, mut skipped) = (0, 0, 0);
         for case in 0..20_000 {
-            let ip = match rng.gen_range(0..3) {
+            let ip = match rng.random_range(0..3) {
                 0 => format!(
                     "[::ffff:{}.{}.{}.{}]",
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>()
+                    rng.random::<u8>(),
+                    rng.random::<u8>(),
+                    rng.random::<u8>(),
+                    rng.random::<u8>()
                 ),
-                1 => format!("[{}]", std::net::Ipv6Addr::from(rng.gen::<u128>())),
+                1 => format!("[{}]", std::net::Ipv6Addr::from(rng.random::<u128>())),
                 _ => format!(
                     "{}.{}.{}.{}",
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>(),
-                    rng.gen::<u8>()
+                    rng.random::<u8>(),
+                    rng.random::<u8>(),
+                    rng.random::<u8>(),
+                    rng.random::<u8>()
                 ),
             };
-            let selector = if rng.gen_bool(0.8) {
-                selectors[rng.gen_range(0..selectors.len())].to_string()
+            let selector = if rng.random_bool(0.8) {
+                selectors[rng.random_range(0..selectors.len())].to_string()
             } else {
-                b64(&rng.gen::<[u8; 6]>())
+                b64(&rng.random::<[u8; 6]>())
             };
-            let key_len = if rng.gen_bool(0.9) {
+            let key_len = if rng.random_bool(0.9) {
                 32
             } else {
-                rng.gen_range(0..40)
+                rng.random_range(0..40)
             };
-            let key: Vec<u8> = (0..key_len).map(|_| rng.gen::<u8>()).collect();
-            let mut entry = format!("{ip}:{}:{selector}:{}", rng.gen::<u16>(), b64(&key));
-            if rng.gen_bool(0.3) {
+            let key: Vec<u8> = (0..key_len).map(|_| rng.random::<u8>()).collect();
+            let mut entry = format!("{ip}:{}:{selector}:{}", rng.random::<u16>(), b64(&key));
+            if rng.random_bool(0.3) {
                 let mut bytes = entry.into_bytes();
-                for _ in 0..rng.gen_range(1..4) {
-                    let i = rng.gen_range(0..=bytes.len());
-                    match rng.gen_range(0..3) {
+                for _ in 0..rng.random_range(1..4) {
+                    let i = rng.random_range(0..=bytes.len());
+                    match rng.random_range(0..3) {
                         0 => bytes.truncate(i),
-                        1 => bytes.insert(i, b":[]-_.0aZ"[rng.gen_range(0..9)]),
+                        1 => bytes.insert(i, b":[]-_.0aZ"[rng.random_range(0..9)]),
                         _ => {
                             if i < bytes.len() {
-                                bytes[i] = rng.gen_range(0x20..0x7f);
+                                bytes[i] = rng.random_range(0x20..0x7f);
                             }
                         }
                     }

@@ -57,7 +57,10 @@ impl DiskFormatUpgrade for Upgrade {
             if db.flyclient_node(height, 0).is_some() {
                 continue;
             }
-            let Some(block) = db.block(HashOrHeight::Height(height)) else {
+            let Some(block) = db
+                .block(HashOrHeight::Height(height))
+                .expect("finalized blocks are readable")
+            else {
                 continue;
             };
             let (Some(sapling), Some(orchard), Some(ironwood)) = (

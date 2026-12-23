@@ -6,7 +6,7 @@ use tokio::sync::broadcast;
 
 use zebra_chain::transparent;
 
-use crate::{BoxError, Response};
+use crate::{AwaitUtxoError, Response};
 
 #[derive(Debug, Default)]
 pub struct PendingUtxos(HashMap<transparent::OutPoint, broadcast::Sender<transparent::Utxo>>);
@@ -17,7 +17,7 @@ impl PendingUtxos {
     pub fn queue(
         &mut self,
         outpoint: transparent::OutPoint,
-    ) -> impl Future<Output = Result<Response, BoxError>> {
+    ) -> impl Future<Output = Result<Response, AwaitUtxoError>> {
         let mut receiver = self
             .0
             .entry(outpoint)
@@ -32,7 +32,7 @@ impl PendingUtxos {
                 .recv()
                 .await
                 .map(Response::Utxo)
-                .map_err(BoxError::from)
+                .map_err(AwaitUtxoError::from)
         }
     }
 
@@ -57,8 +57,16 @@ impl PendingUtxos {
         &mut self,
         ordered_utxos: &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
     ) {
+        // Most blocks arrive while nothing is waiting for their outputs, so only copy the
+        // outputs that a request is waiting for.
+        if self.0.is_empty() {
+            return;
+        }
+
         for (outpoint, ordered_utxo) in ordered_utxos.iter() {
-            self.respond(outpoint, ordered_utxo.utxo.clone())
+            if self.0.contains_key(outpoint) {
+                self.respond(outpoint, ordered_utxo.utxo.clone())
+            }
         }
     }
 

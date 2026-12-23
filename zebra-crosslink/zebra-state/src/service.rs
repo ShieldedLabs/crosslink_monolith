@@ -24,6 +24,7 @@ use std::{
 };
 
 use futures::future::FutureExt;
+use tokio::sync::watch;
 use tower::{util::BoxService, Service, ServiceExt};
 use tracing::{instrument, Instrument, Span};
 
@@ -31,9 +32,9 @@ use tracing::{instrument, Instrument, Span};
 use tower::buffer::Buffer;
 
 use zebra_chain::{
-    block::{self, CountedHeader, HeightDiff},
+    block::{self, CountedHeader},
     diagnostic::CodeTimer,
-    parameters::{SlashForkSchedule, Network, NetworkUpgrade},
+    parameters::{Network, NetworkUpgrade, ShieldedPoolFreezes, SlashForkSchedule},
     serialization::ZcashSerialize,
     subtree::NoteCommitmentSubtreeIndex,
 };
@@ -43,7 +44,9 @@ use crate::{
         MAX_FIND_BLOCK_HASHES_RESULTS, MAX_FIND_BLOCK_HEADERS_RESULTS, MAX_LEGACY_CHAIN_BLOCKS,
     },
     request::TimedSpan,
-    response::{BondInfoResponse, KnownBlock, NonFinalizedBlocksListener},
+    response::{
+        BondInfoResponse, KnownBlock, MiningCandidateChanges, NonFinalizedBlocksListener,
+    },
     service::{
         block_iter::any_ancestor_blocks,
         chain_tip::{ChainTipBlock, ChainTipChange, ChainTipSender, LatestChainTip},
@@ -53,9 +56,9 @@ use crate::{
         read::find,
         watch_receiver::WatchReceiver,
     },
-    BoxError, CheckpointVerifiedBlock, Config, ReadRequest,
+    AwaitUtxoError, BoxError, CheckpointVerifiedBlock, Config, GetBlockTemplateChainInfo,
+    ReadRequest, ReadResponse, Request, Response, SemanticallyVerifiedBlock, StateInitError,
     ValidateContextError,
-    ReadResponse, Request, Response, SemanticallyVerifiedBlock, StateInitError,
 };
 
 pub mod block_iter;
@@ -70,6 +73,7 @@ pub(crate) mod non_finalized_state;
 mod pending_utxos;
 mod queued_blocks;
 pub(crate) mod read;
+pub(crate) mod shielded_pool_freeze;
 pub mod staking_replay;
 mod staking_trace;
 mod traits;
@@ -111,51 +115,6 @@ pub(crate) struct StateService {
     /// The configured Zcash network.
     network: Network,
 
-    /// The height that we start storing UTXOs from finalized blocks.
-    ///
-    /// This height should be lower than the last few checkpoints,
-    /// so the full verifier can verify UTXO spends from those blocks,
-    /// even if they haven't been committed to the finalized state yet.
-
-    // Queued Blocks
-    //
-    /// Queued blocks for the [`NonFinalizedState`] that arrived out of order.
-    /// These blocks are awaiting their parent blocks before they can do contextual verification.
-
-    /// Queued blocks for the [`FinalizedState`] that arrived out of order.
-    /// These blocks are awaiting their parent blocks before they can do contextual verification.
-    ///
-    /// Indexed by their parent block hash.
-
-    /// Channels to send blocks to the block write task.
-
-    /// The [`block::Hash`] of the most recent block sent on
-    /// `finalized_block_write_sender` or `non_finalized_block_write_sender`.
-    ///
-    /// On startup, this is:
-    /// - the finalized tip, if there are stored blocks, or
-    /// - the genesis block's parent hash, if the database is empty.
-    ///
-    /// If `invalid_block_write_reset_receiver` gets a reset, this is:
-    /// - the hash of the last valid committed block (the parent of the invalid block).
-
-    /// A set of block hashes that have been sent to the block write task.
-    /// Hashes of blocks below the finalized tip height are periodically pruned.
-
-    /// If an invalid block is sent on `finalized_block_write_sender`
-    /// or `non_finalized_block_write_sender`,
-    /// this channel gets the [`block::Hash`] of the valid tip.
-    //
-    // TODO: add tests for finalized and non-finalized resets (#2654)
-
-    /// Receives the hash of every non-finalized block that the write task
-    /// rejected, so the corresponding entry can be removed from
-    /// `non_finalized_block_write_sent_hashes`.
-    ///
-    /// Without this, a rejected same-hash block locks out a later honest
-    /// re-delivery of a block at the same hash as a "duplicate" until restart
-    /// or reorg.
-
     // Pending UTXO Request Tracking
     //
     /// The set of outpoints with pending requests for their associated transparent::Output.
@@ -170,13 +129,6 @@ pub(crate) struct StateService {
     ///
     /// TODO: move users of read [`Request`]s to [`ReadStateService`], and remove `read_service`.
     read_service: ReadStateService,
-
-    // Metrics
-    //
-    /// A metric tracking the maximum height that's currently in `finalized_state_queued_blocks`
-    ///
-    /// Set to `f64::NAN` if `finalized_state_queued_blocks` is empty, because grafana shows NaNs
-    /// as a break in the graph.
 
     /// the slash index blocks verification at slashfork activations; set at init
     slashfork_schedule: Arc<SlashForkSchedule>,
@@ -243,6 +195,35 @@ pub struct ReadStateService {
     ///
     /// Used to check for panics when writing blocks.
     block_write_task: Option<Arc<std::thread::JoinHandle<()>>>,
+
+    /// The early mining work on a block that is still being verified, if there is any.
+    ///
+    /// The state only computes it while there are subscribers to this channel.
+    mining_candidate: watch::Sender<Option<MiningCandidate>>,
+}
+
+/// Early mining work on a block whose proof of work is valid, but which is still being verified.
+#[derive(Clone, Debug)]
+pub(crate) struct MiningCandidate {
+    /// The hash of the block's parent, which was the best tip when the work was computed.
+    parent_hash: block::Hash,
+
+    /// The state information for building a block template on top of the block.
+    chain_info: GetBlockTemplateChainInfo,
+}
+
+#[cfg(any(test, feature = "proptest-impl"))]
+impl MiningCandidate {
+    /// Returns early mining work for tests.
+    pub(crate) fn new_for_tests(
+        parent_hash: block::Hash,
+        chain_info: GetBlockTemplateChainInfo,
+    ) -> Self {
+        Self {
+            parent_hash,
+            chain_info,
+        }
+    }
 }
 
 impl Drop for StateService {
@@ -304,13 +285,15 @@ impl Drop for ReadStateService {
 impl StateService {
     const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 
-    /// Creates a new state service for the state `config` and `network`.
+    /// Creates a new state service for the state `config` and `network`, with the shielded pool
+    /// freeze heights built into this release for `network`.
     ///
     /// Uses the `max_checkpoint_height` and `checkpoint_verify_concurrency_limit`
     /// to work out when it is near the final checkpoint.
     ///
     /// Returns the read-write and read-only state services,
     /// and read-only watch channels for its best chain tip.
+    #[cfg(any(test, feature = "proptest-impl"))]
     pub async fn new(
         config: Config,
         network: &Network,
@@ -323,16 +306,42 @@ impl StateService {
         ChainTipChange,
         crate::service::write::WriteBlockWorkerTask,
     ) {
+        Self::new_with_debug(
+            config,
+            network,
+            max_checkpoint_height,
+            ShieldedPoolFreezes::builtin(network),
+            checkpoint_verify_concurrency_limit,
+            false,
+        )
+        .await
+    }
+
+    /// Creates state services with optional format checks disabled for corruption tests.
+    async fn new_with_debug(
+        config: Config,
+        network: &Network,
+        max_checkpoint_height: block::Height,
+        shielded_pool_freezes: ShieldedPoolFreezes,
+        _checkpoint_verify_concurrency_limit: usize,
+        debug_skip_format_upgrades: bool,
+    ) -> (
+        Self,
+        ReadStateService,
+        LatestChainTip,
+        ChainTipChange,
+        crate::service::write::WriteBlockWorkerTask,
+    ) {
         let (finalized_state, finalized_tip, timer) = {
             let config = config.clone();
             let network = network.clone();
             tokio::task::spawn_blocking(move || {
                 let timer = CodeTimer::start();
-                let finalized_state = FinalizedState::new(
+                let finalized_state = FinalizedState::new_with_debug(
                     &config,
                     &network,
-                    #[cfg(feature = "elasticsearch")]
-                    true,
+                    debug_skip_format_upgrades,
+                    false,
                 )
                 .expect(
                     "opening the read-write finalized state database failed; check that the \
@@ -342,7 +351,10 @@ impl StateService {
                 timer.finish_desc("opening finalized state database");
 
                 let timer = CodeTimer::start();
-                let finalized_tip = finalized_state.db.tip_block();
+                let finalized_tip = finalized_state
+                    .db
+                    .tip_block()
+                    .expect("the finalized tip must have a complete stored body");
 
                 (finalized_state, finalized_tip, timer)
             })
@@ -377,14 +389,14 @@ impl StateService {
                  blocks above its finalized tip"
             );
         }
-        let _skip_backup_task = config.debug_skip_non_finalized_state_backup_task;
         let (non_finalized_state, non_finalized_state_sender, non_finalized_state_receiver, backup_task) =
             NonFinalizedState::new(network, config.slashfork_schedule.clone())
-                .with_backup(
+                .with_backup_and_shielded_pool_freezes(
                     backup_dir_path.clone(),
                     &finalized_state.db,
                     is_finalized_tip_past_max_checkpoint,
                     config.debug_skip_non_finalized_state_backup_task,
+                    shielded_pool_freezes,
                 )
                 .await;
 
@@ -399,6 +411,7 @@ impl StateService {
 
         let (chain_tip_sender, latest_chain_tip, chain_tip_change) =
             ChainTipSender::new(initial_tip, network);
+        let chain_tip_change = chain_tip_change.with_shielded_pool_freezes(shielded_pool_freezes);
 
         // Crosslink: the writer is handed to the caller rather than spawned. new_network owns it
         // and calls it directly, so every mutation of the chain state happens on one thread in a
@@ -417,11 +430,6 @@ impl StateService {
         let read_service =
             ReadStateService::new(&finalized_state, None, non_finalized_state_receiver);
 
-        let _full_verifier_utxo_lookahead = max_checkpoint_height
-            - HeightDiff::try_from(checkpoint_verify_concurrency_limit)
-                .expect("fits in HeightDiff");
-        let _full_verifier_utxo_lookahead =
-            _full_verifier_utxo_lookahead.unwrap_or(block::Height::MIN);
         let pending_utxos = PendingUtxos::default();
 
         let state = Self {
@@ -528,6 +536,7 @@ impl ReadStateService {
             db: finalized_state.db.clone(),
             non_finalized_state_receiver,
             block_write_task,
+            mining_candidate: watch::Sender::new(None),
         };
 
         tracing::debug!("created new read-only state service");
@@ -844,9 +853,8 @@ impl ReadStateService {
                 .blocks
                 .values()
                 .flat_map(|block| block.block.transactions.iter())
-                .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate())
+                .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate().cloned())
                 .find(|certificate| certificate.identity() == identity.0 && certificate.key_version == key_version)
-                .cloned()
         });
         from_best_chain.or_else(|| self.db.finalizer_hot_key_certificate(identity, key_version))
     }
@@ -956,16 +964,17 @@ impl Service<Request> for StateService {
         poll
     }
 
-    #[instrument(name = "state", skip(self, req))]
+    #[instrument(name = "state", level = "debug", skip(self, req))]
     fn call(&mut self, req: Request) -> Self::Future {
         req.count_metric();
         let span = Span::current();
 
         match req {
-            // Blocks are no longer committed through the state service: new_network owns the
-            // writer and calls it directly. These arms exist only because the unreachable
-            // consensus verifiers still name them.
+            // Blocks are not committed through the state service: new_network owns the writer
+            // and calls it directly. These arms exist only because the unreachable consensus
+            // verifiers name them.
             Request::CommitSemanticallyVerifiedBlock(_)
+            | Request::CommitContextuallyVerifiedBlock(_)
             | Request::CommitCheckpointVerifiedBlock(_) => {
                 async {
                     Err(BoxError::from(
@@ -977,12 +986,15 @@ impl Service<Request> for StateService {
 
             Request::AwaitUtxo(outpoint) => {
                 let timer = CodeTimer::start();
-                // Prepare the AwaitUtxo future from PendingUxtos.
+                // Prepare the AwaitUtxo future from PendingUtxos.
                 let response_fut = self.pending_utxos.queue(outpoint);
                 // Only instrument `response_fut`, the ReadStateService already
                 // instruments its requests with the same span.
 
-                let response_fut = response_fut.instrument(span).boxed();
+                let response_fut = response_fut
+                    .map(|result| result.map_err(BoxError::from))
+                    .instrument(span)
+                    .boxed();
 
                 // The two in-flight UTXO tiers are gone with the block queue. They existed for
                 // Zebra's concurrent download lookahead: a block could spend an output created by
@@ -1003,7 +1015,10 @@ impl Service<Request> for StateService {
                 async move {
                     let req = ReadRequest::AnyChainUtxo(outpoint);
 
-                    let rsp = read_service.oneshot(req).await?;
+                    let rsp = read_service
+                        .oneshot(req)
+                        .await
+                        .map_err(AwaitUtxoError::ReadStateFailed)?;
 
                     // Optional TODO:
                     //  - make pending_utxos.respond() async using a channel,
@@ -1050,6 +1065,11 @@ impl Service<Request> for StateService {
                     Ok(Response::KnownBlock(response))
                 }
                 .boxed()
+            }
+
+            // Early mining work comes from Zebra's block write task, which Crosslink does not run.
+            Request::MiningCandidate(_) => {
+                async { Ok(Response::MiningCandidate(None)) }.boxed()
             }
 
             // Runs concurrently using the ReadStateService
@@ -1141,7 +1161,7 @@ impl Service<ReadRequest> for ReadStateService {
         Poll::Ready(Ok(()))
     }
 
-    #[instrument(name = "read_state", skip(self, req))]
+    #[instrument(name = "read_state", level = "debug", skip(self, req))]
     fn call(&mut self, req: ReadRequest) -> Self::Future {
         req.count_metric();
         let timer = CodeTimer::start_desc(req.variant_name());
@@ -1166,6 +1186,27 @@ impl Service<ReadRequest> for ReadStateService {
         };
 
         let request_handler = move || match req {
+            ReadRequest::CheckBestTipHeader { header, height } => {
+                read::difficulty::check_best_tip_header(
+                    &state.latest_non_finalized_state(),
+                    &state.db,
+                    &state.network,
+                    &header,
+                    height,
+                )?;
+                Ok(ReadResponse::ValidBestTipHeader)
+            }
+
+            ReadRequest::CheckBestTipBlockCommitments(block) => {
+                read::difficulty::check_best_tip_block_commitments(
+                    &state.latest_non_finalized_state(),
+                    &state.db,
+                    &state.network,
+                    block,
+                )?;
+                Ok(ReadResponse::ValidBestTipBlockCommitments)
+            }
+
             // Used by the `getblockchaininfo` RPC.
             ReadRequest::UsageInfo => Ok(ReadResponse::UsageInfo(state.db.size())),
 
@@ -1331,13 +1372,13 @@ impl Service<ReadRequest> for ReadStateService {
                 state.latest_best_chain(),
                 &state.db,
                 hash_or_height,
-            ))),
+            )?)),
 
             ReadRequest::AnyChainBlock(hash_or_height) => Ok(ReadResponse::Block(read::any_block(
                 state.latest_non_finalized_state().chain_iter(),
                 &state.db,
                 hash_or_height,
-            ))),
+            )?)),
 
             // Like ReadRequest::Block, but searches all non-finalized chains.
             ReadRequest::BlockButAlsoAllChains(hash_or_height) => {
@@ -1349,39 +1390,31 @@ impl Service<ReadRequest> for ReadStateService {
 
             // Used by the get_block (raw) RPC and the StateService.
             ReadRequest::BlockAndSize(hash_or_height) => Ok(ReadResponse::BlockAndSize(
-                read::block_and_size(state.latest_best_chain(), &state.db, hash_or_height),
+                read::block_and_size(state.latest_best_chain(), &state.db, hash_or_height)?,
             )),
 
-            // Used by the get_block (verbose) RPC and the StateService.
-            ReadRequest::BlockHeader(hash_or_height) => {
-                let best_chain = state.latest_best_chain();
+            // Used by the get_block (verbosity 0) and indexer::GetBlock RPCs.
+            ReadRequest::RawBlock(hash_or_height) => Ok(ReadResponse::RawBlock(read::raw_block(
+                state.latest_best_chain(),
+                &state.db,
+                hash_or_height,
+            )?)),
 
-                let height = hash_or_height
-                    .height_or_else(|hash| {
-                        read::find::height_by_hash(best_chain.clone(), &state.db, hash)
-                    })
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                let hash = hash_or_height
-                    .hash_or_else(|height| {
-                        read::find::hash_by_height(best_chain.clone(), &state.db, height)
-                    })
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                let next_height = height.next()?;
-                let next_block_hash =
-                    read::find::hash_by_height(best_chain.clone(), &state.db, next_height);
-
-                let header = read::block_header(best_chain, &state.db, height.into())
-                    .ok_or_else(|| BoxError::from("block hash or height not found"))?;
-
-                Ok(ReadResponse::BlockHeader {
-                    header,
-                    hash,
-                    height,
-                    next_block_hash,
-                })
+            // Used by the get_block (verbosity 3) RPC.
+            ReadRequest::SpentOutputs(hash_or_height) => {
+                Ok(ReadResponse::SpentOutputs(read::spent_outputs_for_block(
+                    state.latest_best_chain(),
+                    &state.db,
+                    hash_or_height,
+                )?))
             }
+
+            // Used by the get_block (verbose) RPC and the StateService.
+            ReadRequest::BlockHeader(hash_or_height) => read::block::block_header_response(
+                state.latest_best_chain(),
+                &state.db,
+                hash_or_height,
+            ),
 
             // For the get_raw_transaction RPC and the StateService.
             ReadRequest::Transaction(hash) => Ok(ReadResponse::Transaction(
@@ -1394,6 +1427,15 @@ impl Service<ReadRequest> for ReadStateService {
                     &state.db,
                     hash,
                 )))
+            }
+
+            // Used by the get_raw_transaction (verbosity 0) RPC.
+            ReadRequest::AnyChainRawTransaction(hash) => {
+                Ok(ReadResponse::RawTransaction(read::any_raw_transaction(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )?))
             }
 
             // Used by the getblock (verbose) RPC.
@@ -1491,9 +1533,33 @@ impl Service<ReadRequest> for ReadStateService {
                 read::orchard_tree(state.latest_best_chain(), &state.db, hash_or_height),
             )),
 
+            ReadRequest::AnyChainSaplingTree(hash) => {
+                Ok(ReadResponse::SaplingTree(read::any_sapling_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
+
+            ReadRequest::AnyChainOrchardTree(hash) => {
+                Ok(ReadResponse::OrchardTree(read::any_orchard_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
+
             ReadRequest::IronwoodTree(hash_or_height) => Ok(ReadResponse::IronwoodTree(
                 read::ironwood_tree(state.latest_best_chain(), &state.db, hash_or_height),
             )),
+
+            ReadRequest::AnyChainIronwoodTree(hash) => {
+                Ok(ReadResponse::IronwoodTree(read::any_ironwood_tree(
+                    state.latest_non_finalized_state().chain_iter(),
+                    &state.db,
+                    hash,
+                )))
+            }
 
             ReadRequest::SaplingSubtrees { start_index, limit } => {
                 let end_index = limit
@@ -1555,7 +1621,7 @@ impl Service<ReadRequest> for ReadStateService {
             // For the get_address_balance RPC.
             ReadRequest::AddressBalance(addresses) => {
                 let (balance, received) =
-                    read::transparent_balance(state.latest_best_chain(), &state.db, addresses)?;
+                    read::transparent_balance(|| state.latest_best_chain(), &state.db, addresses)?;
                 Ok(ReadResponse::AddressBalance { balance, received })
             }
 
@@ -1563,22 +1629,62 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::TransactionIdsByAddresses {
                 addresses,
                 height_range,
+                max_entries,
             } => read::transparent_tx_ids(
-                state.latest_best_chain(),
+                || state.latest_best_chain(),
                 &state.db,
                 addresses,
                 height_range,
+                max_entries,
             )
             .map(ReadResponse::AddressesTransactionIds),
 
             // For the get_address_utxos RPC.
-            ReadRequest::UtxosByAddresses(addresses) => read::address_utxos(
+            ReadRequest::UtxosByAddresses {
+                addresses,
+                height_range,
+                max_entries,
+            } => read::address_utxos(
                 &state.network,
-                state.latest_best_chain(),
+                || state.latest_best_chain(),
                 &state.db,
                 addresses,
+                height_range,
+                max_entries,
             )
             .map(ReadResponse::AddressUtxos),
+
+            ReadRequest::PqKeyBalance(keys) => {
+                let (balance, received) =
+                    read::pq_key_balance(|| state.latest_best_chain(), &state.db, keys)?;
+                Ok(ReadResponse::PqKeyBalance { balance, received })
+            }
+
+            ReadRequest::TransactionIdsByPqKeys {
+                keys,
+                height_range,
+                max_entries,
+            } => read::pq_key_tx_ids(
+                || state.latest_best_chain(),
+                &state.db,
+                keys,
+                height_range,
+                max_entries,
+            )
+            .map(ReadResponse::PqKeysTransactionIds),
+
+            ReadRequest::UtxosByPqKeys {
+                keys,
+                height_range,
+                max_entries,
+            } => read::pq_key_utxos(
+                || state.latest_best_chain(),
+                &state.db,
+                keys,
+                height_range,
+                max_entries,
+            )
+            .map(ReadResponse::PqKeyUtxos),
 
             ReadRequest::CheckBestChainTipNullifiersAndAnchors(unmined_tx) => {
                 let latest_non_finalized_best_chain = state.latest_best_chain();
@@ -1624,6 +1730,26 @@ impl Service<ReadRequest> for ReadStateService {
                 .map(ReadResponse::ChainInfo)
             }
 
+            // Used by the `getblocktemplate` RPC.
+            ReadRequest::MiningCandidate => {
+                // Early work is only useful while its block's parent is still the best tip.
+                // After that, either the block was committed, and work on it is ordinary work
+                // on the best tip, or another block was, and the block is on a side chain.
+                let candidate = state.mining_candidate.borrow().clone();
+                let tip_hash = state.best_tip().map(|(_, hash)| hash);
+
+                Ok(ReadResponse::MiningCandidate(
+                    candidate
+                        .filter(|candidate| Some(candidate.parent_hash) == tip_hash)
+                        .map(|candidate| candidate.chain_info),
+                ))
+            }
+
+            // Used by the block template updater task.
+            ReadRequest::MiningCandidateChanges => Ok(ReadResponse::MiningCandidateChanges(
+                MiningCandidateChanges(state.mining_candidate.subscribe()),
+            )),
+
             // Used by getmininginfo, getnetworksolps, and getnetworkhashps RPCs.
             ReadRequest::SolutionRate { num_blocks, height } => {
                 let latest_non_finalized_state = state.latest_non_finalized_state();
@@ -1640,15 +1766,19 @@ impl Service<ReadRequest> for ReadStateService {
                         None => return Ok(ReadResponse::SolutionRate(None)),
                     };
 
-                let start_hash = match height {
-                    Some(height) if height < tip_height => read::hash_by_height(
+                let start_height = height.map_or(tip_height, |height| height.min(tip_height));
+                let start_hash = if start_height < tip_height {
+                    read::hash_by_height(
                         latest_non_finalized_state.best_chain(),
                         &state.db,
-                        height,
-                    ),
-                    // use the chain tip hash if height is above it or not provided.
-                    _ => Some(tip_hash),
+                        start_height,
+                    )
+                } else {
+                    Some(tip_hash)
                 };
+                let num_blocks = num_blocks.unwrap_or_else(|| {
+                    NetworkUpgrade::averaging_window_for_height(&state.network, start_height)
+                });
 
                 let solution_rate = start_hash.and_then(|start_hash| {
                     read::difficulty::solution_rate(
@@ -1692,33 +1822,36 @@ impl Service<ReadRequest> for ReadStateService {
                 // TODO: Convert `CommitSemanticallyVerifiedError` to a new `ValidateProposalError`?
                 latest_non_finalized_state.disable_metrics();
 
+                let hash = semantically_verified.hash;
                 write::validate_and_commit_non_finalized(
                     &state.db,
                     &mut latest_non_finalized_state,
                     semantically_verified,
                 )?;
 
-                Ok(ReadResponse::ValidBlockProposal)
+                let contextual = latest_non_finalized_state
+                    .find_chain(|chain| chain.non_finalized_tip_hash() == hash)
+                    .expect("successful proposal validation inserted its block")
+                    .tip_block()
+                    .expect("the chain has the proposal at its tip")
+                    .clone();
+
+                Ok(ReadResponse::ValidBlockProposal(Box::new(contextual)))
             }
 
             ReadRequest::TipBlockSize => {
-                // Respond with the length of the obtained block if any.
-                Ok(ReadResponse::TipBlockSize(
-                    state
-                        .best_tip()
-                        .and_then(|(tip_height, _)| {
-                            read::block_info(
-                                state.latest_best_chain(),
-                                &state.db,
-                                tip_height.into(),
-                            )
-                        })
-                        .map(|info| info.size().try_into().expect("u32 should fit in usize"))
-                        .or_else(|| {
-                            find::tip_block(state.latest_best_chain(), &state.db)
-                                .map(|b| b.zcash_serialized_size())
-                        }),
-                ))
+                let size = state
+                    .best_tip()
+                    .and_then(|(tip_height, _)| {
+                        read::block_info(state.latest_best_chain(), &state.db, tip_height.into())
+                    })
+                    .map(|info| info.size().try_into().expect("u32 should fit in usize"));
+                let size = match size {
+                    Some(size) => Some(size),
+                    None => find::tip_block(state.latest_best_chain(), &state.db)?
+                        .map(|block| block.zcash_serialized_size()),
+                };
+                Ok(ReadResponse::TipBlockSize(size))
             }
 
             ReadRequest::NonFinalizedBlocksListener { .. } => {
@@ -1854,6 +1987,9 @@ impl Service<ReadRequest> for ReadStateService {
 /// The state uses the `max_checkpoint_height` and `checkpoint_verify_concurrency_limit`
 /// to work out when it is near the final checkpoint.
 ///
+/// The returned [`ChainTipChange`] resets at the `shielded_pool_freezes` heights, which must be
+/// the ones that the verifiers apply.
+///
 /// To share access to the state, wrap the returned service in a `Buffer`,
 /// or clone the returned [`ReadStateService`].
 ///
@@ -1864,6 +2000,7 @@ pub async fn init(
     config: Config,
     network: &Network,
     max_checkpoint_height: block::Height,
+    shielded_pool_freezes: ShieldedPoolFreezes,
     checkpoint_verify_concurrency_limit: usize,
 ) -> (
     BoxService<Request, Response, BoxError>,
@@ -1873,11 +2010,13 @@ pub async fn init(
     crate::service::write::WriteBlockWorkerTask,
 ) {
     let (state_service, read_only_state_service, latest_chain_tip, chain_tip_change, block_writer) =
-        StateService::new(
+        StateService::new_with_debug(
             config,
             network,
             max_checkpoint_height,
+            shielded_pool_freezes,
             checkpoint_verify_concurrency_limit,
+            false,
         )
         .await;
 
@@ -1907,14 +2046,7 @@ pub fn init_read_only(
     ),
     StateInitError,
 > {
-    let finalized_state = FinalizedState::new_with_debug(
-        &config,
-        network,
-        true,
-        #[cfg(feature = "elasticsearch")]
-        false,
-        true,
-    )?;
+    let finalized_state = FinalizedState::new_with_debug(&config, network, true, true)?;
     let (non_finalized_state_sender, non_finalized_state_receiver) =
         tokio::sync::watch::channel(NonFinalizedState::new(network, Default::default()));
 
@@ -1959,6 +2091,7 @@ pub fn spawn_init(
     config: Config,
     network: &Network,
     max_checkpoint_height: block::Height,
+    shielded_pool_freezes: ShieldedPoolFreezes,
     checkpoint_verify_concurrency_limit: usize,
 ) -> tokio::task::JoinHandle<(
     BoxService<Request, Response, BoxError>,
@@ -1973,6 +2106,7 @@ pub fn spawn_init(
             config,
             &network,
             max_checkpoint_height,
+            shielded_pool_freezes,
             checkpoint_verify_concurrency_limit,
         )
         .await
@@ -1988,10 +2122,16 @@ pub async fn init_test(
 ) -> Buffer<BoxService<Request, Response, BoxError>, Request> {
     // TODO: pass max_checkpoint_height and checkpoint_verify_concurrency limit
     //       if we ever need to test final checkpoint sent UTXO queries
-    let (state_service, _, _, _, _block_writer) =
-        StateService::new(Config::ephemeral(), network, block::Height::MAX, 0).await;
+    let (state_service, _, _, _) = arbitrary::init_committing(
+        Config::ephemeral(),
+        network,
+        block::Height::MAX,
+        ShieldedPoolFreezes::builtin(network),
+        0,
+    )
+    .await;
 
-    Buffer::new(BoxService::new(state_service), 1)
+    Buffer::new(state_service, 1)
 }
 
 /// Initializes a state service with an ephemeral [`Config`] and a buffer with a single slot,
@@ -2009,10 +2149,17 @@ pub async fn init_test_services(
 ) {
     // TODO: pass max_checkpoint_height and checkpoint_verify_concurrency limit
     //       if we ever need to test final checkpoint sent UTXO queries
-    let (state_service, read_state_service, latest_chain_tip, chain_tip_change, _block_writer) =
-        StateService::new(Config::ephemeral(), network, block::Height::MAX, 0).await;
+    let (state_service, read_state_service, latest_chain_tip, chain_tip_change) =
+        arbitrary::init_committing(
+            Config::ephemeral(),
+            network,
+            block::Height::MAX,
+            ShieldedPoolFreezes::builtin(network),
+            0,
+        )
+        .await;
 
-    let state_service = Buffer::new(BoxService::new(state_service), 1);
+    let state_service = Buffer::new(state_service, 1);
 
     (
         state_service,

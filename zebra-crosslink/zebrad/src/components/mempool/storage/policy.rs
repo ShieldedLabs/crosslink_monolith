@@ -13,12 +13,9 @@ use zebra_chain::transparent;
 // mempool transactions *before* script verification (`check::mempool_standard_input_scripts`).
 // They are re-exported here for the storage-time policy checks, so the two paths can't drift apart.
 pub(super) use zebra_consensus::transaction::check::{
-    are_inputs_standard, standard_script_kind, MAX_STANDARD_SCRIPTSIG_SIZE,
+    are_inputs_standard, standard_script_kind, MAX_STANDARD_PQ_SCRIPTSIG_SIZE,
+    MAX_STANDARD_SCRIPTSIG_SIZE, MAX_STANDARD_TX_SIGOPS, MAX_STANDARD_TX_SIZE,
 };
-
-/// Maximum number of signature operations allowed per standard transaction (zcashd `MAX_STANDARD_TX_SIGOPS`).
-/// <https://github.com/zcash/zcash/blob/v6.11.0/src/policy/policy.h#L22>
-pub(super) const MAX_STANDARD_TX_SIGOPS: u32 = 4000;
 
 /// Maximum number of public keys allowed in a standard multisig script.
 /// <https://github.com/zcash/zcash/blob/v6.11.0/src/policy/policy.cpp#L46-L48>
@@ -104,14 +101,12 @@ mod tests {
         inputs: Vec<transparent::Input>,
         outputs: Vec<transparent::Output>,
     ) -> Transaction {
-        Transaction::V4 {
+        Transaction::test_v4(
             inputs,
             outputs,
-            lock_time: LockTime::min_lock_time_timestamp(),
-            expiry_height: Height(0),
-            joinsplit_data: None,
-            sapling_shielded_data: None,
-        }
+            LockTime::min_lock_time_timestamp(),
+            Height(0),
+        )
     }
 
     /// Build a PrevOut input with the given unlock script.

@@ -43,7 +43,10 @@ impl DiskFormatUpgrade for Upgrade {
         for height in 1..=initial_tip_height.0 {
             check_cancelled(cancel_receiver)?;
 
-            let Some(block) = db.block(HashOrHeight::Height(Height(height))) else {
+            let Some(block) = db
+                .block(HashOrHeight::Height(Height(height)))
+                .expect("finalized blocks are readable")
+            else {
                 continue;
             };
             let mut actions = block
@@ -136,8 +139,6 @@ mod tests {
             &Config::ephemeral(),
             &Network::Mainnet,
             true,
-            #[cfg(feature = "elasticsearch")]
-            false,
             false,
         )
         .expect("opening an ephemeral database should succeed");

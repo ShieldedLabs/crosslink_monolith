@@ -18,7 +18,7 @@ use derive_getters::Getters;
 use derive_new::new;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee_types::{ErrorCode, ErrorObject};
-use rand::{rngs::OsRng, RngCore};
+use rand::{rand_core::UnwrapErr, rngs::SysRng, Rng};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tower::{Service, ServiceExt};
 use zcash_keys::address::Address;
@@ -33,9 +33,10 @@ use zebra_chain::{
     },
     chain_sync_status::ChainSyncStatus,
     chain_tip::ChainTip,
-    parameters::Network,
-    serialization::{DateTime32, ZcashDeserializeInto},
+    parameters::{subsidy::subsidy_is_valid, Network, NetworkUpgrade, ShieldedPoolFreezes},
+    serialization::DateTime32,
     transaction::VerifiedUnminedTx,
+    transparent::{PqFormat, PqLock, PqScheme},
     work::difficulty::{CompactDifficulty, ExpandedDifficulty},
 };
 // Required for trait method `.bytes_in_display_order()` used indirectly in Debug impl
@@ -54,13 +55,13 @@ use crate::{
     methods::types::{
         default_roots::DefaultRoots, long_poll::LongPollId, transaction::TransactionTemplate,
     },
-    server::error::OkOrError,
+    server::error::{MapError, OkOrError},
     SubmitBlockChannel,
 };
 
 use constants::{
-    CAPABILITIES_FIELD, MAX_ESTIMATED_DISTANCE_TO_NETWORK_CHAIN_TIP, MUTABLE_FIELD,
-    NONCE_RANGE_FIELD, NOT_SYNCED_ERROR_CODE,
+    CAPABILITIES_FIELD, MAX_TIME_SINCE_CHAIN_TIP, MUTABLE_FIELD, NONCE_RANGE_FIELD,
+    NOT_SYNCED_ERROR_CODE,
 };
 pub use parameters::{
     GetBlockTemplateCapability, GetBlockTemplateParameters, GetBlockTemplateRequestMode,
@@ -273,11 +274,10 @@ impl BlockTemplateResponse {
     /// Returns a new [`BlockTemplateResponse`] struct, based on the supplied arguments and defaults.
     ///
     /// The result of this method only depends on the supplied arguments and constants.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::unwrap_in_result)]
     pub(crate) fn new_internal(
         net: &Network,
-        precomputed_coinbase: Option<TransactionTemplate<amount::NegativeOrZero>>,
-        coinbase_cache: Option<CoinbaseCache>,
+        coinbase_cache: &CoinbaseCache,
         miner_params: &MinerParams,
         chain_info: &GetBlockTemplateChainInfo,
         long_poll_id: LongPollId,
@@ -286,7 +286,7 @@ impl BlockTemplateResponse {
         submit_old: Option<bool>,
         fat_pointer_to_tfc: FatPointerToTFC,
         history_root: [u8; 32],
-    ) -> Self {
+    ) -> RpcResult<Self> {
         // Determine the next block height.
         let height = chain_info
             .tip_height
@@ -295,8 +295,10 @@ impl BlockTemplateResponse {
 
         // Convert transactions into TransactionTemplates.
         #[cfg(not(test))]
-        let (mempool_tx_templates, mempool_txs): (Vec<_>, Vec<_>) =
-            mempool_txs.into_iter().map(|tx| ((&tx).into(), tx)).unzip();
+        let (mut mempool_tx_templates, mempool_txs): (
+            Vec<TransactionTemplate<NonNegative>>,
+            Vec<_>,
+        ) = mempool_txs.into_iter().map(|tx| ((&tx).into(), tx)).unzip();
 
         // Transaction selection returns transactions in an arbitrary order,
         // but Zebra's snapshot tests expect the same order every time.
@@ -306,7 +308,7 @@ impl BlockTemplateResponse {
         // Transactions that spend outputs created in the same block must appear
         // after the transactions that create those outputs.
         #[cfg(test)]
-        let (mempool_tx_templates, mempool_txs): (Vec<_>, Vec<_>) = {
+        let (mut mempool_tx_templates, mempool_txs): (Vec<_>, Vec<_>) = {
             let mut mempool_txs_with_templates: Vec<(
                 InBlockTxDependenciesDepth,
                 TransactionTemplate<amount::NonNegative>,
@@ -329,32 +331,63 @@ impl BlockTemplateResponse {
                 .unzip()
         };
 
+        // BIP 22 dependencies refer to the final, 1-based template order, not mempool order.
+        let mut transaction_indices = HashMap::with_capacity(mempool_txs.len());
+        for (index, (template, tx)) in mempool_tx_templates
+            .iter_mut()
+            .zip(&mempool_txs)
+            .enumerate()
+        {
+            template.depends = tx
+                .transaction
+                .transaction
+                .transparent_bundle()
+                .into_iter()
+                .flat_map(|bundle| bundle.prevouts())
+                .filter_map(|prevout| transaction_indices.get(prevout.hash()).copied())
+                .collect();
+            template.depends.sort_unstable();
+            template.depends.dedup();
+            transaction_indices.insert(
+                template.hash.0,
+                u16::try_from(index + 1)
+                    .expect("a 2 MB block has fewer than 65536 valid transactions"),
+            );
+        }
+
         let txs_fee = mempool_txs
             .iter()
             .map(|tx| tx.miner_fee)
             .sum::<amount::Result<Amount<NonNegative>>>()
             .expect("mempool tx fees must be non-negative");
 
-        // Prefer the long-poll precomputed coinbase, then the per-block cache, and only build (and
-        // re-prove, for a shielded address) as a last resort — caching the result so subsequent
-        // short-poll requests for the same height and fees reuse it.
-        let coinbase_txn = precomputed_coinbase
-            .or_else(|| {
-                coinbase_cache
-                    .as_ref()
-                    .and_then(|cache| cache.get(height, txs_fee))
-            })
+        let parent_nsm_value_balance = nsm_value_balance_for_next_block(net, chain_info);
+
+        // Reuse the cached coinbase for this height and fee, and only build (and re-prove, for a
+        // shielded address) as a last resort — caching the result so subsequent requests for the
+        // same height and fees reuse it.
+        let coinbase_txn = coinbase_cache
+            .get(height, txs_fee, parent_nsm_value_balance)
+            .map(RpcResult::Ok)
             .unwrap_or_else(|| {
-                let coinbase_txn =
-                    TransactionTemplate::new_coinbase(net, height, miner_params, txs_fee)
-                        .expect("valid coinbase tx");
+                let coinbase_txn = TransactionTemplate::new_coinbase_with_parent_pools(
+                    net,
+                    height,
+                    miner_params,
+                    txs_fee,
+                    parent_nsm_value_balance,
+                )
+                .map_misc_error()?;
 
-                if let Some(cache) = &coinbase_cache {
-                    cache.store(height, txs_fee, coinbase_txn.clone());
-                }
+                coinbase_cache.store(
+                    height,
+                    txs_fee,
+                    parent_nsm_value_balance,
+                    coinbase_txn.clone(),
+                );
 
-                coinbase_txn
-            });
+                Ok(coinbase_txn)
+            })?;
 
         let default_roots = DefaultRoots::from_coinbase(
             net,
@@ -383,7 +416,7 @@ impl BlockTemplateResponse {
             "creating template ... "
         );
 
-        BlockTemplateResponse {
+        Ok(BlockTemplateResponse {
             capabilities,
 
             version: CROSSLINK_BLOCK_VERSION,
@@ -421,9 +454,8 @@ impl BlockTemplateResponse {
             max_time: chain_info.max_time,
 
             submit_old,
-
             fat_pointer_to_tfc,
-        }
+        })
     }
 }
 
@@ -462,16 +494,59 @@ pub struct MinerParams {
     /// Address for receiving miner subsidy and tx fees.
     addr: Address,
 
-    /// Optional data to include in the coinbase input script.
+    /// Optional data to include in the coinbase input script, or in a V7 coinbase bundle.
     data: Option<PushValue>,
 
     /// Optional shielded memo for the miner's coinbase transaction.
     ///
     /// Applies only if [`Self::addr`] contains a shielded component.
     memo: Option<MemoBytes>,
+
+    /// The shielded pools that the coinbase transaction must not pay into.
+    pub(crate) rejected_pools: Vec<ShieldedPool>,
+
+    /// The shielded pool freezes. No block template has a component in a frozen pool.
+    pub(crate) shielded_pool_freezes: ShieldedPoolFreezes,
 }
 
-/// Builds the coinbase input data for a block Zebra constructs: the [`ZEBRA_COINBASE_MARKER`],
+pub use zebra_chain::shielded_pool::ShieldedPool;
+
+/// Returns the pool that a coinbase transaction at `height` pays an Orchard receiver into, or
+/// `None` before NU5, when it can't pay one.
+pub(crate) fn orchard_receiver_pool(net: &Network, height: block::Height) -> Option<ShieldedPool> {
+    match NetworkUpgrade::current(net, height) {
+        upgrade if upgrade >= NetworkUpgrade::Nu6_3 => Some(ShieldedPool::Ironwood),
+        upgrade if upgrade >= NetworkUpgrade::Nu5 => Some(ShieldedPool::Orchard),
+        _ => None,
+    }
+}
+
+/// Returns the pool that a coinbase transaction at `height` pays a Sapling receiver into, or
+/// `None` from NU8, when it can't pay one.
+///
+/// ZIP 219 forbids Sapling outputs in coinbase transactions from NU8.
+pub(crate) fn sapling_receiver_pool(net: &Network, height: block::Height) -> Option<ShieldedPool> {
+    (NetworkUpgrade::current(net, height) < NetworkUpgrade::Nu8).then_some(ShieldedPool::Sapling)
+}
+
+/// Returns `true` if the coinbase transaction of a block at `height` is a V7 transaction
+/// ([ZIP 248]).
+///
+/// From NU8, the coinbase is a V7 transaction, except at a height that has lockbox disbursements:
+/// a V7 coinbase states the whole funding stream as its deposit, so no V7 coinbase is valid in such
+/// a block, and an earlier version stays valid.
+///
+/// Only a V7 coinbase transaction can pay a post-quantum (PQ) P2SH receiver ([ZIP 273]), because
+/// PQ outputs are part of the V7 transparent bundle.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+/// [ZIP 273]: https://zips.z.cash/zip-0273
+pub(crate) fn coinbase_is_v7(net: &Network, height: block::Height) -> bool {
+    NetworkUpgrade::current(net, height) >= NetworkUpgrade::Nu8
+        && net.lockbox_disbursements(height).is_empty()
+}
+
+/// Builds the coinbase data for a block Zebra constructs: the [`ZEBRA_COINBASE_MARKER`],
 /// followed by the [`ZEBRA_COINBASE_SEPARATOR`] and `extra` when `extra` is non-empty.
 fn coinbase_data(extra: &[u8]) -> Vec<u8> {
     let mut bytes = ZEBRA_COINBASE_MARKER.as_bytes().to_vec();
@@ -493,6 +568,20 @@ impl MinerParams {
             .map(|addr| Address::try_from_zcash_address(net, addr))
             .ok_or(MinerParamsError::MissingAddr)??;
 
+        // Consensus rules reject an output that pays a scheme they don't define, so a block
+        // template can't pay a PQ receiver with such a scheme. `zcash_address` accepts every
+        // scheme byte, as a consumer of an address must.
+        if let Some(lock) = pq_receiver_lock(&addr) {
+            if !lock.is_defined() {
+                return Err(MinerParamsError::InvalidAddr(
+                    zcash_address::ConversionError::User(
+                        "the post-quantum receiver has a signature scheme that consensus rules \
+                         don't define",
+                    ),
+                ));
+            }
+        }
+
         // Always tag the coinbase with the Zebra marker, even without configured
         // `extra_coinbase_data`, so every block Zebra builds is identifiable. The type of
         // `extra_coinbase_data` bounds its length, so the marker, separator, and data always fit in
@@ -508,7 +597,13 @@ impl MinerParams {
             .map(|memo| MemoBytes::from_bytes(memo.as_bytes()))
             .transpose()?;
 
-        Ok(Self { addr, data, memo })
+        Ok(Self {
+            addr,
+            data,
+            memo,
+            rejected_pools: Vec::new(),
+            shielded_pool_freezes: ShieldedPoolFreezes::builtin(net),
+        })
     }
 
     /// Returns the miner address.
@@ -526,17 +621,165 @@ impl MinerParams {
         self.memo.as_ref()
     }
 
+    /// Returns the post-quantum (PQ) P2SH receiver of the miner address ([ZIP 273]), as the lock
+    /// of the PQ output that pays it, if the address has one.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    pub fn pq_receiver(&self) -> Option<PqLock> {
+        pq_receiver_lock(&self.addr)
+    }
+
+    /// Returns `true` if a coinbase transaction on `net` can pay the miner address outside `pools`
+    /// once every network upgrade that `net` schedules is active.
+    ///
+    /// An Orchard receiver is judged by the pool it is paid into from then on: the Ironwood pool,
+    /// or the Orchard pool on a network that never activates NU6.3. It can't be paid on a network
+    /// that never activates NU5. A Sapling receiver can't be paid on a network that activates NU8.
+    /// A post-quantum (PQ) P2SH receiver can be paid only on a network that activates NU8.
+    /// On a network that has not reached its NU5, NU6.3 or NU8 height yet, a coinbase transaction
+    /// can still be left without a receiver.
+    pub fn has_receiver_outside(&self, pools: &[ShieldedPool], net: &Network) -> bool {
+        let is_scheduled = |upgrade: NetworkUpgrade| upgrade.activation_height(net).is_some();
+        let orchard_pool = if is_scheduled(NetworkUpgrade::Nu6_3) {
+            Some(ShieldedPool::Ironwood)
+        } else if is_scheduled(NetworkUpgrade::Nu5) {
+            Some(ShieldedPool::Orchard)
+        } else {
+            None
+        };
+        let sapling_pool = (!is_scheduled(NetworkUpgrade::Nu8)).then_some(ShieldedPool::Sapling);
+        let pays_pq = is_scheduled(NetworkUpgrade::Nu8);
+
+        self.can_be_paid_outside(pools, orchard_pool, sapling_pool, pays_pq)
+    }
+
+    /// Returns the lowest height from which `freezes`, alone or with the `rejected_pools`, leave a
+    /// coinbase transaction on `net` without a receiver of the miner address to pay, or `None` if
+    /// they never do.
+    ///
+    /// A coinbase transaction pays into neither the frozen pools nor the rejected pools. This only
+    /// counts heights where the address has a receiver outside the rejected pools alone, so the
+    /// freezes are always part of the reason. Along with the height, it returns the pools frozen
+    /// there, and whether the `rejected_pools` are part of the reason too, because the frozen pools
+    /// alone leave a receiver.
+    pub fn first_height_frozen_pools_leave_without_receiver(
+        &self,
+        net: &Network,
+        freezes: &ShieldedPoolFreezes,
+        rejected_pools: &[ShieldedPool],
+    ) -> Option<(block::Height, Vec<ShieldedPool>, bool)> {
+        let first_freeze_height = freezes.heights().min()?;
+
+        // The receivers that a coinbase transaction can pay change only at freeze heights and at
+        // network upgrade activations.
+        let activations = net
+            .full_activation_list()
+            .into_iter()
+            .map(|(height, _)| height)
+            .filter(|height| *height > first_freeze_height);
+        let mut heights: Vec<block::Height> = freezes.heights().chain(activations).collect();
+        heights.sort();
+
+        heights.into_iter().find_map(|height| {
+            let frozen_pools = freezes.frozen_pools(height);
+            let excluded_pools: Vec<ShieldedPool> =
+                frozen_pools.iter().chain(rejected_pools).copied().collect();
+            let orchard_pool = orchard_receiver_pool(net, height);
+            let sapling_pool = sapling_receiver_pool(net, height);
+            let pays_pq = coinbase_is_v7(net, height);
+            let is_payable = |pools: &[ShieldedPool]| {
+                self.can_be_paid_outside(pools, orchard_pool, sapling_pool, pays_pq)
+            };
+
+            (is_payable(rejected_pools) && !is_payable(&excluded_pools)).then(|| {
+                let is_rejection_needed = is_payable(&frozen_pools);
+                (height, frozen_pools, is_rejection_needed)
+            })
+        })
+    }
+
+    /// Returns `true` if the miner address has a Sapling receiver, and a coinbase transaction on
+    /// `net` can't pay the address from NU8 because it has no other receiver it can pay.
+    ///
+    /// ZIP 219 forbids Sapling outputs in coinbase transactions from NU8, and asks block template
+    /// software to reject a Sapling-only miner address with a clear error. This is `false` on a
+    /// network that doesn't schedule NU8.
+    pub fn is_sapling_only(&self, net: &Network) -> bool {
+        let has_sapling_receiver = match &self.addr {
+            Address::Unified(addr) => addr.sapling().is_some(),
+            Address::Sapling(_) => true,
+            _ => false,
+        };
+
+        has_sapling_receiver
+            && NetworkUpgrade::Nu8.activation_height(net).is_some()
+            && !self.has_receiver_outside(&[], net)
+    }
+
+    /// Returns `true` if a coinbase transaction that pays an Orchard receiver into `orchard_pool`
+    /// and a Sapling receiver into `sapling_pool`, or can't pay one when its pool is `None`, and
+    /// that can pay a post-quantum (PQ) P2SH receiver if `pays_pq` is `true`, can pay the miner
+    /// address outside `pools`.
+    pub(crate) fn can_be_paid_outside(
+        &self,
+        pools: &[ShieldedPool],
+        orchard_pool: Option<ShieldedPool>,
+        sapling_pool: Option<ShieldedPool>,
+        pays_pq: bool,
+    ) -> bool {
+        let is_open = |pool: Option<ShieldedPool>| pool.is_some_and(|pool| !pools.contains(&pool));
+
+        match &self.addr {
+            Address::Unified(addr) => {
+                addr.transparent()
+                    .and_then(zcash_keys::address::TransparentReceiver::legacy)
+                    .is_some()
+                    || (addr.pq_p2sh().is_some() && pays_pq)
+                    || (addr.sapling().is_some() && is_open(sapling_pool))
+                    || (addr.orchard().is_some() && is_open(orchard_pool))
+            }
+            Address::Sapling(_) => is_open(sapling_pool),
+            // A transparent address, or an address that no coinbase transaction can pay.
+            _ => true,
+        }
+    }
+
+    /// Returns `true` if the coinbase transaction that pays these parameters can have a shielded
+    /// output, which needs a proof that takes seconds to build.
+    ///
+    /// This follows the receiver that `TransactionTemplate::new_coinbase()` pays: a unified
+    /// address falls back to its transparent receiver when it has no shielded receiver outside
+    /// the rejected pools. An Orchard receiver counts unless both of the pools that it can be paid
+    /// into are rejected, because the pool depends on the height.
+    ///
+    /// A Sapling receiver counts for the same reason, but from NU8 it isn't paid
+    /// ([ZIP 219](https://zips.z.cash/zip-0219)), so this can be `true` for a coinbase transaction
+    /// that pays a transparent receiver.
+    pub fn has_shielded_component(&self) -> bool {
+        use ShieldedPool::{Ironwood, Orchard, Sapling};
+        let rejected = |pool| self.rejected_pools.contains(&pool);
+
+        match &self.addr {
+            Address::Unified(addr) => {
+                (addr.orchard().is_some() && !(rejected(Orchard) && rejected(Ironwood)))
+                    || (addr.sapling().is_some() && !rejected(Sapling))
+            }
+            Address::Sapling(_) => !rejected(Sapling),
+            _ => false,
+        }
+    }
+
     /// Randomizes the memo.
     pub fn randomize_memo(&mut self) {
         let mut random = [0u8; 512];
-        OsRng.fill_bytes(&mut random);
+        UnwrapErr(SysRng).fill_bytes(&mut random);
         self.memo = Some(MemoBytes::from_bytes(&random).unwrap());
     }
 
     /// Randomizes the miner data, keeping the `🦓` marker prefix and separator.
     pub fn randomize_data(&mut self) {
         let mut random = [0u8; 32];
-        OsRng.fill_bytes(&mut random);
+        UnwrapErr(SysRng).fill_bytes(&mut random);
         self.data = push_value(&coinbase_data(&random));
     }
 }
@@ -547,8 +790,29 @@ impl From<Address> for MinerParams {
             addr,
             data: None,
             memo: None,
+            rejected_pools: Vec::new(),
+            shielded_pool_freezes: ShieldedPoolFreezes::default(),
         }
     }
+}
+
+/// Returns the lock of the PQ output that pays the post-quantum (PQ) P2SH receiver of `addr`, if
+/// it has one.
+///
+/// A PQ P2SH receiver selects PQ output format 0 ([ZIP 273]).
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
+fn pq_receiver_lock(addr: &Address) -> Option<PqLock> {
+    let Address::Unified(addr) = addr else {
+        return None;
+    };
+    let receiver = addr.pq_p2sh()?;
+
+    Some(PqLock {
+        format: PqFormat::ZERO,
+        scheme: PqScheme::from_u8(receiver.scheme().to_u8()),
+        commitment: *receiver.commitment(),
+    })
 }
 
 /// Errors that can occur when creating [`MinerParams`].
@@ -571,78 +835,94 @@ impl From<zcash_address::ConversionError<&'static str>> for MinerParamsError {
     }
 }
 
-/// Caches recently built coinbase transactions for the next block, keyed on `(height, fee)`.
+/// Returns the parent NSM balance when the next block's subsidy depends on it.
 ///
-/// `getblocktemplate` clients commonly short-poll (re-request without long polling), and building
-/// the coinbase to a shielded address re-runs an expensive Sapling/Orchard proof. The coinbase only
-/// depends on `(height, fees)` for a given miner configuration, so repeated requests within the
-/// same block can reuse the cached transaction instead of re-proving it on every call.
+/// Before deployment, a coinbase built ahead of time without the balance is cached under `None`.
+pub(crate) fn nsm_value_balance_for_next_block(
+    network: &Network,
+    chain_info: &GetBlockTemplateChainInfo,
+) -> Option<Amount<NonNegative>> {
+    let height = chain_info.tip_height.next().ok()?;
+    zebra_chain::parameters::subsidy::nsm_reissuance_is_active(height, network)
+        .then(|| chain_info.chain_value_pools.nsm_amount())
+}
+
+/// Caches coinbases by height, parent NSM balance, and gross transaction fees.
 ///
-/// Each `getblocktemplate` call needs two coinbase transactions at the same height: a zero-fee
-/// "fake" coinbase for ZIP-317 weight estimation, and the real coinbase with actual fees. Entries
-/// from previous heights are cleared on insert to bound memory.
+/// Shielded coinbases require expensive proofs. Keep zero-fee sizing and real-fee coinbases for
+/// the selected context, discarding old proof completions rather than evicting newer work.
+/// Gross fees remain distinct even when they round to the same miner payout.
 #[derive(Clone, Default)]
-pub(crate) struct CoinbaseCache(
-    Arc<
-        Mutex<
-            HashMap<
-                (block::Height, Amount<NonNegative>),
-                TransactionTemplate<amount::NegativeOrZero>,
-            >,
-        >,
-    >,
-);
+pub(crate) struct CoinbaseCache(Arc<Mutex<CachedCoinbases>>);
+
+/// The context selected by the latest request and its bounded fee variants.
+#[derive(Default)]
+struct CachedCoinbases {
+    context: Option<(block::Height, Option<Amount<NonNegative>>)>,
+    transactions: HashMap<Amount<NonNegative>, TransactionTemplate<amount::NegativeOrZero>>,
+}
 
 impl CoinbaseCache {
-    /// Returns the cached coinbase transaction if it was built for `height` and `fee`.
+    /// Selects the context before a template starts constructing either coinbase.
+    fn select(&self, height: block::Height, parent_nsm_value_balance: Option<Amount<NonNegative>>) {
+        let mut cache = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.context != Some((height, parent_nsm_value_balance)) {
+            cache.context = Some((height, parent_nsm_value_balance));
+            cache.transactions.clear();
+        }
+    }
+
+    /// Returns a built fee variant without reviving a superseded template's context.
     fn get(
         &self,
         height: block::Height,
         fee: Amount<NonNegative>,
+        parent_nsm_value_balance: Option<Amount<NonNegative>>,
     ) -> Option<TransactionTemplate<amount::NegativeOrZero>> {
-        self.0
+        let cache = self
+            .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&(height, fee))
-            .cloned()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.context != Some((height, parent_nsm_value_balance)) {
+            return None;
+        }
+        cache.transactions.get(&fee).cloned()
     }
 
-    /// Stores `coinbase` as the cached transaction for `height` and `fee`.
+    /// Stores a completed build only if its height and parent balance are still selected.
     fn store(
         &self,
         height: block::Height,
         fee: Amount<NonNegative>,
+        parent_nsm_value_balance: Option<Amount<NonNegative>>,
         coinbase: TransactionTemplate<amount::NegativeOrZero>,
     ) {
-        let mut map = self
+        let mut cache = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        // Evict entries from previous heights so the map stays bounded.
-        map.retain(|&(h, _), _| h == height);
-        // Only 2 entries are ever useful (zero-fee fake + current real-fee coinbase), but mempool
-        // fee churn can accumulate stale entries within a block. Cap at 4 to stay well above the
-        // useful set while preventing unbounded growth. When evicting, preserve the zero-fee sizing
-        // coinbase — losing it recreates the churn this cache exists to prevent.
-        if !map.contains_key(&(height, fee)) && map.len() >= 4 {
+        if *cache
+            .context
+            .get_or_insert((height, parent_nsm_value_balance))
+            != (height, parent_nsm_value_balance)
+        {
+            return;
+        }
+        let map = &mut cache.transactions;
+        // Fee churn must not evict the zero-fee sizing coinbase or grow the cache without bound.
+        if !map.contains_key(&fee) && map.len() >= 4 {
             let evict_key = map
                 .keys()
                 .copied()
-                .find(|&(_, f)| f != Amount::<NonNegative>::zero());
+                .find(|&f| f != Amount::<NonNegative>::zero());
             if let Some(key) = evict_key {
                 map.remove(&key);
             }
         }
-        map.insert((height, fee), coinbase);
-    }
-
-    /// Discards all cached coinbases, forcing the next request to rebuild them.
-    fn clear(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        map.insert(fee, coinbase);
     }
 }
 
@@ -655,6 +935,14 @@ where
 {
     /// Miner parameters, including the miner address, data, and memo.
     miner_params: Option<MinerParams>,
+
+    /// The shielded pools that no coinbase transaction this handler builds pays into. Kept apart
+    /// from the miner parameters, which can be missing and can be replaced.
+    rejected_pools: Vec<ShieldedPool>,
+
+    /// The shielded pool freezes, kept apart from the miner parameters like
+    /// [`Self::rejected_pools`].
+    shielded_pool_freezes: ShieldedPoolFreezes,
 
     /// The chain verifier, used for submitting blocks.
     block_verifier_router: BlockVerifierRouter,
@@ -683,15 +971,37 @@ where
         block_verifier_router: BlockVerifierRouter,
         sync_status: SyncStatus,
         mined_block_sender: Option<mpsc::Sender<(block::Hash, block::Height)>>,
+        rejected_pools: Vec<ShieldedPool>,
     ) -> Self {
         Self {
-            miner_params: MinerParams::new(net, conf).ok(),
+            miner_params: MinerParams::new(net, conf).ok().map(|mut miner_params| {
+                miner_params.rejected_pools = rejected_pools.clone();
+                miner_params
+            }),
+            rejected_pools,
+            shielded_pool_freezes: ShieldedPoolFreezes::builtin(net),
             block_verifier_router,
             sync_status,
             mined_block_sender: mined_block_sender
                 .unwrap_or(SubmitBlockChannel::default().sender()),
             coinbase_cache: CoinbaseCache::default(),
         }
+    }
+
+    /// Sets the shielded pool freezes, which default to the built-in freeze heights of the
+    /// network.
+    ///
+    /// Call this before the handler builds a template: it doesn't clear the coinbase transaction
+    /// cache.
+    pub fn with_shielded_pool_freezes(
+        mut self,
+        shielded_pool_freezes: ShieldedPoolFreezes,
+    ) -> Self {
+        self.shielded_pool_freezes = shielded_pool_freezes;
+        if let Some(miner_params) = &mut self.miner_params {
+            miner_params.shielded_pool_freezes = shielded_pool_freezes;
+        }
+        self
     }
 
     /// Returns the miner parameters, including the address, data, and memo.
@@ -703,7 +1013,9 @@ where
     ///
     /// Used by the regtest `generatetoaddress` RPC to mine to a caller-specified
     /// address on a cloned handler, without changing the configured default.
-    pub fn set_miner_params(&mut self, miner_params: MinerParams) {
+    pub fn set_miner_params(&mut self, mut miner_params: MinerParams) {
+        miner_params.rejected_pools = self.rejected_pools.clone();
+        miner_params.shielded_pool_freezes = self.shielded_pool_freezes;
         self.miner_params = Some(miner_params);
         // Cached coinbases pay the previous miner address, and this handler shares
         // its cache with the handler it was cloned from. Detach to a fresh cache so
@@ -740,8 +1052,10 @@ where
         if let Some(miner_params) = &mut self.miner_params {
             miner_params.randomize_data();
             miner_params.randomize_memo();
-            // The cached coinbase was built with the previous data, so it's now stale.
-            self.coinbase_cache.clear();
+            // The cached coinbases were built with the previous data, and the cache is shared with
+            // the handler this one was cloned from. Detach from it, so neither handler can serve a
+            // coinbase built for the other's data.
+            self.coinbase_cache = CoinbaseCache::default();
         }
     }
 }
@@ -809,9 +1123,16 @@ pub fn check_parameters(parameters: &Option<GetBlockTemplateParameters>) -> RpcR
 /// Attempts to validate block proposal against all of the server's
 /// usual acceptance rules (except proof-of-work).
 ///
-/// Returns a [`GetBlockTemplateResponse`].
-pub async fn validate_block_proposal<BlockVerifierRouter, Tip, SyncStatus>(
+/// Returns a [`GetBlockTemplateResponse`], rejecting invalid proposals before verification
+/// when their mandatory payouts do not match the current parent's contextual subsidy.
+///
+/// # Errors
+///
+/// Returns an RPC error if Zebra is not synced, the contextual state query fails or times out,
+/// or the verifier cannot accept the request.
+pub async fn validate_block_proposal<BlockVerifierRouter, ReadState, Tip, SyncStatus>(
     mut block_verifier_router: BlockVerifierRouter,
+    read_state: ReadState,
     block_proposal_bytes: Vec<u8>,
     net: &Network,
     latest_chain_tip: Tip,
@@ -823,12 +1144,28 @@ where
         + Send
         + Sync
         + 'static,
+    BlockVerifierRouter::Future: Send,
+    ReadState: Service<
+            zebra_state::ReadRequest,
+            Response = zebra_state::ReadResponse,
+            Error = zebra_state::BoxError,
+        > + Clone
+        + Send
+        + Sync
+        + 'static,
+    ReadState::Future: Send,
     Tip: ChainTip + Clone + Send + Sync + 'static,
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
 {
     check_synced_to_tip(net, latest_chain_tip, sync_status)?;
 
-    let block: Block = match block_proposal_bytes.zcash_deserialize_into() {
+    // Large blocks decode their transactions on Rayon, so keep that off the async executor.
+    let block = tokio::task::spawn_blocking(move || {
+        Block::zcash_deserialize_parallel(&mut block_proposal_bytes.as_slice())
+    })
+    .await
+    .map_misc_error()?;
+    let block: Block = match block {
         Ok(block) => block,
         Err(parse_error) => {
             tracing::info!(
@@ -843,6 +1180,40 @@ where
             .into());
         }
     };
+
+    let height = block.coinbase_height();
+    // A caller-controlled pre-reissuance height must not bypass the parent/height preflight.
+    if net.nsm_reissuance_height().is_some() {
+        let chain_info = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            fetch_chain_info(read_state),
+        )
+        .await
+        .map_misc_error()??;
+
+        // The reserve and scheduled subsidy both belong to this exact parent and next height.
+        if block.header.previous_block_hash != chain_info.tip_hash
+            || chain_info.tip_height.next().ok() != height
+        {
+            return Ok(BlockProposalResponse::rejected(
+                "invalid proposal",
+                "proposal does not extend the current chain tip".into(),
+            )
+            .into());
+        }
+
+        let subsidy = zebra_chain::parameters::subsidy::block_subsidy_with_parent_pools(
+            chain_info.tip_height.next().map_misc_error()?,
+            net,
+            chain_info.chain_value_pools,
+        )
+        .map_misc_error()?;
+        if let Err(error) = subsidy_is_valid(&block, net, subsidy) {
+            return Ok(BlockProposalResponse::rejected("invalid proposal", error.into()).into());
+        }
+        // Contextual verification still checks payouts and total fees after transaction
+        // verification, including when the chain reorganizes after this snapshot.
+    }
 
     let block_verifier_router_response = block_verifier_router
         .ready()
@@ -868,7 +1239,8 @@ where
 
 /// Returns an error if Zebra is not synced to the consensus chain tip.
 /// Returns early with `Ok(())` if Proof-of-Work is disabled on the provided `network`.
-/// This error might be incorrect if the local clock is skewed.
+/// Mainnet also requires a recent tip; this check can fail if the local clock is skewed.
+/// PoW test networks still require synchronization, but may restart mining after a long stall.
 pub fn check_synced_to_tip<Tip, SyncStatus>(
     network: &Network,
     latest_chain_tip: Tip,
@@ -878,21 +1250,20 @@ where
     Tip: ChainTip + Clone + Send + Sync + 'static,
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
 {
-    if network.is_a_test_network() {
+    if network.disable_pow() {
         return Ok(());
     }
 
-    // The tip estimate may not be the same as the one coming from the state
-    // but this is ok for an estimate
-    let (estimated_distance_to_chain_tip, local_tip_height) = latest_chain_tip
-        .estimate_distance_to_network_chain_tip(network)
+    let (local_tip_height, local_tip_time) = latest_chain_tip
+        .best_tip_height_and_block_time()
         .ok_or_misc_error("no chain tip available yet")?;
+    let time_since_tip = chrono::Utc::now() - local_tip_time;
 
     if !sync_status.is_close_to_tip()
-        || estimated_distance_to_chain_tip > MAX_ESTIMATED_DISTANCE_TO_NETWORK_CHAIN_TIP
+        || (matches!(network, Network::Mainnet) && time_since_tip > MAX_TIME_SINCE_CHAIN_TIP)
     {
         tracing::info!(
-            ?estimated_distance_to_chain_tip,
+            ?time_since_tip,
             ?local_tip_height,
             "Zebra has not synced to the chain tip. \
              Hint: check your network connection, clock, and time zone settings."
@@ -902,7 +1273,7 @@ where
             NOT_SYNCED_ERROR_CODE.code(),
             format!(
                 "Zebra has not synced to the chain tip, \
-                 estimated distance: {estimated_distance_to_chain_tip:?}, \
+                 time since tip: {time_since_tip:?}, \
                  local tip: {local_tip_height:?}. \
                  Hint: check your network connection, clock, and time zone settings."
             ),

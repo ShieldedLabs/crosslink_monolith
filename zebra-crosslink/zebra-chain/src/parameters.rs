@@ -18,6 +18,7 @@ mod genesis;
 pub mod slashfork;
 mod network;
 mod network_upgrade;
+mod shielded_pool_freeze;
 mod transaction;
 
 #[cfg(any(test, feature = "proptest-impl"))]
@@ -26,7 +27,14 @@ pub mod arbitrary;
 pub use genesis::*;
 pub use slashfork::{shipped_slashforks, SlashForkConfig, SlashForkSchedule};
 pub use network::{is_crosslink_testnet, magic::Magic, subsidy, testnet, Network, NetworkKind};
+
+#[cfg(any(test, feature = "proptest-impl"))]
+pub use network::test_networks;
 pub use network_upgrade::*;
+pub use shielded_pool_freeze::{
+    FreezeHeightSource, ShieldedPoolFreeze, ShieldedPoolFreezeError, ShieldedPoolFreezeHeights,
+    ShieldedPoolFreezes,
+};
 pub use transaction::*;
 
 #[cfg(test)]

@@ -44,8 +44,6 @@ fn fixture() -> (
     let finalized_state = FinalizedState::new(
         &Config::ephemeral(),
         &network,
-        #[cfg(feature = "elasticsearch")]
-        false,
     ).expect("opening an ephemeral database should succeed");
     finalized_state.set_finalized_value_pool(ValueBalance::<NonNegative>::fake_populated_pool());
 

@@ -90,7 +90,14 @@ impl ExportChainCmd {
         let (_, max_checkpoint_height) =
             zebra_consensus::router::init_checkpoint_list(config.consensus.clone(), network);
         let (_state, read_state, _latest_chain_tip, _chain_tip_change, _block_writer) =
-            zebra_state::init(state_config, network, max_checkpoint_height, 0).await;
+            zebra_state::init(
+                state_config,
+                network,
+                max_checkpoint_height,
+                zebra_chain::parameters::ShieldedPoolFreezes::builtin(network),
+                0,
+            )
+            .await;
 
         let prefix = read_state.chain_prefix(self.height.map(Height))?;
         crate::crosslink::chain_prefix::write_prefix_file(&network.crosslink_parameters(), &prefix, self.bft, &self.output)

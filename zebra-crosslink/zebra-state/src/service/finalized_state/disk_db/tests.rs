@@ -122,7 +122,7 @@ mod wal_fuzz {
         time::{Duration, Instant},
     };
 
-    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand::{seq::{IndexedRandom, SliceRandom}, Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use zebra_chain::parameters::Network;
 
@@ -156,7 +156,7 @@ mod wal_fuzz {
         rng.fill_bytes(&mut key);
         // Runs of one random byte: the logs keep values as written, so they grow at full size,
         // while flushed tables compress them away and the disk does not fill with them.
-        let value = vec![rng.gen::<u8>(); len];
+        let value = vec![rng.random::<u8>(); len];
         db.put_cf(&cf, key, value).expect("write succeeds");
     }
 
@@ -174,7 +174,7 @@ mod wal_fuzz {
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
@@ -190,14 +190,14 @@ mod wal_fuzz {
 
         let mut families: Vec<&str> = STATE_COLUMN_FAMILIES_IN_CODE.to_vec();
         families.shuffle(&mut rng);
-        let busy_n = rng.gen_range(1..=3);
+        let busy_n = rng.random_range(1..=3);
         let (busy, quiet) = families.split_at(busy_n);
-        let mut pinning: Vec<&str> = quiet.iter().copied().filter(|_| rng.gen_bool(0.3)).collect();
+        let mut pinning: Vec<&str> = quiet.iter().copied().filter(|_| rng.random_bool(0.3)).collect();
         if pinning.is_empty() {
-            pinning.push(quiet[rng.gen_range(0..quiet.len())]);
+            pinning.push(quiet[rng.random_range(0..quiet.len())]);
         }
         for cf_name in &pinning {
-            let len = rng.gen_range(1..=4096);
+            let len = rng.random_range(1..=4096);
             put_random(&db, cf_name, len, &mut rng);
         }
         let (first_logs, _) = write_ahead_logs(db.path());
@@ -205,17 +205,17 @@ mod wal_fuzz {
         let pinned = *first_logs.last().expect("the quiet writes are in a log");
 
         let cap = DiskDb::MAX_TOTAL_WAL_BYTES;
-        let target = cap + rng.gen_range(256..=512) * MIB;
-        let quiet_every = rng.gen_range(16..=1024);
+        let target = cap + rng.random_range(256..=512) * MIB;
+        let quiet_every = rng.random_range(16..=1024);
         let (mut written, mut puts, mut peak) = (0, 0u64, 0);
         while written < target {
-            let len = rng.gen_range(1024..=256 * 1024);
-            put_random(&db, busy[rng.gen_range(0..busy.len())], len, &mut rng);
+            let len = rng.random_range(1024..=256 * 1024);
+            put_random(&db, busy[rng.random_range(0..busy.len())], len, &mut rng);
             written += len as u64;
             puts += 1;
-            if rng.gen_range(0..quiet_every) == 0 {
-                let len = rng.gen_range(1..=4096);
-                put_random(&db, quiet[rng.gen_range(0..quiet.len())], len, &mut rng);
+            if rng.random_range(0..quiet_every) == 0 {
+                let len = rng.random_range(1..=4096);
+                put_random(&db, quiet[rng.random_range(0..quiet.len())], len, &mut rng);
             }
             if puts % 64 == 0 {
                 peak = peak.max(write_ahead_logs(db.path()).1);
@@ -248,7 +248,7 @@ mod wal_fuzz {
 mod reuse_fuzz {
     use std::path::{Path, PathBuf};
 
-    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand::{seq::{IndexedRandom, SliceRandom}, Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use semver::Version;
     use zebra_chain::parameters::Network;
@@ -300,7 +300,7 @@ mod reuse_fuzz {
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
 
@@ -313,7 +313,7 @@ mod reuse_fuzz {
         for case in 0..24 {
             let temp = tempfile::tempdir().unwrap();
             let base = temp.path().to_owned();
-            let cache_dir: PathBuf = match rng.gen_range(0..2) {
+            let cache_dir: PathBuf = match rng.random_range(0..2) {
                 0 => base.clone(),
                 _ => {
                     std::fs::create_dir_all(base.join("sub")).unwrap();
@@ -324,17 +324,17 @@ mod reuse_fuzz {
             let old_path = config.db_path(STATE_DATABASE_KIND, current.major - 1, &network);
             let new_path = config.db_path(STATE_DATABASE_KIND, current.major, &network);
 
-            let old_version = Version::new(current.major - 1, rng.gen_range(0..8), rng.gen_range(0..3));
-            let mut old_rows: Vec<(Vec<u8>, Vec<u8>)> = (0..rng.gen_range(0..64))
+            let old_version = Version::new(current.major - 1, rng.random_range(0..8), rng.random_range(0..3));
+            let mut old_rows: Vec<(Vec<u8>, Vec<u8>)> = (0..rng.random_range(0..64))
                 .map(|_| {
-                    let key: Vec<u8> = (0..rng.gen_range(1..=16)).map(|_| rng.gen::<u8>()).collect();
-                    let value: Vec<u8> = (0..rng.gen_range(0..=256)).map(|_| rng.gen::<u8>()).collect();
+                    let key: Vec<u8> = (0..rng.random_range(1..=16)).map(|_| rng.random::<u8>()).collect();
+                    let value: Vec<u8> = (0..rng.random_range(0..=256)).map(|_| rng.random::<u8>()).collect();
                     (key, value)
                 })
                 .collect();
             old_rows.sort();
             old_rows.dedup_by(|a, b| a.0 == b.0);
-            let old_there = rng.gen_bool(0.75);
+            let old_there = rng.random_bool(0.75);
             if old_there {
                 write_db(&old_path, &old_rows);
                 let version_path = config.version_file_path(STATE_DATABASE_KIND, current.major - 1, &network);
@@ -377,4 +377,212 @@ mod reuse_fuzz {
         }
         assert!(moved_cases > 0, "seed {seed}: no case moved a database");
     }
+}
+
+/// Check that held locks are told apart from other I/O errors, using the messages
+/// RocksDB writes on each platform.
+#[test]
+fn lock_holder_matches_rocksdb_lock_messages() {
+    use super::LockHolder;
+
+    let _init_guard = zebra_test::init();
+
+    let cases = [
+        (
+            "IO error: While lock file: /state/LOCK: Resource temporarily unavailable",
+            Some(LockHolder::OtherProcess),
+        ),
+        (
+            "IO error: While lock file: /state/LOCK: Permission denied",
+            Some(LockHolder::OtherProcess),
+        ),
+        (
+            "IO error: Failed to create lock file: C:\\state\\LOCK: The process cannot access \
+             the file because it is being used by another process.\r\n",
+            Some(LockHolder::OtherProcess),
+        ),
+        (
+            "IO error: lock hold by current process, acquire time 1761209419 acquiring thread \
+             139890000000000: /state/LOCK: No locks available",
+            Some(LockHolder::ThisProcess),
+        ),
+        (
+            "IO error: While lock file: /state/LOCK: No locks available",
+            None,
+        ),
+        (
+            "IO error: Failed to create lock file: C:\\state\\LOCK: Access is denied.\r\n",
+            None,
+        ),
+        (
+            "IO error: while open a file for lock: /state/LOCK: Is a directory",
+            None,
+        ),
+        (
+            "IO error: No space left on device: While appending to file: /state/000001.log",
+            None,
+        ),
+    ];
+
+    for (message, expected) in cases {
+        assert_eq!(DiskDb::lock_holder(message), expected, "{message}");
+    }
+}
+
+/// Check that real RocksDB open errors are classified by who holds the lock.
+#[test]
+fn open_errors_distinguish_lock_holders_from_io_errors() {
+    use super::LockHolder;
+
+    let _init_guard = zebra_test::init();
+
+    let dir = tempfile::tempdir().expect("temporary directory is writable");
+    let mut opts = rocksdb::Options::default();
+    opts.create_if_missing(true);
+
+    let db_path = dir.path().join("db");
+    let _db = DB::open(&opts, &db_path).expect("new database opens in an empty directory");
+    let lock_error = DB::open(&opts, &db_path)
+        .expect_err("second open fails because the first instance holds the lock");
+    let holder = DiskDb::lock_holder(lock_error.as_ref());
+
+    if cfg!(windows) {
+        // RocksDB on Windows has no per-process lock table, so a second open in this
+        // process fails like an open in another process. The system message is
+        // localized, so only English installations are classified as a held lock.
+        assert!(
+            lock_error.as_ref().contains("Failed to create lock file"),
+            "{lock_error}"
+        );
+        assert!(
+            matches!(holder, Some(LockHolder::OtherProcess) | None),
+            "{lock_error}"
+        );
+    } else {
+        assert_eq!(holder, Some(LockHolder::ThisProcess), "{lock_error}");
+    }
+
+    let blocked_path = dir.path().join("blocked");
+    std::fs::create_dir_all(blocked_path.join("LOCK")).expect("temporary directory is writable");
+    let io_error = DB::open(&opts, &blocked_path)
+        .expect_err("open fails because the lock file path is a directory");
+    assert_eq!(io_error.kind(), rocksdb::ErrorKind::IOError, "{io_error}");
+    assert_eq!(DiskDb::lock_holder(io_error.as_ref()), None, "{io_error}");
+}
+
+/// Check that a read-only secondary removes its temporary directory once its last clone is
+/// dropped, and leaves the primary database in place.
+#[test]
+fn read_only_secondary_removes_its_directory_on_drop() {
+    use zebra_chain::parameters::Network;
+
+    use crate::{
+        constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
+        Config,
+    };
+
+    let _init_guard = zebra_test::init();
+
+    let cache_dir = tempfile::tempdir().expect("temporary directory is writable");
+    let config = Config {
+        cache_dir: cache_dir.path().to_path_buf(),
+        ephemeral: false,
+        ..Config::default()
+    };
+    let network = Network::Mainnet;
+    let version = state_database_format_version_in_code();
+    let open = |read_only| {
+        DiskDb::new(
+            &config,
+            STATE_DATABASE_KIND,
+            &version,
+            &network,
+            [],
+            read_only,
+        )
+        .expect("database opens in a fresh cache directory")
+    };
+
+    let primary = open(false);
+    let secondary = open(true);
+    let secondary_path = secondary
+        .secondary_dir
+        .as_ref()
+        .expect("read-only instances have a secondary directory")
+        .path()
+        .to_path_buf();
+    assert!(secondary_path.exists());
+
+    drop(secondary.clone());
+    assert!(
+        secondary_path.exists(),
+        "dropping a clone must keep the secondary directory"
+    );
+
+    drop(secondary);
+    assert!(
+        !secondary_path.exists(),
+        "secondary directory {secondary_path:?} was not removed"
+    );
+    assert!(
+        primary.path().exists(),
+        "dropping a secondary must keep the primary database"
+    );
+}
+
+/// Check that `get_db_open_file_limit` splits the descriptors remaining after
+/// `RESERVED_FILE_COUNT` and saturates safely on small or very large inputs.
+#[test]
+fn get_db_open_file_limit_handles_bounds_and_saturation() {
+    let _init_guard = zebra_test::init();
+
+    assert_eq!(DiskDb::get_db_open_file_limit(0), 0);
+    assert_eq!(
+        DiskDb::get_db_open_file_limit(DiskDb::RESERVED_FILE_COUNT - 1),
+        0
+    );
+    assert_eq!(
+        DiskDb::get_db_open_file_limit(DiskDb::RESERVED_FILE_COUNT),
+        0
+    );
+    assert_eq!(
+        DiskDb::get_db_open_file_limit(DiskDb::MIN_OPEN_FILE_LIMIT),
+        (DiskDb::MIN_OPEN_FILE_LIMIT - DiskDb::RESERVED_FILE_COUNT) / 2
+    );
+    assert_eq!(
+        DiskDb::get_db_open_file_limit(DiskDb::IDEAL_OPEN_FILE_LIMIT),
+        8_168
+    );
+    assert_eq!(DiskDb::get_db_open_file_limit(65_536), 32_744);
+    assert_eq!(
+        DiskDb::get_db_open_file_limit(u64::MAX),
+        (u64::MAX - DiskDb::RESERVED_FILE_COUNT) / 2
+    );
+}
+
+/// Check that `IDEAL_OPEN_FILE_LIMIT` fits in `c_int`, leaves ample headroom for
+/// RocksDB and network/RPC sockets, and serves as the overflow fallback for huge OS limits.
+#[test]
+fn ideal_open_file_limit_fits_c_int_with_headroom() {
+    let _init_guard = zebra_test::init();
+
+    const {
+        assert!(DiskDb::IDEAL_OPEN_FILE_LIMIT >= 16_384);
+        assert!(DiskDb::IDEAL_OPEN_FILE_LIMIT > DiskDb::MIN_OPEN_FILE_LIMIT);
+    }
+
+    let db_share = DiskDb::get_db_open_file_limit(DiskDb::IDEAL_OPEN_FILE_LIMIT);
+    let socket_share = DiskDb::IDEAL_OPEN_FILE_LIMIT - DiskDb::RESERVED_FILE_COUNT - db_share;
+
+    assert!(db_share >= 8_000);
+    assert!(socket_share >= 8_000);
+
+    let ideal_c_int: std::ffi::c_int = db_share
+        .try_into()
+        .expect("ideal DB open file limit fits in a c_int");
+    let huge_db_limit: std::ffi::c_int = DiskDb::get_db_open_file_limit(u64::MAX)
+        .try_into()
+        .unwrap_or(ideal_c_int);
+
+    assert_eq!(huge_db_limit, ideal_c_int);
 }

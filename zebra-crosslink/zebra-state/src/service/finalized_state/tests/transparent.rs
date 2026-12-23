@@ -83,15 +83,15 @@ fn intra_block_self_spend_chain_in_finalized_state() {
         hash: transaction::Hash([0x00; 32]),
         index: 0,
     };
-    let t0 = Arc::new(Transaction::V1 {
-        inputs: vec![Input::PrevOut {
+    let t0 = Arc::new(Transaction::test_v1(
+        vec![Input::PrevOut {
             outpoint: existing_outpoint,
             unlock_script: Script::new(&[]),
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![Output::new(value, address.script())],
-        lock_time: LockTime::unlocked(),
-    });
+        vec![Output::new(value, address.script())],
+        LockTime::unlocked(),
+    ));
     let t0_hash = t0.hash();
 
     // T1 spends T0's output and creates V back to A.
@@ -99,15 +99,15 @@ fn intra_block_self_spend_chain_in_finalized_state() {
         hash: t0_hash,
         index: 0,
     };
-    let t1 = Arc::new(Transaction::V1 {
-        inputs: vec![Input::PrevOut {
+    let t1 = Arc::new(Transaction::test_v1(
+        vec![Input::PrevOut {
             outpoint: t0_output_outpoint,
             unlock_script: Script::new(&[]),
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![Output::new(value, address.script())],
-        lock_time: LockTime::unlocked(),
-    });
+        vec![Output::new(value, address.script())],
+        LockTime::unlocked(),
+    ));
 
     // Synthetic block. The header is a dummy from zebra-test (round-tripped); the writer
     // doesn't validate the header — only the transactions and the block height matter.
@@ -130,6 +130,7 @@ fn intra_block_self_spend_chain_in_finalized_state() {
         new_outputs,
         transaction_hashes,
         pos_payout: false,
+        received_time: None,
     };
     let finalized = FinalizedBlock::from_checkpoint_verified(
         CheckpointVerifiedBlock(semantically_verified),
@@ -183,8 +184,12 @@ fn intra_block_self_spend_chain_in_finalized_state() {
         &spent_utxos_by_outpoint,
         &spent_utxos_by_out_loc,
         #[cfg(feature = "indexer")]
-        &HashMap::new(),
+        &HashMap::from([
+            (existing_outpoint, existing_output_location),
+            (t0_output_outpoint, t0_output_location),
+        ]),
         address_balances,
+        HashMap::new(),
     );
 
     // Write the batch and confirm the final on-disk balance matches the consensus value

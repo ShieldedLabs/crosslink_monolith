@@ -199,15 +199,15 @@ fn finalizer_addresses_in_chains<'a>(
 /// The first address `actions` carry for each identity in `missing` on the chain `chain_id`, in
 /// action order. Resolved identities are removed from `missing`; scanning stops once it is empty.
 /// Addresses whose stamp fails there are ignored ([`FinalizerAddress::checked_identity`]).
-pub(crate) fn first_verified_addresses<'a>(
+pub(crate) fn first_verified_addresses(
     chain_id: &[u8; 32],
-    actions: impl IntoIterator<Item = &'a StakingAction>,
+    actions: impl IntoIterator<Item = impl std::borrow::Borrow<StakingAction>>,
     missing: &mut HashSet<PubKeyID>,
 ) -> HashMap<PubKeyID, FinalizerAddress> {
     let mut found = HashMap::new();
     for address in actions
         .into_iter()
-        .flat_map(staking_action_finalizer_addresses)
+        .flat_map(|action| staking_action_finalizer_addresses(std::borrow::Borrow::borrow(&action)))
         .flatten()
     {
         if missing.is_empty() {
@@ -380,8 +380,6 @@ mod finalizer_address_tests {
         let state = FinalizedState::new(
             &Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         )
         .expect("opening an ephemeral database should succeed");
         let (a, b) = (address(1), address(2));
@@ -406,17 +404,14 @@ mod finalizer_address_tests {
         let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_419200_BYTES
             .zcash_deserialize_into()
             .unwrap();
-        block.transactions.push(Arc::new(Transaction::VCrosslink {
-            network_upgrade: NetworkUpgrade::Nu6,
-            lock_time: LockTime::unlocked(),
-            expiry_height: Height(0),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            sapling_shielded_data: None,
-            orchard_shielded_data: None,
-            ironwood_shielded_data: None,
-            staking_action: Some(action),
-        }));
+        block.transactions.push(Arc::new(Transaction::test_v7_with_staking(
+            NetworkUpgrade::Nu8,
+            Vec::new(),
+            Vec::new(),
+            LockTime::unlocked(),
+            Height(0),
+            Some(action),
+        )));
         let block = ContextuallyVerifiedBlock::test_with_zero_spent_utxos(Arc::new(block));
 
         let mut chain = Chain::new(
@@ -438,8 +433,6 @@ mod finalizer_address_tests {
         let state = FinalizedState::new(
             &Config::ephemeral(),
             &Network::Mainnet,
-            #[cfg(feature = "elasticsearch")]
-            false,
         )
         .expect("opening an ephemeral database should succeed");
         let (a, b, c) = (address(1), address(2), address(3));

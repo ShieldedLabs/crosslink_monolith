@@ -12,15 +12,15 @@
 //! - the cached [`Chain`] or [`NonFinalizedState`], and
 //! - the shared finalized [`ZebraDb`] reference.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 
 use zebra_chain::{
-    block::{self, Block, Height},
+    block::{self, Block, Height, SerializedBlock},
     block_info::BlockInfo,
     serialization::ZcashSerialize as _,
-    transaction::{self, Transaction},
+    transaction::{self, SerializedTransaction, Transaction},
     transparent::{self, Utxo},
 };
 
@@ -29,9 +29,9 @@ use crate::{
     service::{
         finalized_state::ZebraDb,
         non_finalized_state::{Chain, NonFinalizedState},
-        read::tip,
+        read::{find, tip},
     },
-    HashOrHeight,
+    BlockReadError, BoxError, HashOrHeight, ReadResponse,
 };
 
 #[cfg(feature = "indexer")]
@@ -39,11 +39,13 @@ use crate::request::Spend;
 
 /// Returns the [`Block`] with [`block::Hash`] or
 /// [`Height`], if it exists in the non-finalized `chains` or finalized `db`.
+///
+/// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
 pub fn any_block<'a, C: AsRef<Chain> + 'a>(
     mut chains: impl Iterator<Item = &'a C>,
     db: &ZebraDb,
     hash_or_height: HashOrHeight,
-) -> Option<Arc<Block>> {
+) -> Result<Option<Arc<Block>>, BlockReadError> {
     // # Correctness
     //
     // Since blocks are the same in the finalized and non-finalized state, we
@@ -52,12 +54,18 @@ pub fn any_block<'a, C: AsRef<Chain> + 'a>(
     chains
         .find_map(|c| c.as_ref().block(hash_or_height))
         .map(|contextual| contextual.block.clone())
-        .or_else(|| db.block(hash_or_height))
+        .map_or_else(|| db.block(hash_or_height), |block| Ok(Some(block)))
 }
 
 /// Returns the [`Block`] with [`block::Hash`] or
 /// [`Height`], if it exists in the non-finalized `chain` or finalized `db`.
-pub fn block<C>(chain: Option<C>, db: &ZebraDb, hash_or_height: HashOrHeight) -> Option<Arc<Block>>
+///
+/// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+pub fn block<C>(
+    chain: Option<C>,
+    db: &ZebraDb,
+    hash_or_height: HashOrHeight,
+) -> Result<Option<Arc<Block>>, BlockReadError>
 where
     C: AsRef<Chain>,
 {
@@ -66,11 +74,13 @@ where
 
 /// Returns the [`Block`] with [`block::Hash`] or
 /// [`Height`], if it exists in the non-finalized `chain` or finalized `db`.
+///
+/// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
 pub fn block_and_size<C>(
     chain: Option<C>,
     db: &ZebraDb,
     hash_or_height: HashOrHeight,
-) -> Option<(Arc<Block>, usize)>
+) -> Result<Option<(Arc<Block>, usize)>, BlockReadError>
 where
     C: AsRef<Chain>,
 {
@@ -86,7 +96,31 @@ where
             let size = contextual.block.zcash_serialize_to_vec().unwrap().len();
             (contextual.block.clone(), size)
         })
-        .or_else(|| db.block_and_size(hash_or_height))
+        .map_or_else(
+            || db.block_and_size(hash_or_height),
+            |block| Ok(Some(block)),
+        )
+}
+
+/// Returns the serialized [`Block`] with [`block::Hash`] or
+/// [`Height`], if it exists in the non-finalized `chain` or finalized `db`.
+pub fn raw_block<C>(
+    chain: Option<C>,
+    db: &ZebraDb,
+    hash_or_height: HashOrHeight,
+) -> Result<Option<SerializedBlock>, BlockReadError>
+where
+    C: AsRef<Chain>,
+{
+    // Non-finalized blocks have no stored bytes, so they are serialized from memory.
+    if let Some(contextual) = chain
+        .as_ref()
+        .and_then(|chain| chain.as_ref().block(hash_or_height))
+    {
+        return Ok(Some(SerializedBlock::from(contextual.block.as_ref())));
+    }
+
+    db.serialized_block(hash_or_height)
 }
 
 /// Returns the [`block::Header`] with [`block::Hash`] or
@@ -109,6 +143,42 @@ where
         .and_then(|chain| chain.as_ref().block(hash_or_height))
         .map(|contextual| contextual.block.header.clone())
         .or_else(|| db.block_header(hash_or_height))
+}
+
+/// Returns the [`ReadResponse::BlockHeader`] for `hash_or_height` from `best_chain` or `db`.
+pub(crate) fn block_header_response<C>(
+    best_chain: Option<C>,
+    db: &ZebraDb,
+    hash_or_height: HashOrHeight,
+) -> Result<ReadResponse, BoxError>
+where
+    C: AsRef<Chain> + Clone,
+{
+    let height = hash_or_height
+        .height_or_else(|hash| find::height_by_hash(best_chain.clone(), db, hash))
+        .ok_or_else(|| BoxError::from("block hash or height not found"))?;
+
+    let hash = hash_or_height
+        .hash_or_else(|height| find::hash_by_height(best_chain.clone(), db, height))
+        .ok_or_else(|| BoxError::from("block hash or height not found"))?;
+
+    let next_height = height.next()?;
+    let next_block_hash = find::hash_by_height(best_chain.clone(), db, next_height);
+
+    let header = block_header(best_chain, db, height.into()).ok_or_else(|| {
+        if db.is_read_only() {
+            BoxError::from("block hash or height not found")
+        } else {
+            BoxError::from(BlockReadError::CorruptBlock { height })
+        }
+    })?;
+
+    Ok(ReadResponse::BlockHeader {
+        header,
+        hash,
+        height,
+        next_block_hash,
+    })
 }
 
 /// Returns the [`Transaction`] with [`transaction::Hash`], if it exists in the
@@ -161,6 +231,104 @@ where
     Some(MinedTx::new(tx, height, confirmations, time, tip_hash))
 }
 
+/// Returns the transparent outputs spent by the non-coinbase legacy and post-quantum inputs of the
+/// block with `hash_or_height`, keyed by the [`OutPoint`](transparent::OutPoint) that spends them,
+/// if the block exists in the non-finalized `chain` or finalized `db`.
+///
+/// Used by the `getblock` RPC at verbosity 3 to fill in each input's prevout and the
+/// transaction fee.
+///
+/// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
+///
+/// # Correctness
+///
+/// The block and all of its spent outputs are read from the same `chain`/`db` snapshot, so the
+/// prevouts are consistent with the block.
+///
+/// A spent output that cannot be found (for example, an input of a side-chain block that spends
+/// an output not in the best chain) is omitted from the map. Callers must treat a missing
+/// outpoint as "prevout unknown", not as an error.
+///
+/// Coinbase transactions spend no outputs, so they contribute nothing to the map.
+///
+/// # Performance
+///
+/// Spent outputs are deleted from the finalized UTXO set, so an output already spent in the
+/// finalized chain is recovered by reading its whole parent transaction. Each distinct parent
+/// transaction is read at most once, so this is `O(distinct spent parent transactions)` reads —
+/// the same cost as resolving the prevouts individually, but in a single state request under one
+/// snapshot.
+///
+/// UTXO lookups only help for a non-finalized block: its spent outputs are still in the
+/// non-finalized chain's created UTXOs or the finalized UTXO set. A finalized block skips them
+/// and reads the parent transactions directly.
+pub fn spent_outputs_for_block<C>(
+    chain: Option<C>,
+    db: &ZebraDb,
+    hash_or_height: HashOrHeight,
+) -> Result<Option<HashMap<transparent::OutPoint, Utxo>>, BlockReadError>
+where
+    C: AsRef<Chain>,
+{
+    let chain = chain.as_ref();
+    let Some(block) = block(chain, db, hash_or_height)? else {
+        return Ok(None);
+    };
+
+    // The finalized tip can only advance between these reads, which can only turn a UTXO hit
+    // into a parent read, never the reverse.
+    let is_finalized = match (block.coinbase_height(), db.finalized_tip_height()) {
+        (Some(height), Some(finalized_tip)) => height <= finalized_tip,
+        _ => false,
+    };
+
+    let mut spent_outputs = HashMap::new();
+
+    // Outpoints missing from the UTXO set, grouped by parent so each parent is read once,
+    // used, and dropped before the next one is read.
+    let mut by_parent: HashMap<transaction::Hash, Vec<transparent::OutPoint>> = HashMap::new();
+
+    for tx in block.transactions.iter().filter(|tx| !tx.is_coinbase()) {
+        for outpoint in tx.spent_outpoints() {
+            let unspent = if is_finalized {
+                None
+            } else {
+                utxo(chain, db, outpoint)
+            };
+            if let Some(utxo) = unspent {
+                spent_outputs.insert(outpoint, utxo);
+            } else {
+                by_parent.entry(outpoint.hash).or_default().push(outpoint);
+            }
+        }
+    }
+
+    for (parent_hash, outpoints) in by_parent {
+        let Some((parent_tx, height, _)) = transaction(chain, db, parent_hash) else {
+            continue;
+        };
+        let from_coinbase = parent_tx.is_coinbase();
+
+        // Post-quantum outputs follow the legacy outputs, as in `transparent::created_utxo`.
+        // Each list is converted once per parent, not once per spend.
+        let outputs = parent_tx.outputs();
+        let pq_outputs = parent_tx.pq_outputs();
+        for outpoint in outpoints {
+            let index = outpoint.index as usize;
+            let utxo = match outputs.get(index) {
+                Some(output) => Utxo::new(output.clone(), height, from_coinbase),
+                None => match pq_outputs.get(index - outputs.len()) {
+                    Some(output) => Utxo::new_pq(*output, height, from_coinbase),
+                    None => continue,
+                },
+            };
+            spent_outputs.insert(outpoint, utxo);
+        }
+    }
+
+    Ok(Some(spent_outputs))
+}
+
 /// Returns a [`AnyTx`] for a [`Transaction`] with [`transaction::Hash`],
 /// if one exists in any chain in `chains` or finalized `db`.
 /// The first chain in `chains` must be the best chain.
@@ -210,6 +378,20 @@ pub fn any_transaction<'a>(
     } else {
         let block_hash = containing_chain?.block(height.into())?.hash;
         Some(AnyTx::Side((tx, block_hash)))
+    }
+}
+
+/// Returns the serialized [`Transaction`] with [`transaction::Hash`], if it exists in any
+/// chain in `chains` or the finalized `db`.
+pub fn any_raw_transaction<'a>(
+    mut chains: impl Iterator<Item = &'a Arc<Chain>>,
+    db: &ZebraDb,
+    hash: transaction::Hash,
+) -> Result<Option<SerializedTransaction>, BlockReadError> {
+    // Non-finalized transactions have no stored bytes, so they are serialized from memory.
+    match chains.find_map(|chain| chain.transaction(hash)) {
+        Some((tx, _height, _time)) => Ok(Some(SerializedTransaction::from(tx.as_ref()))),
+        None => db.serialized_transaction(hash),
     }
 }
 

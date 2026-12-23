@@ -11,19 +11,19 @@ use bincode::Options;
 use serde_big_array::BigArray;
 
 use zebra_chain::{
-    amount::NonNegative,
+    amount::{Amount, NonNegative},
     block::Height,
     block_info::BlockInfo,
     history_tree::{HistoryTreeError, NonEmptyHistoryTree},
     parameters::{Network, NetworkKind},
     primitives::zcash_history,
-    value_balance::ValueBalance,
+    value_balance::{ValueBalance, SERIALIZED_SIZE},
 };
 
 use crate::service::finalized_state::disk_format::{FromDisk, IntoDisk};
 
 impl IntoDisk for ValueBalance<NonNegative> {
-    type Bytes = [u8; 72];
+    type Bytes = [u8; SERIALIZED_SIZE];
 
     fn as_bytes(&self) -> Self::Bytes {
         self.to_bytes()
@@ -162,60 +162,61 @@ impl FromDisk for HistoryTreeParts {
 }
 
 impl IntoDisk for BlockInfo {
-    type Bytes = Vec<u8>;
+    type Bytes = [u8; SERIALIZED_SIZE + 4];
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.value_pools()
-            .as_bytes()
-            .iter()
-            .copied()
-            .chain(self.size().to_le_bytes().iter().copied())
-            .collect()
+        let mut bytes = [0; SERIALIZED_SIZE + 4];
+        bytes[..4].copy_from_slice(&self.size().to_le_bytes());
+        bytes[4..].copy_from_slice(&self.value_pools().to_bytes());
+        bytes
     }
 }
 
 impl FromDisk for BlockInfo {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        // A record is a serialized `ValueBalance` followed by a 4-byte block size, so its
-        // length identifies the pool layout that wrote it. `ValueBalance` grew as pools were
-        // added: 40 bytes (pre-Crosslink), 56 bytes (Crosslink staking pools), 64 bytes
-        // (+ the NU6.3 ironwood pool) and 72 bytes (+ finalizer rewards). The open ranges keep this
-        // forward-compatible with any longer record a later version writes.
-        //
-        // NOTE: upstream's 52-byte layout (48-byte pool, ironwood at bytes[40..48]) is absent
-        // on purpose -- Crosslink writes `staking_delegated` at that offset, so a 52-byte record
-        // would be misread. See `ValueBalance::from_bytes`.
-        match bytes.as_ref().len() {
-            // Crosslink with ironwood and finalizer rewards: 72-byte pool + 4-byte size.
-            76.. => {
-                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes.as_ref()[0..72])
-                    .expect("must work for 72 bytes");
+        let bytes = bytes.as_ref();
+
+        // Crosslink and v30 store the size before the complete pool record.
+        // Legacy layouts leave newer pools zero; ignore forward-compatible trailing bytes.
+        match bytes.len() {
+            92.. => {
                 let size =
-                    u32::from_le_bytes(bytes.as_ref()[72..76].try_into().expect("must be 4 bytes"));
-                BlockInfo::new(value_pools, size)
+                    u32::from_le_bytes(bytes[..4].try_into().expect("size occupies four bytes"));
+                let pools = ValueBalance::from_bytes(&bytes[4..92])
+                    .expect("stored record contains valid nonnegative pools");
+
+                BlockInfo::new(pools, size)
             }
-            // Crosslink with ironwood: 64-byte pool + 4-byte size.
             68.. => {
-                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes.as_ref()[0..64])
-                    .expect("must work for 64 bytes");
                 let size =
-                    u32::from_le_bytes(bytes.as_ref()[64..68].try_into().expect("must be 4 bytes"));
-                BlockInfo::new(value_pools, size)
+                    u32::from_le_bytes(bytes[..4].try_into().expect("size occupies four bytes"));
+                let pools = ValueBalance::from_bytes(&bytes[4..68])
+                    .expect("stored v30 record contains valid nonnegative pools");
+
+                BlockInfo::new(pools, size)
             }
-            // Legacy Crosslink records: 56-byte pool (staking, no ironwood) + 4-byte size.
             60.. => {
-                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes.as_ref()[0..56])
-                    .expect("must work for 56 bytes");
-                let size =
-                    u32::from_le_bytes(bytes.as_ref()[56..60].try_into().expect("must be 4 bytes"));
+                let mut value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes[..48])
+                    .expect("must work for 48 bytes");
+                let size = u32::from_le_bytes(bytes[48..52].try_into().expect("must be 4 bytes"));
+                let nsm = Amount::from_bytes(bytes[52..60].try_into().expect("must be 8 bytes"))
+                    .expect("stored NSM balance must be a valid nonnegative amount");
+                value_pools.set_nsm_amount(nsm);
                 BlockInfo::new(value_pools, size)
             }
-            // Pre-Crosslink records: 40-byte pool + 4-byte size.
+            // v28: 48-byte pool + 4-byte size.
+            52.. => {
+                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes[0..48])
+                    .expect("must work for 48 bytes");
+                let size = u32::from_le_bytes(bytes[48..52].try_into().expect("must be 4 bytes"));
+                BlockInfo::new(value_pools, size)
+            }
+            // Pre-NU6.3 records (exactly 44 bytes; the arms above already took every NU6.3 and
+            // NU7 record).
             44.. => {
-                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes.as_ref()[0..40])
+                let value_pools = ValueBalance::<NonNegative>::from_bytes(&bytes[0..40])
                     .expect("must work for 40 bytes");
-                let size =
-                    u32::from_le_bytes(bytes.as_ref()[40..44].try_into().expect("must be 4 bytes"));
+                let size = u32::from_le_bytes(bytes[40..44].try_into().expect("must be 4 bytes"));
                 BlockInfo::new(value_pools, size)
             }
             _ => panic!("invalid format"),

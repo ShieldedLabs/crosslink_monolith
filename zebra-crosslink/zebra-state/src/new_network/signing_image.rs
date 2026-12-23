@@ -382,7 +382,7 @@ impl<F: Files> AtomicBlockStore for SigningImageStore<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, RngCore, SeedableRng};
+    use rand::{Rng, RngExt, SeedableRng};
     use rand_chacha::ChaCha20Rng;
 
     const KEY: [u8; 32] = [1; 32];
@@ -448,11 +448,11 @@ mod tests {
             for (file, out) in self.files.iter().zip(&mut after.files) {
                 let mut bytes = file.durable.clone();
                 for op in &file.pending {
-                    match (op, rng.gen_range(0..3)) {
+                    match (op, rng.random_range(0..3)) {
                         (_, 0) => {}
                         (SimOp::Write(at, data), 1) => {
                             for (i, piece) in data.chunks(16).enumerate() {
-                                if rng.gen_bool(0.5) {
+                                if rng.random_bool(0.5) {
                                     apply(&mut bytes, &SimOp::Write(at + 16 * i as u64, piece.to_vec()));
                                 }
                             }
@@ -515,18 +515,18 @@ mod tests {
 
     /// Ordered, disjoint, nonempty ranges of `size`, some adjacent; sometimes the whole image.
     fn random_ranges(rng: &mut ChaCha20Rng, size: usize) -> Vec<Range<usize>> {
-        if rng.gen_range(0..8) == 0 {
+        if rng.random_range(0..8) == 0 {
             return vec![0..size];
         }
         let mut ranges = Vec::new();
         let mut at = 0;
         while at < size && ranges.len() < 6 {
-            let start = if rng.gen_bool(0.3) { at } else { rng.gen_range(at..size) };
-            let max_len = rng.gen_range(1..=size);
-            let end = rng.gen_range(start + 1..=size.min(start + max_len));
+            let start = if rng.random_bool(0.3) { at } else { rng.random_range(at..size) };
+            let max_len = rng.random_range(1..=size);
+            let end = rng.random_range(start + 1..=size.min(start + max_len));
             ranges.push(start..end);
             at = end;
-            if rng.gen_bool(0.4) {
+            if rng.random_bool(0.4) {
                 break;
             }
         }
@@ -542,7 +542,7 @@ mod tests {
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let cases: u64 = std::env::var("CROSSLINK_FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(64);
         // P-066 observes the simulated store's inputs and outputs. Only random test data is traced.
@@ -555,11 +555,11 @@ mod tests {
         let (mut confirmed, mut came_back_new, mut came_back_old, mut redone) = (0, 0, 0, 0);
         for case in 0..cases {
             let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let size = rng.gen_range(1..600);
+            let size = rng.random_range(1..600);
             let mut store = SigningImageStore::new(SimFiles::default(), KEY, size);
             let mut committed: Option<Vec<u8>> = loaded(&mut store).unwrap();
             assert_eq!(committed, None);
-            for step in 0..rng.gen_range(1..80) {
+            for step in 0..rng.random_range(1..80) {
                 let context = format!("seed {seed} case {case} step {step}");
                 let old = committed.clone();
                 let mut next = old.clone().unwrap_or_else(|| vec![0; size]);
@@ -567,9 +567,9 @@ mod tests {
                 for range in &changed {
                     rng.fill_bytes(&mut next[range.clone()]);
                 }
-                let crash_now = rng.gen_range(0..3) == 0;
+                let crash_now = rng.random_range(0..3) == 0;
                 if crash_now {
-                    store.files.fail_at = Some(store.files.ops + rng.gen_range(1..12));
+                    store.files.fail_at = Some(store.files.ops + rng.random_range(1..12));
                 }
                 let result = store.replace_regions(&next, &changed);
                 match &result {
@@ -606,7 +606,7 @@ mod tests {
                         redone += 1;
                     }
                     committed = back;
-                } else if rng.gen_range(0..10) == 0 {
+                } else if rng.random_range(0..10) == 0 {
                     let files = store.files.clone();
                     store = SigningImageStore::new(files, KEY, size);
                     assert_eq!(loaded(&mut store).unwrap(), committed, "{context}: reopened");

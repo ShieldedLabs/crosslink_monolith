@@ -90,6 +90,7 @@ impl DiskFormatUpgrade for Upgrade {
                     // parsing is slow.
                     let (block, size) = db
                         .block_and_size(HashOrHeight::Height(height))
+                        .expect("block info reconstruction requires complete stored block bodies")
                         .expect("block info should be in the database");
 
                     // Load the utxos for all the transactions inputs in the block.
@@ -98,23 +99,24 @@ impl DiskFormatUpgrade for Upgrade {
                     let mut utxos = HashMap::new();
                     let mut address_balance_changes = HashMap::new();
                     for tx in &block.transactions {
-                        for input in tx.inputs() {
-                            if let Some(outpoint) = input.outpoint() {
-                                let (tx, h, _) = db
-                                    .transaction(outpoint.hash)
-                                    .expect("transaction should be in the database");
-                                let output = tx
-                                    .outputs()
-                                    .get(outpoint.index as usize)
-                                    .expect("output should exist");
+                        // Legacy and post-quantum inputs spend from the one UTXO set.
+                        for outpoint in tx.spent_outpoints() {
+                            let (tx, h, _) = db
+                                .transaction(outpoint.hash)
+                                .expect("transaction should be in the database");
 
-                                let utxo = Utxo {
-                                    output: output.clone(),
-                                    height: h,
-                                    from_coinbase: tx.is_coinbase(),
-                                };
-                                utxos.insert(outpoint, utxo);
-                            }
+                            // Only a coinbase transaction is first in its block, and
+                            // `created_utxo` reads nothing else from the index.
+                            let tx_index_in_block = if tx.is_coinbase() { 0 } else { 1 };
+                            let utxo = transparent::created_utxo(
+                                &tx,
+                                outpoint.index,
+                                h,
+                                tx_index_in_block,
+                            )
+                            .expect("output should exist")
+                            .utxo;
+                            utxos.insert(outpoint, utxo);
                         }
 
                         for output in tx.outputs() {
@@ -163,8 +165,7 @@ impl DiskFormatUpgrade for Upgrade {
             // Get the data loaded from the parallel iterator
             let (block, size, utxos, address_balance_changes) = match load_result {
                 LoadResult::HasInfo(prev_value_pool) => {
-                    // BlockInfo already stored; we just need the its value pool
-                    // then skip the block
+                    // BlockInfo already stored; reuse its value pool and skip the block.
                     value_pool = prev_value_pool;
                     continue;
                 }
@@ -176,16 +177,17 @@ impl DiskFormatUpgrade for Upgrade {
                 } => (block, size, utxos, address_balance_changes),
             };
 
+            let deferred_pool_balance_change =
+                calculate_deferred_pool_balance_change(height, &network, value_pool)
+                    .expect("the finalized block has a valid subsidy and lockbox disbursement");
+
+            let block_value_pool_change = block
+                .chain_value_pool_change(&utxos, deferred_pool_balance_change, &network, value_pool)
+                .expect("the finalized block has valid transaction and NSM balance changes");
+
             // Add this block's value pool changes to the total value pool.
             value_pool = value_pool
-                .add_chain_value_pool_change(
-                    block
-                        .chain_value_pool_change(
-                            &utxos,
-                            calculate_deferred_pool_balance_change(height, &network),
-                        )
-                        .unwrap_or_default(),
-                )
+                .add_chain_value_pool_change(block_value_pool_change)
                 .expect("value pool change should not overflow");
 
             let mut batch = DiskWriteBatch::new();

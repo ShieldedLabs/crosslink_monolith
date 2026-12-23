@@ -61,7 +61,13 @@ ENV CARGO_TARGET_DIR=${CARGO_TARGET_DIR}
 FROM deps AS tests
 SHELL ["/bin/bash", "-xo", "pipefail", "-c"]
 
+# The tests run `cargo` again when the container starts, and zebrad reads SHORT_SHA at
+# compile time, so cargo rebuilds zebrad if the value differs from the image build. Keeping
+# it in the environment avoids that rebuild, which would drop the commit from zebrad's
+# version and its Sentry release name. Cargo treats an empty value as changed on every
+# build, so the build here and entrypoint.sh unset it when it's empty.
 ARG SHORT_SHA
+ENV SHORT_SHA=${SHORT_SHA}
 ARG FEATURES
 ENV FEATURES=${FEATURES}
 
@@ -112,7 +118,7 @@ COPY --link --chown=${UID}:${GID} ./ ${HOME}
 
 # Build Zebra test binaries using nextest, but don't run them.
 # This also copies the necessary binaries to /usr/local/bin.
-RUN [ -n "${SHORT_SHA}" ] && export SHORT_SHA="${SHORT_SHA}" || true; \
+RUN [ -n "${SHORT_SHA}" ] || unset SHORT_SHA; \
     cargo nextest run --locked --release --no-run --features "${FEATURES}" && \
     # Copy binaries to standard location
     cp ${CARGO_TARGET_DIR}/release/zebrad /usr/local/bin && \
@@ -124,8 +130,13 @@ RUN [ -n "${SHORT_SHA}" ] && export SHORT_SHA="${SHORT_SHA}" || true; \
     chown -R ${UID}:${GID} ${CARGO_HOME} && \
     chown -R ${UID}:${GID} ${CARGO_TARGET_DIR}
 
-# Copy the lightwalletd binary and source files to be able to run tests
-COPY --link --from=electriccoinco/lightwalletd:v0.4.17 /usr/local/bin/lightwalletd /usr/local/bin/
+# Copy the lightwalletd binary and source files to be able to run tests.
+#
+# This must be a lightwalletd release that can parse the transaction versions in
+# the blocks the tests sync: v6 transactions (version group ID 0xD884B698) were
+# introduced by NU6.3, so anything older than v0.5.0 stalls at the NU6.3
+# activation height and the lightwalletd tests time out.
+COPY --link --from=electriccoinco/lightwalletd:v0.5.3 /usr/local/bin/lightwalletd /usr/local/bin/
 
 COPY --link --chown=${UID}:${GID} ./docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
@@ -152,11 +163,21 @@ ARG CARGO_TARGET_DIR
 # Strip absolute build paths from the binary so it doesn't depend on the build layout.
 ENV RUSTFLAGS="--remap-path-prefix=${HOME}=/zebra --remap-path-prefix=${CARGO_HOME}=/cargo"
 
+# The target cache mount is shared by every build on the builder, from any
+# branch. Cargo treats a workspace crate as fresh when its sources are older than
+# its cached artifacts, and a checkout is often older than a build that another
+# branch ran in the meantime, so this build could link, or entirely reuse, crates
+# compiled from someone else's sources. So the workspace crates are always
+# rebuilt here and only third-party dependencies, which cargo keys by version,
+# come from the cache. `sharing=locked` keeps another build from writing to the
+# target directory between the clean, the build and the copy. That only holds
+# against builds that also lock it, so the cache has its own `id` instead of
+# sharing one with builds that still use the shared mount of older Dockerfiles.
 RUN --mount=type=bind,source=tower-batch-control,target=tower-batch-control \
     --mount=type=bind,source=tower-fallback,target=tower-fallback \
     --mount=type=bind,source=zebra-chain,target=zebra-chain \
     --mount=type=bind,source=zebra-consensus,target=zebra-consensus \
-    --mount=type=bind,source=zebra-crosslink,target=zebra-crosslink \
+    --mount=type=bind,source=zebra-fuzz/fuzz,target=zebra-fuzz/fuzz \
     --mount=type=bind,source=zebra-network,target=zebra-network \
     --mount=type=bind,source=zebra-node-services,target=zebra-node-services \
     --mount=type=bind,source=zebra-rpc,target=zebra-rpc \
@@ -167,9 +188,16 @@ RUN --mount=type=bind,source=tower-batch-control,target=tower-batch-control \
     --mount=type=bind,source=zebrad,target=zebrad \
     --mount=type=bind,source=Cargo.toml,target=Cargo.toml \
     --mount=type=bind,source=Cargo.lock,target=Cargo.lock \
-    --mount=type=cache,target=${CARGO_TARGET_DIR} \
+    --mount=type=cache,id=zebra-release-target,target=${CARGO_TARGET_DIR},sharing=locked \
     --mount=type=cache,target=${CARGO_HOME} \
     [ -n "${SHORT_SHA}" ] && export SHORT_SHA="${SHORT_SHA}" || true; \
+    # Clean the production crates mounted above; zebra-fuzz/fuzz is mounted
+    # for workspace discovery but is not built by --package zebrad.
+    cargo clean --release \
+        --package tower-batch-control --package tower-fallback --package zebra-chain \
+        --package zebra-consensus --package zebra-network --package zebra-node-services \
+        --package zebra-rpc --package zebra-script --package zebra-state \
+        --package zebra-test --package zebra-utils --package zebrad && \
     cargo build --locked --release --features "${FEATURES}" --package zebrad --bin zebrad && \
     cp ${CARGO_TARGET_DIR}/release/zebrad /usr/local/bin
 
@@ -241,32 +269,3 @@ CMD ["zebrad"]
 # - with mining enabled using S-nomp and `nheqminer`.
 #
 # We can add further functionality to this stage for further purposes.
-
-# zcashd-compat runtime image: the runtime image plus the hash-pinned zcashd
-# wallet sidecar (and its RPC client) from the ZcashFoundation/zcashd
-# `zebra-compat` release, for the supervised sidecar configuration
-# (`zebrad start --zcashd-compat` with `manage_zcashd = true`).
-#
-# The sidecar release only ships x86_64 Linux binaries, so this stage is
-# amd64-only (CI already builds non-`runtime` targets for amd64 only).
-# Override the ARGs to bake in a different sidecar release.
-FROM runtime AS runtime-zcashd-compat
-
-ARG ZCASHD_COMPAT_ARCHIVE_URL="https://github.com/ZcashFoundation/zcashd/releases/download/zebra-compat-v1.1.0/zcashd-zebra-compat-v1.1.0-linux-x86_64.tar.gz"
-ARG ZCASHD_COMPAT_ARCHIVE_SHA256="92f47c6ff84a99cf6c911f47c03d70d4a5181870cdc87dcb49036d1d4c346567"
-
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-# ca-certificates is needed for the HTTPS download: curl is installed above
-# with --no-install-recommends, which skips it.
-RUN apt-get -q update && \
-    apt-get -q install -y --no-install-recommends \
-    ca-certificates=20250419 \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/log/* /var/cache/ldconfig/aux-cache \
-    && curl -fsSL "${ZCASHD_COMPAT_ARCHIVE_URL}" -o /tmp/zcashd.tar.gz \
-    && echo "${ZCASHD_COMPAT_ARCHIVE_SHA256}  /tmp/zcashd.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/zcashd.tar.gz -C /tmp ./bin/zcashd ./bin/zcash-cli \
-    && install -m 0755 /tmp/bin/zcashd /tmp/bin/zcash-cli /usr/local/bin/ \
-    && rm -rf /tmp/zcashd.tar.gz /tmp/bin \
-    && /usr/local/bin/zcashd --version \
-    && /usr/local/bin/zcash-cli --version

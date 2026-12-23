@@ -8,7 +8,7 @@ use hex::FromHex;
 
 use crate::{
     block::Block,
-    parameters::{Network, NetworkUpgrade},
+    parameters::{test_networks, Network, NetworkUpgrade},
     serialization::ZcashDeserializeInto,
     sprout::{commitment::NoteCommitment, tests::test_vectors, tree},
 };
@@ -79,7 +79,7 @@ fn incremental_roots() {
 
 #[test]
 fn incremental_roots_with_blocks() -> Result<()> {
-    for network in Network::iter() {
+    for network in test_networks::public() {
         incremental_roots_with_blocks_for_network(network)?;
     }
     Ok(())
@@ -111,7 +111,7 @@ fn incremental_roots_with_blocks_for_network(network: Network) -> Result<()> {
     for transaction in genesis_block.transactions.iter() {
         for sprout_note_commitment in transaction.sprout_note_commitments() {
             note_commitment_tree
-                .append(*sprout_note_commitment)
+                .append(sprout_note_commitment)
                 .expect("we should not be able to fill up the tree");
         }
     }
@@ -148,7 +148,7 @@ fn incremental_roots_with_blocks_for_network(network: Network) -> Result<()> {
     for transaction in next_block.transactions.iter() {
         for sprout_note_commitment in transaction.sprout_note_commitments() {
             note_commitment_tree
-                .append(*sprout_note_commitment)
+                .append(sprout_note_commitment)
                 .expect("test vector is correct");
             appended_count += 1;
         }

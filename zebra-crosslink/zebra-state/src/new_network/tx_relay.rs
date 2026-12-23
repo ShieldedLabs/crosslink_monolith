@@ -295,8 +295,9 @@ mod tests {
         // A transaction longer than any block is refused (by our cap, and by zebra's decoder,
         // which reads at most MAX_BLOCK_BYTES)...
         let mut huge = txs.iter().rev().find(|tx| !tx.outputs().is_empty()).unwrap().clone();
-        let output = huge.outputs()[0].clone();
-        huge.outputs_mut().extend(std::iter::repeat_n(output, MAX_TX_BYTES / 20));
+        let mut outputs = huge.outputs();
+        outputs.extend(std::iter::repeat_n(outputs[0].clone(), MAX_TX_BYTES / 20));
+        huge.set_outputs(outputs);
         let huge_bytes = huge.zcash_serialize_to_vec().unwrap();
         assert!(huge_bytes.len() > MAX_TX_BYTES);
         let mut huge_body = 1u16.to_le_bytes().to_vec();
@@ -411,8 +412,9 @@ mod tests {
     /// [`MAX_TX_BYTES`].
     fn grown_tx(base: Index, extra: usize) -> Transaction {
         let mut tx: Transaction = (*base.get(&TXS_WITH_OUTPUTS)).clone();
-        let output = tx.outputs()[0].clone();
-        tx.outputs_mut().extend(std::iter::repeat_n(output, extra));
+        let mut outputs = tx.outputs();
+        outputs.extend(std::iter::repeat_n(outputs[0].clone(), extra));
+        tx.set_outputs(outputs);
         tx
     }
 

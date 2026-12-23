@@ -1,7 +1,7 @@
 //! Seeded, deterministic workloads: a stream of blocks, each a list of staking actions and the
 //! PoS total it pays. Every model and the reference run the same stream.
 
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::model::{BondId, FinId};
@@ -265,7 +265,7 @@ impl Spec {
         let weights: Vec<f64> = (0..self.finalizers).map(|i| 1.0 / ((i + 1) as f64).powf(self.zipf)).collect();
         let wsum: f64 = weights.iter().sum();
         let pick_finalizer = |rng: &mut ChaCha20Rng| {
-            let mut x = rng.gen::<f64>() * wsum;
+            let mut x = rng.random::<f64>() * wsum;
             for (i, w) in weights.iter().enumerate() {
                 x -= w;
                 if x <= 0.0 {
@@ -274,7 +274,7 @@ impl Spec {
             }
             self.finalizers - 1
         };
-        let count = |rng: &mut ChaCha20Rng, rate: f64| rate.floor() as u32 + u32::from(rng.gen::<f64>() < rate.fract());
+        let count = |rng: &mut ChaCha20Rng, rate: f64| rate.floor() as u32 + u32::from(rng.random::<f64>() < rate.fract());
 
         let mut active: Vec<(BondId, FinId)> = Vec::new();
         let mut next_bond: BondId = 0;
@@ -293,7 +293,7 @@ impl Spec {
                 _ => count(&mut rng, self.creates_per_block),
             };
             for _ in 0..creates {
-                let amount = if lone { 1 } else { 10u64.pow(rng.gen_range(self.denom_exp.0..=self.denom_exp.1)) };
+                let amount = if lone { 1 } else { 10u64.pow(rng.random_range(self.denom_exp.0..=self.denom_exp.1)) };
                 let finalizer = pick_finalizer(&mut rng);
                 actions.push(Action::Create { bond: next_bond, amount, finalizer });
                 active.push((next_bond, finalizer));
@@ -304,7 +304,7 @@ impl Spec {
                     if active.is_empty() {
                         break;
                     }
-                    let i = rng.gen_range(0..active.len());
+                    let i = rng.random_range(0..active.len());
                     let to = pick_finalizer(&mut rng);
                     active[i].1 = to;
                     actions.push(Action::Redelegate { bond: active[i].0, to });
@@ -330,7 +330,7 @@ impl Spec {
                     if active.is_empty() {
                         break;
                     }
-                    let i = rng.gen_range(0..active.len());
+                    let i = rng.random_range(0..active.len());
                     actions.push(Action::Unbond { bond: active.swap_remove(i).0 });
                 }
                 if self.slash_every.is_some_and(|n| h % n == 0) {
@@ -345,9 +345,9 @@ impl Spec {
             }
             let base = match self.pos_pattern {
                 PosPattern::Constant => self.pos_total,
-                PosPattern::Noise => (self.pos_total as f64 * pos_rng.gen_range(0.0..2.0)) as u64,
+                PosPattern::Noise => (self.pos_total as f64 * pos_rng.random_range(0.0..2.0)) as u64,
                 PosPattern::Spikes => {
-                    if pos_rng.gen::<f64>() < 0.01 {
+                    if pos_rng.random::<f64>() < 0.01 {
                         self.pos_total * 100
                     } else {
                         self.pos_total
@@ -355,14 +355,14 @@ impl Spec {
                 }
                 PosPattern::Halvings => self.pos_total >> (4 * h / self.blocks.max(1)),
                 PosPattern::Sparse => {
-                    if pos_rng.gen::<f64>() < 0.1 {
+                    if pos_rng.random::<f64>() < 0.1 {
                         self.pos_total * 10
                     } else {
                         0
                     }
                 }
             };
-            let (pos_total, gated) = if rng.gen::<f64>() < self.gate_burn {
+            let (pos_total, gated) = if rng.random::<f64>() < self.gate_burn {
                 (0, base)
             } else if let Some(n) = self.lump_every {
                 pending_lump += base;

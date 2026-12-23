@@ -19,7 +19,7 @@ use bond_accel::runner::{run, trace, trace_with, Report};
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{apply_action, resolve_conversions, Action, Block};
 use bond_accel::{Absence, BankEarns, Commission, Dust, Participation, Policy};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 /// MAX_MONEY, 21 million coins of 10^8 zats.
@@ -177,22 +177,22 @@ fn lifecycle(seed: u64, blocks_n: u32) -> Vec<Block> {
     for h in 0..blocks_n {
         let mut a = Vec::new();
         let mut touched = std::collections::BTreeSet::new();
-        for _ in 0..rng.gen_range(0..5) {
-            match rng.gen_range(0..12) {
+        for _ in 0..rng.random_range(0..5) {
+            match rng.random_range(0..12) {
                 0..=3 => {
-                    a.push(Action::Create { bond: next, amount: 10u64.pow(rng.gen_range(0..12)), finalizer: rng.gen_range(0..16) });
+                    a.push(Action::Create { bond: next, amount: 10u64.pow(rng.random_range(0..12)), finalizer: rng.random_range(0..16) });
                     touched.insert(next);
                     live.push(next);
                     next += 1;
                 }
                 4 if !live.is_empty() => {
-                    let b = live[rng.gen_range(0..live.len())];
+                    let b = live[rng.random_range(0..live.len())];
                     if touched.insert(b) {
-                        a.push(Action::Redelegate { bond: b, to: rng.gen_range(0..16) });
+                        a.push(Action::Redelegate { bond: b, to: rng.random_range(0..16) });
                     }
                 }
                 5 if !live.is_empty() => {
-                    let i = rng.gen_range(0..live.len());
+                    let i = rng.random_range(0..live.len());
                     if touched.insert(live[i]) {
                         let b = live.swap_remove(i);
                         a.push(Action::Unbond { bond: b });
@@ -200,28 +200,28 @@ fn lifecycle(seed: u64, blocks_n: u32) -> Vec<Block> {
                     }
                 }
                 6 if !unbonding.is_empty() => {
-                    let i = rng.gen_range(0..unbonding.len());
+                    let i = rng.random_range(0..unbonding.len());
                     if unbonding[i].1 + 3 <= h && touched.insert(unbonding[i].0) {
                         let (b, _) = unbonding.swap_remove(i);
                         a.push(Action::Withdraw { bond: b });
                     }
                 }
                 7 if !unbonding.is_empty() => {
-                    let i = rng.gen_range(0..unbonding.len());
+                    let i = rng.random_range(0..unbonding.len());
                     if touched.insert(unbonding[i].0) {
                         let (b, _) = unbonding.swap_remove(i);
                         a.push(Action::Burn { bond: b });
                     }
                 }
                 8 if !live.is_empty() => {
-                    let i = rng.gen_range(0..live.len());
+                    let i = rng.random_range(0..live.len());
                     if touched.insert(live[i]) {
                         let b = live.swap_remove(i);
                         a.push(Action::Burn { bond: b });
                     }
                 }
                 9..=11 => {
-                    a.push(Action::ConvertShare { bond: next, finalizer: rng.gen_range(0..16), per_million: rng.gen_range(1..=900_000) });
+                    a.push(Action::ConvertShare { bond: next, finalizer: rng.random_range(0..16), per_million: rng.random_range(1..=900_000) });
                     touched.insert(next);
                     live.push(next);
                     next += 1;
@@ -229,7 +229,7 @@ fn lifecycle(seed: u64, blocks_n: u32) -> Vec<Block> {
                 _ => {}
             }
         }
-        let pos = if rng.gen_bool(0.1) { 0 } else { BLOCK_POS };
+        let pos = if rng.random_bool(0.1) { 0 } else { BLOCK_POS };
         let mut b = block(a, pos);
         b.absence = Absence { seed, height: h, per_million: 200_000 };
         blocks.push(b);
@@ -255,34 +255,34 @@ fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
     let mut blocks = Vec::new();
     for h in 0..blocks_n {
         let mut a = Vec::new();
-        for _ in 0..rng.gen_range(0..4) {
-            match rng.gen_range(0..10) {
+        for _ in 0..rng.random_range(0..4) {
+            match rng.random_range(0..10) {
                 0..=3 => {
-                    let amount = match rng.gen_range(0..5) {
+                    let amount = match rng.random_range(0..5) {
                         0 => 1,
-                        1 => 10u64.pow(rng.gen_range(0..16)),
-                        2 => 1u64 << rng.gen_range(0..51),
-                        _ => 10u64.pow(rng.gen_range(0..9)),
+                        1 => 10u64.pow(rng.random_range(0..16)),
+                        2 => 1u64 << rng.random_range(0..51),
+                        _ => 10u64.pow(rng.random_range(0..9)),
                     };
                     let amount = amount.min((budget - issued) as u64);
                     if amount == 0 {
                         continue;
                     }
                     issued += amount as u128;
-                    a.push(Action::Create { bond: next, amount, finalizer: rng.gen_range(0..24) });
+                    a.push(Action::Create { bond: next, amount, finalizer: rng.random_range(0..24) });
                     live.push(next);
                     next += 1;
                 }
                 4..=5 if !live.is_empty() => {
-                    let i = rng.gen_range(0..live.len());
-                    a.push(Action::Redelegate { bond: live[i], to: rng.gen_range(0..24) });
+                    let i = rng.random_range(0..live.len());
+                    a.push(Action::Redelegate { bond: live[i], to: rng.random_range(0..24) });
                 }
                 6..=7 if !live.is_empty() => {
-                    let b = live.swap_remove(rng.gen_range(0..live.len()));
+                    let b = live.swap_remove(rng.random_range(0..live.len()));
                     a.push(Action::Unbond { bond: b });
                 }
                 8 if !live.is_empty() => {
-                    let b = live.swap_remove(rng.gen_range(0..live.len()));
+                    let b = live.swap_remove(rng.random_range(0..live.len()));
                     a.push(Action::Burn { bond: b });
                 }
                 _ => {}
@@ -291,7 +291,7 @@ fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
         // Redelegates of a bond unbonded in the same block would be invalid: drop them.
         let gone: Vec<u32> = a.iter().filter_map(|x| match x { Action::Unbond { bond } | Action::Burn { bond } => Some(*bond), _ => None }).collect();
         a.retain(|x| !matches!(x, Action::Redelegate { bond, .. } if gone.contains(bond)));
-        let pos = match rng.gen_range(0..8) {
+        let pos = match rng.random_range(0..8) {
             0 => 0,
             1 => 1,
             2 => lump,
@@ -300,7 +300,7 @@ fn random_adversarial(seed: u64, blocks_n: u32, lump: u64) -> Vec<Block> {
         let pos = pos.min((budget - issued) as u64);
         issued += pos as u128;
         let mut b = block(a, pos);
-        b.absence = Absence { seed, height: h, per_million: if rng.gen_bool(0.2) { 1_000_000 } else { 300_000 } };
+        b.absence = Absence { seed, height: h, per_million: if rng.random_bool(0.2) { 1_000_000 } else { 300_000 } };
         blocks.push(b);
     }
     blocks
@@ -621,8 +621,8 @@ fn undo_across_rescales_is_exact() {
         for (h, b) in blocks.iter().enumerate() {
             apply(&mut m, b);
             states.push(m.clone());
-            if rng.gen::<f64>() < 0.1 {
-                let d = rng.gen_range(1..=20).min(h + 1);
+            if rng.random::<f64>() < 0.1 {
+                let d = rng.random_range(1..=20).min(h + 1);
                 for _ in 0..d {
                     m.undo_block();
                 }
@@ -1011,8 +1011,8 @@ fn roster_index_undo_is_exact() {
             Model::set_absence(&mut m, b.absence);
             Model::pay(&mut m, b.pos_total);
             states.push(m.clone());
-            if rng.gen::<f64>() < 0.1 {
-                let d = rng.gen_range(1..=20).min(h + 1);
+            if rng.random::<f64>() < 0.1 {
+                let d = rng.random_range(1..=20).min(h + 1);
                 for _ in 0..d {
                     m.undo_block();
                 }

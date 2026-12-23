@@ -26,7 +26,6 @@ mod common;
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use rand::thread_rng;
 
 use zebra_chain::{
     block::{self, Block},
@@ -75,7 +74,7 @@ fn extract_sapling_items_from_blocks() -> Vec<SaplingItem> {
 
             let all_previous_outputs: Arc<Vec<transparent::Output>> = Arc::new(Vec::new());
 
-            let Ok(sighasher) = tx.sighasher(nu, all_previous_outputs) else {
+            let Ok(sighasher) = tx.sighasher(nu, all_previous_outputs, Arc::new(Vec::new())) else {
                 continue;
             };
 
@@ -110,7 +109,7 @@ fn bench_sapling_verify(c: &mut Criterion) {
         b.iter(|| {
             let mut batch = BatchValidator::default();
             assert!(batch.check_bundle(item.bundle.clone(), item.sighash.into()));
-            assert!(batch.validate(&spend_vk, &output_vk, thread_rng()));
+            assert!(batch.validate(&spend_vk, &output_vk, rand::rng()));
         })
     });
 
@@ -126,7 +125,7 @@ fn bench_sapling_verify(c: &mut Criterion) {
                     for item in items {
                         let mut batch = BatchValidator::default();
                         assert!(batch.check_bundle(item.bundle.clone(), item.sighash.into()));
-                        assert!(batch.validate(&spend_vk, &output_vk, thread_rng()));
+                        assert!(batch.validate(&spend_vk, &output_vk, rand::rng()));
                     }
                 })
             },
@@ -148,7 +147,7 @@ fn bench_sapling_verify(c: &mut Criterion) {
                     for item in items {
                         assert!(batch.check_bundle(item.bundle.clone(), item.sighash.into()));
                     }
-                    assert!(batch.validate(&spend_vk, &output_vk, thread_rng()));
+                    assert!(batch.validate(&spend_vk, &output_vk, rand::rng()));
                 })
             },
         );

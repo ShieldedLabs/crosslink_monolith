@@ -8,48 +8,52 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     net::{IpAddr, SocketAddr},
-    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 
-use futures::{
-    future::{self, FutureExt},
-    sink::SinkExt,
-    stream::{FuturesUnordered, StreamExt},
-    Future, TryFutureExt,
-};
-use indexmap::IndexMap;
+use futures::{future::FutureExt, sink::SinkExt, stream::StreamExt, TryFutureExt};
 use rand::seq::SliceRandom;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, watch},
+    task::JoinSet,
     time::{sleep, Instant},
 };
 use tokio_stream::wrappers::IntervalStream;
-use tower::{
-    buffer::Buffer, discover::Change, layer::Layer, util::BoxService, Service, ServiceExt,
-};
-use tracing_futures::Instrument;
+use tower::{discover::Change, layer::Layer, Service, ServiceExt};
+use tracing::Instrument;
 
-use zebra_chain::{chain_tip::ChainTip, diagnostic::task::WaitForPanics, parameters::Network};
+use zebra_chain::{
+    chain_tip::ChainTip,
+    diagnostic::task::{CheckForPanics, WaitForPanics},
+    parameters::Network,
+};
 
 use crate::{
-    address_book_updater::{AddressBookUpdater, MIN_CHANNEL_SIZE},
+    address_book_updater::{
+        AddressBookChangeSender, AddressBookRequest, AddressBookService, AddressBookUpdater,
+        ReconnectPriority, MIN_CHANNEL_SIZE,
+    },
     connection_metrics::{
         network_kind_label, record_connection_attempt_finished, record_connection_attempt_started,
         record_inbound_connection_rejected, ConnectionDirection,
     },
     constants,
-    meta_addr::{MetaAddr, MetaAddrChange},
+    meta_addr::MetaAddr,
     peer::{
-        self, address_is_valid_for_inbound_listeners, HandshakeRequest, MinimumPeerVersion,
-        OutboundConnectorRequest, PeerPreference,
+        self, address_is_valid_for_inbound_listeners, AttributePreference, HandshakeRequest,
+        MinimumPeerVersion, OutboundConnectorRequest, PeerPreference,
     },
     peer_cache_updater::peer_cache_updater,
-    peer_set::{set::MorePeers, ActiveConnectionCounter, CandidateSet, ConnectionTracker, PeerSet},
+    peer_set::{
+        crawl_once, crawler_services, next_reconnect_peer_with_priority, ready_peer_count,
+        set::MorePeers, ActiveConnectionCounter, ConnectionTracker, CrawlService, NextPeerService,
+        PeerSet,
+    },
     protocol::external::{canonical_peer_addr, canonical_socket_addr},
-    AddressBook, BoxError, Config, PeerSocketAddr, Request, Response,
+    AddressBook, BanList, BoxError, Config, MisbehaviorReport, NetworkService, PeerSocketAddr,
+    Request, Response,
 };
 
 #[cfg(test)]
@@ -85,6 +89,12 @@ type DiscoveredPeer = (PeerSocketAddr, peer::Client);
 /// cause the peer set to shrink when the inbound service is unable to keep up
 /// with the volume of inbound requests.
 ///
+/// Releasing the last [`NetworkService`] handle and unfinished response stops the network's
+/// background tasks and releases its listener and peer connections. Internal polling and
+/// crawling do not keep the network alive.
+/// Services retained by `inbound_service` must use [`NetworkService::background_service`]
+/// rather than retain an owning network handle.
+///
 /// Use [`NoChainTip`][1] to explicitly provide no chain tip receiver.
 ///
 /// In addition to returning a service for outbound requests, this method
@@ -92,6 +102,11 @@ type DiscoveredPeer = (PeerSocketAddr, peer::Client);
 /// connected peers. The shared address book should be accessed using a
 /// [blocking thread](https://docs.rs/tokio/1.15.0/tokio/task/index.html#blocking-and-yielding),
 /// to avoid async task deadlocks.
+///
+/// The fourth result is an independently bounded [`crate::BlockAdvertiser`]. Outbound block
+/// adverts must use it, not the ordinary buffered service. Its success acknowledges completed
+/// local transport writes to selected peers; admission alone and zero-peer fanout are not success.
+/// Readiness waits for an eligible connected peer, independently of ordinary request readiness.
 ///
 /// # Panics
 ///
@@ -105,9 +120,10 @@ pub async fn init<S, C>(
     latest_chain_tip: C,
     user_agent: String,
 ) -> (
-    Buffer<BoxService<Request, Response, BoxError>, Request>,
+    NetworkService,
     Arc<std::sync::Mutex<AddressBook>>,
-    mpsc::Sender<(PeerSocketAddr, u32)>,
+    mpsc::Sender<MisbehaviorReport>,
+    super::BlockAdvertiser<C>,
 )
 where
     S: Service<Request, Response = Response, Error = BoxError> + Clone + Send + Sync + 'static,
@@ -138,9 +154,10 @@ pub async fn init_with_block_gossip_peer_ips<S, C>(
     user_agent: String,
     block_gossip_peer_ips: Vec<IpAddr>,
 ) -> (
-    Buffer<BoxService<Request, Response, BoxError>, Request>,
+    NetworkService,
     Arc<std::sync::Mutex<AddressBook>>,
-    mpsc::Sender<(PeerSocketAddr, u32)>,
+    mpsc::Sender<MisbehaviorReport>,
+    super::BlockAdvertiser<C>,
 )
 where
     S: Service<Request, Response = Response, Error = BoxError> + Clone + Send + Sync + 'static,
@@ -159,11 +176,12 @@ where
         address_book,
         bans_receiver,
         address_book_updater,
+        address_book_service,
         address_metrics,
         address_book_updater_guard,
     ) = AddressBookUpdater::spawn(&config, listen_addr);
 
-    let (misbehavior_tx, mut misbehavior_rx) = mpsc::channel(
+    let (misbehavior_tx, misbehavior_rx) = mpsc::channel::<MisbehaviorReport>(
         // Leave enough room for a misbehaviour update on every peer connection
         // before the channel is drained.
         config
@@ -171,37 +189,12 @@ where
             .max(MIN_CHANNEL_SIZE),
     );
 
-    let misbehaviour_updater = address_book_updater.clone();
-    tokio::spawn(
-        async move {
-            let mut misbehaviors: HashMap<PeerSocketAddr, u32> = HashMap::new();
-            // Batch misbehaviour updates so peers can't keep the address book mutex locked
-            // by repeatedly sending invalid blocks or transactions.
-            let mut flush_timer =
-                IntervalStream::new(tokio::time::interval(constants::MISBEHAVIOR_FLUSH_INTERVAL));
-
-            loop {
-                tokio::select! {
-                    msg = misbehavior_rx.recv() => match msg {
-                        Some((peer_addr, score_increment)) => *misbehaviors
-                            .entry(peer_addr)
-                            .or_default()
-                            += score_increment,
-                        None => break,
-                    },
-
-                    _ = flush_timer.next() => {
-                        for (addr, score_increment) in misbehaviors.drain() {
-                            let _ = misbehaviour_updater
-                                .send(MetaAddr::new_misbehavior(addr, score_increment))
-                                .await;
-                        }
-                    },
-                };
-            }
-
-            tracing::warn!("exiting misbehavior update batch task");
-        }
+    let misbehavior_guard = tokio::spawn(
+        batch_misbehavior_updates(
+            misbehavior_rx,
+            address_book_updater.clone(),
+            constants::MISBEHAVIOR_FLUSH_INTERVAL,
+        )
         .in_current_span(),
     );
 
@@ -227,6 +220,7 @@ where
             .with_inbound_service(inbound_service)
             .with_inventory_collector(inv_sender)
             .with_address_book_updater(address_book_updater.clone())
+            .with_bans(bans_receiver.clone())
             .with_advertised_services(PeerServices::NODE_NETWORK)
             .with_user_agent(user_agent)
             .with_latest_chain_tip(latest_chain_tip.clone())
@@ -272,7 +266,13 @@ where
         MinimumPeerVersion::new(latest_chain_tip, &config.network),
         None,
     );
-    let peer_set = Buffer::new(BoxService::new(peer_set), constants::PEERSET_BUFFER_SIZE);
+    // Also route queued peer set requests as soon as a peer that might serve them is ready.
+    let block_advertiser = peer_set.block_advertiser();
+    let (mut peer_set, poll_peer_set_guard) = peer_set.into_buffer(constants::PEERSET_BUFFER_SIZE);
+    peer_set.extend_tasks([
+        address_book_updater_guard.abort_handle(),
+        misbehavior_guard.abort_handle(),
+    ]);
 
     // The legacy network is off: no peer source runs, so the peer set stays empty. Its senders and
     // the demand receiver are held open, so the peer set sees no closed source, and the peer cache
@@ -305,27 +305,30 @@ where
         block_gossip_peer_ips,
     );
     let listen_guard = tokio::spawn(listen_fut.in_current_span());
+    peer_set.extend_tasks([listen_guard.abort_handle()]);
 
     // 2. Initial peers, specified in the config and cached on disk.
     let initial_peers_fut = add_initial_peers(
         config.clone(),
         outbound_connector.clone(),
         peerset_tx.clone(),
-        address_book_updater.clone(),
+        address_book_service.clone(),
     );
     let initial_peers_join = tokio::spawn(initial_peers_fut.in_current_span());
+    peer_set.extend_tasks([initial_peers_join.abort_handle()]);
 
     // 3. Outgoing peers we connect to in response to load.
-    let mut candidates = CandidateSet::new(address_book.clone(), peer_set.clone());
+    let (next_peer_service, mut crawl_service) =
+        crawler_services(address_book_service.clone(), peer_set.background_service());
 
     // Wait for the initial seed peer count
-    let mut active_outbound_connections = initial_peers_join
+    let mut initial_connections = initial_peers_join
         .wait_for_panics()
         .await
         .expect("unexpected error connecting to initial peers");
-    let active_initial_peer_count = active_outbound_connections.update_count();
+    let active_initial_peer_count = initial_connections.active.update_count();
 
-    // We need to await candidates.update() here,
+    // We need to await the initial crawl here,
     // because zcashd rate-limits `addr`/`addrv2` messages per connection,
     // and if we only have one initial peer,
     // we need to ensure that its `Response::Addr` is used by the crawler.
@@ -336,12 +339,12 @@ where
         ?active_initial_peer_count,
         "sending initial request for peers"
     );
-    let _ = candidates.update_initial(active_initial_peer_count).await;
+    let _ = crawl_once(&mut crawl_service, Some(active_initial_peer_count)).await;
 
     // Compute remaining connections to open.
     let demand_count = config
         .peerset_initial_target_size
-        .saturating_sub(active_outbound_connections.update_count());
+        .saturating_sub(initial_connections.active.update_count());
 
     for _ in 0..demand_count {
         let _ = demand_tx.try_send(MorePeers);
@@ -352,17 +355,21 @@ where
         config.clone(),
         demand_tx,
         demand_rx,
-        candidates,
+        next_peer_service,
+        crawl_service,
+        address_book_service.clone(),
         outbound_connector,
         peerset_tx,
-        active_outbound_connections,
+        initial_connections,
         address_book_updater,
     );
     let crawl_guard = tokio::spawn(crawl_fut.in_current_span());
+    peer_set.extend_tasks([crawl_guard.abort_handle()]);
 
     // Start the peer disk cache updater
-    let peer_cache_updater_fut = peer_cache_updater(config, address_book.clone());
+    let peer_cache_updater_fut = peer_cache_updater(config, address_book_service);
     let peer_cache_updater_guard = tokio::spawn(peer_cache_updater_fut.in_current_span());
+    peer_set.extend_tasks([peer_cache_updater_guard.abort_handle()]);
 
     handle_tx
         .send(vec![
@@ -370,23 +377,33 @@ where
             crawl_guard,
             address_book_updater_guard,
             peer_cache_updater_guard,
+            poll_peer_set_guard,
         ])
         .unwrap();
 
-    (peer_set, address_book, misbehavior_tx)
+    (peer_set, address_book, misbehavior_tx, block_advertiser)
+}
+
+/// Outbound connections and untried bootstrap peers passed to the crawler at startup.
+#[derive(Debug)]
+struct InitialConnections {
+    active: ActiveConnectionCounter,
+    untried: ReconnectPriority,
+    /// Startup dials leave no attempt in the address book, so recovery marks these as retries.
+    dialed: HashSet<PeerSocketAddr>,
 }
 
 /// Use the provided `outbound_connector` to connect to the configured DNS seeder and
 /// disk cache initial peers, then send the resulting peer connections over `peerset_tx`.
 ///
-/// Also sends every initial peer address to the `address_book_updater`.
-#[instrument(skip(config, outbound_connector, peerset_tx, address_book_updater))]
+/// Also adds every initial peer address to the address book.
+#[instrument(skip(config, outbound_connector, peerset_tx, address_book_service))]
 async fn add_initial_peers<S>(
     config: Config,
     outbound_connector: S,
     mut peerset_tx: futures::channel::mpsc::Sender<DiscoveredPeer>,
-    address_book_updater: tokio::sync::mpsc::Sender<MetaAddrChange>,
-) -> Result<ActiveConnectionCounter, BoxError>
+    address_book_service: AddressBookService,
+) -> Result<InitialConnections, BoxError>
 where
     S: Service<
             OutboundConnectorRequest,
@@ -397,8 +414,7 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    let initial_peers = limit_initial_peers(&config, address_book_updater).await;
-
+    let (initial_peers, mut recovery) = select_initial_peers(&config, &address_book_service).await;
     let mut handshake_success_total: usize = 0;
     let mut handshake_error_total: usize = 0;
 
@@ -421,62 +437,50 @@ where
     // Resists distributed denial of service attacks by making sure that
     // new peer connections are initiated at least `MIN_OUTBOUND_PEER_CONNECTION_INTERVAL` apart.
     //
-    // # Correctness
-    //
-    // Each `FuturesUnordered` can hold one `Buffer` or `Batch` reservation for
-    // an indefinite period. We can use `FuturesUnordered` without filling
-    // the underlying network buffers, because we immediately drive this
-    // single `FuturesUnordered` to completion, and handshakes have a short timeout.
+    // Seed attempts belong to this task, including when initialization is cancelled.
     let network = config.network.clone();
-    let mut handshakes: FuturesUnordered<_> = initial_peers
-        .into_iter()
-        .enumerate()
-        .map(|(i, addr)| {
-            let connection_tracker = active_outbound_connections.track_connection();
-            let req = OutboundConnectorRequest {
-                addr,
-                connection_tracker,
-            };
-            let outbound_connector = outbound_connector.clone();
-            let network = network.clone();
+    let mut handshakes = JoinSet::new();
+    for (i, addr) in initial_peers.iter().copied().enumerate() {
+        let connection_tracker = active_outbound_connections.track_connection();
+        let req = OutboundConnectorRequest {
+            addr,
+            connection_tracker,
+        };
+        let outbound_connector = outbound_connector.clone();
+        let network = network.clone();
 
-            // Spawn a new task to make the outbound connection.
-            tokio::spawn(
-                async move {
-                    // Only spawn one outbound connector per
-                    // `MIN_OUTBOUND_PEER_CONNECTION_INTERVAL`,
-                    // by sleeping for the interval multiplied by the peer's index in the list.
-                    sleep(
-                        constants::MIN_OUTBOUND_PEER_CONNECTION_INTERVAL.saturating_mul(i as u32),
-                    )
+        // Spawn a new task to make the outbound connection.
+        handshakes.spawn(
+            async move {
+                // Only spawn one outbound connector per
+                // `MIN_OUTBOUND_PEER_CONNECTION_INTERVAL`,
+                // by sleeping for the interval multiplied by the peer's index in the list.
+                sleep(constants::MIN_OUTBOUND_PEER_CONNECTION_INTERVAL.saturating_mul(i as u32))
                     .await;
 
-                    // As soon as we create the connector future,
-                    // the handshake starts running as a spawned task.
-                    record_connection_attempt_started(
-                        &network,
-                        ConnectionDirection::Outbound,
-                        addr,
-                    );
-                    let result = outbound_connector
-                        .oneshot(req)
-                        .map_err(move |e| (addr, e))
-                        .await;
-                    record_connection_attempt_finished(
-                        &network,
-                        ConnectionDirection::Outbound,
-                        addr,
-                        result.as_ref().err().map(|(_, error)| error),
-                    );
-                    result
-                }
-                .in_current_span(),
-            )
-            .wait_for_panics()
-        })
-        .collect();
+                // As soon as we create the connector future,
+                // the handshake starts running as a spawned task.
+                record_connection_attempt_started(&network, ConnectionDirection::Outbound, addr);
+                let result = outbound_connector
+                    .oneshot(req)
+                    .map_err(move |e| (addr, e))
+                    .await;
+                record_connection_attempt_finished(
+                    &network,
+                    ConnectionDirection::Outbound,
+                    addr,
+                    result.as_ref().err().map(|(_, error)| error),
+                );
+                result
+            }
+            .in_current_span(),
+        );
+    }
 
-    while let Some(handshake_result) = handshakes.next().await {
+    while let Some(handshake_result) = handshakes.join_next().await {
+        let Ok(handshake_result) = handshake_result.panic_if_task_has_panicked() else {
+            continue;
+        };
         match handshake_result {
             Ok(change) => {
                 handshake_success_total += 1;
@@ -492,6 +496,21 @@ where
             }
             Err((addr, ref e)) => {
                 handshake_error_total += 1;
+
+                if matches!(
+                    e.downcast_ref::<peer::HandshakeError>(),
+                    Some(peer::HandshakeError::RemoteNonceReuse)
+                ) {
+                    // Apply suppression before startup finishes, so the crawler cannot
+                    // retry this initial target before its failure has been processed.
+                    address_book_service
+                        .clone()
+                        .oneshot(AddressBookRequest::Change(MetaAddr::new_self_connection(
+                            addr,
+                        )))
+                        .boxed()
+                        .await?;
+                }
 
                 // this is verbose, but it's better than just hanging with no output when there are errors
                 let mut expected_error = false;
@@ -537,24 +556,46 @@ where
         "finished connecting to initial seed and disk cache peers"
     );
 
-    Ok(active_outbound_connections)
+    let untried = if active_outbound_connections.open_count() == 0 {
+        recovery.retain(|(addr, _)| !initial_peers.contains(addr));
+        recovery
+            .into_iter()
+            .map(|(addr, group)| (addr, group, false))
+            .collect()
+    } else {
+        Arc::default()
+    };
+    Ok(InitialConnections {
+        active: active_outbound_connections,
+        untried,
+        dialed: initial_peers,
+    })
 }
 
-/// Limit the number of `initial_peers` addresses entries to the configured
-/// `peerset_initial_target_size`.
+/// Adds every valid initial peer to the address book, then returns the peers to dial now
+/// and the crawler's reconnection priority list.
 ///
-/// Returns randomly chosen entries from the provided set of addresses,
-/// in a random order.
+/// The selection takes configured peers first, then public seeds and recent responders,
+/// then older cached addresses, up to `peerset_initial_target_size`. It prefers the
+/// network's default P2P port within each group, and picks randomly among equal peers.
 ///
-/// Also sends every initial peer to the `address_book_updater`.
-async fn limit_initial_peers(
+/// The priority list pairs each selected, configured, or cached peer with the rank of its
+/// group, lowest first. The crawler uses it only while Zebra has no outbound connection:
+/// startup passes the peers it did not dial, and recovery passes the whole list.
+///
+/// Unselected DNS results stay ordinary address book candidates, behind eligible priority
+/// peers. Once the dialed peers have failed, Zebra tries peers it already knows before more
+/// answers from the seeders. DNS answers have no fixed limit, so leaving them out also keeps
+/// the list within the configured peers, the cache, and the target. Priority does not skip
+/// reconnection delays, so the crawler still reaches those DNS results.
+async fn select_initial_peers(
     config: &Config,
-    address_book_updater: tokio::sync::mpsc::Sender<MetaAddrChange>,
-) -> HashSet<PeerSocketAddr> {
-    let all_peers: HashSet<PeerSocketAddr> = config.initial_peers().await;
-    let mut preferred_peers: BTreeMap<PeerPreference, Vec<PeerSocketAddr>> = BTreeMap::new();
+    address_book_service: &AddressBookService,
+) -> (HashSet<PeerSocketAddr>, Vec<(PeerSocketAddr, usize)>) {
+    let peers = config.initial_peers_with_sources().await;
+    let mut preferred_peers: BTreeMap<_, Vec<PeerSocketAddr>> = BTreeMap::new();
 
-    let all_peers_count = all_peers.len();
+    let all_peers_count = peers.all.len();
     if all_peers_count > config.peerset_initial_target_size {
         info!(
             "limiting the initial peers list from {} to {}",
@@ -562,14 +603,14 @@ async fn limit_initial_peers(
         );
     }
 
-    // Filter out invalid initial peers, and prioritise valid peers for initial connections.
-    // (This treats initial peers the same way we treat gossiped peers.)
-    for peer_addr in all_peers {
+    for &peer_addr in &peers.all {
+        let source = AttributePreference::preferred_from(peers.configured.contains(&peer_addr));
+        let fallback = peers.fallback.contains(&peer_addr);
         let preference = PeerPreference::new(peer_addr, config.network.clone());
 
         match preference {
             Ok(preference) => preferred_peers
-                .entry(preference)
+                .entry((source, fallback, preference))
                 .or_default()
                 .push(peer_addr),
             Err(error) => info!(
@@ -581,38 +622,191 @@ async fn limit_initial_peers(
     }
 
     // Send every initial peer to the address book, in preferred order.
-    // (This treats initial peers the same way we treat gossiped peers.)
     //
     // # Security
     //
     // Initial peers are limited because:
     // - the number of initial peers is limited
-    // - this code only runs once at startup
+    // - this code runs at startup, then at most once every
+    //   `MIN_INITIAL_PEER_RECOVERY_INTERVAL` while the node has no established outbound peers
+    //
+    // # Correctness
+    //
+    // Add peers through the address book service, rather than the change channel,
+    // so later service requests, like the crawler's ready peer count, see them.
     for peer in preferred_peers.values().flatten() {
-        let peer_addr = MetaAddr::new_initial_peer(*peer);
-        // `send` only waits when the channel is full.
-        // The address book updater runs in its own thread, so we will only wait for a short time.
-        let _ = address_book_updater.send(peer_addr).await;
-    }
-
-    // Split out the `initial_peers` that will be shuffled and returned,
-    // choosing preferred peers first.
-    let mut initial_peers: HashSet<PeerSocketAddr> = HashSet::new();
-    for better_peers in preferred_peers.values() {
-        let mut better_peers = better_peers.clone();
-        let (chosen_peers, _unused_peers) = better_peers.partial_shuffle(
-            &mut rand::thread_rng(),
-            config.peerset_initial_target_size - initial_peers.len(),
-        );
-
-        initial_peers.extend(chosen_peers.iter());
-
-        if initial_peers.len() >= config.peerset_initial_target_size {
+        // The address book serves each request without waiting, so this is quick.
+        let added = address_book_service
+            .clone()
+            .oneshot(AddressBookRequest::Change(MetaAddr::new_initial_peer(
+                *peer,
+            )))
+            .boxed()
+            .await;
+        if let Err(error) = added {
+            debug!(?error, "error adding initial peer, is Zebra shutting down?");
             break;
         }
     }
 
-    initial_peers
+    let mut selected = HashSet::new();
+    let mut recovery = Vec::new();
+    for (group, mut candidates) in preferred_peers.into_values().enumerate() {
+        let (chosen, _) = candidates.partial_shuffle(
+            &mut rand::rng(),
+            config.peerset_initial_target_size - selected.len(),
+        );
+        selected.extend(chosen.iter().copied());
+
+        // Keep configured and cached peers in priority order even outside the first batch.
+        recovery.extend(
+            candidates
+                .into_iter()
+                .filter(|addr| {
+                    selected.contains(addr)
+                        || peers.configured.contains(addr)
+                        || peers.cached.contains(addr)
+                })
+                .map(|addr| (addr, group)),
+        );
+    }
+    (selected, recovery)
+}
+
+/// Batches peer misbehaviour reports from `misbehavior_rx`, and sends them to the address
+/// book every `flush_interval`.
+///
+/// Batching stops peers from keeping the address book mutex locked by repeatedly sending
+/// invalid blocks or transactions.
+///
+/// Senders use `try_send()`, so this task keeps receiving while a flush is waiting for the
+/// address book updater. Otherwise the channel could fill up during the flush, and new
+/// reports would be dropped.
+///
+/// # Security
+///
+/// A report that bans a peer is sent right away, not at the next flush. A peer that serves a
+/// forged body for a block that only it advertised would otherwise keep getting the requests for
+/// that block until its ban landed, and the requester gives up after a few retries
+/// (GHSA-g9rc-89v4-hhvf). Each peer address gets at most one early ban per `flush_interval`, and
+/// banned peers are disconnected, so peers still can't keep the address book busy.
+async fn batch_misbehavior_updates(
+    mut misbehavior_rx: mpsc::Receiver<MisbehaviorReport>,
+    address_book_updater: AddressBookChangeSender,
+    flush_interval: Duration,
+) {
+    let mut batch = MisbehaviorBatch::default();
+    let mut flush_timer = IntervalStream::new(tokio::time::interval(flush_interval));
+
+    loop {
+        tokio::select! {
+            msg = misbehavior_rx.recv() => match msg {
+                Some(report) => batch.add(report),
+                None => break,
+            },
+
+            _ = flush_timer.next() => {
+                for (_, report) in batch.start_interval() {
+                    send_misbehavior_update(
+                        &address_book_updater,
+                        report,
+                        &mut batch,
+                        &mut misbehavior_rx,
+                    )
+                    .await;
+                }
+            },
+        };
+
+        while let Some(report) = batch.next_early_ban() {
+            send_misbehavior_update(
+                &address_book_updater,
+                report,
+                &mut batch,
+                &mut misbehavior_rx,
+            )
+            .await;
+        }
+    }
+
+    tracing::warn!("exiting misbehavior update batch task");
+}
+
+/// Sends `report` to the address book, and batches the reports received while the address book
+/// updater is busy, which are sent later.
+async fn send_misbehavior_update(
+    address_book_updater: &AddressBookChangeSender,
+    report: MisbehaviorReport,
+    batch: &mut MisbehaviorBatch,
+    misbehavior_rx: &mut mpsc::Receiver<MisbehaviorReport>,
+) {
+    let update = address_book_updater.send(MetaAddr::new_misbehavior(
+        report.addr,
+        report.score,
+        report.reason,
+    ));
+    tokio::pin!(update);
+
+    loop {
+        tokio::select! {
+            _ = &mut update => break,
+            Some(report) = misbehavior_rx.recv() => batch.add(report),
+        }
+    }
+}
+
+/// The misbehavior reports batched during a flush interval.
+#[derive(Debug, Default)]
+struct MisbehaviorBatch {
+    /// The batched reports, with the scores for the same peer summed.
+    reports: HashMap<PeerSocketAddr, MisbehaviorReport>,
+
+    /// The peers whose batched score reached the ban threshold during this flush interval.
+    /// Each of them gets one early ban.
+    early_bans: HashSet<PeerSocketAddr>,
+
+    /// The peers in `early_bans` whose ban hasn't been sent yet.
+    unsent_early_bans: Vec<PeerSocketAddr>,
+}
+
+impl MisbehaviorBatch {
+    /// Adds `report` to the batch, summing the scores for the same peer.
+    ///
+    /// Only the peer in `report` can reach the ban threshold, so this never scans the batch.
+    fn add(&mut self, report: MisbehaviorReport) {
+        let addr = report.addr;
+        // Keep the first reason: any report can cross the ban threshold.
+        let score = report.score;
+        let batched = self
+            .reports
+            .entry(addr)
+            .and_modify(|batched| batched.score = batched.score.saturating_add(score))
+            .or_insert(report);
+
+        if batched.score >= constants::MAX_PEER_MISBEHAVIOR_SCORE && self.early_bans.insert(addr) {
+            self.unsent_early_bans.push(addr);
+        }
+    }
+
+    /// Returns the batched report for a peer that reached the ban threshold, if its early ban
+    /// hasn't been sent yet.
+    fn next_early_ban(&mut self) -> Option<MisbehaviorReport> {
+        while let Some(addr) = self.unsent_early_bans.pop() {
+            if let Some(report) = self.reports.remove(&addr) {
+                return Some(report);
+            }
+        }
+
+        None
+    }
+
+    /// Starts a new flush interval, and returns the reports batched during the last one.
+    fn start_interval(&mut self) -> HashMap<PeerSocketAddr, MisbehaviorReport> {
+        self.early_bans.clear();
+        self.unsent_early_bans.clear();
+
+        std::mem::take(&mut self.reports)
+    }
 }
 
 /// Open a peer connection listener on `config.listen_addr`,
@@ -679,7 +873,7 @@ async fn accept_inbound_connections<S>(
     min_inbound_peer_connection_interval: Duration,
     handshaker: S,
     peerset_tx: futures::channel::mpsc::Sender<DiscoveredPeer>,
-    bans_receiver: watch::Receiver<Arc<IndexMap<IpAddr, std::time::Instant>>>,
+    bans_receiver: watch::Receiver<BanList>,
     zcashd_compat_peer_ips: Vec<IpAddr>,
 ) -> Result<(), BoxError>
 where
@@ -715,19 +909,19 @@ where
         .peerset_inbound_connection_limit()
         .saturating_sub(zcashd_compat_reserved_slots);
 
-    let mut handshakes: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + Send>>> =
-        FuturesUnordered::new();
-    // Keeping an unresolved future in the pool means the stream never terminates.
-    handshakes.push(future::pending().boxed());
+    // Dropping the listener also aborts unfinished handshakes.
+    let mut handshakes = JoinSet::new();
 
     loop {
         // Check for panics in finished tasks, before accepting new connections
         let inbound_result = tokio::select! {
             biased;
-            next_handshake_res = handshakes.next() => match next_handshake_res {
+            next_handshake_res = handshakes.join_next(), if !handshakes.is_empty() => {
                 // The task has already sent the peer change to the peer set.
-                Some(()) => continue,
-                None => unreachable!("handshakes never terminates, because it contains a future that never resolves"),
+                let _ = next_handshake_res
+                    .expect("the handshake set is not empty")
+                    .panic_if_task_has_panicked();
+                continue;
             },
 
             // This future must wait until new connections are available: it can't have a timeout.
@@ -747,13 +941,14 @@ where
 
             // # Security
             //
-            // Check bans in both the raw and canonical representations: on a
-            // dual-stack listener, an IPv4 peer can connect as IPv4-mapped IPv6,
-            // and it must not dodge a ban stored for its IPv4 address and then
-            // be granted the zcashd-compat sidecar privileges below.
+            // Bans are keyed by peer group, which unmaps IPv4-mapped IPv6 and
+            // masks IPv6 to its `/64`. So a peer cannot dodge a ban — and then
+            // be granted the zcashd-compat sidecar privileges below — by
+            // connecting as IPv4-mapped IPv6 on a dual-stack listener, or from
+            // another address in a banned `/64`.
             let canonical_ip = canonical_socket_addr(addr.remove_socket_addr_privacy()).ip();
             let bans = bans_receiver.borrow().clone();
-            if bans.contains_key(&addr.ip()) || bans.contains_key(&canonical_ip) {
+            if bans.is_banned(addr.ip()) {
                 debug!(?addr, "banned inbound connection attempt");
                 record_inbound_connection_rejected(&config.network, addr, "banned");
                 std::mem::drop(tcp_stream);
@@ -805,18 +1000,16 @@ where
                 "handshaking on an open inbound peer connection"
             );
 
-            let handshake_task = accept_inbound_handshake(
+            accept_inbound_handshake(
                 config.network.clone(),
                 addr,
                 handshaker.clone(),
                 tcp_stream,
                 connection_tracker,
                 peerset_tx.clone(),
+                &mut handshakes,
             )
-            .await?
-            .wait_for_panics();
-
-            handshakes.push(handshake_task);
+            .await?;
 
             // Rate-limit inbound connection handshakes.
             // But sleep longer after a successful connection,
@@ -853,7 +1046,7 @@ where
 //
 // TODO: when we support inbound proxies, distinguish between proxied listeners and
 //       direct listeners in the span generated by this instrument macro
-#[instrument(skip(handshaker, tcp_stream, connection_tracker, peerset_tx))]
+#[instrument(skip(handshaker, tcp_stream, connection_tracker, peerset_tx, handshakes))]
 async fn accept_inbound_handshake<S>(
     network: Network,
     addr: PeerSocketAddr,
@@ -861,7 +1054,8 @@ async fn accept_inbound_handshake<S>(
     tcp_stream: TcpStream,
     connection_tracker: ConnectionTracker,
     peerset_tx: futures::channel::mpsc::Sender<DiscoveredPeer>,
-) -> Result<tokio::task::JoinHandle<()>, BoxError>
+    handshakes: &mut JoinSet<()>,
+) -> Result<(), BoxError>
 where
     S: Service<peer::HandshakeRequest<TcpStream>, Response = peer::Client, Error = BoxError>
         + Clone,
@@ -870,6 +1064,8 @@ where
     let connected_addr = peer::ConnectedAddr::new_inbound_direct(addr);
 
     debug!("got incoming connection");
+
+    peer::set_tcp_nodelay(&tcp_stream);
 
     // # Correctness
     //
@@ -888,7 +1084,7 @@ where
     // ... instead, spawn a new task to handle this connection
     let mut peerset_tx = peerset_tx.clone();
 
-    let handshake_task = tokio::spawn(
+    handshakes.spawn(
         async move {
             let handshake_result = handshake.await;
             record_connection_attempt_finished(
@@ -908,7 +1104,7 @@ where
         .in_current_span(),
     );
 
-    Ok(handshake_task)
+    Ok(())
 }
 
 /// An action that the peer crawler can take.
@@ -926,8 +1122,14 @@ enum CrawlerAction {
     HandshakeFinished,
     /// Clear a finished demand crawl (DemandHandshakeOrCrawl with no peers).
     DemandCrawlFinished,
-    /// Clear a finished TimerCrawl.
-    TimerCrawlFinished,
+    /// Clear a finished TimerCrawl, with `ready_candidates` candidates ready after crawling.
+    TimerCrawlFinished { ready_candidates: usize },
+    /// Clear a finished re-add of the initial peers, with the chosen `recovered_peers`
+    /// and the number of `ready_candidates` left ready to dial.
+    InitialPeersReadded {
+        recovered_peers: Vec<(PeerSocketAddr, usize)>,
+        ready_candidates: usize,
+    },
 }
 
 /// Given a channel `demand_rx` that signals a need for new peers, try to find
@@ -935,7 +1137,7 @@ enum CrawlerAction {
 /// `peerset_tx` channel.
 ///
 /// Crawl for new peers every `config.crawl_new_peer_interval`.
-/// Also crawl whenever there is demand, but no new peers in `candidates`.
+/// Also crawl whenever there is demand, but no new candidate peers.
 /// After crawling, try to connect to one new peer using `outbound_connector`.
 ///
 /// On every crawl timer tick, also queue a dial attempt for each spare outbound
@@ -946,11 +1148,18 @@ enum CrawlerAction {
 /// If a handshake fails, restore the unused demand signal by sending it to
 /// `demand_tx`.
 ///
-/// The crawler terminates when `candidates.update()` or `peerset_tx` returns a
+/// The crawler terminates when a crawl or `peerset_tx` returns a
 /// permanent internal error. Transient errors and individual peer errors should
 /// be handled within the crawler.
 ///
-/// Uses `active_outbound_connections` to limit the number of active outbound connections
+/// If a timer crawl finishes with no ready candidates and no outbound connections or
+/// handshakes, or with no established outbound connections for at least
+/// [`constants::MIN_INITIAL_PEER_RECOVERY_INTERVAL`], re-add the initial peers to the
+/// address book, at most once every [`constants::MIN_INITIAL_PEER_RECOVERY_INTERVAL`].
+/// This resolves the DNS seeders and reloads the disk cache again, and makes failed
+/// initial peers eligible for another connection attempt after the usual reconnection delay.
+///
+/// Uses `initial_connections` to limit the number of active outbound connections
 /// across both the initial peers and crawler. The limit is based on `config`.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
@@ -958,10 +1167,12 @@ enum CrawlerAction {
         config,
         demand_tx,
         demand_rx,
-        candidates,
+        next_peer_service,
+        crawl_service,
+        address_book_service,
         outbound_connector,
         peerset_tx,
-        active_outbound_connections,
+        initial_connections,
         address_book_updater,
     ),
     fields(
@@ -970,13 +1181,15 @@ enum CrawlerAction {
 )]
 async fn crawl_and_dial<C, S>(
     config: Config,
-    demand_tx: futures::channel::mpsc::Sender<MorePeers>,
+    mut demand_tx: futures::channel::mpsc::Sender<MorePeers>,
     mut demand_rx: futures::channel::mpsc::Receiver<MorePeers>,
-    candidates: CandidateSet<S>,
+    next_peer_service: NextPeerService,
+    crawl_service: CrawlService<S>,
+    address_book_service: AddressBookService,
     outbound_connector: C,
     peerset_tx: futures::channel::mpsc::Sender<DiscoveredPeer>,
-    mut active_outbound_connections: ActiveConnectionCounter,
-    address_book_updater: tokio::sync::mpsc::Sender<MetaAddrChange>,
+    initial_connections: InitialConnections,
+    address_book_updater: AddressBookChangeSender,
 ) -> Result<(), BoxError>
 where
     C: Service<
@@ -987,11 +1200,12 @@ where
         + Send
         + 'static,
     C::Future: Send + 'static,
-    S: Service<Request, Response = Response, Error = BoxError> + Send + Sync + 'static,
+    S: Service<Request, Response = Response, Error = BoxError> + Clone + Send + Sync + 'static,
     S::Future: Send + 'static,
 {
     use CrawlerAction::*;
 
+    let mut active_outbound_connections = initial_connections.active;
     info!(
         crawl_new_peer_interval = ?config.crawl_new_peer_interval,
         outbound_connections = ?active_outbound_connections.update_count(),
@@ -1000,18 +1214,14 @@ where
 
     // # Concurrency
     //
-    // Allow tasks using the candidate set to be spawned, so they can run concurrently.
-    // Previously, Zebra has had deadlocks and long hangs caused by running dependent
-    // candidate set futures in the same async task.
-    let candidates = Arc::new(futures::lock::Mutex::new(candidates));
+    // The candidate selection and crawl services are cheap cloneable handles,
+    // sharing their rate limits across clones. So tasks using them can be
+    // spawned and run concurrently, without any locking. Previously, Zebra
+    // has had deadlocks and long hangs caused by running dependent candidate
+    // set futures in the same async task.
 
-    // This contains both crawl and handshake tasks.
-    let mut handshakes: FuturesUnordered<
-        Pin<Box<dyn Future<Output = Result<CrawlerAction, BoxError>> + Send>>,
-    > = FuturesUnordered::new();
-    // <FuturesUnordered as Stream> returns None when empty.
-    // Keeping an unresolved future in the pool means the stream never terminates.
-    handshakes.push(future::pending().boxed());
+    // Dropping the crawler also aborts unfinished crawls and outbound handshakes.
+    let mut handshakes = JoinSet::new();
 
     let mut crawl_timer = tokio::time::interval(config.crawl_new_peer_interval);
     // If the crawl is delayed, also delay all future crawls.
@@ -1019,6 +1229,14 @@ where
     crawl_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut crawl_timer = IntervalStream::new(crawl_timer).map(|tick| TimerCrawl { tick });
+
+    // With only local initial peers, or without any configured peers or disk cache, there is nothing to re-add.
+    let has_initial_peer_sources = !config.initial_peer_hostnames().is_empty()
+        || (config.cache_dir.is_enabled() && !config.network.local_initial_peers_only());
+    let mut last_initial_peer_readd: Option<Instant> = None;
+    let mut recovered_initial_peers = initial_connections.untried;
+    let mut disconnected_since: Option<Instant> =
+        (active_outbound_connections.open_count() == 0).then(Instant::now);
 
     // # Concurrency
     //
@@ -1029,20 +1247,22 @@ where
             "crawler.in_flight_handshakes",
             "network" => network_kind_label(&config.network),
         )
-        .set(
-            handshakes
-                .len()
-                .checked_sub(1)
-                .expect("the pool always contains an unresolved future") as f64,
-        );
+        // Precision loss only affects this diagnostic count; usize values fit within f64's range.
+        .set(handshakes.len() as f64);
 
         let crawler_action = tokio::select! {
             biased;
             // Check for completed handshakes first, because the rest of the app needs them.
             // Pending handshakes are limited by the connection limit.
-            next_handshake_res = handshakes.next() => next_handshake_res.expect(
-                "handshakes never terminates, because it contains a future that never resolves"
-            ),
+            next_handshake_res = handshakes.join_next(), if !handshakes.is_empty() => {
+                match next_handshake_res
+                    .expect("the handshake set is not empty")
+                    .panic_if_task_has_panicked()
+                {
+                    Ok(action) => action,
+                    Err(_cancelled) => continue,
+                }
+            },
             // The timer is rate-limited
             next_timer = crawl_timer.next() => Ok(next_timer.expect("timers never terminate")),
             // Turn any new demand into an action, based on the crawler's current state.
@@ -1070,12 +1290,14 @@ where
 
             // Spawned tasks
             Ok(DemandHandshakeOrCrawl) => {
-                let candidates = candidates.clone();
+                let mut next_peer_service = next_peer_service.clone();
+                let crawl_service = crawl_service.clone();
                 let outbound_connector = outbound_connector.clone();
                 let peerset_tx = peerset_tx.clone();
                 let address_book_updater = address_book_updater.clone();
                 let demand_tx = demand_tx.clone();
                 let network = config.network.clone();
+                let priority_addrs = recovered_initial_peers.clone();
 
                 // Increment the connection count before we spawn the connection.
                 let outbound_connection_tracker = active_outbound_connections.track_connection();
@@ -1088,17 +1310,17 @@ where
                 // # Concurrency
                 //
                 // The peer crawler must be able to make progress even if some handshakes are
-                // rate-limited. So the async mutex and next peer timeout are awaited inside the
-                // spawned task.
-                let handshake_or_crawl_handle = tokio::spawn(
+                // rate-limited. So the next peer pacing is awaited inside the spawned task.
+                handshakes.spawn(
                     async move {
-                        // Try to get the next available peer for a handshake.
-                        //
-                        // candidates.next() has a short timeout, and briefly holds the address
-                        // book lock, so it shouldn't hang.
-                        //
-                        // Hold the lock for as short a time as possible.
-                        let candidate = { candidates.lock().await.next().await };
+                        // Try to get the next available peer for a handshake, preferring
+                        // eligible recovered initial peers ahead of untried gossiped peers
+                        // while sharing `next_peer_service`'s rate limiter.
+                        let candidate = next_reconnect_peer_with_priority(
+                            &mut next_peer_service,
+                            priority_addrs,
+                        )
+                        .await;
 
                         if let Some(candidate) = candidate {
                             // we don't need to spawn here, because there's nothing running concurrently
@@ -1119,25 +1341,23 @@ where
                             // There weren't any peers, so try to get more peers.
                             debug!("demand for peers but no available candidates");
 
-                            crawl(candidates, demand_tx).await?;
+                            crawl(crawl_service, demand_tx).await?;
 
                             Ok(DemandCrawlFinished)
                         }
                     }
                     .in_current_span(),
-                )
-                .wait_for_panics();
-
-                handshakes.push(handshake_or_crawl_handle);
+                );
             }
             Ok(TimerCrawl { tick }) => {
-                let candidates = candidates.clone();
+                let crawl_service = crawl_service.clone();
+                let address_book_service = address_book_service.clone();
                 let crawl_demand_tx = demand_tx.clone();
                 let spare_capacity = config
                     .peerset_outbound_connection_limit()
                     .saturating_sub(active_outbound_connections.update_count());
 
-                let crawl_handle = tokio::spawn(
+                handshakes.spawn(
                     async move {
                         debug!(
                             ?tick,
@@ -1145,32 +1365,22 @@ where
                             "crawling for more peers in response to the crawl timer"
                         );
 
-                        // Queue a dial attempt for each free outbound slot that has a
-                        // candidate ready to dial, so the crawler keeps trying to fill
-                        // the peer set up to the outbound connection limit.
-                        //
-                        // Capping the queued attempts at the ready candidate count avoids
-                        // spawning fallback crawls for demand that can't be met. The
-                        // demand handler re-checks the connection limit before each
-                        // handshake, so excess signals are dropped, and failed handshakes
-                        // restore their demand signal.
-                        let ready_candidates = { candidates.lock().await.ready_peer_count().await };
-                        let mut fill_demand_tx = crawl_demand_tx.clone();
-                        for _ in 0..spare_capacity.min(ready_candidates) {
-                            if fill_demand_tx.try_send(MorePeers).is_err() {
-                                break;
-                            }
-                        }
+                        // Keep trying to fill the peer set up to the outbound connection limit.
+                        queue_ready_candidate_demand(
+                            &address_book_service,
+                            crawl_demand_tx.clone(),
+                            spare_capacity,
+                        )
+                        .await;
 
-                        crawl(candidates, crawl_demand_tx).await?;
+                        crawl(crawl_service, crawl_demand_tx).await?;
 
-                        Ok(TimerCrawlFinished)
+                        // The crawl may have found candidates, so refresh the recovery snapshot.
+                        let ready_candidates = ready_peer_count(&address_book_service).await;
+                        Ok(TimerCrawlFinished { ready_candidates })
                     }
                     .in_current_span(),
-                )
-                .wait_for_panics();
-
-                handshakes.push(crawl_handle);
+                );
             }
 
             // Completed spawned tasks
@@ -1182,8 +1392,104 @@ where
                 // congested it can generate a lot of demand signal very rapidly.
                 trace!("demand-based crawl finished");
             }
-            Ok(TimerCrawlFinished) => {
+            Ok(TimerCrawlFinished { ready_candidates }) => {
                 debug!("timer-based crawl finished");
+
+                let established_outbound_connections = active_outbound_connections.open_count();
+                let total_outbound_connections = active_outbound_connections.update_count();
+                if established_outbound_connections > 0 {
+                    disconnected_since = None;
+                    if !recovered_initial_peers.is_empty() {
+                        recovered_initial_peers = Arc::default();
+                    }
+                } else {
+                    disconnected_since.get_or_insert_with(Instant::now);
+                }
+
+                let readd_is_due = last_initial_peer_readd.is_none_or(|last_readd| {
+                    last_readd.elapsed() >= constants::MIN_INITIAL_PEER_RECOVERY_INTERVAL
+                });
+                let stuck_disconnected = disconnected_since.is_some_and(|since| {
+                    since.elapsed() >= constants::MIN_INITIAL_PEER_RECOVERY_INTERVAL
+                });
+
+                // Inbound peers don't stop a re-add: outbound peers are chosen by this node,
+                // so they are harder for an attacker to control.
+                //
+                // Re-add immediately when completely idle with no ready candidates and no
+                // outbound connections or in-flight handshakes, or after a full recovery
+                // interval with no established outbound connections (even if unverified
+                // gossiped candidates are still ready or being dialed).
+                let idle_without_peers = ready_candidates == 0 && total_outbound_connections == 0;
+                if has_initial_peer_sources
+                    && readd_is_due
+                    && (idle_without_peers || stuck_disconnected)
+                {
+                    warn!(
+                        ?ready_candidates,
+                        "no established outbound peer connections, \
+                         adding the initial peers again. \
+                         Hint: check the network connection and the configured initial peers",
+                    );
+                    last_initial_peer_readd = Some(Instant::now());
+
+                    let config = config.clone();
+                    let address_book_service = address_book_service.clone();
+
+                    handshakes.spawn(
+                        async move {
+                            // Resolving DNS retries until it finds a peer when there are no
+                            // cached peers, so stop it before the next re-add.
+                            let recovered_peers = match tokio::time::timeout(
+                                constants::INITIAL_PEER_RECOVERY_TIMEOUT,
+                                select_initial_peers(&config, &address_book_service),
+                            )
+                            .await
+                            {
+                                Ok((_, recovery)) => recovery,
+                                Err(_elapsed) => {
+                                    info!(
+                                        timeout = ?constants::INITIAL_PEER_RECOVERY_TIMEOUT,
+                                        "timed out resolving the initial peers, \
+                                         retrying after the next recovery interval",
+                                    );
+                                    Vec::new()
+                                }
+                            };
+
+                            let ready_candidates = ready_peer_count(&address_book_service).await;
+
+                            Ok(InitialPeersReadded {
+                                recovered_peers,
+                                ready_candidates,
+                            })
+                        }
+                        .in_current_span(),
+                    );
+                }
+            }
+            Ok(InitialPeersReadded {
+                recovered_peers,
+                ready_candidates,
+            }) => {
+                // Prioritize eligible recovered initial peers ahead of untried gossiped
+                // peers on subsequent outbound dials until an outbound peer connects.
+                recovered_initial_peers = recovered_peers
+                    .into_iter()
+                    .map(|(addr, group)| (addr, group, initial_connections.dialed.contains(&addr)))
+                    .collect();
+
+                // Recompute spare capacity after DNS resolution finishes so dials that
+                // failed while resolving initial peers don't suppress recovery demand.
+                let spare_capacity = config
+                    .peerset_outbound_connection_limit()
+                    .saturating_sub(active_outbound_connections.update_count());
+                for _ in 0..spare_capacity.min(ready_candidates) {
+                    if demand_tx.try_send(MorePeers).is_err() {
+                        break;
+                    }
+                }
+                info!(?ready_candidates, "finished adding the initial peers again");
             }
 
             // Fatal errors and shutdowns
@@ -1200,31 +1506,48 @@ where
     }
 }
 
-/// Try to get more peers using `candidates`, then queue a connection attempt using `demand_tx`.
+/// Queue a dial attempt using `demand_tx` for each of the `spare_capacity` outbound slots
+/// that has a candidate ready to dial. Returns the number of ready candidates.
+///
+/// Capping the queued attempts at the ready candidate count avoids spawning fallback crawls
+/// for demand that can't be met. The demand handler re-checks the connection limit before
+/// each handshake, so excess signals are dropped, and failed handshakes restore their
+/// demand signal.
+async fn queue_ready_candidate_demand(
+    address_book_service: &AddressBookService,
+    mut demand_tx: futures::channel::mpsc::Sender<MorePeers>,
+    spare_capacity: usize,
+) -> usize {
+    let ready_candidates = ready_peer_count(address_book_service).await;
+
+    for _ in 0..spare_capacity.min(ready_candidates) {
+        if demand_tx.try_send(MorePeers).is_err() {
+            break;
+        }
+    }
+
+    ready_candidates
+}
+
+/// Try to get more peers using `crawl_service`, then queue a connection attempt using `demand_tx`.
 /// If there were no new peers, the connection attempt is skipped.
-#[instrument(skip(candidates, demand_tx))]
+#[instrument(skip(crawl_service, demand_tx))]
 async fn crawl<S>(
-    candidates: Arc<futures::lock::Mutex<CandidateSet<S>>>,
+    mut crawl_service: CrawlService<S>,
     mut demand_tx: futures::channel::mpsc::Sender<MorePeers>,
 ) -> Result<(), BoxError>
 where
-    S: Service<Request, Response = Response, Error = BoxError> + Send + Sync + 'static,
+    S: Service<Request, Response = Response, Error = BoxError> + Clone + Send + Sync + 'static,
     S::Future: Send + 'static,
 {
-    // update() has timeouts, and briefly holds the address book
-    // lock, so it shouldn't hang.
-    // Try to get new peers, holding the lock for as short a time as possible.
-    let result = {
-        let result = candidates.lock().await.update().await;
-        std::mem::drop(candidates);
-        result
-    };
-    let more_peers = match result {
+    // Crawls have timeouts, and are served without locks,
+    // so this call shouldn't hang.
+    let more_peers = match crawl_once(&mut crawl_service, None).await {
         Ok(more_peers) => more_peers,
         Err(e) => {
             info!(
                 ?e,
-                "candidate set returned an error, is Zebra shutting down?"
+                "crawl service returned an error, is Zebra shutting down?"
             );
             return Err(e);
         }
@@ -1234,11 +1557,11 @@ where
     //
     // # Security
     //
-    // Update attempts are rate-limited by the candidate set,
-    // and we only try peers if there was actually an update.
+    // Crawls are rate-limited by the crawl service,
+    // and we only try peers if a crawl actually ran.
     //
-    // So if all peers have had a recent attempt, and there was recent update
-    // with no peers, the channel will drain. This prevents useless update attempt
+    // So if all peers have had a recent attempt, and there was recent crawl
+    // with no peers, the channel will drain. This prevents useless crawl attempt
     // loops.
     if let Some(more_peers) = more_peers {
         if let Err(send_error) = demand_tx.try_send(more_peers) {
@@ -1274,7 +1597,7 @@ async fn dial<C>(
     outbound_connection_tracker: ConnectionTracker,
     outbound_connections: usize,
     mut peerset_tx: futures::channel::mpsc::Sender<DiscoveredPeer>,
-    address_book_updater: tokio::sync::mpsc::Sender<MetaAddrChange>,
+    address_book_updater: AddressBookChangeSender,
     mut demand_tx: futures::channel::mpsc::Sender<MorePeers>,
 ) -> Result<(), BoxError>
 where
@@ -1334,7 +1657,7 @@ where
             } else {
                 debug!(?error, ?candidate.addr, "failed to make outbound connection to peer");
             }
-            report_failed(address_book_updater.clone(), candidate).await;
+            report_failed(address_book_updater.clone(), candidate, &error).await;
 
             // The demand signal that was taken out of the queue to attempt to connect to the
             // failed candidate never turned into a connection, so add it back.
@@ -1357,11 +1680,19 @@ where
 /// Mark `addr` as a failed peer to `address_book_updater`.
 #[instrument(skip(address_book_updater))]
 async fn report_failed(
-    address_book_updater: tokio::sync::mpsc::Sender<MetaAddrChange>,
+    address_book_updater: AddressBookChangeSender,
     addr: MetaAddr,
+    error: &BoxError,
 ) {
-    // The connection info is the same as what's already in the address book.
-    let addr = MetaAddr::new_errored(addr.addr, None);
+    let addr = if matches!(
+        error.downcast_ref::<peer::HandshakeError>(),
+        Some(peer::HandshakeError::RemoteNonceReuse)
+    ) {
+        MetaAddr::new_self_connection(addr.addr)
+    } else {
+        // Preserve ordinary retry behavior for other connection failures.
+        MetaAddr::new_errored(addr.addr, None)
+    };
 
     // Ignore send errors on Zebra shutdown.
     let _ = address_book_updater.send(addr).await;

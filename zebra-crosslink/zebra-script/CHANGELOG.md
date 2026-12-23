@@ -1,11 +1,101 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [20.0.0] - 2026-12-15
+
+### Breaking Changes
+
+- Updated `zcash_primitives` to 0.32.0, whose `transaction::Transaction` implements `Sigops`.
+
+## [19.0.0] - 2026-12-11
+
+### Breaking Changes
+
+- Updated `zcash_primitives` to 0.32.0-pre.1, whose `transaction::Transaction` implements `Sigops`.
+
+## [18.0.0] - 2026-12-10
+
+### Breaking Changes
+
+- `CachedFfiTransaction::new` takes the outpoints and post-quantum (PQ) coins that the PQ inputs of the transaction spend, because the signature hash of every V7 input commits to them, and `CachedFfiTransaction::context_digest` commits to them too. The new `CachedFfiTransaction::new_legacy` takes no PQ coins, and returns the new `Error::PqCoinsMissing` for a transaction with a PQ input.
+- Added `CachedFfiTransaction::is_valid_pq`, which verifies a post-quantum (PQ) input ([ZIP 248](https://zips.z.cash/zip-0248)): its body must match the commitment of the spent coin, and the body runs under the PQ script rules of `zcash_script`, with Bonsai signatures checked by `zpq-blake2-160`. Added `CachedFfiTransaction::pq_context_digest`, `pq_input_sigop_count`, `pq_sigop_count`, which takes the outpoint and coin that each PQ input spends and counts nothing for a coinbase transaction or for coins that aren't paired with its PQ inputs in order, and the errors `Error::Pq`, `Error::PqCommitmentMismatch` and `Error::PqLockUndefined`. `CachedFfiTransaction::p2sh_sigops` counts the signature checks of PQ inputs.
+- Updated `zcash_script` to 0.7.0-pre.0, whose `pq::Error` appears in `Error::Pq`, and `zcash_primitives` to 0.32.0-pre.0, whose `transaction::Transaction` implements `Sigops`.
+
+### Added
+
+- Added the verification of the transparent inputs of V7 transactions ([ZIP 248](https://zips.z.cash/zip-0248)) to `CachedFfiTransaction::is_valid`: signatures are checked against the ZIP 248 sighash, and an input whose scripts give a signature check a signature that is not `SIGHASH_ALL` is invalid with the new `Error::SighashTypeNotAll`, even if its scripts succeed.
+- Added `authenticate_pq_input`, which checks that the script of a post-quantum (PQ) input reveals the body that its coin commits to, without checking signatures, fails with the error of `CachedFfiTransaction::is_valid_pq`, and returns the input's signature checks.
+
+### Changed
+
+- `CachedFfiTransaction::new` returns an error for a V5 or later transaction with transparent inputs when the number of previous outputs differs from the number of inputs, instead of a transaction whose `is_valid` returns `Error::TxIndex`.
+- Raised the MSRV to 1.91.
+
+## [17.0.0] - 2026-12-07
+
+### Changed
+
+- Updated the following local packages: zebra-chain
+
+## [16.0.0] - 2026-12-01
+
+### Breaking Changes
+
+- Replaced the C++ `libzcash_script` interpreter with the Rust `zcash_script` interpreter. `Error::Unknown` is replaced by `Error::Interpreter`, `Sigops::sigops` now returns `u32`, the `comparison-interpreter` feature is removed, and the new `legacy_sigop_count` counts sigops like zcashd's `GetSigOpCount(false)`.
+
+### Added
+
+- Added `CachedFfiTransaction::context_digest()`, a commitment to the transaction, consensus branch and spent outputs that `is_valid()` reads, so callers can remember successful script verifications. `CachedFfiTransaction::new()` computes it by hashing the spent outputs once, except for transactions none of whose inputs can pass `is_valid()` ([#11939](https://github.com/ZcashFoundation/zebra/pull/11939)).
+
+## [15.0.0] - 2026-11-16
+
+### Changed
+
+- Updated the following local packages: zebra-chain
+
+## [14.0.0] - 2026-10-22
+
+### Breaking Changes
+
+- Updated `zcash_primitives` to 0.31.0 and `zcash_transparent` to 0.11.0. `Sigops` is implemented for `zcash_primitives::transaction::Transaction`, so its users must upgrade `zcash_primitives` in lockstep ([#11614](https://github.com/ZcashFoundation/zebra/pull/11614), [#11784](https://github.com/ZcashFoundation/zebra/pull/11784), [#11877](https://github.com/ZcashFoundation/zebra/pull/11877)).
+- Updated to the new major version of `zebra-chain`, whose types appear in the public API.
+
+### Changed
+
+- Raised the MSRV to 1.89.
+
+### Fixed
+
+- The per-signature-check sighash callback in `CachedFfiTransaction::is_valid()` reads the transparent output count from the underlying `zcash_primitives` bundle instead of rebuilding the whole output vector on every `SIGHASH_SINGLE` check.
+
+## [13.0.0] - 2026-10-01
+
+### Breaking Changes
+
+- Updated `libzcash_script` to 0.2 and `zcash_script` to 0.6, whose `libzcash_script::Error` appears in `Error::Unknown` and `Sigops::sigops`, along with `zcash_primitives` 0.31.0-pre.0 and `zcash_transparent` 0.11.0-pre.0 for NU7 ([#11559](https://github.com/ZcashFoundation/zebra/pull/11559)).
+
+## [12.0.0] - 2026-09-23
+
+### Breaking Changes
+
+- `zebra-chain`'s `Transaction` type is now a newtype over `zcash_primitives::transaction::Transaction`, and appears in this crate's public API ([#10461](https://github.com/ZcashFoundation/zebra/pull/10461)).
+- `Sigops::scripts` returns `Vec<Vec<u8>>` instead of an iterator. Transaction inputs and outputs are rebuilt from `zcash_primitives` on each call, so the scripts cannot borrow from the transaction ([#10461](https://github.com/ZcashFoundation/zebra/pull/10461)).
+- Removed `CachedFfiTransaction::inputs()`. It is no longer needed inside Zebra, and with `Transaction` now wrapping `zcash_primitives` it could only return a copy of the inputs, which caused quadratic memory consumption when every input is verified concurrently ([#11353](https://github.com/ZcashFoundation/zebra/pull/11353)). Eventually it might be replaced by a method that returns a reference to the original `zcash_transparent` inputs ([#10461](https://github.com/ZcashFoundation/zebra/pull/10461)).
+
+## [11.0.0] - 2026-08-10
+
+### Breaking Changes
+
+- Requires `zebra-chain` 12.0.0, whose transaction, transparent output, network upgrade, and error
+  types appear in this crate's public API.
+
+### Changed
+
+- Updated the following local packages: zebra-chain
 
 ## [10.1.2] - 2026-07-27
 

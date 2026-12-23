@@ -408,7 +408,7 @@ pub fn tip_from_db(db: &ZebraDb, height: u32) -> Option<Tip> {
     if epochs.is_empty() || !db.flyclient_nodes_ready() {
         return None;
     }
-    let block = db.block(HashOrHeight::Height(Height(height)))?;
+    let block = db.block(HashOrHeight::Height(Height(height))).ok()??;
     let roots = epochs.iter().map(|epoch| root(epoch.leaves, &db_get(db, epoch))).collect::<Option<Vec<_>>>()?;
     Some(Tip {
         height,
@@ -433,7 +433,7 @@ pub fn samples_from_db(db: &ZebraDb, tip_hash: block::Hash, positions: &[u128]) 
         let (e, local) = locate(&works, position)?;
         let (k, leaf, path) = prove(epochs[e].leaves, local, &db_get(db, &epochs[e]))?;
         let height = epochs[e].start + k;
-        let block = db.block(HashOrHeight::Height(Height(height)))?;
+        let block = db.block(HashOrHeight::Height(Height(height))).ok()??;
         samples.push(Sample {
             height,
             header: (*block.header).clone(),
@@ -1073,7 +1073,7 @@ pub fn heavier_fork_height(peers: &[(Option<&PeerState>, PeerView)]) -> Option<u
 mod tests {
     use std::{cell::RefCell, collections::HashMap};
 
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
 
     use super::*;
 
@@ -1158,12 +1158,12 @@ mod tests {
     /// heights and work, and each peer's tip, finalized tip, proof, unanswered asks and fork.
     #[test]
     fn sync_target_is_the_highest_tip_downloads_go_to_and_proven_only_past_our_work() {
-        use rand::{seq::SliceRandom, RngCore};
+        use rand::{seq::SliceRandom, Rng};
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
+            .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
         const WORK: u128 = 1000;
@@ -1173,25 +1173,25 @@ mod tests {
         let mut counts: HashMap<&str, u32> = HashMap::new();
 
         for _ in 0..20_000 {
-            let our_finalized_height: u32 = rng.gen_range(0..20 * L);
-            let our_tip_height = our_finalized_height + rng.gen_range(0..=L + 1);
-            let our_work = rng.gen_bool(0.85).then(|| u128::from(our_tip_height) * WORK + rng.gen_range(0..work_jitter));
-            let n = rng.gen_range(0..=6);
+            let our_finalized_height: u32 = rng.random_range(0..20 * L);
+            let our_tip_height = our_finalized_height + rng.random_range(0..=L + 1);
+            let our_work = rng.random_bool(0.85).then(|| u128::from(our_tip_height) * WORK + rng.random_range(0..work_jitter));
+            let n = rng.random_range(0..=6);
             let owned: Vec<(Option<PeerState>, PeerView)> = (0..n)
                 .map(|_| {
-                    let tip_height = (our_tip_height + rng.gen_range(0..9 * L / 2)).saturating_sub(L / 2);
-                    let view = PeerView { offers_proofs: rng.gen_bool(0.8), tip_height, finalized_height: tip_height.saturating_sub(rng.gen_range(0..=6 * L / 5)) };
-                    if rng.gen_bool(0.1) {
+                    let tip_height = (our_tip_height + rng.random_range(0..9 * L / 2)).saturating_sub(L / 2);
+                    let view = PeerView { offers_proofs: rng.random_bool(0.8), tip_height, finalized_height: tip_height.saturating_sub(rng.random_range(0..=6 * L / 5)) };
+                    if rng.random_bool(0.1) {
                         return (None, view);
                     }
-                    let mut state = PeerState { unanswered: rng.gen_range(0..=4), ..Default::default() };
-                    if rng.gen_bool(0.6) {
-                        let tip = view.finalized_height.saturating_sub(rng.gen_range(0..9 * L / 10));
-                        state.proven = Some(Proven { work: u128::from(tip) * WORK + rng.gen_range(0..work_jitter), tip_height: tip, slack: u128::from(SLACK_BLOCKS) * WORK });
+                    let mut state = PeerState { unanswered: rng.random_range(0..=4), ..Default::default() };
+                    if rng.random_bool(0.6) {
+                        let tip = view.finalized_height.saturating_sub(rng.random_range(0..9 * L / 10));
+                        state.proven = Some(Proven { work: u128::from(tip) * WORK + rng.random_range(0..work_jitter), tip_height: tip, slack: u128::from(SLACK_BLOCKS) * WORK });
                     }
-                    if rng.gen_bool(0.12) {
+                    if rng.random_bool(0.12) {
                         state.disown();
-                        state.fork = Some(Fork { height: rng.gen_range(0..=our_finalized_height), heavier: rng.gen_bool(0.5) });
+                        state.fork = Some(Fork { height: rng.random_range(0..=our_finalized_height), heavier: rng.random_bool(0.5) });
                     }
                     (Some(state), view)
                 })
@@ -1271,17 +1271,17 @@ mod tests {
 
     #[test]
     fn random_paths_prove_their_leaf_and_nothing_else() {
-        let seed: u64 = rand::thread_rng().gen();
+        let seed: u64 = rand::rng().random();
         println!("seed {seed}");
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
-        let works: Vec<u64> = (0..3000).map(|_| rng.gen_range(1..1000)).collect();
+        let works: Vec<u64> = (0..3000).map(|_| rng.random_range(1..1000)).collect();
         let store = store(&works);
         let get = |lo, level| store.get(&(lo, level)).cloned();
 
         for _ in 0..3000 {
-            let n = if rng.gen_bool(0.2) { rng.gen_range(1..=40) } else { rng.gen_range(1..=works.len() as u32) };
+            let n = if rng.random_bool(0.2) { rng.random_range(1..=40) } else { rng.random_range(1..=works.len() as u32) };
             let total: u128 = works[..n as usize].iter().map(|&w| u128::from(w)).sum();
-            let pos = rng.gen_range(0..total);
+            let pos = rng.random_range(0..total);
             let (k, leaf, mut path) = prove(n, pos, &get).unwrap();
             let before: u128 = works[..k as usize].iter().map(|&w| u128::from(w)).sum();
             assert!(before <= pos && pos < before + u128::from(works[k as usize]), "n {n} pos {pos} k {k}");
@@ -1298,14 +1298,14 @@ mod tests {
             // which holds its own block range, that fixes the size.
             let differs = |result: Option<PathResult>| result.is_none_or(|r| r.root.hash() != expected_root.hash());
             if !path.is_empty() {
-                let i = rng.gen_range(0..path.len());
+                let i = rng.random_range(0..path.len());
                 let Node::V1(data) = &mut path[i] else { unreachable!() };
                 data.subtree_total_work = data.subtree_total_work + 1;
                 assert!(differs(root_from_path(n, k, &leaf, &path)));
                 let Node::V1(data) = &mut path[i] else { unreachable!() };
                 data.subtree_total_work = data.subtree_total_work - 1;
             }
-            let other_k = rng.gen_range(0..n);
+            let other_k = rng.random_range(0..n);
             if other_k != k {
                 assert!(differs(root_from_path(n, other_k, &leaf, &path)));
             }

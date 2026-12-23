@@ -22,6 +22,7 @@ extern crate tracing;
 pub mod config;
 // Most constants are exported by default
 pub mod constants;
+pub mod metrics;
 
 /// Crosslink peer sync: the near-tip block exchange that replaced Zebra's inbound downloader.
 pub mod new_network;
@@ -33,6 +34,8 @@ pub mod arbitrary;
 pub mod crosslink;
 
 mod error;
+#[cfg(any(test, feature = "proptest-impl"))]
+pub mod mock;
 mod request;
 mod response;
 mod service;
@@ -42,18 +45,21 @@ mod tests;
 
 pub use config::{
     check_and_delete_old_databases, check_and_delete_old_state_databases,
-    database_format_version_on_disk, state_database_format_version_on_disk, Config, RedactedString,
+    database_format_version_on_disk, state_database_format_version_on_disk, Config,
 };
 pub use constants::{
     state_database_format_version_in_code, MAX_BLOCK_REORG_HEIGHT, MAX_NON_FINALIZED_CHAIN_FORKS,
+    MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS, MAX_NON_FINALIZED_INDEX_ENTRIES,
+    MAX_NON_FINALIZED_INDEX_ENTRIES_TEST_NETWORKS,
 };
 pub use error::{
-    BoxError, CloneError, CommitBlockError, CommitCheckpointVerifiedError,
-    CommitSemanticallyVerifiedError, DuplicateNullifierError, StateInitError, ValidateContextError,
+    AwaitUtxoError, BlockReadError, BoxError, CloneError, CommitBlockError,
+    CommitCheckpointVerifiedError, CommitSemanticallyVerifiedError, DuplicateNullifierError,
+    StateInitError, ValidateContextError,
 };
 pub use request::{
-    CheckpointVerifiedBlock, CommitSemanticallyVerifiedBlockRequest, HashOrHeight, MappedRequest,
-    ReadRequest, Request, SemanticallyVerifiedBlock,
+    AwaitUtxoRequest, CheckpointVerifiedBlock, CommitSemanticallyVerifiedBlockRequest,
+    HashOrHeight, MappedRequest, ReadRequest, Request, SemanticallyVerifiedBlock,
 };
 
 #[cfg(feature = "indexer")]
@@ -61,7 +67,8 @@ pub use request::Spend;
 
 pub use response::{
     AnyTx, BondInfoResponse, GetBlockTemplateChainInfo, KnownBlock, KnownBlockLocation, MinedTx,
-    NonFinalizedBlocksListener, ReadResponse, Response, SidechainFork,
+    MiningCandidateChanges, MiningCandidateGuard, NonFinalizedBlocksListener, ReadResponse,
+    Response, SidechainFork,
 };
 pub use service::write::WriteBlockWorkerTask;
 pub use service::{
@@ -70,6 +77,7 @@ pub use service::{
     finalized_state::FinalizedState,
     init, init_read_only,
     non_finalized_state::{BondStatusInChain, NonFinalizedState},
+    read::{AddressUtxos, PqKeyUtxos},
     spawn_init, spawn_init_read_only,
     watch_receiver::WatchReceiver,
     CrosslinkVerdict,
@@ -82,19 +90,26 @@ pub use service::{
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use service::finalized_state::{ReadDisk, TypedColumnFamily, WriteTypedBatch};
 
+// Allow external tests to write prepared blocks directly to a database
+#[cfg(any(test, feature = "proptest-impl"))]
+pub use request::{FinalizedBlock, Treestate};
+
 pub use service::{
     chain_prefix::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem},
     finalized_state::{disk_format::{BondKey, BondStatus, Bond}, DiskWriteBatch, FromDisk, IntoDisk, WriteDisk, ZebraDb},
     staking_replay::{slash_window, SlashBurns, StakingReplay},
     update_bonds_with_pos_issuance,
     update_chain_tip_with_bond,
+    shielded_pool_freeze::FrozenShieldedPoolBlockError,
     ReadStateService,
 };
 
 // Allow use in external tests
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use service::{
-    arbitrary::{populated_state, CHAIN_TIP_UPDATE_WAIT_LIMIT},
+    arbitrary::{
+        init_committing, populated_state, populated_state_with_debug, CHAIN_TIP_UPDATE_WAIT_LIMIT,
+    },
     finalized_state::{RawBytes, KV, MAX_ON_DISK_HEIGHT},
     init_test, init_test_services,
 };

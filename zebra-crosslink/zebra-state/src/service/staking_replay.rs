@@ -113,7 +113,7 @@ impl StakingReplay {
         for (transaction_index, transaction) in block.transactions.iter().enumerate() {
             if let Some(staking_action) = transaction.staking_action() {
                 self.apply_staking_action(
-                    staking_action,
+                    &staking_action,
                     &transaction.hash(),
                     TransactionLocation::from_usize(height, transaction_index),
                 )?;

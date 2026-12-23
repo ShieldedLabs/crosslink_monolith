@@ -7,7 +7,7 @@ use std::{
 };
 
 use color_eyre::eyre::{bail, eyre, Result, WrapErr};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::config::{ZebradConfig, CHAIN_DIRECTORY};
 
@@ -335,7 +335,7 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
                 }
             }
             let mut bytes = [0; SEED_LEN];
-            rand::thread_rng().fill_bytes(&mut bytes);
+            rand::rng().fill_bytes(&mut bytes);
             match write_new(&path, &bytes) {
                 Ok(()) => {
                     tracing::warn!(seed_file = %path.display(), "Created a new wallet/default-finalizer seed. Back it up securely; chain data cannot recover these keys.")

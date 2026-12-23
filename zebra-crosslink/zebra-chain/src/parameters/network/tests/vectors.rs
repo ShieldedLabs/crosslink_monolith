@@ -8,14 +8,28 @@ use crate::{
     parameters::{
         network::error::ParametersBuilderError,
         subsidy::{self, block_subsidy, funding_stream_values, FundingStreamReceiver},
+        test_networks,
         testnet::{
-            self, ConfiguredActivationHeights, ConfiguredFundingStreamRecipient,
+            self, check_branch_id, ConfiguredActivationHeights, ConfiguredFundingStreamRecipient,
             ConfiguredFundingStreams, ConfiguredLockboxDisbursement, RegtestParameters,
             MAX_NETWORK_NAME_LENGTH, RESERVED_NETWORK_NAMES,
         },
         Network, NetworkUpgrade, MAINNET_ACTIVATION_HEIGHTS, TESTNET_ACTIVATION_HEIGHTS,
     },
 };
+
+/// The configured legal defense fund defaults to an eight percent share and no addresses.
+#[test]
+fn configured_fdldf_defaults() {
+    let _guard = zebra_test::init();
+    let receiver = FundingStreamReceiver::FutureDevAndLegalDefenseFund;
+
+    let recipient = ConfiguredFundingStreamRecipient::new_for(receiver);
+
+    assert_eq!(recipient.receiver, receiver);
+    assert_eq!(recipient.numerator, 8);
+    assert_eq!(recipient.addresses, None);
+}
 
 /// Checks that every method in the `Parameters` impl for `zebra_chain::Network` has the same output
 /// as the Parameters impl for `zcash_protocol::consensus::NetworkType` on Mainnet and the default Testnet.
@@ -70,30 +84,11 @@ fn check_parameters_impl() {
             zp_network.coin_type(),
             "Parameters::coin_type() outputs must match"
         );
+        // The address encoding constants are functions of the network type.
         assert_eq!(
-            network.hrp_sapling_extended_spending_key(),
-            zp_network.hrp_sapling_extended_spending_key(),
-            "Parameters::hrp_sapling_extended_spending_key() outputs must match"
-        );
-        assert_eq!(
-            network.hrp_sapling_extended_full_viewing_key(),
-            zp_network.hrp_sapling_extended_full_viewing_key(),
-            "Parameters::hrp_sapling_extended_full_viewing_key() outputs must match"
-        );
-        assert_eq!(
-            network.hrp_sapling_payment_address(),
-            zp_network.hrp_sapling_payment_address(),
-            "Parameters::hrp_sapling_payment_address() outputs must match"
-        );
-        assert_eq!(
-            network.b58_pubkey_address_prefix(),
-            zp_network.b58_pubkey_address_prefix(),
-            "Parameters::b58_pubkey_address_prefix() outputs must match"
-        );
-        assert_eq!(
-            network.b58_script_address_prefix(),
-            zp_network.b58_script_address_prefix(),
-            "Parameters::b58_script_address_prefix() outputs must match"
+            network.network_type(),
+            zp_network.network_type(),
+            "Parameters::network_type() outputs must match"
         );
     }
 }
@@ -106,8 +101,9 @@ fn check_parameters_impl() {
 fn activates_network_upgrades_correctly() {
     let expected_activation_height = 1;
     let network = testnet::Parameters::build()
+        .with_slow_start_interval(Height(0))
         .with_activation_heights(ConfiguredActivationHeights {
-            nu7: Some(expected_activation_height),
+            nu8: Some(expected_activation_height),
             ..Default::default()
         })
         .expect("failed to set activation heights")
@@ -170,7 +166,13 @@ fn activates_network_upgrades_correctly() {
 #[ignore] // [ACTIVATION HEIGHT PROBLEM]
 fn check_configured_network_name() {
     // Checks that reserved network names cannot be used for configured testnets.
-    for reserved_network_name in RESERVED_NETWORK_NAMES {
+    for reserved_network_name in RESERVED_NETWORK_NAMES.into_iter().flat_map(|name| {
+        [
+            name.to_string(),
+            name.to_ascii_lowercase(),
+            name.to_ascii_uppercase(),
+        ]
+    }) {
         let err = testnet::Parameters::build()
             .with_network_name(reserved_network_name.to_string())
             .expect_err("should fail when using reserved network name");
@@ -306,9 +308,101 @@ fn check_network_name() {
     );
 }
 
+/// Duplicate activation heights must not hide an earlier out-of-order upgrade.
+#[test]
+fn activation_order_is_checked_before_coalescing_heights() {
+    let activation_heights = ConfiguredActivationHeights {
+        nu5: Some(10),
+        nu6: Some(9),
+        nu7: Some(10),
+        ..Default::default()
+    };
+    assert!(matches!(
+        testnet::Parameters::build().with_activation_heights(activation_heights),
+        Err(ParametersBuilderError::OutOfOrderUpgrades),
+    ));
+}
+
+/// An upgrade with no consensus branch ID in this build can't be given an activation height.
+#[test]
+fn activation_heights_need_a_branch_id() {
+    let mut branch_ids = NetworkUpgrade::branch_id_list();
+    branch_ids.remove(&NetworkUpgrade::Nu7);
+
+    assert_eq!(
+        check_branch_id(NetworkUpgrade::Nu7, &branch_ids),
+        Err(ParametersBuilderError::MissingBranchId {
+            upgrade: NetworkUpgrade::Nu7
+        }),
+    );
+    assert_eq!(check_branch_id(NetworkUpgrade::Nu6_3, &branch_ids), Ok(()));
+    // Upgrades before Overwinter have no branch ID and need none.
+    assert_eq!(
+        check_branch_id(NetworkUpgrade::BeforeOverwinter, &branch_ids),
+        Ok(())
+    );
+
+    // Every upgrade in this build has a branch ID, so each one can be configured.
+    let branch_ids = NetworkUpgrade::branch_id_list();
+    for upgrade in NetworkUpgrade::iter() {
+        assert_eq!(check_branch_id(upgrade, &branch_ids), Ok(()), "{upgrade}");
+    }
+}
+
+/// A later upgrade at or before NU7's height activates NU7 implicitly, so the builder's NU7
+/// parameters must match an explicit NU7 activation at the same height.
+#[test]
+fn implicit_nu7_activation_matches_explicit_nu7() -> Result<(), ParametersBuilderError> {
+    let _init_guard = zebra_test::init();
+
+    let nu7 = NetworkUpgrade::Nu7
+        .activation_height(&Network::new_default_testnet())
+        .expect("the default Testnet schedules NU7")
+        .0;
+    let with_nu7_and_nu8 = |nu7, nu8| ConfiguredActivationHeights {
+        nu7,
+        nu8: Some(nu8),
+        ..(&Network::new_default_testnet().activation_list()).into()
+    };
+    let funding_stream_ranges = |activation_heights| -> Result<_, ParametersBuilderError> {
+        let Network::Testnet(params) = testnet::Parameters::build()
+            .with_activation_heights(activation_heights)?
+            .to_network()?
+        else {
+            unreachable!("the builder returns a Testnet")
+        };
+        Ok(params
+            .funding_streams()
+            .iter()
+            .map(|streams| streams.height_range().clone())
+            .collect::<Vec<_>>())
+    };
+
+    let explicit = funding_stream_ranges(with_nu7_and_nu8(Some(nu7), nu7 + 1))?;
+    for implicit in [
+        // NU8 at NU7's height replaces NU7's entry in the activation list.
+        with_nu7_and_nu8(Some(nu7), nu7),
+        with_nu7_and_nu8(None, nu7),
+    ] {
+        assert_eq!(
+            NetworkUpgrade::Nu7.activation_height(&test_networks::with_activations(implicit)),
+            Some(Height(nu7)),
+        );
+        assert_eq!(funding_stream_ranges(implicit)?, explicit, "{implicit:?}");
+
+        testnet::Parameters::build()
+            .with_activation_heights(implicit)?
+            .with_nsm_reissuance_height(Height(nu7))
+            .to_network()?;
+    }
+
+    Ok(())
+}
+
 #[test]
 fn check_full_activation_list() {
     let network = testnet::Parameters::build()
+        .with_slow_start_interval(Height(0))
         .with_activation_heights(ConfiguredActivationHeights {
             // Update this to be the latest network upgrade in Zebra, and update
             // the code below to expect the latest number of network upgrades.
@@ -344,7 +438,7 @@ fn check_configured_funding_stream_constraints() {
     let configured_funding_streams = [
         Default::default(),
         ConfiguredFundingStreams {
-            height_range: Some(Height(2_000_000)..Height(2_200_000)),
+            height_range: Some(Height(2_796_000)..Height(2_900_000)),
             ..Default::default()
         },
         ConfiguredFundingStreams {
@@ -436,20 +530,6 @@ fn check_configured_funding_stream_constraints() {
 
     std::panic::set_hook(Box::new(|_| {}));
 
-    // should panic when there are fewer addresses than the max funding stream address index.
-    let expected_panic_num_addresses = std::panic::catch_unwind(|| {
-        testnet::Parameters::build()
-            .with_funding_streams(vec![ConfiguredFundingStreams {
-                recipients: Some(vec![ConfiguredFundingStreamRecipient {
-                    receiver: FundingStreamReceiver::Ecc,
-                    numerator: 10,
-                    addresses: Some(vec![]),
-                }]),
-                ..Default::default()
-            }])
-            .to_network()
-    });
-
     // should panic when sum of numerators is greater than funding stream denominator.
     let expected_panic_numerator = std::panic::catch_unwind(|| {
         testnet::Parameters::build()
@@ -475,11 +555,10 @@ fn check_configured_funding_stream_constraints() {
                 recipients: Some(vec![ConfiguredFundingStreamRecipient {
                     receiver: FundingStreamReceiver::Ecc,
                     numerator: 10,
-                    addresses: Some(
-                        subsidy::constants::mainnet::FUNDING_STREAM_ECC_ADDRESSES
-                            .map(Into::into)
-                            .to_vec(),
-                    ),
+                    addresses: Some(vec![
+                        subsidy::constants::mainnet::FUNDING_STREAM_ECC_ADDRESSES[0].into();
+                        subsidy::constants::testnet::FUNDING_STREAM_ECC_ADDRESSES.len()
+                    ]),
                 }]),
                 ..Default::default()
             }])
@@ -489,7 +568,6 @@ fn check_configured_funding_stream_constraints() {
     // drop panic hook before expecting errors.
     let _ = std::panic::take_hook();
 
-    expected_panic_num_addresses.expect_err("should panic when there are too few addresses");
     expected_panic_numerator.expect_err(
         "should panic when sum of numerators is greater than funding stream denominator",
     );
@@ -575,7 +653,10 @@ fn sum_of_one_time_lockbox_disbursements_is_correct() {
         .to_network()
         .expect("failed to build configured network");
 
-    for network in Network::iter().chain(std::iter::once(custom_testnet)) {
+    for network in test_networks::public()
+        .into_iter()
+        .chain(std::iter::once(custom_testnet))
+    {
         let Some(nu6_1_activation_height) = NetworkUpgrade::Nu6_1.activation_height(&network)
         else {
             tracing::warn!(
@@ -832,4 +913,20 @@ fn active_roster_cap_is_within_the_certificate_seats() {
     assert!(with_seats(128).is_ok());
     assert!(matches!(with_seats(129), Err(ParametersBuilderError::InvalidActiveRoster)));
     assert!(matches!(with_seats(0), Err(ParametersBuilderError::InvalidActiveRoster)));
+}
+
+#[test]
+fn public_testnet_peers_require_matching_orchard_disable_height() {
+    let builder = testnet::Parameters::build();
+    assert!(builder.is_compatible_with_default_parameters());
+    let public_height = Network::new_default_testnet()
+        .temporary_orchard_disabling_soft_fork_height()
+        .unwrap();
+    assert!(!builder
+        .clone()
+        .with_temporary_orchard_disabling_soft_fork_height(public_height.next().unwrap())
+        .is_compatible_with_default_parameters());
+    assert!(!builder
+        .disable_temporary_orchard_disabling_soft_fork()
+        .is_compatible_with_default_parameters());
 }

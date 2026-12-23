@@ -19,7 +19,7 @@ async fn sign_and_verify<V>(mut verifier: V, n: usize) -> Result<(), V::Error>
 where
     V: Service<Item, Response = ()>,
 {
-    let mut rng = thread_rng();
+    let mut rng = rand::rng();
     let mut results = FuturesUnordered::new();
     for i in 0..n {
         let span = tracing::trace_span!("sig", i);
@@ -60,7 +60,13 @@ async fn batch_flushes_on_max_items() -> Result<()> {
 
     // Use a very long max_latency and a short timeout to check that
     // flushing is happening based on hitting max_items.
-    let verifier = Batch::new(Verifier::default(), 10, 5, Duration::from_secs(1000));
+    let verifier = Batch::new(
+        Verifier::default(),
+        10,
+        5,
+        Duration::from_secs(1000),
+        Duration::from_secs(1000),
+    );
     timeout(Duration::from_secs(5), sign_and_verify(verifier, 100))
         .await?
         .map_err(|e| eyre!(e))?;
@@ -74,7 +80,13 @@ async fn batch_flushes_on_max_latency() -> Result<()> {
 
     // Use a very high max_items and a short timeout to check that
     // flushing is happening based on hitting max_latency.
-    let verifier = Batch::new(Verifier::default(), 100, 10, Duration::from_millis(500));
+    let verifier = Batch::new(
+        Verifier::default(),
+        100,
+        10,
+        Duration::from_millis(500),
+        Duration::from_millis(500),
+    );
     timeout(Duration::from_secs(5), sign_and_verify(verifier, 10))
         .await?
         .map_err(|e| eyre!(e))?;

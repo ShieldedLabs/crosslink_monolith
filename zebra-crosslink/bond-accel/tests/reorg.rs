@@ -5,7 +5,7 @@
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{apply_action, Block, Spec};
 use bond_accel::{BankEarns, Dust, Policy};
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 const DEPTH: usize = 1000;
@@ -43,8 +43,8 @@ fn undo_restores_every_block_exactly() {
                 apply(&mut m, block);
                 states.push(m.clone());
                 max_bytes = max_bytes.max(m.journal_bytes());
-                if rng.gen::<f64>() < 0.05 {
-                    let d = rng.gen_range(1..=30).min(h + 1);
+                if rng.random::<f64>() < 0.05 {
+                    let d = rng.random_range(1..=30).min(h + 1);
                     for _ in 0..d {
                         m.undo_block();
                     }
