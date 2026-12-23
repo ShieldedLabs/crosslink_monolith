@@ -14,9 +14,7 @@ use zcash_client_backend::data_api::WalletCommitmentTrees;
 // note with the Orchard domain silently yields nothing. Crosslink is Ironwood-native,
 // so every trial decryption here uses `IronwoodDomain`.
 use orchard::note_encryption::{ CompactAction as OrchardCompactAction, IronwoodDomain };
-use rand_chacha::rand_core::SeedableRng;
-use rand_core::OsRng;
-use rand::{Rng, thread_rng};
+use rand::{SeedableRng, TryRng, rngs::SysRng};
 use secrecy::{ExposeSecret,SecretVec,Secret};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::{identity, Infallible};
@@ -44,25 +42,23 @@ use zcash_primitives::transaction::fees::{
     FeeRule,
     zip317,
 };
-use zcash_primitives::transaction::fees::transparent::InputSize;
-use zcash_primitives::transaction::sighash::{signature_hash, SignableInput};
-use zcash_primitives::transaction::txid::TxIdDigester;
-use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
+use zcash_primitives::transaction::fees::transparent::{InputSize, OutputView, standard_p2pkh_input_size};
+use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion};
 pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
-use zcash_protocol::{PoolType, ShieldedProtocol};
+use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
 use zcash_keys::keys::BondSpendingKey;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_transparent::{
     address::TransparentAddress,
-    builder::{SpendInfo, TransparentInputInfo, TransparentSigningSet},
+    builder::{NoPqKeys, SpendInfo, TransparentInputInfo, TransparentSigningSet},
     bundle::OutPoint,
-    keys::{IncomingViewingKey, TransparentKeyScope, NonHardenedChildIndex},
 };
 
 use rustls::client::danger::ServerCertVerified;
@@ -279,12 +275,22 @@ pub const SPENDABLE_CONFIRMATIONS: u32 = 3;
 pub const MAX_IRONWOOD_SPENDS: usize = 20;
 pub const MAX_TRANSPARENT_SPENDS: usize = 100;
 
+/// The height every fee here is priced at. The ZIP-317 marginal fee depends on the height only
+/// through an upgrade that the test network has from its first block.
+const FEE_H: LRZBlockHeight = LRZBlockHeight::from_u32(1);
+
+/// The ZIP-317 marginal fee, in zats per logical action.
+fn marginal_fee() -> u64 {
+    zip317::marginal_fee(&TEST_NETWORK, FEE_H).into_u64()
+}
+
 /// The order to try spending `values` in: largest first, so a payment uses as few inputs as it
 /// can, and without any worth no more than the ZIP-317 marginal fee. Past the two grace actions,
-/// each input adds an action costing that fee, so such an input can't pay its own way, and anyone
+/// each input adds up to an action costing that fee, so such an input can't pay its own way, and anyone
 /// can send a wallet as many of them as they like.
 pub fn spend_order(values: &[u64]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i] > zip317::MARGINAL_FEE.into_u64()).collect();
+    let fee = marginal_fee();
+    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i] > fee).collect();
     order.sort_by(|&a, &b| values[b].cmp(&values[a]));
     order
 }
@@ -410,9 +416,10 @@ pub fn user_shield_zats(values: &[u64]) -> Option<u64> {
     let picked = most_spends(values, MAX_TRANSPARENT_SPENDS);
     let n = picked.len();
     let total: u64 = picked.iter().map(|&i| values[i]).sum();
-    // ZIP-317 charges n + 2 marginal fees here: one per input and two for the Ironwood actions.
-    // Two more spare the shield from failing if that count is off; the excess comes back as change.
-    let fee_allowance = zip317::MARGINAL_FEE.into_u64() * (n as u64 + 4);
+    // Two marginal fees over the fee itself spare the shield from failing if the fee is off; the
+    // excess comes back as change.
+    let fee = zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(n), &[], 0, 1, false).expect("bounded shield fee").into_u64();
+    let fee_allowance = fee + 2 * marginal_fee();
     total.checked_sub(fee_allowance).filter(|&zats| zats >= USER_SHIELD_MIN_ZATS)
 }
 
@@ -489,11 +496,11 @@ struct Txo {
     pub is_coinbase: bool,
 }
 impl Txo {
-    pub fn txout(&self) -> TxOut {
+    pub fn txout(&self) -> TxOut<Zatoshis> {
         TxOut::new(self.value, self.t_addr.script().into())
     }
     pub fn txid(&self) -> TxId {
-        *self.id.txid()
+        TxId::from_bytes(*self.id.hash())
     }
 }
 
@@ -599,7 +606,7 @@ struct BuildPrep {
     s_keys: Vec<sapling_crypto::zip32::ExtendedSpendingKey>,
     o_keys: Vec<orchard::keys::SpendAuthorizingKey>,
 
-    t_inputs: Vec<TransparentInputInfo>,
+    t_inputs: Vec<TransparentInputInfo<Zatoshis>>,
     t_outputs: Vec<ProposedTransparentOutput>,
     o_inputs: Vec<ProposedOrchardSpend>,
     o_outputs: Vec<ProposedOrchardOutput>,
@@ -609,10 +616,21 @@ struct BuildPrep {
 }
 impl BuildPrep {
     fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
+        self.fee_with_outputs(self.o_outputs.len())
+    }
+
+    /// The fee if the transaction had `o_outputs` Ironwood outputs.
+    fn fee_with_outputs(&self, o_outputs: usize) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
         // NOTE: we can impl these ourselves
         use zcash_primitives::transaction::fees::transparent::InputView;
-        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size()), &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
+        let staking = self.staking_action.is_some();
+        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size(tx_version(staking))), &self.t_outputs, self.o_inputs.len(), o_outputs, staking)
     }
+}
+
+/// The version the builder gives a transaction: a staking action needs version 7.
+fn tx_version(staking: bool) -> TxVersion {
+    if staking { TxVersion::V7 } else { TxVersion::V6 }
 }
 
 /// The ZIP-317 fee for a transaction of these parts, whether prepared (`BuildPrep::fee_required`),
@@ -629,7 +647,7 @@ fn zip317_fee(
 
     zip317::FeeRule::standard().fee_required(
         &TEST_NETWORK,
-        LRZBlockHeight::from_u32(0), // ZIP 317 does not depend on the height
+        FEE_H,
         t_inputs,
         // @P2SH
         // self.t_inputs.iter().map(|input| match input.kind() {
@@ -642,14 +660,13 @@ fn zip317_fee(
         //         // NOTE: serialized size treat non-P2PKH inputs as unknown, so we handle manually
         //         use zcash_script::script::Evaluable;
         //         println!("### FEE CALC: P2SH  {redeem_script:?} => {} / {}", redeem_script.0.len(), redeem_script.byte_len());
-        //         InputSize::Known(redeem_script.byte_len())
+        //         InputSize::Legacy(redeem_script.byte_len())
         //     },
         // }),
-        t_outputs.iter().map(|output| 8 + output.dst.script().0.len()), // DUP from zcash_primitives/src/transaction/fees/transparent.rs
+        t_outputs.iter().map(|output| TxOut::new(output.zats, output.dst.script().into()).serialized_size()),
         0, 0, // sapling
         0, // orchard: Crosslink builds no Orchard bundle (Ironwood-native)
-        orchard_actions,
-        usize::from(staking),
+        orchard_actions + usize::from(staking), // a staking action is one more logical action
     ).map_err(|e| builder::FeeError::FeeRule(e))
 }
 
@@ -1621,8 +1638,19 @@ pub enum TxPool<'a> {
     Ironwood(&'a OrchardShardTree),
 }
 
+/// 32 bytes from the OS's secure random source.
+pub(crate) fn os_random_bytes() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    SysRng.try_fill_bytes(&mut bytes).expect("the OS random source works");
+    bytes
+}
+
+fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
+    usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
+}
+
 fn transparent_keys_from_usk(usk: &UnifiedSpendingKey, index: u32) -> Option<(secp256k1::PublicKey, secp256k1::SecretKey)> {
-    let transparent = usk.transparent();
+    let transparent = usk.transparent()?;
     let account_pubkey = transparent.to_account_pubkey();
     let child_index = NonHardenedChildIndex::const_from_index(index);
     let address_pubkey = account_pubkey.derive_address_pubkey(TransparentKeyScope::EXTERNAL, child_index).ok()?;
@@ -1667,7 +1695,7 @@ pub fn p2sh_from_p2pkh(p2pkh: &TransparentAddress) -> (TransparentAddress, [u8; 
 }
 
 pub fn p2pkh_from_ufvk(ufvk: &UnifiedFullViewingKey, index: u32) -> Option<TransparentAddress> {
-    let account_pubkey: &zcash_transparent::keys::AccountPubKey = ufvk.transparent()?;
+    let account_pubkey: &zcash_keys::keys::transparent::AccountPubKey = ufvk.transparent()?;
     let child_index = NonHardenedChildIndex::const_from_index(index);
     let address_pubkey: secp256k1::PublicKey = account_pubkey.derive_address_pubkey(TransparentKeyScope::EXTERNAL, child_index).ok()?;
     let p2pkh = TransparentAddress::from_pubkey(&address_pubkey);
@@ -2035,7 +2063,7 @@ impl ManualWallet {
                     if resp.error_code == 0 {
                         wallet_tx.h = BlockHeight::SENT;
                         let expiry_h = BlockHeight::from(tx.expiry_height());
-                        let t_spends = tx.transparent_bundle().map_or(Vec::new(), |bundle| bundle.vin.iter().map(|input| input.prevout.clone()).collect());
+                        let t_spends = tx.transparent_bundle().map_or(Vec::new(), |bundle| bundle.vin().iter().map(|input| input.prevout().clone()).collect());
                         self.sent_txs.insert(tx.txid(), SentTx {
                             data,
                             expiry_h: if expiry_h.0 == 0 { None } else { Some(expiry_h) },
@@ -2111,9 +2139,7 @@ impl ManualWallet {
         }
 
         if let Some(staking_action) = staking_action {
-            if let Err(err) = txb.put_staking_action(staking_action) {
-                return Err(format!("Could not construct staking action: {err:?}"));
-            }
+            txb.put_staking_action(staking_action, staking_signing_key);
         }
 
         if let Ok(txb_fee) = txb.get_fee(&zip317::FeeRule::standard()) {
@@ -2128,13 +2154,13 @@ impl ManualWallet {
         // bundled() re-parses the Sapling proving parameters; once per process is plenty
         static PROVER: OnceLock<LocalTxProver> = OnceLock::new();
         let prover = PROVER.get_or_init(LocalTxProver::bundled);
-        let rng = ChaCha20Rng::from_rng(OsRng).unwrap();
+        let rng = ChaCha20Rng::from_seed(os_random_bytes());
 
         match txb.build(
             &t_keys,
+            &NoPqKeys,
             &s_keys,
             &o_keys,
-            staking_signing_key,
             rng,
             prover,
             prover,
@@ -2162,6 +2188,16 @@ impl ManualWallet {
         }
 
         let block_h = self.chain_tip_h.0 + 1;
+        if opts.staking_action.is_some() {
+            // The builder refuses this too, but only once the transaction is being proven.
+            let staking_from_h = BranchId::Crosslink.height_bounds(&network).map(|(from_h, _)| u32::from(from_h));
+            if staking_from_h.is_none_or(|from_h| block_h < from_h) {
+                return Err(match staking_from_h {
+                    Some(from_h) => format!("Staking starts at height {from_h}; the next block is {block_h}."),
+                    None => "This network has no staking.".to_string(),
+                });
+            }
+        }
 
         let account_id = 0;
         let account = &self.accounts[account_id];
@@ -2224,6 +2260,8 @@ impl ManualWallet {
             t_pubkey = Some(pubkey);
         }
 
+        let orchard_sk = src_usk.orchard().ok_or_else(|| "This wallet's spending key has no Ironwood key.".to_string())?;
+
         let mut prep = BuildPrep {
             build_config: BuildConfig::Standard {
                 sapling_anchor,
@@ -2241,7 +2279,7 @@ impl ManualWallet {
 
             t_keys: signing_set,
             s_keys: vec![],
-            o_keys: vec![orchard::keys::SpendAuthorizingKey::from(src_usk.orchard())],
+            o_keys: vec![orchard::keys::SpendAuthorizingKey::from(orchard_sk)],
 
             t_inputs: Vec::new(),
             t_outputs: Vec::new(),
@@ -2310,9 +2348,7 @@ impl ManualWallet {
         }
 
         let staking_action = if let Some(staking_action) = opts.staking_action.clone() {
-            if let Err(err) = txb.put_staking_action(staking_action.clone()) {
-                return Err(format!("tx build staking action error: {err:?}"));
-            }
+            txb.put_staking_action(staking_action.clone(), opts.staking_signing_key);
             prep.staking_action = Some(staking_action.clone());
             prep.staking_signing_key = opts.staking_signing_key;
             tx.tx.staking_action = Some(staking_action.clone());
@@ -2395,8 +2431,11 @@ impl ManualWallet {
             for (pool, &n) in opts.src_pools.iter().zip(counts) {
                 match pool { TxPool::Transparent => t_inputs += n, TxPool::Ironwood(_) => o_inputs += n }
             }
-            // `spendable_utxo_values` passes over every coin but P2PKH ones.
-            zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len(), prep.staking_action.is_some())
+            // `spendable_utxo_values` passes over every coin but P2PKH ones. The change output is
+            // priced in: it costs more only where the rest has too few Ironwood actions to pair it.
+            let staking = prep.staking_action.is_some();
+            let t_input = InputSize::Legacy(standard_p2pkh_input_size(tx_version(staking)));
+            zip317_fee(std::iter::repeat(t_input).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len() + 1, staking)
                 .ok().map(|fee| fee.into_u64())
         };
         let (picked, _) = pick_spends(&pools, total_spend, target_send, fee)
@@ -2473,8 +2512,12 @@ impl ManualWallet {
             }
         }
 
-        let min_spend = target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+        // The builder accepts only the exact fee, and a change output can raise it, so without
+        // change the inputs must match one total exactly, and with it they must reach another.
+        let no_change_spend = target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+        let min_spend = target_send + prep.fee_with_outputs(prep.o_outputs.len() + 1).map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
         let change = match total_spend.cmp(&min_spend) {
+            _ if total_spend == no_change_spend => Zatoshis::ZERO,
             std::cmp::Ordering::Less => {
                 if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS || txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend} within {MAX_IRONWOOD_SPENDS} Ironwood and {MAX_TRANSPARENT_SPENDS} transparent inputs; only {total_spend} available from the largest; send a smaller amount to yourself first to merge notes");
@@ -2483,27 +2526,16 @@ impl ManualWallet {
                 }
                 return Err(self.funding(target_send, opts.staking_action.is_some()).err().map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
-            std::cmp::Ordering::Equal => Zatoshis::const_from_u64(0),
-            std::cmp::Ordering::Greater => {
-                // TODO: prefer shielded output
+            std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
                 let change = to_zats_or_dump_err("tx build change", total_spend - min_spend).ok_or_else(|| "Amount is outside the monetary range.".to_string())?;
-                if let Some(ovk) = keys.orchard_ovk {
-                    s.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    s.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(Some(ovk.clone()), orchard_addr.clone(), change, MemoBytes::empty()) {
-                        return Err(format!("tx build: failed to add change: {err:?}"));
-                    };
-                    prep.o_outputs.push(ProposedOrchardOutput{ ovk: Some(ovk), dst: orchard_addr.clone(), zats: change, memo: MemoBytes::empty() });
-                    tracing::debug!(name: "wallet.change_added", pool = "orchard", amount_zats = change.into_u64());
-                } else {
-                    t.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    t.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                    if let Err(err) = txb.add_transparent_output(&t_addr, change) {
-                        return Err(format!("tx build: failed to add change: {err:?}"));
-                    };
-                    prep.t_outputs.push(ProposedTransparentOutput{ dst: t_addr, zats: change });
-                    tracing::debug!(name: "wallet.change_added", pool = "transparent", amount_zats = change.into_u64());
-                }
+                let ovk = keys.orchard_ovk.ok_or_else(|| "Ironwood viewing keys are unavailable, so the transaction can't pay its change.".to_string())?;
+                s.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+                s.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+                if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(Some(ovk.clone()), orchard_addr.clone(), change, MemoBytes::empty()) {
+                    return Err(format!("tx build: failed to add change: {err:?}"));
+                };
+                prep.o_outputs.push(ProposedOrchardOutput{ ovk: Some(ovk), dst: orchard_addr.clone(), zats: change, memo: MemoBytes::empty() });
+                tracing::debug!(name: "wallet.change_added", pool = "orchard", amount_zats = change.into_u64());
                 change
             }
         };
@@ -2584,7 +2616,7 @@ impl ManualWallet {
         if count < 2 { return Err("Merge requires at least two eligible confirmed notes.".to_string()); }
         let total: u64 = picked.iter().map(|&i| values[i]).sum();
         let fee = ironwood_fee(count, false);
-        let amount = total.checked_sub(fee).filter(|&amount| amount > zip317::MARGINAL_FEE.into_u64())
+        let amount = total.checked_sub(fee).filter(|&amount| amount > marginal_fee())
             .ok_or_else(|| "Merge output would be dust after paying the fee.".to_string())?;
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
@@ -2623,12 +2655,10 @@ impl ManualWallet {
     ) -> Result<(), String>
     {
         let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
-        use rand::RngCore;
         let finalizer = finalizer_key.finalizer()?;
 
-        let mut bond_salt = BondSalt([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
-        let signing_key = src_usk.bond().derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
+        let bond_salt = BondSalt(os_random_bytes());
+        let signing_key = bond_key_of(src_usk)?.derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
         let unique_pubkey = BondKey(<[u8; 32]>::from(
             zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
         // Consensus checks the signature against the finalizer's current hot key, which only the
@@ -2694,11 +2724,8 @@ impl ManualWallet {
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         if let Some(ovk) = keys.orchard_ovk {
-            use rand::RngCore;
-            let mut bond_salt = BondSalt([0u8; 32]);
-            rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
-
-            let signing_key = src_usk.bond().derive_signing_key(
+            let bond_salt = BondSalt(os_random_bytes());
+            let signing_key = bond_key_of(src_usk)?.derive_signing_key(
                 &target_finalizer.cold_key_hash, exact_amount_to_send, &bond_salt);
             let unique_pubkey = BondKey(<[u8; 32]>::from(
                 zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
@@ -2726,7 +2753,7 @@ impl ManualWallet {
     ) -> Result<(), String>
     {
         let tz = Timer::scope("unbond_using_ironwood");
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let account = &self.accounts[0];
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
@@ -2795,7 +2822,7 @@ impl ManualWallet {
     {
         let tz = Timer::scope("unbond_using_ironwood");
         // `new_target` was checked on the chain when decoded ([decode_finalizer_address]).
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let Some(from_finalizer) = self.current_bond_target_address(bond_key) else {
             return Err(format!("No mined create/redelegate found for bond {bond_key}."));
         };
@@ -2820,7 +2847,7 @@ impl ManualWallet {
     ) -> Result<(), String>
     {
         let tz = Timer::scope("claim_bond_using_ironwood");
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
+        let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).unwrap(); // @Hack
@@ -3386,19 +3413,19 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
 
     // NOTE: these are only from *our* perspective
     let mut t = WalletTxPart::ZERO;
-    let mut is_coinbase = false;
+    // A version 7 coinbase has no transparent input to know it by.
+    let is_coinbase = zcash_primitives::transaction::coinbase::is_coinbase(tx);
     let account = &mut wallet.accounts[account_i];
 
     if let Some(t_bundle) = tx.transparent_bundle() {
         // TODO: t_bundle.authorization
 
         // println!("t_bundle: {t_bundle:?}");
-        is_coinbase = t_bundle.is_coinbase();
         // HANDLE SPENT TXIDS
         if !is_coinbase {
-            for input in &t_bundle.vin {
-                if let Some(&prevout_txid_h) = wallet.tx_h_map.get(input.prevout.txid()) {
-                    if let Some(utxo_i) = txo_recv_h_position(&account.utxos, prevout_txid_h, &input.prevout) {
+            for input in t_bundle.vin() {
+                if let Some(&prevout_txid_h) = wallet.tx_h_map.get(&TxId::from_bytes(*input.prevout().hash())) {
+                    if let Some(utxo_i) = txo_recv_h_position(&account.utxos, prevout_txid_h, input.prevout()) {
                         // fallible work first: a `?` between the remove and the insert would drop the txo
                         t.spent(account.utxos[utxo_i].value, true)?;
                         let utxo = account.utxos.remove(utxo_i);
@@ -3424,7 +3451,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
                         //     debug_assert!(last_stxo.spent_h <= stxo.spent_h, "{} <= {}", last_stxo.spent_h, stxo.spent_h);
                         // }
                         txo_spent_h_insert(&mut account.stxos, stxo);
-                    } else if let Some(txo_i) = txo_recv_h_position(&account.recv_txos, prevout_txid_h, &input.prevout) {
+                    } else if let Some(txo_i) = txo_recv_h_position(&account.recv_txos, prevout_txid_h, input.prevout()) {
                         // NOTE: we need to use our own tracking of the TXO as otherwise we don't know the value
                         t.spent(account.recv_txos[txo_i].value, true)?;
                     } else {
@@ -3437,7 +3464,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         }
 
         // PUSH NEW UNSPENT UTXOS
-        for (out_i, txout) in t_bundle.vout.iter().enumerate() {
+        for (out_i, txout) in t_bundle.vout().iter().enumerate() {
             let value = txout.value();
             if t.spent_note_count > 0 {
                 // we spent money in this TX, so we must be responsible for the sends as well
@@ -3617,7 +3644,7 @@ static FAUCET_Q: Mutex<FaucetQ> = Mutex::new(FaucetQ {
 const TEST_FAUCET: bool = false;
 const FAUCET_VALUE: u64 = 50_000_000;
 /// The ZIP-317 fee of the smallest faucet payment (two actions).
-const FAUCET_MIN_FEE: u64 = 10_000;
+const FAUCET_MIN_FEE: u64 = 2_000;
 
 // CHEAT
 fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
@@ -6139,6 +6166,7 @@ impl ServerCertVerifier for DerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::RngExt;
 
     /// The chain the tests name finalizer identities on.
     const TEST_CHAIN_ID: [u8; 32] = [0x7e; 32];
@@ -6408,55 +6436,54 @@ mod tests {
     #[test]
     fn user_shield_spends_every_free_coin() {
         use rand_chacha::ChaCha20Rng;
-        use zcash_primitives::transaction::fees::transparent::InputSize;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
+        let fee_unit = marginal_fee();
         let flags = orchard::bundle::BundleVersion::ironwood_v3().default_flags();
         let fee = |inputs: usize, ironwood_outputs: usize| {
             let actions = orchard::builder::BundleType::DEFAULT.num_actions(flags, 0, ironwood_outputs).unwrap();
             zip317::FeeRule::standard().fee_required(
-                &TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000),
+                &TEST_NETWORK, FEE_H,
                 std::iter::repeat(InputSize::STANDARD_P2PKH).take(inputs), std::iter::empty::<usize>(),
-                0, 0, 0, actions, 0,
+                0, 0, 0, actions,
             ).unwrap().into_u64()
         };
-        // The builder prices the shield before adding its change output, so both must cost the same.
+        // The change output joins the shielded one's action, so both must cost the same.
         let fee_table: Vec<u64> = (0..=MAX_TRANSPARENT_SPENDS).map(|k| {
             assert_eq!(fee(k, 1), fee(k, 2));
             assert!(fee(k, 1) <= fee_unit * (k as u64 + 4), "the allowance is short at {k} inputs");
             fee(k, 1)
         }).collect();
 
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("user_shield_spends_every_free_coin seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let (mut shielded, mut too_little, mut hit_cap, mut immature, mut came_of_age) = (0, 0, 0, 0, 0);
         for _ in 0..5_000 {
-            let n = if rng.gen_ratio(1, 4) { rng.gen_range(0..6) } else { rng.gen_range(0..250) };
-            let tip = BlockHeight(rng.gen_range(0..2_000_000));
+            let n = if rng.random_ratio(1, 4) { rng.random_range(0..6) } else { rng.random_range(0..250) };
+            let tip = BlockHeight(rng.random_range(0..2_000_000));
             let spend_h = BlockHeight(tip.0 + 1);
             let utxos: Vec<Txo> = (0..n).map(|i| {
-                let value = match rng.gen_range(0..6) {
-                    0 => rng.gen_range(1..=fee_unit),
-                    1 => rng.gen_range(fee_unit + 1..10 * fee_unit),
+                let value = match rng.random_range(0..6) {
+                    0 => rng.random_range(1..=fee_unit),
+                    1 => rng.random_range(fee_unit + 1..10 * fee_unit),
                     2 => 250_000_000,
-                    3 => 250_000_000 + rng.gen_range(0..100_000),
-                    4 => rng.gen_range(1..USER_SHIELD_MIN_ZATS),
-                    _ => rng.gen_range(1..1_000_000_000),
+                    3 => 250_000_000 + rng.random_range(0..100_000),
+                    4 => rng.random_range(1..USER_SHIELD_MIN_ZATS),
+                    _ => rng.random_range(1..1_000_000_000),
                 };
-                let t_addr = if rng.gen_ratio(1, 8) { TransparentAddress::ScriptHash([1; 20]) } else { TransparentAddress::PublicKeyHash([2; 20]) };
-                let age = match rng.gen_range(0..4) {
+                let t_addr = if rng.random_ratio(1, 8) { TransparentAddress::ScriptHash([1; 20]) } else { TransparentAddress::PublicKeyHash([2; 20]) };
+                let age = match rng.random_range(0..4) {
                     0 => 0,
                     1 => 1,
-                    2 => rng.gen_range(0..4),
-                    _ => rng.gen_range(0..1_000),
+                    2 => rng.random_range(0..4),
+                    _ => rng.random_range(0..1_000),
                 }.min(tip.0);
-                let recv_h = if rng.gen_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };
+                let recv_h = if rng.random_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };
                 // Coinbase never reaches the mempool.
-                let is_coinbase = recv_h.is_in_block() && rng.gen_ratio(1, 2);
-                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.r#gen(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
+                let is_coinbase = recv_h.is_in_block() && rng.random_ratio(1, 2);
+                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.random(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
             }).collect();
-            let mut in_flight: Vec<OutPoint> = utxos.iter().filter(|_| rng.gen_ratio(1, 5)).map(|utxo| utxo.id.clone()).collect();
-            in_flight.push(OutPoint::new(rng.r#gen(), 0));
+            let mut in_flight: Vec<OutPoint> = utxos.iter().filter(|_| rng.random_ratio(1, 5)).map(|utxo| utxo.id.clone()).collect();
+            in_flight.push(OutPoint::new(rng.random(), 0));
 
             let values = spendable_utxo_values(&utxos, &in_flight, spend_h);
             let next_values = spendable_utxo_values(&utxos, &in_flight, BlockHeight(spend_h.0 + 1));
@@ -6654,7 +6681,7 @@ mod tests {
         let fvk = keys.orchard_fvk.clone().unwrap();
         let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
         let stranger = loop {
-            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.r#gen()).into_option() {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.random()).into_option() {
                 break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
             }
         };
@@ -6663,7 +6690,7 @@ mod tests {
         let version = orchard::bundle::BundleVersion::ironwood_v3();
         let mut builder = orchard::builder::Builder::new(orchard::builder::BundleType::DEFAULT, version, version.default_flags(), path.root(cmx)).unwrap();
         builder.add_spend(fvk.clone(), note, path).unwrap();
-        let change = note.value().inner() - sent - 2 * zip317::MARGINAL_FEE.into_u64();
+        let change = note.value().inner() - sent - 2 * marginal_fee();
         let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
         builder.add_output(ovk.clone(), stranger, orchard::value::NoteValue::from_raw(sent), [0; 512]).unwrap();
         builder.add_output(ovk, ours, orchard::value::NoteValue::from_raw(change), [0; 512]).unwrap();
@@ -6688,7 +6715,7 @@ mod tests {
                 nullifier: action.nullifier().to_bytes().to_vec(),
                 cmx: action.cmx().to_bytes().to_vec(),
                 ephemeral_key: action.encrypted_note().epk_bytes.to_vec(),
-                ciphertext: action.encrypted_note().enc_ciphertext[..52].to_vec(),
+                ciphertext: action.encrypted_note().enc_ciphertext.0[..52].to_vec(),
             }).collect(),
             ..CompactTx::default()
         };
@@ -6703,7 +6730,7 @@ mod tests {
     #[test]
     fn mempool_send_stays_pending_across_blocks() {
         use rand_chacha::ChaCha20Rng;
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("mempool_send_stays_pending_across_blocks seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         // How often each path ran: restored from the mempool, restored as mined above the front,
@@ -6713,21 +6740,21 @@ mod tests {
         // Deriving keys and building a send are slow in a debug build, so the campaigns share them.
         let (empty_wallet, keys, _, addr) = note_fixture();
         let sends: Vec<_> = (0..6).map(|_| {
-            let value = rng.gen_range(100_000..10_000_000_000u64);
+            let value = rng.random_range(100_000..10_000_000_000u64);
             let note = loop {
-                let Some(rho) = orchard::note::Rho::from_bytes(&rng.r#gen()).into_option() else { continue; };
-                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.r#gen(), &rho).into_option() else { continue; };
+                let Some(rho) = orchard::note::Rho::from_bytes(&rng.random()).into_option() else { continue; };
+                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.random(), &rho).into_option() else { continue; };
                 if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
                     break note;
                 }
             };
-            let sent = rng.gen_range(1..value - 2 * zip317::MARGINAL_FEE.into_u64());
+            let sent = rng.random_range(1..value - 2 * marginal_fee());
             let (tx, compact) = unproven_send(&keys, note, sent, &mut rng);
             (note, tx, compact)
         }).collect();
         for campaign in 0..150 {
             let mut wallet = empty_wallet.clone();
-            let (note, tx, compact) = &sends[rng.gen_range(0..sends.len())];
+            let (note, tx, compact) = &sends[rng.random_range(0..sends.len())];
             let (note, txid) = (*note, tx.txid());
             let nf = note.nullifier(keys.orchard_fvk.as_ref().unwrap());
             receive_note(&mut wallet, &keys, note, addr, BlockHeight(10), 0.into());
@@ -6742,61 +6769,61 @@ mod tests {
             let (mut tip, mut front, mut fork) = (10u32, 10u32, None::<u32>);
             let (mut sent_yet, mut in_mempool, mut mined_at, mut lost) = (false, false, None::<u32>, false);
             let mut copies: Vec<usize> = Vec::new(); // The pass that reads each copy in flight.
-            let mine_p = rng.gen_range(0.05..0.7);
-            let delay = rng.gen_range(0..4);
-            let rounds = rng.gen_range(4..40);
+            let mine_p = rng.random_range(0.05..0.7);
+            let delay = rng.random_range(0..4);
+            let rounds = rng.random_range(4..40);
             for round in 0..=rounds {
                 let pass = round;
-                let event = if round == rounds { 9 } else { rng.gen_range(0..10) };
+                let event = if round == rounds { 9 } else { rng.random_range(0..10) };
                 match event {
                     0 | 1 if !sent_yet => {
                         sent_yet = true;
                         in_mempool = true;
-                        copies.push(pass + rng.gen_range(0..=delay));
+                        copies.push(pass + rng.random_range(0..=delay));
                     }
                     2 | 3 | 4 => {
-                        for _ in 0..rng.gen_range(1..=3) {
+                        for _ in 0..rng.random_range(1..=3) {
                             tip += 1;
-                            if in_mempool && rng.gen_bool(mine_p) {
+                            if in_mempool && rng.random_bool(mine_p) {
                                 in_mempool = false;
                                 mined_at = Some(tip);
                             }
                             // The stream starts over at every new tip with the whole mempool.
-                            if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                            if in_mempool { copies.push(pass + rng.random_range(0..=delay)); }
                         }
                     }
                     5 if tip > 11 => {
-                        let depth = rng.gen_range(1..=(tip - 10).min(5));
+                        let depth = rng.random_range(1..=(tip - 10).min(5));
                         let replaced = tip - depth + 1;
                         fork = Some(fork.map_or(replaced, |f| f.min(replaced)));
                         if mined_at.is_some_and(|h| h >= replaced) {
                             // Zebra drops the txs of a block that lost; another node may relay it.
                             mined_at = None;
-                            in_mempool = rng.gen_bool(0.4);
+                            in_mempool = rng.random_bool(0.4);
                             lost = true;
                             seen[4] += 1;
                         }
-                        tip = replaced - 1 + depth + rng.gen_range(0..=1);
+                        tip = replaced - 1 + depth + rng.random_range(0..=1);
                         for h in replaced..=tip {
-                            if in_mempool && rng.gen_bool(mine_p) {
+                            if in_mempool && rng.random_bool(mine_p) {
                                 in_mempool = false;
                                 mined_at = Some(h);
                             }
                         }
-                        if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                        if in_mempool { copies.push(pass + rng.random_range(0..=delay)); }
                     }
                     _ => {
                         // One pass of the wallet loop, in its order: rewind, mempool, blocks, restore.
                         let start = match fork {
                             // The wallet rewinds well below a fork it finds (REWIND_DISTANCE).
-                            Some(f) if f <= front => f.saturating_sub(rng.gen_range(0..=8)).max(11),
+                            Some(f) if f <= front => f.saturating_sub(rng.random_range(0..=8)).max(11),
                             _ => front + 1,
                         };
                         // A batch is cut short when its stream breaks or a reorg lands inside it.
-                        let end = if fork.is_some() && rng.gen_bool(0.7) {
-                            rng.gen_range(start - 1..=tip.min(start + 2))
-                        } else if rng.gen_bool(0.3) {
-                            rng.gen_range(start - 1..=tip)
+                        let end = if fork.is_some() && rng.random_bool(0.7) {
+                            rng.random_range(start - 1..=tip.min(start + 2))
+                        } else if rng.random_bool(0.3) {
+                            rng.random_range(start - 1..=tip)
                         } else {
                             tip
                         };
@@ -6833,7 +6860,7 @@ mod tests {
                             assert_eq!(undone_txid, txid);
                             if !awaits_restore(&wallet, &txid) { continue; }
                             // Older nodes answer a mempool hit with their tip height.
-                            let raw_h = if in_mempool { Some(if rng.r#gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
+                            let raw_h = if in_mempool { Some(if rng.random() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
                             let Some(raw_h) = raw_h else { seen[2] += 1; continue; };
                             let from_block = tx_position(&wallet, &txid).is_some_and(|i| matches!(wallet.txs[i].status, TxStatus::SoftFail(h) if h.is_in_block()));
                             if restore_pending_tx(&mut wallet, &keys, raw_h, &tx) {
@@ -6905,7 +6932,7 @@ mod tests {
         let (full_ua, _) = usk.to_unified_full_viewing_key().default_address(UnifiedAddressRequest::ALLOW_ALL).unwrap();
         assert!(full_ua.orchard().is_some());
         // This wallet's keys derive Orchard receivers only, so the other kinds are built directly.
-        let (_, sapling) = sapling_crypto::zip32::ExtendedSpendingKey::master(&[7u8; 32]).default_address();
+        let (_, sapling) = sapling_crypto::zip32::ExtendedSpendingKey::master(&[7u8; 32]).unwrap().default_address();
         let transparent = TransparentAddress::PublicKeyHash([1; 20]);
 
         let orchard_ua = full_ua.encode(&TEST_NETWORK);
@@ -6922,7 +6949,7 @@ mod tests {
             reason(&finalizer_address_text(&test_finalizer_address(1), NetworkType::Test)),
             reason(&orchard_ua[..orchard_ua.len() - 1]),
             reason("send it to my friend please"),
-            reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent)).unwrap().encode(&TEST_NETWORK)),
+            reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent), None, None).unwrap().encode(&TEST_NETWORK)),
         ];
         println!("{reasons:#?}");
         assert!(reasons[0].starts_with("Transparent"));
@@ -6948,19 +6975,19 @@ mod tests {
     #[test]
     fn spend_order_resists_dust() {
         use rand_chacha::ChaCha20Rng;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let fee_unit = marginal_fee();
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("spend_order_resists_dust seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         for _ in 0..20_000 {
-            let n = rng.gen_range(0..400);
-            let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
+            let n = rng.random_range(0..400);
+            let values: Vec<u64> = (0..n).map(|_| match rng.random_range(0..6) {
                 0 => 1,
                 1 => fee_unit,
-                2 => rng.gen_range(0..=fee_unit),
-                3 => fee_unit + rng.gen_range(1..100),
-                4 => rng.gen_range(fee_unit + 1..10 * fee_unit),
-                _ => rng.gen_range(1..1_000_000_000),
+                2 => rng.random_range(0..=fee_unit),
+                3 => fee_unit + rng.random_range(1..100),
+                4 => rng.random_range(fee_unit + 1..10 * fee_unit),
+                _ => rng.random_range(1..1_000_000_000),
             }).collect();
 
             let order = spend_order(&values);
@@ -6985,28 +7012,28 @@ mod tests {
     #[tokio::test]
     async fn ironwood_send_spends_the_fewest_largest_eligible_notes() {
         use rand_chacha::ChaCha20Rng;
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
+        let fee_unit = marginal_fee();
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         println!("ironwood_send_spends_the_fewest_largest_eligible_notes seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
         let (mut paid, mut refused, mut hit_cap, mut beyond_cap, mut passed_over, mut exact) = (0, 0, 0, 0, 0, 0);
         for case in 0..100 {
-            let n = match case % 4 { 0 => rng.gen_range(0..4), 1 => rng.gen_range(60..80), _ => rng.gen_range(0..45) };
-            let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
+            let n = match case % 4 { 0 => rng.random_range(0..4), 1 => rng.random_range(60..80), _ => rng.random_range(0..45) };
+            let values: Vec<u64> = (0..n).map(|_| match rng.random_range(0..6) {
                 0 => 1,
                 1 => fee_unit,
-                2 => fee_unit + rng.gen_range(1..100),
-                3 => rng.gen_range(fee_unit + 1..10 * fee_unit),
-                _ => rng.gen_range(1..1_000_000_000),
+                2 => fee_unit + rng.random_range(1..100),
+                3 => rng.random_range(fee_unit + 1..10 * fee_unit),
+                _ => rng.random_range(1..1_000_000_000),
             }).collect();
             let (mut wallet, usk, tree, addr) = funding_fixture(&values);
             // receive_note keeps one note per nullifier, in the order received.
             assert_eq!(wallet.accounts[0].unspent_orchard_notes.len(), n);
             for i in 0..n {
                 let note = &mut wallet.accounts[0].unspent_orchard_notes[i];
-                match rng.gen_range(0..12) {
-                    0 => note.recv_h = BlockHeight(rng.gen_range(99..=100)),
+                match rng.random_range(0..12) {
+                    0 => note.recv_h = BlockHeight(rng.random_range(FUNDED_TIP - 1..=FUNDED_TIP)),
                     1 => note.recv_h = BlockHeight::MEMPOOL,
                     2 => note.position = unknown_tree_position(),
                     3 => { let nf = note.nf; wallet.reserved_orchard_nfs.push(nf); }
@@ -7029,21 +7056,21 @@ mod tests {
             let mode = match case % 12 {
                 1 if order.len() > MAX_IRONWOOD_SPENDS => 1,
                 5 if order.len() > MAX_IRONWOOD_SPENDS => 4,
-                _ => rng.gen_range(0..4),
+                _ => rng.random_range(0..4),
             };
             let amount = match mode {
                 0 if max_k > 0 => {
-                    let k = rng.gen_range(1..=max_k);
-                    (best(k).saturating_sub(fee(k)) as i64 + rng.gen_range(-2..=2)).max(1) as u64
+                    let k = rng.random_range(1..=max_k);
+                    (best(k).saturating_sub(fee(k)) as i64 + rng.random_range(-2..=2)).max(1) as u64
                 }
                 1 => best(max_k).saturating_sub(fee(max_k)).max(1),
-                2 => rng.gen_range(1..=fee_unit * 3),
+                2 => rng.random_range(1..=fee_unit * 3),
                 4 => {
                     // Every note past the cap is worth more than its marginal fee, so this needs all k.
-                    let k = rng.gen_range(MAX_IRONWOOD_SPENDS + 1..=order.len());
+                    let k = rng.random_range(MAX_IRONWOOD_SPENDS + 1..=order.len());
                     best(k) - fee(k)
                 }
-                _ => rng.gen_range(1..4_000_000_000),
+                _ => rng.random_range(1..4_000_000_000),
             };
 
             let quote = wallet.funding(amount, false);
@@ -7113,8 +7140,13 @@ mod tests {
         (order.len(), order.iter().map(|&i| values[i]).sum())
     }
 
+    /// The tip of a funded wallet's chain, on which staking has started.
+    const FUNDED_TIP: u32 = zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT + 50;
+
+    /// A wallet at `FUNDED_TIP` whose notes, worth `values`, have three confirmations.
     fn funding_fixture(values: &[u64]) -> (ManualWallet, UnifiedSpendingKey, OrchardShardTree, orchard::Address) {
         let (mut wallet, keys, _, addr) = note_fixture();
+        (wallet.chain_tip_h, wallet.sync_h) = (BlockHeight(FUNDED_TIP), BlockHeight(FUNDED_TIP));
         let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
         let mut tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), 100);
         for (i, &value) in values.iter().enumerate() {
@@ -7125,9 +7157,9 @@ mod tests {
             let note = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).unwrap();
             let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
             tree.append(orchard::tree::MerkleHashOrchard::from_cmx(&cmx), incrementalmerkletree::Retention::Marked).unwrap();
-            receive_note(&mut wallet, &keys, note, addr, BlockHeight(98), (i as u64).into());
+            receive_note(&mut wallet, &keys, note, addr, BlockHeight(FUNDED_TIP - 2), (i as u64).into());
         }
-        tree.checkpoint(BlockHeight(98)).unwrap();
+        tree.checkpoint(BlockHeight(FUNDED_TIP - 2)).unwrap();
         (wallet, usk, tree, addr)
     }
 
@@ -7142,7 +7174,7 @@ mod tests {
             txb.add_ironwood_output::<zip317::FeeError>(output.ovk.clone(), output.dst, output.zats, output.memo.clone()).unwrap();
         }
         if let Some(action) = &prep.staking_action {
-            txb.put_staking_action(action.clone()).unwrap();
+            txb.put_staking_action(action.clone(), prep.staking_signing_key);
         }
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
     }
@@ -7155,7 +7187,7 @@ mod tests {
                 // Keep the bond amount a valid power of ten; vary the input balance instead.
                 let amount = 1_000_000_000;
                 // Ironwood pairs spends/outputs; staking adds one ZIP-317 action.
-                let expected_fee = zip317::MARGINAL_FEE.into_u64() * (count.max(2) + usize::from(staking)) as u64;
+                let expected_fee = marginal_fee() * (count.max(2) + usize::from(staking)) as u64;
                 for surplus in [-1i64, 0, 12_345] {
                     let total = (amount + expected_fee) as i64 + surplus;
                     let total = total as u64;
@@ -7228,9 +7260,9 @@ mod tests {
     /// and its inputs pay its outputs and the ZIP-317 fee exactly.
     #[tokio::test]
     async fn shield_spends_the_fewest_largest_p2pkh_coins() {
-        let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        // A P2PKH input and the two Ironwood actions each cost a marginal fee.
-        let fee = |k: usize| fee_unit * (k as u64 + 2);
+        let fee_unit = marginal_fee();
+        // The two Ironwood actions, and one for each 160 bytes of P2PKH inputs, 150 bytes each.
+        let fee = |k: usize| fee_unit * ((150 * k as u64).div_ceil(160) + 2);
         let coins = MAX_TRANSPARENT_SPENDS + 5;
         let values: Vec<u64> = (0..coins as u64).map(|i| 1_000_000 + i * 10_000).collect();
         let mut largest: Vec<usize> = (0..coins).collect();
@@ -7269,7 +7301,7 @@ mod tests {
         assert_eq!(prep.o_outputs.len(), 1);
         assert_eq!(prep.o_outputs[0].dst, addr);
         let actual_fee = prepared_ironwood_builder_fee(prep);
-        assert_eq!(actual_fee, 100_000);
+        assert_eq!(actual_fee, 20 * marginal_fee());
         assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
         assert_eq!(prep.o_outputs[0].zats.into_u64(), 1_000_000_000 - actual_fee);
         assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty() && prep.staking_action.is_none());
@@ -7280,10 +7312,10 @@ mod tests {
 
     #[test]
     fn funding_eligibility_excludes_dust_unknown_positions_pending_and_sent_notes() {
-        let fee = zip317::MARGINAL_FEE.into_u64();
+        let fee = marginal_fee();
         let (mut wallet, _, _, _) = funding_fixture(&[1, fee, fee + 1, 50_000_000, 50_000_000, 50_000_000, 50_000_000]);
         wallet.accounts[0].unspent_orchard_notes[3].position = unknown_tree_position();
-        wallet.accounts[0].unspent_orchard_notes[4].recv_h = BlockHeight(99); // two confirmations
+        wallet.accounts[0].unspent_orchard_notes[4].recv_h = BlockHeight(FUNDED_TIP - 1); // two confirmations
         let nf = wallet.accounts[0].unspent_orchard_notes[5].nf;
         wallet.reserved_orchard_nfs.push(nf);
         let (notes, balance) = eligible(&wallet);
@@ -7293,7 +7325,7 @@ mod tests {
             resent_h: BlockHeight::INVALID, t_spends: vec![], o_spends: vec![nf] });
         assert_eq!(eligible(&wallet).1, balance);
         // Scan lag is authoritative; a network tip alone cannot create confirmations.
-        wallet.sync_h = BlockHeight(99);
+        wallet.sync_h = BlockHeight(FUNDED_TIP - 1);
         assert_eq!(eligible(&wallet).0, 0);
     }
 
@@ -7391,6 +7423,8 @@ mod tests {
         };
         assert_eq!(wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &[], &usk, &withdrawal).unwrap_err(),
             "Could not find the unbonding action for this bond; it is not ready to claim.");
+        wallet.chain_tip_h = BlockHeight(zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT - 2);
+        assert!(wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut tx, &mut client, &usk, 10_000_000, &tree, target).unwrap_err().contains("Staking starts at height"));
         wallet.branch_mismatch = Some((1, 2));
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, 100_000, &tree, addr, MemoBytes::empty()).unwrap_err().contains("consensus branch"));
         assert!(wallet.reserved_orchard_nfs.is_empty());
@@ -7426,11 +7460,11 @@ mod tests {
         };
         let mut victim = ManualWallet {
             name: "victim", accounts: vec![account], strms: vec![],
-            chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
+            chain_tip_h: BlockHeight(FUNDED_TIP), sync_h: BlockHeight(FUNDED_TIP), branch_mismatch: None,
             txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
-        read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
         let seen = victim.txs.iter().find(|tx| tx.txid == bond_tx.txid()).unwrap();
         assert_eq!(seen.parts[WalletTxPart::SHIELDED].recv_zats, one);
         assert_eq!(seen.staking_action, None);
@@ -7439,7 +7473,7 @@ mod tests {
 
         // The attacker paid for it, so it is the attacker's bond.
         let attacker_keys = PreparedKeys::from_ufvk_all(&attacker.accounts[0].ufvk);
-        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
         let (bonded, _) = stake_positions(&attacker.txs, &TEST_CHAIN_ID);
         assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond.unique_pubkey(), 1_000_000_000)]);
 
@@ -7449,15 +7483,15 @@ mod tests {
             amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: bond_tx.txid(),
         };
         let mut claim = BuildPrep {
-            block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
+            block_h: FUNDED_TIP + 2, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
             t_inputs: vec![], t_outputs: vec![], o_inputs: vec![],
             o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }],
             staking_action: Some(withdraw),
-            staking_signing_key: attacker_usk.bond().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
+            staking_signing_key: attacker_usk.bond().unwrap().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
         };
         claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required().unwrap().into_u64()).unwrap();
         let claim_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, claim).unwrap();
-        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(102), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(FUNDED_TIP + 2), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
         assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
         assert!(claimed.staking_action.is_some());

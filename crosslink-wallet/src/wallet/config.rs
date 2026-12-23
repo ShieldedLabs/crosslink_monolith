@@ -313,10 +313,7 @@ pub enum SeedSource {
 
 /// 32 bytes from the OS's secure random source.
 pub fn new_random_seed() -> [u8; 32] {
-    use rand_core::RngCore;
-    let mut seed = [0u8; 32];
-    rand_core::OsRng.fill_bytes(&mut seed);
-    seed
+    super::os_random_bytes()
 }
 
 pub fn read_seed_file(path: &Path) -> Result<[u8; 32], String> {

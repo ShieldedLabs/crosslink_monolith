@@ -19,7 +19,7 @@ default-run = "crosslink-wallet"
 crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
 tracing = "0.1.41"
 zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
-secp256k1 = "0.29"
+secp256k1 = "0.33"
 bip39 = "2.2.0"
 
 ripemd = "0.1"
@@ -32,27 +32,26 @@ zcash_keys = { path = "../librustzcash/zcash_keys", features = ["transparent-inp
 zcash_address = { path = "../librustzcash/components/zcash_address" }
 zcash_protocol = { path = "../librustzcash/components/zcash_protocol" }
 zcash_transparent = { path = "../librustzcash/zcash_transparent" }
-zcash_note_encryption = "0.4.1"
+zcash_note_encryption = "0.5.1"
 zcash_proofs = { path = "../librustzcash/zcash_proofs", features = ["bundled-prover"] }
 
-zip32 = { version = "0.2.1", default-features = false }
+zip32 = { version = "0.3", default-features = false }
 
-rand = { version = "0.8", default-features = false }
-rand_core = { version = "0.6", default-features = false }
-rand_chacha = "0.3.1"
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "sys_rng", "thread_rng"] }
+rand_chacha = "0.10"
 
 tonic = { version = "0.14", features = ["transport", "channel", "tls-ring", "tls-webpki-roots", "tls-native-roots"] }
 tokio = { version = "1.44", features = ["time", "rt-multi-thread", "macros", "tracing", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false }
 
 secrecy = "0.8.0"
-# Kept in step with zebra-crosslink/Cargo.toml: librustzcash is on orchard 0.15 /
-# sapling-crypto 0.7, and wallet exchanges those types with it across the crate
+# Kept in step with zebra-crosslink/Cargo.toml: librustzcash is on orchard 0.17 /
+# sapling-crypto 0.10, and wallet exchanges those types with it across the crate
 # boundary, so a second major version in the graph would not typecheck.
-sapling-crypto = "0.7"
-orchard = "0.15.0"
-incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
-shardtree = "0.6.1"
+sapling-crypto = "0.10.0"
+orchard = "0.17.0"
+incrementalmerkletree = { version = "0.9", features = ["legacy-api"] }
+shardtree = "0.8.2"
 
 # The node link, config file and headless JSON-RPC of the crosslink-wallet program.
 shielded_transport_pigeon = { version = "7.0" }
