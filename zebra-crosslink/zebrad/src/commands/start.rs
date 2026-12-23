@@ -1420,30 +1420,6 @@ mod tests {
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
 
-    fn seed_config(root: &std::path::Path) -> ZebradConfig {
-        let mut config = ZebradConfig::default();
-        config.state.cache_dir = root.join("cache");
-        config.state.ephemeral = true;
-        config.state.seed_file = Some(root.join("identity/secret.seed"));
-        config
-    }
-
-    /// v20 shipped loading the migrated seed, then looking for one in the old cache place and
-    /// making up a new wallet and finalizer key when none was there.
-    #[test]
-    fn a_migrated_node_runs_with_its_migrated_seed() {
-        let root = tempfile::tempdir().unwrap();
-        let config = seed_config(root.path());
-        let legacy = config.state.cache_dir.join("secret.seed");
-        std::fs::create_dir_all(&config.state.cache_dir).unwrap();
-        std::fs::write(&legacy, [7; 32]).unwrap();
-        std::fs::write(config.state.cache_dir.join("chain-data"), b"state").unwrap();
-        crate::seed::migrate(&config).unwrap();
-        assert!(!crate::seed::is_new(&config).unwrap());
-        assert_eq!(crate::seed::load(&config).unwrap().bytes, [7; 32]);
-        assert!(!legacy.exists());
-    }
-
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
     /// every interface with `lightwalletd.public`, and what the options say otherwise.
     #[test]

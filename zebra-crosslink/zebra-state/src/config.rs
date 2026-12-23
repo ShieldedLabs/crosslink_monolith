@@ -68,8 +68,7 @@ pub struct Config {
     /// Any state that can be rolled back is only stored in memory.
     ///
     /// Crosslink stores its wallet/default-finalizer seed separately (`seed_file`).
-    /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
-    /// before deleting a legacy cache. Chain data cannot recover lost private keys.
+    /// Chain data cannot recover lost private keys.
     ///
     /// The finalizer's BFT signing history (its D28 signing image) lives beside the seed, not
     /// here, so deleting this directory keeps it. Deleting chain data
@@ -333,29 +332,6 @@ impl Config {
             Some(checkpoint) if checkpoint == featurenet_checkpoint() && network.magic() != FEATURENET_CHECKPOINT_MAGIC => None,
             other => other,
         }
-    }
-
-    /// Whether another process, such as a running node, holds this state's database for
-    /// `network` open. RocksDB takes the database's lock file before anything else when it opens
-    /// one, so an open refused on the lock means a holder; any other refusal (this open names no
-    /// column families), or no database at all, means none.
-    pub fn state_database_in_use(&self, network: &Network) -> bool {
-        if self.ephemeral {
-            return false;
-        }
-        // RocksDB writes its info log beside the database as it opens one, which would rotate a
-        // running node's log, so the probe's goes to a directory of its own.
-        let log_dir = std::env::temp_dir().join(format!("zebra-state-lock-probe-{}", std::process::id()));
-        let mut options = rocksdb::Options::default();
-        options.set_db_log_dir(&log_dir);
-        let current = state_database_format_version_in_code().major;
-        let previous = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major();
-        let in_use = previous.into_iter().chain([current]).any(|version| {
-            let path = self.db_path(STATE_DATABASE_KIND, version, network);
-            path.exists() && rocksdb::DB::open(&options, path).is_err_and(|err| crate::constants::LOCK_FILE_ERROR.is_match(&err.to_string()))
-        });
-        let _ = std::fs::remove_dir_all(&log_dir);
-        in_use
     }
 
     /// Returns the path for the database, based on the kind, major version and network.
@@ -823,29 +799,6 @@ pub(crate) mod hidden {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn identity_lock_check_includes_the_database_being_upgraded() {
-        const SOURCE: &str = "ZEBRA_TEST_LOCKED_SOURCE";
-        let network = Network::Mainnet;
-        if let Some(source) = std::env::var_os(SOURCE) {
-            let config = Config { cache_dir: source.into(), ..Config::default() };
-            assert!(config.state_database_in_use(&network));
-            return;
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let config = Config { cache_dir: temp.path().to_owned(), ..Config::default() };
-        let current = state_database_format_version_in_code().major;
-        let path = config.db_path(STATE_DATABASE_KIND, current - 1, &network);
-        fs::create_dir_all(&path).unwrap();
-        let old_db = rocksdb::DB::open_default(path).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "config::tests::identity_lock_check_includes_the_database_being_upgraded"])
-            .env(SOURCE, temp.path()).status().unwrap();
-        assert!(status.success());
-        drop(old_db);
-        assert!(!config.state_database_in_use(&network));
-    }
 
     #[test]
     fn redacted_string_hides_contents_from_debug() {

@@ -9,7 +9,7 @@ use std::{
 use color_eyre::eyre::{bail, eyre, Result, WrapErr};
 use rand::RngCore;
 
-use crate::config::{ZebradConfig, CHAIN_DIRECTORY, OLD_CHAIN_DIRECTORY};
+use crate::config::{ZebradConfig, CHAIN_DIRECTORY};
 
 #[cfg(windows)]
 mod windows;
@@ -84,8 +84,7 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     Ok(seed)
 }
 
-/// Refuse a seed on a container's own filesystem, which is lost with the container. Migrating in
-/// a one-off `docker compose run` container would otherwise delete the only copy on the volume.
+/// Refuse a seed on a container's own filesystem, which is lost with the container.
 #[cfg(target_os = "linux")]
 fn check_container_volume(seed: &Path) -> Result<()> {
     if !Path::new("/.dockerenv").exists() && !Path::new("/run/.containerenv").exists() {
@@ -160,91 +159,6 @@ fn normalized(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(clean)
-}
-
-pub(crate) fn legacy_path(config: &ZebradConfig) -> PathBuf {
-    config.state.cache_dir.join(FILE_NAME)
-}
-
-/// Where this chain's cache was kept under its earlier name, whether or not anything is there.
-pub(crate) fn old_cache_path(config: &ZebradConfig) -> Option<PathBuf> {
-    let cache = &config.state.cache_dir;
-    if !cache.file_name().is_some_and(|n| n == CHAIN_DIRECTORY) {
-        return None;
-    }
-    Some(cache.parent()?.join(OLD_CHAIN_DIRECTORY?))
-}
-
-/// Where the release before migration kept the seed.
-pub(crate) fn earliest_legacy_path(config: &ZebradConfig) -> PathBuf {
-    old_cache_path(config).map_or_else(|| legacy_path(config), |old| old.join(FILE_NAME))
-}
-
-/// This chain's cache under its earlier name, while that holds anything for `migrate` to rename.
-fn old_cache(config: &ZebradConfig) -> io::Result<Option<PathBuf>> {
-    let Some(old) = old_cache_path(config) else {
-        return Ok(None);
-    };
-    match fs::symlink_metadata(&old) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-        Ok(meta) if meta.is_dir() && fs::read_dir(&old)?.next().is_none() => Ok(None),
-        Ok(_) => Ok(Some(old)),
-    }
-}
-
-fn present(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-/// Rename the cache to the chain's current name, first checking everything the seed migration
-/// after it checks, so that a refusal leaves both directories as they were.
-fn rename_cache(old: &Path, new: &Path, destination: &Path) -> Result<()> {
-    let old_seed = old.join(FILE_NAME);
-    let legacy = read(&old_seed)
-        .wrap_err_with(|| format!("cannot read legacy seed {}; nothing was changed", old_seed.display()))?
-        .map(|(_, bytes)| bytes);
-    let durable = read(destination)
-        .wrap_err_with(|| format!("cannot read seed {}; nothing was changed", destination.display()))?
-        .map(|(_, bytes)| bytes);
-    match (legacy, durable) {
-        (None, None) => bail!(
-            "no seed at {} or {}; restore it from backup to {}, then rerun migrate-seed. Migration never generates a seed, and nothing was changed",
-            old_seed.display(),
-            destination.display(),
-            old_seed.display()
-        ),
-        (Some(a), Some(b)) if a != b => bail!(
-            "seed conflict between {} and {}; nothing was changed",
-            old_seed.display(),
-            destination.display()
-        ),
-        _ => {}
-    }
-    match fs::symlink_metadata(new) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err).wrap_err_with(|| format!("cannot inspect {}", new.display())),
-        // A command run before migrating may have left an empty directory under the new name.
-        Ok(meta) if meta.is_dir() && fs::read_dir(new)?.next().is_none() => fs::remove_dir(new)?,
-        Ok(_) => bail!(
-            "chain data exists under both {} and {}; move one of them aside, then rerun migrate-seed. Nothing was changed",
-            old.display(),
-            new.display()
-        ),
-    }
-    fs::rename(old, new).wrap_err_with(|| {
-        format!(
-            "cannot rename {} to {}; close anything using it, then rerun migrate-seed. Nothing was changed",
-            old.display(),
-            new.display()
-        )
-    })?;
-    sync_directory(new.parent().expect("a suffixed cache path has a parent"))?;
-    Ok(())
 }
 
 /// Read exactly one raw seed, refusing symlinks, special files and trailing bytes.
@@ -385,44 +299,9 @@ fn write_new(path: &Path, seed: &[u8; SEED_LEN]) -> io::Result<()> {
     Ok(())
 }
 
-/// Bright red, as the error report's own theme uses, where the terminal shows colour, for what a
-/// person must read among the paths.
-fn red(config: &ZebradConfig, text: &str) -> String {
-    if config.tracing.use_color_stdout_and_stderr() {
-        format!("\x1b[91m{text}\x1b[0m")
-    } else {
-        text.to_owned()
-    }
-}
-
-const MIGRATION_STEPS: &str = "Stop the old node, back up its seed, then run `zebrad migrate-seed` with the same --config and environment.";
-
 /// Load the durable seed, or initialize one only for a genuinely empty state directory.
 pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     let path = path(config)?;
-    if let Some(old) = old_cache(config).wrap_err("cannot inspect the chain cache's earlier name")? {
-        bail!(
-            "{}: {} -> {}, and the chain cache {} -> {}. {} No seed was changed",
-            red(config, "seed migration required"),
-            old.join(FILE_NAME).display(),
-            path.display(),
-            old.display(),
-            config.state.cache_dir.display(),
-            red(config, MIGRATION_STEPS)
-        );
-    }
-    let legacy = legacy_path(config);
-    match fs::symlink_metadata(&legacy) {
-        Ok(_) => bail!(
-            "{}: {} -> {}. {} No seed was changed",
-            red(config, "seed migration required"),
-            legacy.display(),
-            path.display(),
-            red(config, MIGRATION_STEPS)
-        ),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err).wrap_err_with(|| format!("cannot inspect legacy seed {}", legacy.display())),
-    }
     let existing = read(&path).wrap_err_with(|| {
         format!(
             "cannot read seed {}; refusing to replace it",
@@ -480,135 +359,4 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     })?;
     protect(&file).wrap_err("cannot restrict seed access to its owner")?;
     Ok(Seed { bytes, _file: file })
-}
-
-/// True only for a genuinely new node, which `load` would give a random seed: no seed in
-/// either place and no chain state. The GUI asks for a seed phrase to recover first.
-pub(crate) fn is_new(config: &ZebradConfig) -> Result<bool> {
-    if old_cache(config).map_or(true, |old| old.is_some()) {
-        return Ok(false);
-    }
-    for seed in [legacy_path(config), path(config)?] {
-        match fs::symlink_metadata(&seed) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            _ => return Ok(false),
-        }
-    }
-    match fs::read_dir(&config.state.cache_dir) {
-        Ok(mut entries) => Ok(entries.next().is_none()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(err) => Err(err).wrap_err("cannot inspect state before creating a seed"),
-    }
-}
-
-/// Store the seed a person chose for a new node, for `load` to read like any other.
-pub(crate) fn create(config: &ZebradConfig, seed: &[u8; SEED_LEN]) -> Result<()> {
-    let path = path(config)?;
-    write_new(&path, seed).wrap_err_with(|| {
-        format!(
-            "cannot create seed {}; an existing seed is never replaced",
-            path.display()
-        )
-    })
-}
-
-/// What one run of `migrate` did. A run that finds everything in place moves nothing.
-pub(crate) struct Migration {
-    pub(crate) seed: PathBuf,
-    /// Where this run moved the seed from.
-    pub(crate) seed_from: Option<PathBuf>,
-    /// The chain cache's earlier path, if this run renamed it.
-    pub(crate) cache_from: Option<PathBuf>,
-}
-
-/// Explicitly rename the chain cache from its earlier name, then migrate the legacy seed.
-/// Interrupted runs can be retried; differing files are never overwritten. The caller must
-/// have stopped the node before invoking this.
-pub(crate) fn migrate(config: &ZebradConfig) -> Result<Migration> {
-    let destination = path(config)?;
-    let old = old_cache(config).wrap_err("cannot inspect the chain cache's earlier name")?;
-    for cache in old.iter().chain([&config.state.cache_dir]) {
-        let mut state = config.state.clone();
-        state.cache_dir = cache.clone();
-        if state.state_database_in_use(&config.network.network) {
-            bail!(
-                "stop the node using {} before migrating its seed",
-                cache.display()
-            );
-        }
-    }
-    if let Some(old) = &old {
-        rename_cache(old, &config.state.cache_dir, &destination)?;
-    }
-    let legacy = legacy_path(config);
-    let Some((mut source, bytes)) = read(&legacy).wrap_err_with(|| {
-        format!(
-            "cannot read legacy seed {}; no replacement will be generated",
-            legacy.display()
-        )
-    })?
-    else {
-        if let Some((file, _)) = read(&destination)? {
-            file.try_lock().wrap_err("destination seed is in use")?;
-            protect(&file)?;
-            return Ok(Migration {
-                seed: destination,
-                seed_from: None,
-                cache_from: old,
-            });
-        }
-        bail!(
-            "no seed at {} or {}; migration never generates a seed",
-            legacy.display(),
-            destination.display()
-        );
-    };
-    source.try_lock().wrap_err("legacy seed is in use")?;
-    match write_new(&destination, &bytes) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => {
-            return Err(err).wrap_err_with(|| {
-                format!(
-                    "cannot create {}; legacy seed preserved",
-                    destination.display()
-                )
-            })
-        }
-    }
-    let (target, copied) =
-        read(&destination)?.ok_or_else(|| eyre!("destination seed disappeared"))?;
-    target.try_lock().wrap_err("destination seed is in use")?;
-    if copied != bytes {
-        bail!(
-            "seed conflict between {} and {}; neither file was replaced",
-            legacy.display(),
-            destination.display()
-        );
-    }
-    // Harden an identical destination left by a previous/manual copy before retiring the source.
-    protect(&target)?;
-    sync_directory(destination.parent().expect("validated absolute seed path"))?;
-    // Use the locked handle: Windows byte-range locks reject reads through another handle.
-    use std::io::{Seek, SeekFrom};
-    source.seek(SeekFrom::Start(0))?;
-    let mut current = [0; SEED_LEN];
-    source.read_exact(&mut current)?;
-    if current != bytes || source.read(&mut [0])? != 0 {
-        bail!("legacy seed changed during migration; both files preserved");
-    }
-    fs::remove_file(&legacy)
-        .wrap_err("new seed is safe, but removing the legacy copy failed; rerun migrate-seed")?;
-    sync_directory(&config.state.cache_dir)?;
-    // A cache renamed by this run was the only one, so the seed came from under its earlier name.
-    let seed_from = if old.is_some() {
-        earliest_legacy_path(config)
-    } else {
-        legacy
-    };
-    Ok(Migration {
-        seed: destination,
-        seed_from: Some(seed_from),
-        cache_from: old,
-    })
 }

@@ -67,7 +67,7 @@ pub struct ImportChainCmd {
         long,
         help = "run as the configured node, on its seed and D28's signing image beside it, in place: \
                 nothing is copied, and the seed's lock keeps the configured node stopped while this \
-                one runs. Migrate a legacy seed before importing \
+                one runs \
                 [default: a new identity at --seed-file]"
     )]
     keep_identity: bool,
@@ -99,9 +99,8 @@ impl ImportChainCmd {
     /// says why it cannot.
     fn keep_identity(&self) -> Result<(), String> {
         let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
-        // Loading takes the seed's lock, so this refuses while the configured node runs, and it
-        // refuses a seed that still needs `migrate-seed`. The lock is let go here, and the node
-        // takes it again when it starts.
+        // Loading takes the seed's lock, so this refuses while the configured node runs. The lock
+        // is let go here, and the node takes it again when it starts.
         crate::seed::load(configured).map_err(|err| format!("{err:#}"))?;
         Ok(())
     }

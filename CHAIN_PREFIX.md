@@ -120,8 +120,7 @@ To rebuild a node as itself, as in a rollback, pass `--keep-identity` and no `--
 The import runs on the configured node's seed in place, so the rebuilt node has the same wallet
 and finalizer key, and nothing is copied. It refuses while the configured node is running, which
 holds the seed locked, because two nodes with one seed vote as the same finalizer. Stop the
-configured node first. A seed still in the legacy place inside the state must be migrated first
-(`zebrad migrate-seed`).
+configured node first.
 
 The key's signing history comes with it: the rebuilt node runs on the configured node's D28
 signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` in the seed's directory, the

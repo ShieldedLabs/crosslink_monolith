@@ -8,62 +8,12 @@ fn config(root: &Path) -> ZebradConfig {
     config
 }
 
-fn legacy(config: &ZebradConfig, bytes: &[u8]) {
-    fs::create_dir_all(&config.state.cache_dir).unwrap();
-    fs::write(legacy_path(config), bytes).unwrap();
-}
-
-#[test]
-fn startup_requires_explicit_migration_and_preserves_the_seed() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    legacy(&config, &[0x43; SEED_LEN]);
-    assert!(load(&config)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("migration required"));
-    assert_eq!(fs::read(legacy_path(&config)).unwrap(), [0x43; SEED_LEN]);
-    assert!(!path(&config).unwrap().exists());
-}
-
-#[test]
-fn migration_preserves_identity_and_survives_deleting_only_the_cache() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    let bytes = std::array::from_fn::<_, SEED_LEN, _>(|i| u8::try_from(i).unwrap());
-    legacy(&config, &bytes);
-    fs::write(config.state.cache_dir.join("chain-data"), b"keep me").unwrap();
-    let first = migrate(&config).unwrap();
-    assert_eq!(first.seed_from, Some(legacy_path(&config)), "the first run reports the move");
-    let destination = first.seed;
-    assert_eq!(fs::read(&destination).unwrap(), bytes);
-    assert!(!legacy_path(&config).exists());
-    assert_eq!(
-        fs::read(config.state.cache_dir.join("chain-data")).unwrap(),
-        b"keep me"
-    );
-    let again = migrate(&config).unwrap();
-    assert_eq!(again.seed, destination, "migration is retryable");
-    assert!(
-        again.seed_from.is_none() && again.cache_from.is_none(),
-        "a second run reports that nothing moved"
-    );
-    fs::remove_dir_all(&config.state.cache_dir).unwrap();
-    assert_eq!(load(&config).unwrap().bytes, bytes);
-}
-
 #[test]
 fn malformed_seeds_are_never_replaced() {
     for bytes in [vec![], vec![5; 7], vec![5; 33]] {
         let root = tempfile::tempdir().unwrap();
         let config = config(root.path());
-        legacy(&config, &bytes);
-        assert!(migrate(&config).is_err());
-        assert_eq!(fs::read(legacy_path(&config)).unwrap(), bytes);
         let destination = path(&config).unwrap();
-        assert!(!destination.exists());
-        fs::remove_file(legacy_path(&config)).unwrap();
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
         fs::write(&destination, &bytes).unwrap();
         assert!(load(&config).is_err());
@@ -78,7 +28,6 @@ fn missing_seed_with_existing_state_is_not_first_start() {
     fs::create_dir_all(&config.state.cache_dir).unwrap();
     fs::write(config.state.cache_dir.join("chain-data"), b"existing state").unwrap();
     assert!(load(&config).is_err());
-    assert!(migrate(&config).is_err());
     assert!(!path(&config).unwrap().exists());
 }
 
@@ -97,37 +46,6 @@ fn missing_seed_beside_a_signing_image_is_not_first_start() {
         assert!(err.contains(IMAGE_FILE_NAME) && err.contains(JOURNAL_FILE_NAME), "{err}");
         assert!(!seed.exists());
     }
-}
-
-#[test]
-fn migration_refuses_conflicts_and_resumes_an_identical_copy() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    legacy(&config, &[3; SEED_LEN]);
-    let destination = path(&config).unwrap();
-    write_new(&destination, &[4; SEED_LEN]).unwrap();
-    assert!(migrate(&config)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("conflict"));
-    assert_eq!(fs::read(&destination).unwrap(), [4; SEED_LEN]);
-    assert_eq!(fs::read(legacy_path(&config)).unwrap(), [3; SEED_LEN]);
-    fs::remove_file(&destination).unwrap();
-    write_new(&destination, &[3; SEED_LEN]).unwrap();
-    migrate(&config).unwrap();
-    assert!(!legacy_path(&config).exists());
-    assert_eq!(fs::read(destination).unwrap(), [3; SEED_LEN]);
-}
-
-#[test]
-fn failed_destination_write_preserves_the_original() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    legacy(&config, &[7; SEED_LEN]);
-    fs::write(root.path().join("identity"), b"not a directory").unwrap();
-    assert!(migrate(&config).is_err());
-    assert_eq!(fs::read(legacy_path(&config)).unwrap(), [7; SEED_LEN]);
 }
 
 #[test]
@@ -268,150 +186,47 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     out
 }
 
-fn contents_named(files: &[(PathBuf, Option<Vec<u8>>)], name: &str) -> Vec<Vec<u8>> {
-    files
-        .iter()
-        .filter(|(p, _)| p.file_name().is_some_and(|n| n == name))
-        .filter_map(|(_, c)| c.clone())
-        .collect()
-}
-
-/// Every arrangement of the cache under its earlier name, the cache under its current name and
-/// the durable seed, run through startup, migration twice and startup again. At every step no
-/// seed and no chain data is lost, a refusal changes nothing, a node starts only with a seed it
-/// already had unless it had nothing at all, and a finished migration leaves a node that starts.
+/// Every arrangement of the cache directory and the durable seed: a node starts with its own seed,
+/// makes one only when it has nothing at all, and otherwise refuses and changes no file.
 #[test]
-fn renaming_the_cache_keeps_every_seed_and_all_chain_data() {
-    let Some(old_name) = OLD_CHAIN_DIRECTORY else {
-        return;
-    };
+fn startup_makes_a_seed_only_for_an_empty_node_and_a_refusal_changes_nothing() {
     const A: [u8; SEED_LEN] = [0xA1; SEED_LEN];
     const B: [u8; SEED_LEN] = [0xB2; SEED_LEN];
-    #[derive(Clone, Copy, Debug)]
-    enum Cache {
-        Absent,
-        Empty,
-        Data,
-        DataSeed(&'static [u8]),
-    }
-    let caches = [
-        Cache::Absent,
-        Cache::Empty,
-        Cache::Data,
-        Cache::DataSeed(&A),
-        Cache::DataSeed(&B),
-        Cache::DataSeed(&[5; 7]),
+    let caches: [Option<&[(&str, &[u8])]>; 5] = [
+        None,
+        Some(&[]),
+        Some(&[("chain-data", &b"chain"[..])]),
+        Some(&[(FILE_NAME, &B[..])]),
+        Some(&[("chain-data", &b"chain"[..]), (FILE_NAME, &B[..])]),
     ];
-    let durables: [Option<&[u8]>; 3] = [None, Some(&A), Some(&B)];
-    let mut renamed = 0;
-    for old_state in caches {
-        for new_state in caches {
-            for durable in durables {
-                let case = format!("old {old_state:?}, new {new_state:?}, durable {durable:?}");
-                let root = tempfile::tempdir().unwrap();
-                let mut config = config(root.path());
-                config.state.cache_dir = root.path().join("cache").join(CHAIN_DIRECTORY);
-                let old = root.path().join("cache").join(old_name);
-                for (dir, state, marker) in [
-                    (&old, old_state, "old chain"),
-                    (&config.state.cache_dir, new_state, "new chain"),
-                ] {
-                    match state {
-                        Cache::Absent => {}
-                        Cache::Empty => fs::create_dir_all(dir).unwrap(),
-                        Cache::Data | Cache::DataSeed(_) => {
-                            fs::create_dir_all(dir).unwrap();
-                            fs::write(dir.join("chain-data"), marker).unwrap();
-                        }
-                    }
-                    if let Cache::DataSeed(bytes) = state {
-                        fs::write(dir.join(FILE_NAME), bytes).unwrap();
-                    }
+    let durables: [Option<&[u8]>; 3] = [None, Some(&A), Some(&[5; 7])];
+    for cache in caches {
+        for durable in durables {
+            let case = format!("cache {cache:?}, durable {durable:?}");
+            let root = tempfile::tempdir().unwrap();
+            let config = config(root.path());
+            if let Some(files) = cache {
+                fs::create_dir_all(&config.state.cache_dir).unwrap();
+                for (name, bytes) in files {
+                    fs::write(config.state.cache_dir.join(name), bytes).unwrap();
                 }
-                let destination = path(&config).unwrap();
-                if let Some(bytes) = durable {
-                    fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                    fs::write(&destination, bytes).unwrap();
-                }
-
-                let mut migrated = false;
-                for step in ["start", "migrate", "migrate again", "start again"] {
-                    let before = snapshot(root.path());
-                    let seeds = contents_named(&before, FILE_NAME);
-                    let chains = contents_named(&before, "chain-data");
-                    let fresh = before.iter().all(|(_, c)| c.is_none());
-                    assert_eq!(is_new(&config).unwrap(), fresh, "{case}, {step}: is_new");
-                    let old_relative = Path::new("cache").join(old_name);
-                    let old_held = before.iter().any(|(p, _)| p.starts_with(&old_relative) && *p != old_relative);
-                    let legacy_held = before.iter().any(|(p, _)| {
-                        *p == old_relative.join(FILE_NAME)
-                            || *p == Path::new("cache").join(CHAIN_DIRECTORY).join(FILE_NAME)
-                    });
-                    let mut report = None;
-                    let result = match step {
-                        "start" | "start again" => load(&config).map(|seed| Some(seed.bytes)),
-                        _ => migrate(&config).map(|done| {
-                            report = Some(done);
-                            None
-                        }),
-                    };
-                    let after = snapshot(root.path());
-                    let still = contents_named(&after, FILE_NAME);
-                    for seed in &seeds {
-                        assert!(still.contains(seed), "{case}, {step}: lost a seed");
-                    }
-                    let still = contents_named(&after, "chain-data");
-                    for chain in &chains {
-                        assert!(still.contains(chain), "{case}, {step}: lost chain data");
-                    }
-                    match &result {
-                        Err(_) => assert_eq!(after, before, "{case}, {step}: a refusal changed files"),
-                        Ok(Some(bytes)) => {
-                            assert!(
-                                fresh || seeds.contains(&bytes.to_vec()),
-                                "{case}, {step}: started with a seed it did not have"
-                            );
-                            assert!(old_cache(&config).unwrap().is_none(), "{case}, {step}");
-                            assert!(!legacy_path(&config).exists(), "{case}, {step}");
-                        }
-                        Ok(None) => {
-                            if migrated {
-                                assert_eq!(after, before, "{case}, {step}: a second migration changed files");
-                            }
-                            migrated = true;
-                            assert!(old_cache(&config).unwrap().is_none(), "{case}, {step}");
-                            assert!(!legacy_path(&config).exists(), "{case}, {step}");
-                            let done = report.as_ref().unwrap();
-                            assert_eq!(done.seed, destination, "{case}, {step}");
-                            assert_eq!(done.cache_from.is_some(), old_held, "{case}, {step}: reports the rename it did");
-                            assert_eq!(done.seed_from.is_some(), legacy_held, "{case}, {step}: reports the seed it moved");
-                            if let Some(from) = &done.seed_from {
-                                assert!(
-                                    before.iter().any(|(p, _)| root.path().join(p) == *from),
-                                    "{case}, {step}: reports where the seed was"
-                                );
-                            }
-                        }
-                    }
-                    if step == "start again" && migrated {
-                        let bytes = result.expect("a migrated node starts").unwrap();
-                        assert_eq!(fs::read(&destination).unwrap(), bytes, "{case}");
-                    }
-                }
-                if matches!(old_state, Cache::DataSeed(bytes) if bytes == &A[..])
-                    && matches!(new_state, Cache::Absent | Cache::Empty)
-                    && durable != Some(&B[..])
-                {
-                    assert_eq!(fs::read(&destination).unwrap(), A, "{case}");
-                    assert_eq!(
-                        fs::read(config.state.cache_dir.join("chain-data")).unwrap(),
-                        b"old chain",
-                        "{case}"
-                    );
-                    renamed += 1;
-                }
+            }
+            let destination = path(&config).unwrap();
+            if let Some(bytes) = durable {
+                fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                fs::write(&destination, bytes).unwrap();
+            }
+            let before = snapshot(root.path());
+            let result = load(&config).map(|seed| seed.bytes);
+            if durable == Some(&A[..]) {
+                assert_eq!(result.unwrap(), A, "{case}");
+                assert_eq!(snapshot(root.path()), before, "{case}");
+            } else if durable.is_none() && cache.map_or(true, |files| files.is_empty()) {
+                assert_eq!(fs::read(&destination).unwrap(), result.unwrap(), "{case}");
+            } else {
+                assert!(result.is_err(), "{case}");
+                assert_eq!(snapshot(root.path()), before, "{case}");
             }
         }
     }
-    assert_eq!(renamed, 4, "the ordinary upgrades were all exercised");
 }

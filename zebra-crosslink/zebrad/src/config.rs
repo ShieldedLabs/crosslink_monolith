@@ -16,10 +16,6 @@ use crate::components::With;
 pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261222"; // @Nightly
 // pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 
-/// An earlier name of this chain's cache, which `migrate-seed` renames to `CHAIN_DIRECTORY`.
-pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
-// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
-
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
 const DENY_CONFIG_KEY_SUFFIX_LIST: [&str; 5] = [

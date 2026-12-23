@@ -144,11 +144,7 @@ the day the chain launches to its users, as well as either `nightly` or
 a feature or a reason.
 
 Changing the name starts a new chain, and the old chain's state stays behind
-under the old name. The featurenet's cache was named
-`crosslink_featurenet_20260929_staking3d` until Version 20, whose
-`migrate-seed` renames it to `crosslink_featurenet_20261001`, the day the
-featurenet launched; `OLD_CHAIN_DIRECTORY` holds the old name for that. A new
-chain sets `OLD_CHAIN_DIRECTORY` to `None`.
+under the old name.
 
 ## Units
 
