@@ -14,7 +14,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> usize {
 }
 
 fn stake(proof: &[u8], i: usize) -> u128 {
-    let offset = 88 * i + 48;
+    let offset = 56 * i + 48;
     u32_at(proof, offset) as u128 + 4_294_967_296 * u32_at(proof, offset + 4) as u128
 }
 
@@ -43,12 +43,10 @@ fn clean_tail(statement: &[u8], mut i: usize) -> bool {
     true
 }
 
-// The finalizer's name follows the key and the stake. Only the name has to
-// be unique. Two finalizers with one key still sign different messages.
-fn same_finalizer(proof: &[u8], i: usize, j: usize) -> bool {
-    let mut k = 56;
-    while k < 88 {
-        if proof[88 * i + k] != proof[88 * j + k] {
+fn same_key(proof: &[u8], i: usize, j: usize) -> bool {
+    let mut k = 0;
+    while k < 48 {
+        if proof[56 * i + k] != proof[56 * j + k] {
             return false;
         }
         k += 1;
@@ -56,10 +54,10 @@ fn same_finalizer(proof: &[u8], i: usize, j: usize) -> bool {
     true
 }
 
-fn fresh_finalizer(proof: &[u8], i: usize) -> bool {
+fn fresh_key(proof: &[u8], i: usize) -> bool {
     let mut j = 0;
     while j < i {
-        if same_finalizer(proof, i, j) {
+        if same_key(proof, i, j) {
             return false;
         }
         j += 1;
@@ -70,7 +68,7 @@ fn fresh_finalizer(proof: &[u8], i: usize) -> bool {
 fn valid_rows(proof: &[u8], n: usize) -> bool {
     let mut i = 0;
     while i < n {
-        if stake(proof, i) == 0 || !fresh_finalizer(proof, i) {
+        if stake(proof, i) == 0 || !fresh_key(proof, i) {
             return false;
         }
         i += 1;
@@ -106,7 +104,7 @@ pub fn prefix_len(statement: &[u8], proof: &[u8]) -> usize {
         return 0;
     }
     let n = u16_at(statement, 76);
-    if n == 0 || n > 1024 || proof.len() < 88 * n {
+    if n == 0 || n > 1024 || proof.len() < 56 * n {
         return 0;
     }
     if !clean_tail(statement, n) || !valid_rows(proof, n) {
@@ -116,7 +114,7 @@ pub fn prefix_len(statement: &[u8], proof: &[u8]) -> usize {
     if 3 * signed <= 2 * total {
         return 0;
     }
-    let used = 88 * n + 80 * count;
+    let used = 56 * n + 80 * count;
     if used > proof.len() {
         return 0;
     }
@@ -135,7 +133,7 @@ pub fn admit<'p>(statement: &[u8], proof: &'p [u8]) -> Option<Admitted<'p>> {
         return None;
     }
     let (prefix, body) = proof.split_at(used);
-    let (roster, hints) = prefix.split_at(88 * u16_at(statement, 76));
+    let (roster, hints) = prefix.split_at(56 * u16_at(statement, 76));
     Some((roster, hints, body))
 }
 
@@ -325,8 +323,8 @@ pub fn verify_parent_for<K: ParentKernel>(
         && verify_parent::<K>(profile, first, second, packet)
 }
 
-/// Roster operations. The leaf receives exactly one complete 88-byte row,
-/// which takes two blocks. Node inputs are two ordered, 32-byte digests.
+/// Single-block roster operations. The leaf receives exactly one complete
+/// 56-byte row. Node inputs are two ordered, 32-byte digests.
 pub trait RosterHash {
     fn leaf(row: &[u8]) -> [u8; 32];
     fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32];
@@ -342,12 +340,12 @@ fn width(n: usize) -> usize {
 
 fn subtree<H: RosterHash>(rows: &[u8], start: usize, width: usize) -> [u8; 32] {
     if width == 1 {
-        let pos = 88 * start;
+        let pos = 56 * start;
         if pos >= rows.len() {
             return [0; 32];
         }
         let (_, rest) = rows.split_at(pos);
-        let (row, _) = rest.split_at(88);
+        let (row, _) = rest.split_at(56);
         return H::leaf(row);
     }
     let half = width / 2;
@@ -360,15 +358,15 @@ fn subtree<H: RosterHash>(rows: &[u8], start: usize, width: usize) -> [u8; 32] {
 /// a power of two with zero digests. A padded internal node is still hashed.
 /// The native entry point returns zero for invalid standalone calls.
 fn roster_root<H: RosterHash>(rows: &[u8]) -> [u8; 32] {
-    let n = rows.len() / 88;
-    if n == 0 || n > 1024 || n * 88 != rows.len() || !valid_rows(rows, n) {
+    let n = rows.len() / 56;
+    if n == 0 || n > 1024 || n * 56 != rows.len() || !valid_rows(rows, n) {
         return [0; 32];
     }
     subtree::<H>(rows, 0, width(n))
 }
 
-// Standard BLAKE3 of at most two blocks. This path is for the v5 roster only.
-// The tree walk above supplies an 88-byte leaf or a pair of digests.
+// Single-block standard BLAKE3. This path is for the v5 roster only.
+// The tree walk above supplies a 56-byte leaf or a pair of digests.
 // Every addition in G is modulo 2^32, irrespective of overflow checks.
 type Words = [u32; 16];
 type Chaining = [u32; 8];
@@ -501,12 +499,13 @@ fn single(cv: Chaining, mode: u32, input: &[u8]) -> Chaining {
     compress(cv, load(input), 0, 0, input.len() as u32, mode | 1 | 2 | 8)
 }
 
-fn context_key(context: &[u8]) -> Chaining {
+fn derive(context: &[u8], material: &[u8]) -> [u8; 32] {
     let iv = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    single(iv, 32, context)
+    let key = single(iv, 32, context);
+    write(single(key, 64, material))
 }
 
 /// Ordered roster digest. Invalid standalone inputs return zero.
@@ -519,19 +518,17 @@ pub struct Standard;
 
 impl RosterHash for Standard {
     fn leaf(row: &[u8]) -> [u8; 32] {
-        if row.len() != 88 {
+        if row.len() != 56 {
             return [0; 32];
         }
-        let key = context_key(b"crosslink_zkp_epoch 2026-12-18 roster leaf v1");
-        let (head, tail) = row.split_at(64);
-        // DERIVE_KEY_MATERIAL, with CHUNK_START and then CHUNK_END | ROOT.
-        let cv = compress(key, load(head), 0, 0, 64, 64 | 1);
-        write(compress(cv, load(tail), 0, 0, 24, 64 | 2 | 8))
+        derive(b"crosslink_zkp_epoch 2026-12-18 roster leaf v1", row)
     }
 
     fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
-        let key = context_key(b"crosslink_zkp_epoch 2026-12-18 roster node v1");
-        write(single(key, 64, &join(left, right)))
+        derive(
+            b"crosslink_zkp_epoch 2026-12-18 roster node v1",
+            &join(left, right),
+        )
     }
 }
 

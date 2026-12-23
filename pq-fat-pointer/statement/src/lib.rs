@@ -118,16 +118,8 @@ impl Vote {
         )
     }
 
-    /// The message of the historical u32 batches, which names no finalizer.
     pub fn message(&self, key: &[u8; 48]) -> Hash {
         *blake3::keyed_hash(&self.identity(), key).as_bytes()
-    }
-
-    /// A finalizer signs its own name, so one signature is one finalizer's
-    /// vote even where two finalizers registered the same key. BLINCS hashes
-    /// the message under the public key, so the message leaves the key out.
-    pub fn finalizer_message(&self, finalizer: &[u8; 32]) -> Hash {
-        *blake3::keyed_hash(&self.identity(), finalizer).as_bytes()
     }
 }
 

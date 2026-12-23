@@ -118,7 +118,7 @@ fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> 
         .filter_map(|row| {
             row.signature
                 .as_ref()
-                .map(|sig| crosslink_lean::finalizer_calls(&row.key, identity, &row.finalizer, sig))
+                .map(|sig| crosslink_lean::signature_calls(&row.key, identity, sig))
         })
         .collect::<Result<_>>()?;
     for calls in &signatures {

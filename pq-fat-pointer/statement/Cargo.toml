@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[features]
-fixtures = ["pq-blincs/fixtures"]
-
 [dependencies]
 pq-blincs = { path = "../blincs" }
 blake3 = "1.8"

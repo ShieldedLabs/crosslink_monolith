@@ -172,7 +172,6 @@ impl Instance {
                 signed += u64::from(stake);
                 paths.push(Path {
                     pk: words(r),
-                    finalizer: None,
                     digest: words(hints),
                     messages: std::array::from_fn(|j| words(&hints[32 + j * 16..])),
                 });

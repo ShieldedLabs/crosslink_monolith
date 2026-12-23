@@ -188,8 +188,7 @@ mod native;
 pub use native::native;
 mod batch;
 pub use batch::{
-    EngineAdvice, engine_advice, engine_public, finalizer_calls, join_batch, roster_key,
-    signature_calls, use_batch,
+    EngineAdvice, engine_advice, engine_public, join_batch, roster_key, signature_calls, use_batch,
 };
 mod packed;
 pub use packed::use_packed;

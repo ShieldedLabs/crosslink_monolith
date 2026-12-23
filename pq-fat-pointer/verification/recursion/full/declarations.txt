@@ -116,7 +116,7 @@ Compact.Staging.Full.same (x : Compact.Staging.Rows) (t : Compact.Staging.Top) :
       (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands) =
     Compact.Staging.ordinary Compact.Staging.Full.shape x Compact.Staging.Full.fixture t
 Compact.Staging.Full.all_rows (x : Compact.Staging.Rows) (t : Compact.Staging.Top) (c : Compact.Staging.Child) {r k : ℕ}
-  (hr : r < 1024) (hk : k < 19558) :
+  (hr : r < 1024) (hk : k < 19564) :
   Compact.Staging.read
       (Compact.Staging.overlay Compact.Staging.Full.fixture t
         (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands))
@@ -128,9 +128,9 @@ Compact.Staging.Full.padding (x : Compact.Staging.Rows) (t : Compact.Staging.Top
       (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands) i =
     0
 Compact.Staging.Geometry.predicted :
-  Compact.Staging.Geometry.build Compact.Staging.Full.shape 36864 2097152 = some Compact.Staging.Full.prediction
+  Compact.Staging.Geometry.build Compact.Staging.Full.shape 32768 2097152 = some Compact.Staging.Full.prediction
 Compact.Staging.Geometry.actual :
-  Compact.Staging.Geometry.build Compact.Staging.Full.shape 33330 2015416 = some Compact.Staging.Full.fixture
+  Compact.Staging.Geometry.build Compact.Staging.Full.shape 30194 2003128 = some Compact.Staging.Full.fixture
 'Compact.Staging.reconcile_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Staging.Geometry.actual' does not depend on any axioms
 'Compact.Staging.Full.all_rows' depends on axioms: [propext, Classical.choice, Quot.sound]

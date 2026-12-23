@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Sign eight batches with public test keys, then prove, verify and merge them.
+# Generate from eight pre-signed and digest-pinned legacy batches only.
 # Keep the actual v5 verifier on an entirely separate public invocation.
 set -euo pipefail
 here=$(realpath "$(dirname "$0")")
 top=$(realpath "$here/../../../..")
-if [[ $# != 1 || $1 != /* || $1 == *:* ]]; then
-    echo "usage: bash native.sh NEW_ABSOLUTE_DIRECTORY" >&2
+if [[ $# != 2 || $1 != /* || $1 == *:* ]]; then
+    echo "usage: bash native.sh NEW_ABSOLUTE_DIRECTORY OLD_FIXTURES" >&2
     exit 2
 fi
+old=$(realpath -e "$2")
 mkdir -- "$1"
 work=$(realpath "$1")
+cd "$old"
+grep -hE '  [[:alnum:]]+\.batch$' "$top/engine/measurements/blake3/full.sha256" \
+    "$top/verification/protocol/"{small,v4}.sha256 | sha256sum -c -
 mkdir -p "$work/source/pq-fat-pointer" "$work/output"
 cd "$top"
 git ls-files -z -- engine blincs lean native-blake3 statement formal |
@@ -53,21 +57,11 @@ exe="$work/target/release/examples/compact_v5"
 cd "$work/output"
 ulimit -c 0
 ulimit -v 8388608
-# Name, seats, the period of silent seats and height.
-while read -r stem seats skip height; do
-    "$exe" fixture "$seats" "$skip" "$height" "$stem.witness"
+for stem in s1 s2 s8 s32 s256 sparse h10 h11; do
+    "$exe" widen-fixture "$old/$stem.batch" "$stem.witness"
     "$exe" prove "$stem.witness" "$stem.public" "$stem.v5"
     "$exe" verify "$stem.public" "$stem.v5"
-done <<EOF
-s1 1 0 10
-s2 2 0 10
-s8 8 0 10
-s32 32 0 10
-s256 256 0 10
-sparse 11 4 10
-h10 1024 0 10
-h11 1024 0 11
-EOF
+done
 for n in 2 8; do
     p=()
     ss=()

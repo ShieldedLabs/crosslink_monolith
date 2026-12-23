@@ -336,11 +336,11 @@ impl Staging {
         // of two reserve the top region without inspecting witness values.
         let group = arith::Group {
             rows: 1024,
-            words: 19558,
+            words: 19564,
             ..Default::default()
         };
         Layout::new(Size {
-            calls: 9 << 12,
+            calls: 1 << 15,
             words: 1 << 21,
             groups: [group; 2],
             ..Default::default()
@@ -1225,12 +1225,12 @@ mod layout_tests {
     fn full_fixture_uses_the_predicted_bands() -> Result<()> {
         let g = arith::Group {
             rows: 1024,
-            words: 19558,
+            words: 19564,
             ..Default::default()
         };
         let actual = Layout::new(Size {
-            calls: 33330,
-            words: 2015416,
+            calls: 30194,
+            words: 2003128,
             groups: [g; 2],
             ..Default::default()
         })?;
@@ -1242,8 +1242,8 @@ mod layout_tests {
         );
         // These concrete addresses are reduced by FullStaging.lean.
         for (layout, stride, top_end) in [
-            (&predicted, 36864usize, 44040192usize),
-            (&actual, 36864usize, 43958456usize),
+            (&predicted, 32768usize, 44040192usize),
+            (&actual, 30720usize, 43946168usize),
         ] {
             assert_eq!(layout.top, 33554432);
             assert_eq!(layout.start, 8388608);
@@ -1284,8 +1284,8 @@ mod layout_tests {
         let hash = native_blake3::compress(c[..28].try_into().unwrap());
         c[28..].copy_from_slice(&hash);
         for (rows, width, expected, direct) in [
-            (32, 19558, 19558, true),
-            (3, 19558, 20123, false),
+            (32, 19564, 19564, true),
+            (3, 19564, 20123, false),
             (3, 2053, 1216, false),
             (2, 65, 65, true),
         ] {

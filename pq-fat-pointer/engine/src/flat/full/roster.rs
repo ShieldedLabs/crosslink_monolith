@@ -1,4 +1,4 @@
-//! Every vote retains its own full 64-bit roster, distinct-finalizer check,
+//! Every vote retains its own full 64-bit roster, distinct-key check,
 //! selected paths, strict quorum and input hash. The recipient reconstructs
 //! the wiring from the ordered public statement alone.
 use super::*;
@@ -6,13 +6,8 @@ use hash::H;
 use pq_statement::compact as wire;
 use std::collections::HashSet;
 
-/// Six key words, the stake and four words of the finalizer's name.
-const ROW: usize = 11;
-type Row<'a> = [W<'a>; ROW];
-
 pub(super) struct Path<'a> {
     pub pk: [W<'a>; 6],
-    pub finalizer: H<'a>,
     pub digest: H<'a>,
     pub messages: [[W<'a>; 2]; 3],
 }
@@ -36,7 +31,7 @@ fn add<'a>(b: &'a Builder, dst: &mut [W<'a>; 74], weight: W<'a>) {
     carry.is_zero();
 }
 
-fn quorum<'a>(b: &'a Builder, st: &Statement, rows: &[Row<'a>]) {
+fn quorum<'a>(b: &'a Builder, st: &Statement, rows: &[[W<'a>; 7]]) {
     let mut yes = [b.zero(); 74];
     let mut no = yes;
     for (i, row) in rows.iter().enumerate() {
@@ -62,24 +57,24 @@ fn quorum<'a>(b: &'a Builder, st: &Statement, rows: &[Row<'a>]) {
     borrow.equal(b.one());
 }
 
-fn projection(rows: &[Row<'_>]) -> u64 {
+fn projection(rows: &[[W<'_>; 7]]) -> u64 {
     let mut seen = HashSet::with_capacity(rows.len());
-    // Each distinct pair excludes at most three base-field elements.
-    // Exhaustion means a repeated finalizer, which fails the constraints for
+    // Each distinct pair excludes at most five base-field elements.
+    // Exhaustion means a repeated key, which fails the constraints for
     // every choice including zero. Check that case before the search.
     if rows
         .iter()
-        .map(|r| std::array::from_fn::<_, 4, _>(|j| r[7 + j].base()))
+        .map(|r| std::array::from_fn::<_, 6, _>(|j| r[j].base()))
         .collect::<HashSet<_>>()
         .len()
         != rows.len()
     {
         return 0;
     }
-    for z in 0..=3 * rows.len() * (rows.len() - 1) / 2 {
+    for z in 0..=5 * rows.len() * (rows.len() - 1) / 2 {
         seen.clear();
         if rows.iter().all(|r| {
-            let v = r[7..]
+            let v = r[..6]
                 .iter()
                 .rev()
                 .fold(F64::ZERO, |p, w| p * F64(z as u64) + F64(w.base()));
@@ -88,20 +83,19 @@ fn projection(rows: &[Row<'_>]) -> u64 {
             return z as u64;
         }
     }
-    unreachable!("root count for distinct finalizers")
+    unreachable!("root count for distinct keys")
 }
 
-fn distinct<'a>(b: &'a Builder, rows: &[Row<'a>], s: &mut Session<'_, '_>) -> Result<()> {
+fn distinct<'a>(b: &'a Builder, rows: &[[W<'a>; 7]], s: &mut Session<'_, '_>) -> Result<()> {
     if rows.len() < 2 {
         return Ok(());
     }
-    // Repeated keys are allowed: each finalizer signs its own name. A
-    // witness may choose any separating projection. Equal names can
+    // A witness may choose any separating projection. Equal keys can
     // never have different images, even with an adversarial choice.
     let z = b.word(if b.values() { projection(rows) } else { 0 });
     let keys: Vec<_> = rows
         .iter()
-        .map(|r| r[7..].iter().rev().fold(b.zero(), |v, &w| v * z + w).pin())
+        .map(|r| r[..6].iter().rev().fold(b.zero(), |v, &w| v * z + w).pin())
         .collect();
     // Larger rosters use a switch permutation followed by a strict
     // unsigned order check. No ordering of the original roster is assumed.
@@ -130,7 +124,7 @@ fn distinct<'a>(b: &'a Builder, rows: &[Row<'a>], s: &mut Session<'_, '_>) -> Re
     Ok(())
 }
 
-fn digest<'a>(b: &'a Builder, rows: &[Row<'a>]) -> H<'a> {
+fn digest<'a>(b: &'a Builder, rows: &[[W<'a>; 7]]) -> H<'a> {
     let mut level: Vec<_> = rows.iter().map(|r| hash::roster(r)).collect();
     level.resize(rows.len().next_power_of_two(), [b.zero(); 4]);
     while level.len() > 1 {
@@ -174,8 +168,8 @@ pub(super) fn admit<'a>(
             }))
         })
         .collect();
-    let rows = words[..ROW * n].as_chunks::<ROW>().0;
-    let mut hints = words[ROW * n..].as_chunks::<10>().0.iter();
+    let rows = words[..7 * n].as_chunks::<7>().0;
+    let mut hints = words[7 * n..].as_chunks::<10>().0.iter();
     distinct(b, rows, s)?;
     quorum(b, st, rows);
     s.flush(b)?;
@@ -192,7 +186,6 @@ pub(super) fn admit<'a>(
             let hint = hints.next().unwrap();
             paths.push(Path {
                 pk: *row.first_chunk().unwrap(),
-                finalizer: *row.last_chunk().unwrap(),
                 digest: *hint.first_chunk().unwrap(),
                 messages: std::array::from_fn(|j| [hint[4 + 2 * j], hint[5 + 2 * j]]),
             });
@@ -230,13 +223,11 @@ mod tests {
         let rows: Vec<_> = (0..n)
             .map(|i| {
                 bitmap[i / 32] |= 1 << (i % 32);
-                // Every seat holds one shared key.
-                let mut finalizer = [19; 32];
-                finalizer[24..].copy_from_slice(&(i as u64).to_le_bytes());
+                let mut key = [19; 48];
+                key[40..].copy_from_slice(&(i as u64).to_le_bytes());
                 Member {
-                    key: [19; 48],
+                    key,
                     stake: u64::MAX - i as u64,
-                    finalizer,
                 }
             })
             .collect();
@@ -290,13 +281,13 @@ mod tests {
             (1, 2, 1, true),
         ] {
             let b = Builder::new(Mode::Witness);
-            let rows = [a, c, d].map(|w| [b.word(w); ROW]);
+            let rows = [a, c, d].map(|w| [b.word(w); 7]);
             quorum(&b, &p.st, &rows);
             assert_eq!(b.take().is_ok(), valid);
         }
         let b = Builder::new(Mode::Witness);
-        let mut rows = [[b.word(1); ROW]; 3];
-        rows[2][..7].fill(b.word(19));
+        let mut rows = [[b.word(1); 7]; 3];
+        rows[2][6] = b.word(19);
         assert!(distinct(&b, &rows, &mut Session::Prepare).is_err());
         Ok(())
     }
@@ -308,14 +299,14 @@ mod tests {
                 let b = Builder::new(Mode::Witness);
                 let mut rows: Vec<_> = (0..n)
                     .map(|i| {
-                        let mut r = [b.zero(); ROW];
-                        r[7] = b.word(((n - i - 1) as u64).wrapping_mul(0xffed_4321_affe_ba19));
+                        let mut r = [b.zero(); 7];
+                        r[0] = b.word(((n - i - 1) as u64).wrapping_mul(0xffed_4321_affe_ba19));
                         r[6] = b.word(2);
                         r
                     })
                     .collect();
                 if duplicate {
-                    rows[0][7] = rows[n - 1][7];
+                    rows[0][0] = rows[n - 1][0];
                     rows[0][6] = b.word(3);
                 }
                 assert_eq!(

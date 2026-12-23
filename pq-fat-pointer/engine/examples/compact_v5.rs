@@ -1,9 +1,8 @@
 //! Explicit test and interoperability CLI. No fallback to other profiles.
 use anyhow::{Result, bail, ensure};
+use bincode::Options;
 use crosslink_engine::flat::{recursion::v5 as merge, v5};
 use pq_statement::compact::{self as wire, Batch};
-use pq_statement::{Context, PRECOMMIT, Vote};
-use rayon::prelude::*;
 use std::{
     env,
     fs::{self, File},
@@ -29,36 +28,19 @@ fn main() -> Result<()> {
         bail!("expected mode")
     };
     match (mode.as_str(), rest) {
-        // Deterministic, public test keys. Every SKIP-th seat stays silent,
-        // starting with the first. Zero makes every seat sign.
-        ("fixture", [seats, skip, height, output]) => {
-            let (seats, skip): (u16, u16) = (seats.parse()?, skip.parse()?);
-            ensure!((1..=pq_statement::MAX).contains(&seats), "bad seat count");
-            let signs = |i: u16| skip == 0 || i % skip != 0;
-            let vote = Vote {
-                namespace: [9; 32],
-                tfc_hash: [42; 32],
-                height: height.parse()?,
-                round: PRECOMMIT | 2,
-            };
-            let mut bitmap = [0; 32];
-            for i in (0..seats).filter(|&i| signs(i)) {
-                bitmap[usize::from(i / 32)] |= 1 << (i % 32);
+        // For pinned legacy fixtures only. The caller first checks their
+        // digests. No v5 verifier or prover accepts the legacy batch format.
+        ("widen-fixture", [input, output]) => {
+            let raw = read(input, wire::BATCH_LIMIT)?;
+            let old: pq_statement::Batch = bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(wire::BATCH_LIMIT as u64)
+                .reject_trailing_bytes()
+                .deserialize(&raw)?;
+            let mut batch = Batch::from(old);
+            for row in &mut batch.rows {
+                row.stake = row.stake.checked_mul(0x1_0000_0001).unwrap();
             }
-            let batch = Batch {
-                context: Context {
-                    vote,
-                    seats,
-                    bitmap,
-                },
-                rows: (0..seats)
-                    .into_par_iter()
-                    .map(|i| {
-                        let stake = u64::from(seats - i) * 0x1_0000_0001;
-                        wire::fixture_seat(&vote, i, stake, signs(i))
-                    })
-                    .collect(),
-            };
             batch.check().map_err(anyhow::Error::msg)?;
             let out = bincode::serialize(&batch)?;
             ensure!(
@@ -160,7 +142,7 @@ fn main() -> Result<()> {
             );
         }
         _ => bail!(
-            "use merge OUTPUT PUBLIC PROOF ..., verify-merge PROOF PUBLIC ..., fixture SEATS SKIP HEIGHT WITNESS, prove WITNESS PUBLIC PACKET, verify PUBLIC PACKET, or verify-for block|vote EXPECTED PUBLIC PACKET"
+            "use merge OUTPUT PUBLIC PROOF ..., verify-merge PROOF PUBLIC ..., widen-fixture OLD WITNESS, prove WITNESS PUBLIC PACKET, verify PUBLIC PACKET, or verify-for block|vote EXPECTED PUBLIC PACKET"
         ),
     }
     Ok(())

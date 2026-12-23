@@ -89,8 +89,6 @@ impl Pair<'_> {
                     a.ctx.paths.len() == n
                         && a.ctx.paths.iter().zip(&input.paths).all(|(expected, got)| {
                             expected.pk == got.pk.map(|w| w.value().c0)
-                                && expected.finalizer
-                                    == Some(got.finalizer.map(|w| w.value().c0))
                                 && expected.digest == got.digest.map(|w| w.value().c0)
                                 && expected.messages
                                     == got.messages.map(|p| p.map(|w| w.value().c0))
@@ -323,7 +321,6 @@ mod tests {
         assert_eq!(got.ctx.paths.len(), ctx.paths.len());
         for (x, y) in got.ctx.paths.iter().zip(&ctx.paths) {
             assert_eq!(x.pk, y.pk);
-            assert_eq!(x.finalizer, y.finalizer);
             assert_eq!(x.digest, y.digest);
             assert_eq!(x.messages, y.messages);
         }
@@ -452,7 +449,7 @@ mod tests {
         let end = changed_prefix.len() - 1;
         changed_prefix[end] ^= 1;
         for i in 0..2 {
-            for test in 0..16 {
+            for test in 0..15 {
                 let mut pair = make()?;
                 let a = &mut pair.advice.as_mut().unwrap()[i];
                 let tape = &mut a.tape;
@@ -475,7 +472,6 @@ mod tests {
                     11 => a.ctx.paths[0].messages[2][1] ^= 1,
                     12 => a.ctx.paths.clear(),
                     13 => a.ctx.paths.push(a.ctx.paths[0]),
-                    14 => a.ctx.paths[0].finalizer.as_mut().unwrap()[3] ^= 1,
                     _ => {
                         tape.scalars.pop();
                     }
