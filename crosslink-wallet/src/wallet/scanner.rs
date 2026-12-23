@@ -200,7 +200,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
             is_my_staking_action = timed(&PROF.orchard_ns, || {
                 for action in bundle.actions() {
                     let action: &orchard::Action<_> = action; // type-check
-                    let domain = orchard::note_encryption::OrchardDomain::for_action(action);
+                    let domain = orchard::note_encryption::IronwoodDomain::for_action(action);
 
                     for ovk in [&ctx.orchard_external_ovk, &ctx.orchard_internal_ovk] {
                         PROF.trial_decrypts.fetch_add(1, Relaxed);
