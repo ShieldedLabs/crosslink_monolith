@@ -1,4 +1,4 @@
-//! Bounded exploration and negative controls, separate from reviewed rule files.
+//! Bounded exploration of the Boolean projection; canonical checks are separate.
 mod checks {
     use super::super::refinement_pilot::reference::*;
     use std::collections::{HashSet, VecDeque};

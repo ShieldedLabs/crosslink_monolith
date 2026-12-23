@@ -301,120 +301,154 @@ fn buffered_pending_effects_and_uncertain_writes() {
 #[test]
 fn buffered_signer_errors_preserve_authorized_choice() {
     let mut cases = 0;
-    for after in [false, true] {
-        for error in [
-            Error::Inactive,
-            Error::Config,
-            Error::Stale,
-            Error::Invalid,
-            Error::Storage,
-            Error::Corrupt,
-            Error::Exhausted,
-        ] {
-            let c = config([1; 4]);
-            let observation = Shared::default();
-            let backend = Backend {
-                bytes: None,
-                attempts: 0,
-                fail: None,
-                observe: Some(observation.clone()),
-            };
-            let store = DurableStore::open_buffered(backend, LIMITS).unwrap();
-            let mut e = Engine::boot(store, keys()[3].clone(), c.clone()).unwrap();
-            let mut sink = Effects {
-                failure: Cell::new(None),
-                observe: observation.clone(),
-                config: c.clone(),
-            };
-            e.init(&c, 4, 0, &mut sink).unwrap();
-            let h = header(&c, 0, None, b"pilot");
-            e.receive(
-                ordinary(
-                    None,
-                    Some(Proposal {
-                        header: &h,
-                        body: b"pilot",
-                    }),
-                    &[],
-                ),
-                Some(Status::Valid),
-                &mut sink,
-            )
-            .unwrap();
-            let mut voting = super::refinement_pilot::reference::State::default();
-            voting.step(
-                super::refinement_pilot::reference::Input::Proposal(true),
-                [1; 4],
-                3,
-            );
-            for signer in [0, 1] {
+    for deadline in [false, true] {
+        for after in [false, true] {
+            for error in [
+                Error::Inactive,
+                Error::Config,
+                Error::Stale,
+                Error::Invalid,
+                Error::Storage,
+                Error::Corrupt,
+                Error::Exhausted,
+            ] {
+                let c = config([1; 4]);
+                let observation = Shared::default();
+                let backend = Backend {
+                    bytes: None,
+                    attempts: 0,
+                    fail: None,
+                    observe: Some(observation.clone()),
+                };
+                let store = DurableStore::open_buffered(backend, LIMITS).unwrap();
+                let mut e = Engine::boot(store, keys()[3].clone(), c.clone()).unwrap();
+                let mut sink = Effects {
+                    failure: Cell::new(None),
+                    observe: observation.clone(),
+                    config: c.clone(),
+                };
+                e.init(&c, 4, 0, &mut sink).unwrap();
+                let h = header(&c, 0, None, b"pilot");
+                e.receive(
+                    ordinary(
+                        None,
+                        Some(Proposal {
+                            header: &h,
+                            body: b"pilot",
+                        }),
+                        &[],
+                    ),
+                    Some(Status::Valid),
+                    &mut sink,
+                )
+                .unwrap();
+                let mut voting = super::refinement_pilot::reference::State::default();
                 voting.step(
-                    super::refinement_pilot::reference::Input::Vote(signer, false),
+                    super::refinement_pilot::reference::Input::Proposal(true),
                     [1; 4],
                     3,
                 );
-                let v = vote(&c, signer, 0, VoteKind::Prevote, None);
-                e.receive(ordinary(Some(&v), None, &[]), None, &mut sink)
-                    .unwrap();
-            }
-            voting.step(
-                super::refinement_pilot::reference::Input::Vote(2, false),
-                [1; 4],
-                3,
-            );
-            observation.borrow_mut().legal = voting.precommit.map(|yes| Choice {
-                height: 4,
-                round: 0,
-                value: yes.then_some(h.content.id),
-            });
-            assert_eq!(observation.borrow().legal.unwrap().value, None);
-            sink.failure.set(Some((after, error)));
-            let v = vote(&c, 2, 0, VoteKind::Prevote, None);
-            assert_eq!(
-                e.receive(ordinary(Some(&v), None, &[]), None, &mut sink),
-                Err(error)
-            );
-            assert!(!e.is_active());
-            assert!(observation.borrow().machine.halted);
-            let conflicting: Vec<_> = (0..3)
-                .map(|i| vote(&c, i, 0, VoteKind::Prevote, Some(h.content.id)))
-                .collect();
-            let group = Group {
-                kind: CertKind::Polka {
+                for signer in [0, 1] {
+                    voting.step(
+                        super::refinement_pilot::reference::Input::Vote(
+                            signer,
+                            deadline && signer == 0,
+                        ),
+                        [1; 4],
+                        3,
+                    );
+                    let v = vote(
+                        &c,
+                        signer,
+                        0,
+                        VoteKind::Prevote,
+                        (deadline && signer == 0).then_some(h.content.id),
+                    );
+                    e.receive(ordinary(Some(&v), None, &[]), None, &mut sink)
+                        .unwrap();
+                }
+                voting.step(
+                    if deadline {
+                        super::refinement_pilot::reference::Input::Deadline
+                    } else {
+                        super::refinement_pilot::reference::Input::Vote(2, false)
+                    },
+                    [1; 4],
+                    3,
+                );
+                observation.borrow_mut().legal = voting.precommit.map(|yes| Choice {
+                    height: 4,
                     round: 0,
-                    id: h.content.id,
-                },
-                votes: Votes::Dense(&conflicting),
-            };
-            let count = observation.borrow().events.len();
-            assert_eq!(
-                e.receive(ordinary(None, None, &[group]), None, &mut sink),
-                Err(Error::Inactive)
-            );
-            assert_eq!(observation.borrow().events.len(), count);
-            let store =
-                DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
-            observation
-                .borrow_mut()
-                .event(Event::Restart(image(&store)));
-            let mut recovered = Engine::recover(store, keys()[3].clone(), &mut sink).unwrap();
-            recovered
-                .receive(ordinary(None, None, &[group]), None, &mut sink)
-                .unwrap();
-            assert_eq!(
-                recovered
-                    .own_current(VoteKind::Precommit)
-                    .unwrap()
-                    .content
-                    .id,
-                None
-            );
-            assert!(observation.borrow().machine.signs >= 1);
-            assert!(observation.borrow().machine.sends >= 1);
-            cases += 1;
+                    value: yes.then_some(h.content.id),
+                });
+                assert_eq!(observation.borrow().legal.unwrap().value, None);
+                sink.failure.set(Some((after, error)));
+                let v = vote(&c, 2, 0, VoteKind::Prevote, None);
+                let result = if deadline {
+                    e.elapse(c.timeouts.prevote, &mut sink)
+                } else {
+                    e.receive(ordinary(Some(&v), None, &[]), None, &mut sink)
+                };
+                assert_eq!(result, Err(error));
+                assert!(!e.is_active());
+                assert!(observation.borrow().machine.halted);
+                let conflicting: Vec<_> = (0..3)
+                    .map(|i| vote(&c, i, 0, VoteKind::Prevote, Some(h.content.id)))
+                    .collect();
+                let group = Group {
+                    kind: CertKind::Polka {
+                        round: 0,
+                        id: h.content.id,
+                    },
+                    votes: Votes::Dense(&conflicting),
+                };
+                let count = observation.borrow().events.len();
+                let late = vote(&c, 2, 0, VoteKind::Prevote, Some(h.content.id));
+                let result = if deadline {
+                    e.receive(ordinary(Some(&late), None, &[]), None, &mut sink)
+                } else {
+                    e.receive(ordinary(None, None, &[group]), None, &mut sink)
+                };
+                assert_eq!(result, Err(Error::Inactive));
+                assert_eq!(observation.borrow().events.len(), count);
+                let store =
+                    DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
+                observation
+                    .borrow_mut()
+                    .event(Event::Restart(image(&store)));
+                let mut recovered = Engine::recover(store, keys()[3].clone(), &mut sink).unwrap();
+                if deadline {
+                    // Replay only the original choices: the late quorum needs no equivocation.
+                    for (signer, value) in
+                        [(0, Some(h.content.id)), (1, None), (2, Some(h.content.id))]
+                    {
+                        let v = vote(&c, signer, 0, VoteKind::Prevote, value);
+                        recovered
+                            .receive(ordinary(Some(&v), None, &[]), None, &mut sink)
+                            .unwrap();
+                    }
+                    assert_eq!(recovered.d().valid_round, Some(0));
+                    assert_eq!(recovered.d().locked_id, None);
+                } else {
+                    recovered
+                        .receive(ordinary(None, None, &[group]), None, &mut sink)
+                        .unwrap();
+                }
+                assert_eq!(
+                    recovered
+                        .own_current(VoteKind::Precommit)
+                        .unwrap()
+                        .content
+                        .id,
+                    None
+                );
+                assert!(observation.borrow().machine.signs >= 1);
+                assert!(observation.borrow().machine.sends >= 1);
+                cases += 1;
+            }
         }
     }
-    assert_eq!(cases, 14);
+    assert_eq!(cases, 28);
     eprintln!("P108 buffered signer-error/restart cases: {cases}");
 }
 
