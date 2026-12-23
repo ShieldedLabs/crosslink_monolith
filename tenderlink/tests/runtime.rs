@@ -20,7 +20,7 @@ use tenderlink::{
         self, AtomicBlockStore, Config, Emission, Engine, Frame, Group, Member, Proposal, Sink,
         Step, Target, Timeouts,
         durable::{DurableStore, Limits},
-        runtime::{self, AccessD28, HostCallbacks, RuntimeConfig},
+        runtime::{self, AccessEngine, HostCallbacks, RuntimeConfig},
     },
     stp::new_keypair_from_connect_magic1,
     transport::{Consumer, NetworkThreadPush, SharedTransport, TransportStats},
@@ -178,7 +178,7 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
-        access: AccessD28::default(),
+        access: AccessEngine::default(),
     }
 }
 fn executor() -> tokio::runtime::Runtime {
@@ -217,7 +217,7 @@ fn pending_acquisition_does_not_stop_online_timers_or_access() {
         let mut callbacks = host(roster(1), Arc::new(AtomicUsize::new(0)));
         callbacks.propose = ClosureToProposeNewBlock(Arc::new(|| Box::pin(pending())));
         let (round, calls) = (seen_round.clone(), accesses.clone());
-        callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+        callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
             round.fetch_max(snapshot.round, Ordering::SeqCst);
             calls.fetch_add(1, Ordering::SeqCst);
         }));
@@ -292,7 +292,7 @@ fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
         let tip_height = Arc::new(AtomicU64::new(0));
         let mut callbacks = host(roster(1), Arc::new(AtomicUsize::new(0)));
         let observed = behind.clone();
-        callbacks.access = AccessD28(Arc::new(move |view, _| {
+        callbacks.access = AccessEngine(Arc::new(move |view, _| {
             if view.catching_up {
                 assert_eq!(view.height, 5);
                 observed.fetch_add(1, Ordering::SeqCst);
@@ -347,7 +347,7 @@ fn restored_configuration_mismatch_refuses_before_any_write() {
         let error = runtime::run(key(0), disk.clone(), config, callbacks)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("restored D28 configuration"));
+        assert!(error.to_string().contains("restored tenderlink configuration"));
         assert_eq!(disk.writes.load(Ordering::SeqCst), before);
     });
 }
@@ -381,7 +381,7 @@ fn four_real_localhost_finalizers_decide_while_host_pushes_are_pending() {
                 })
             }));
             let ticks = decided_ticks.clone();
-            callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+            callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
                 if snapshot.step == Step::Decided {
                     ticks.fetch_add(1, Ordering::SeqCst);
                 }
@@ -521,7 +521,7 @@ async fn three_of_four_localhost_case(absent: usize, host_defaults: bool, with_b
             })
         }));
         let observed = progress[i].clone();
-        callbacks.access = AccessD28(Arc::new(move |view, addresses| {
+        callbacks.access = AccessEngine(Arc::new(move |view, addresses| {
             let votes = |rows: &[Option<engine::Vote>]| {
                 rows.iter()
                     .flatten()
@@ -785,7 +785,7 @@ fn slow_durable_writes_yield_to_runtime_and_shared_transport_between_elapsed_sli
         let started = Instant::now();
         let observed = trace.clone();
         let services = base_services.clone();
-        callbacks.access = AccessD28(Arc::new(move |view, _| {
+        callbacks.access = AccessEngine(Arc::new(move |view, _| {
             let mut trace = observed.lock().unwrap();
             let writes = trace.writes_since_access;
             trace.snapshots.push((started.elapsed().as_millis(), view.round, view.step,
@@ -944,7 +944,7 @@ fn completed_acquisition_rechecks_host_tip_before_any_old_height_proposal_or_vot
                 })
             }));
             let (height, exported) = (seen.clone(), old_exports.clone());
-            callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+            callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
                 height.store(snapshot.height, Ordering::SeqCst);
                 if snapshot.height == 1 {
                     assert!(snapshot.prevotes.iter().all(Option::is_none));
@@ -984,7 +984,7 @@ fn completed_decision_is_published_before_host_acknowledgment_retires_height() {
             })
         }));
         let log = snapshots.clone();
-        callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+        callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
             log.lock()
                 .unwrap()
                 .push((snapshot.height, snapshot.pending.is_some()));
@@ -1031,7 +1031,7 @@ fn passive_fullnode_follows_host_and_resumes_after_roster_readdition() {
         callbacks.read_tip =
             ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.lock().unwrap().clone())));
         let seen = seen_height.clone();
-        callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+        callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
             seen.store(snapshot.height, Ordering::SeqCst);
         }));
         let calls = proposed.clone();

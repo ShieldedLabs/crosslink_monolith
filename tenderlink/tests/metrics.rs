@@ -17,7 +17,7 @@ use tenderlink::{
     engine::{
         self, AtomicBlockStore,
         durable::Limits,
-        runtime::{self, AccessD28, HostCallbacks, MetricsSnapshot, RuntimeConfig, RuntimeMetrics},
+        runtime::{self, AccessEngine, HostCallbacks, MetricsSnapshot, RuntimeConfig, RuntimeMetrics},
     },
     stp::new_keypair_from_connect_magic1,
     transport::SharedTransport,
@@ -159,7 +159,7 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                     read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
                     update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
                     votes_for: Default::default(),
-                    access: AccessD28::default(),
+                    access: AccessEngine::default(),
                 };
                 tasks.push(tokio::spawn(runtime::run(
                     keys[i].clone(),

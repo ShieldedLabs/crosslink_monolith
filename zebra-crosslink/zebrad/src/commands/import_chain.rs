@@ -20,7 +20,7 @@ use crate::{commands::StartCmd, config::ZebradConfig, prelude::APPLICATION};
 ///
 /// A node with a new identity needs an unused `--seed-file` outside the chain cache, for its new
 /// wallet and finalizer key. `--keep-identity` instead runs the node as the configured one, on its
-/// seed and D28's signing image beside it, in place. Transport identity remains controlled by
+/// seed and tenderlink's signing image beside it, in place. Transport identity remains controlled by
 /// `state.network_identity_seed_string`.
 #[derive(Command, Debug, Default, Parser)]
 pub struct ImportChainCmd {
@@ -65,7 +65,7 @@ pub struct ImportChainCmd {
     /// Run as the configured node.
     #[clap(
         long,
-        help = "run as the configured node, on its seed and D28's signing image beside it, in place: \
+        help = "run as the configured node, on its seed and tenderlink's signing image beside it, in place: \
                 nothing is copied, and the seed's lock keeps the configured node stopped while this \
                 one runs \
                 [default: a new identity at --seed-file]"
@@ -95,7 +95,7 @@ static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
     /// Checks that the configured node's identity can be used for this import, which runs on its
-    /// seed and D28's signing image beside it, the record of what its key signed, in place; or
+    /// seed and tenderlink's signing image beside it, the record of what its key signed, in place; or
     /// says why it cannot.
     fn keep_identity(&self) -> Result<(), String> {
         let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
@@ -210,12 +210,12 @@ impl Runnable for ImportChainCmd {
                     format_args!("import-chain: --keep-identity: {why}."),
                 );
             }
-            tracing::info!("import-chain: running as the configured node, on its seed and D28 signing image in place");
+            tracing::info!("import-chain: running as the configured node, on its seed and tenderlink signing image in place");
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
         if let Some(last_tfc) = import.last_tfc {
             tracing::info!(
-                "import-chain: D28 does not start until the decided chain passes BFT height {}, the \
+                "import-chain: tenderlink does not start until the decided chain passes BFT height {}, the \
                  last TFC the file loads",
                 last_tfc.0,
             );

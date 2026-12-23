@@ -4,7 +4,7 @@ import Std
 No storage bytes, Rust refinement, quorum/polka or transport theorem is claimed.
 Checkpoint means acknowledged, atomic, complete-image, nonrollback replacement.
 The operational guards below inspect only the two images, never ghost history. -/
-namespace D28.Durability
+namespace Tenderlink.Durability
 noncomputable section
 universe u
 variable {V : Type u}
@@ -819,4 +819,4 @@ end Witness
 #print axioms Witness.arbitrary_signature
 
 end
-end D28.Durability
+end Tenderlink.Durability

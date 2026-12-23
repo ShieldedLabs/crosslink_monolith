@@ -17,7 +17,7 @@ use tenderlink::{
         self, AtomicBlockStore, Config, Emission, Engine, Frame, Header, Member, Message, Proposal,
         ProposalContent, Sink, Step, Target, Timeouts, Vote,
         durable::{DurableStore, Limits},
-        runtime::{self, AccessD28, HostCallbacks, RuntimeConfig, Snapshot},
+        runtime::{self, AccessEngine, HostCallbacks, RuntimeConfig, Snapshot},
     },
     stp::new_keypair_from_connect_magic1,
     transport::SharedTransport,
@@ -130,7 +130,7 @@ fn host(config: &RuntimeConfig) -> HostCallbacks {
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
-        access: AccessD28::default(),
+        access: AccessEngine::default(),
     }
 }
 struct Quiet;
@@ -222,14 +222,14 @@ async fn first_snapshot_after_pause(
 ) -> Observed {
     let (send, receive) = tokio::sync::oneshot::channel();
     let send = Mutex::new(Some(send));
-    callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+    callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
         if !gate.load(Ordering::SeqCst) {
             assert_eq!(
                 (snapshot.height, snapshot.round, snapshot.step),
                 (1, 0, Step::Propose)
             );
             // Deliberately stall this test driver AFTER its first tick snapshot.
-            // Production AccessD28 callbacks must not block. The pause models a
+            // Production AccessEngine callbacks must not block. The pause models a
             // scheduling gap; the validation below cannot finish before it ends.
             std::thread::sleep(PAUSE);
             gate.store(true, Ordering::SeqCst);
@@ -269,7 +269,7 @@ fn recovered_unanswered_body_is_no_without_waiting_for_validation() {
         callbacks.validate = ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(pending())));
         let (send, receive) = tokio::sync::oneshot::channel();
         let send = Mutex::new(Some(send));
-        callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+        callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
             if let Some(send) = send.lock().unwrap().take() {
                 let _ = send.send(Observed::from(snapshot));
             }

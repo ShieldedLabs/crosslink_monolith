@@ -2,12 +2,12 @@ import Std
 import Lean.Elab.Tactic.Omega
 
 /-!
-Unbounded fixed-height safety of an authenticated, monotone-round D28 kernel.
+Unbounded fixed-height safety of an authenticated, monotone-round tenderlink kernel.
 This file uses Lean's kernel and core libraries, not an SMT oracle or mathlib.
 See UNBOUNDED.md for the exact abstraction/refinement boundary.
 -/
 
-namespace D28
+namespace Tenderlink
 noncomputable section
 
 universe u v
@@ -195,7 +195,7 @@ theorem quorum_mono {P Q : Node → Prop} (h : ∀ n, P n → Q n)
     (hp : C.quorum P) : C.quorum Q :=
   Nat.le_trans hp (mass_mono C.roster C.weight P Q (fun n _ => h n))
 
-/-- D28's strict integer quorum is exactly floor(2W/3)+1. -/
+/-- Tenderlink's strict integer quorum is exactly floor(2W/3)+1. -/
 theorem strict_iff_minimum (total signed : Nat) :
     2 * total < 3 * signed ↔ (2 * total) / 3 + 1 ≤ signed := by
   omega
@@ -208,4 +208,4 @@ theorem nonstrict_third_implies_overlap (total faulty : Nat) (h : 3 * faulty ≤
 end ThresholdNetwork
 
 end
-end D28
+end Tenderlink

@@ -615,7 +615,7 @@ fn publish_parked_decision_height(height: Option<BftHeight64>) {
 
 /// What tenderlink (and the test harness) ask the sync thread.
 pub enum BftRequest {
-    /// D28 host work owns capacity through the sync queue and its handler. A
+    /// Tenderlink host work owns capacity through the sync queue and its handler. A
     /// cancelled response future must not release capacity still held here.
     Bounded {
         request: Box<BftRequest>,
@@ -644,29 +644,29 @@ pub enum BftRequest {
     },
 }
 
-/// One budget across D28's proposal and decision requests, including work whose
+/// One budget across tenderlink's proposal and decision requests, including work whose
 /// originating runtime future was cancelled while the sync thread was busy. Validation
-/// does not come here: it runs on D28's validator thread ([`validate_d28_body`]).
-const D28_HOST_REQUEST_LIMIT: usize = 4;
-static D28_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
-    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT)));
+/// does not come here: it runs on tenderlink's validator thread ([`validate_proposal_body`]).
+const BFT_HOST_REQUEST_LIMIT: usize = 4;
+static BFT_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(BFT_HOST_REQUEST_LIMIT)));
 
-/// D28's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
-/// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on D28's validator
+/// Tenderlink's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
+/// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on tenderlink's validator
 /// thread: it reads the BFT chain under its lock and the PoW chains through `read_state`.
-fn validate_d28_body(rules: &BftRules, read_state: &ReadState, bytes: &[u8]) -> (TMStatus, TMStatusReason) {
+fn validate_proposal_body(rules: &BftRules, read_state: &ReadState, bytes: &[u8]) -> (TMStatus, TMStatusReason) {
     if bft_is_dropped() {
         return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
     let Some(block) = tfc_from_canonical_bytes(bytes) else {
-        tracing::error!("D28 payload is not a canonically encoded TFC.");
+        tracing::error!("tenderlink payload is not a canonically encoded TFC.");
         return (TMStatus::Fail, TMStatusReason::None);
     };
     let chain = BFT_CHAIN.read().unwrap();
     rules.validate(&chain, read_state, &block)
 }
 
-fn bounded_d28_request(request: BftRequest, permit: tokio::sync::OwnedSemaphorePermit) -> BftRequest {
+fn bounded_request(request: BftRequest, permit: tokio::sync::OwnedSemaphorePermit) -> BftRequest {
     BftRequest::Bounded { request: Box::new(request), permit }
 }
 
@@ -688,7 +688,7 @@ fn send_request(request: BftRequest) -> bool {
 static BFT_REQUESTS_IN_FLIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// How many requests tenderlink has sent the sync thread that it has not finished handling, plus
-/// a validation D28's validator thread has not answered yet. At
+/// a validation tenderlink's validator thread has not answered yet. At
 /// zero the node has answered everything the engine asked of it, so what the engine does next
 /// depends on the engine alone: a test waits for zero before it moves the clock on.
 pub fn bft_requests_in_flight() -> u32 {
@@ -766,7 +766,7 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
-    /// This node's D28 signing image, in its seed's directory (`signing_image::image_path_for_seed`),
+    /// This node's signing image, in its seed's directory (`signing_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
 }
@@ -1467,9 +1467,9 @@ fn next_height() -> BftHeight64 {
 pub(super) struct BftRunner {
     rt: tokio::runtime::Handle,
     snapshot_trace: Option<SnapshotTrace>,
-    /// The writer's read view, for the D28 validator thread: it validates off this thread.
+    /// The writer's read view, for the tenderlink validator thread: it validates off this thread.
     read_state: ReadState,
-    /// What judging a block depends on besides the chains; the D28 validator thread holds a copy.
+    /// What judging a block depends on besides the chains; the tenderlink validator thread holds a copy.
     pub(super) rules: BftRules,
     /// Held until BFT starts (a loaded chain, or the bootstrap genesis); `None` once tenderlink
     /// is spawned, or when this node runs no BFT at all.
@@ -1491,13 +1491,13 @@ pub(super) struct BftRunner {
     /// Tenderlink was due to start while catching up, or at or below `start_floor`. It starts from
     /// the stored chain once neither holds.
     pub(super) spawn_deferred: bool,
-    /// The last height an import is loading, when that held D28 back: it starts only above it.
+    /// The last height an import is loading, when that held tenderlink back: it starts only above it.
     start_floor: Option<BftHeight64>,
-    /// This node held a D28 signing image beside its seed when it started, so it is never held
-    /// back while catching up: D28 resumes from its image. Without one (a new node, or one whose
+    /// This node held a signing image beside its seed when it started, so it is never held
+    /// back while catching up: tenderlink resumes from its image. Without one (a new node, or one whose
     /// key never signed) it is held back while catching up.
     has_signing_image: bool,
-    /// The lock on this node's D28 signing image (`signing_image::lock`), held from the start for as
+    /// The lock on this node's signing image (`signing_image::lock`), held from the start for as
     /// long as the node runs; `None` without a launch.
     image_lock: Option<Arc<std::fs::File>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -1529,7 +1529,7 @@ fn best_chain_depth(
 }
 
 /// The node's fixed BFT rules: what validating a block reads besides the BFT and PoW chains.
-/// Cloned into the D28 validator thread, which validates proposals off the sync thread.
+/// Cloned into the tenderlink validator thread, which validates proposals off the sync thread.
 #[derive(Clone)]
 pub(super) struct BftRules {
     network: Network,
@@ -2329,9 +2329,9 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
     );
 }
 
-/// The last TFC height an `import-chain` loads, set before the node starts. D28 starts only above
+/// The last TFC height an `import-chain` loads, set before the node starts. Tenderlink starts only above
 /// it: the import decides those heights, and a TFC of this node's own there would race the
-/// file's. Read at each D28 launch, not taken, so a relaunch keeps it.
+/// file's. Read at each tenderlink launch, not taken, so a relaunch keeps it.
 pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
 
 pub(super) struct ParkedDecision {
@@ -2397,15 +2397,15 @@ impl BftRunner {
         if let Some(launch) = runner.launch.as_ref() {
             let image_path = &launch.image_path;
             let lock = super::signing_image::lock(image_path).unwrap_or_else(|err| {
-                panic!("cannot lock this node's D28 signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
+                panic!("cannot lock this node's signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
             });
-            // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
+            // Either file counts, whatever it holds: a damaged image is no fresh key.
             runner.has_signing_image = super::signing_image::exists(image_path);
             runner.image_lock = Some(Arc::new(lock));
         }
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
-            // D28 back until the sync loop has heard from peers whether it is behind
+            // tenderlink back until the sync loop has heard from peers whether it is behind
             // (`set_catching_up`); it is started by `tick` then. One with an image, and a
             // supplied-BFT network, starts it here.
             runner.catching_up = !runner.rules.fetches_genesis() && !runner.has_signing_image;
@@ -2548,7 +2548,7 @@ impl BftRunner {
         publish_next_roster(&self.rules, read_state, block_writer);
 
         // Tenderlink is not running but decisions are stored: held back while catching up or below
-        // a height its key signed at before D28 or an import loads, or the genesis (or more)
+        // a height its key signed at before tenderlink or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
         // starts it. Start it from everything stored once nothing holds it back. Where BFT is
         // supplied, only once held back: tenderlink starts at construction there, and starting it
@@ -2610,7 +2610,7 @@ impl BftRunner {
     pub(super) fn handle(&mut self, request: BftRequest, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
         // `send_request` counted the request in once, wrapped or not, so it is taken off once.
         // Handling the unwrapped request by calling `handle` again took it off twice, and the
-        // count wrapped to u32::MAX at D28's first proposal request.
+        // count wrapped to u32::MAX at tenderlink's first proposal request.
         let _handled = RequestHandled;
         // Queued capacity is released only after handling: `_permit` lives to the end.
         let (request, _permit) = match request {
@@ -3490,13 +3490,13 @@ impl BftRunner {
         if self.launch.is_none() {
             return;
         }
-        // D28 does not know the heights an `import-chain` is still loading
+        // Tenderlink does not know the heights an `import-chain` is still loading
         // (`IMPORT_SIGNING_FLOOR`): a vote of its own at one of them could race the import's. It
         // starts only above them.
         let import_floor = IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from);
         if let Some(floor) = import_floor.filter(|&floor| initial_height <= floor) {
             if !self.spawn_deferred {
-                tracing::info!("holding D28 back until the decided BFT chain passes height {floor}, the last an import loads");
+                tracing::info!("holding tenderlink back until the decided BFT chain passes height {floor}, the last an import loads");
             }
             // `tick` starts it from the decided tip once the chain is past it.
             self.spawn_deferred = true;
@@ -3508,7 +3508,7 @@ impl BftRunner {
         self.spawn_deferred = false;
         self.start_floor = None;
         let Some(network) = launch.network else {
-            tracing::error!("D28 requires the node's shared STP transport; BFT was not started");
+            tracing::error!("tenderlink requires the node's shared STP transport; BFT was not started");
             return;
         };
         let mut config = tenderlink::engine::runtime::RuntimeConfig::new(
@@ -3522,39 +3522,39 @@ impl BftRunner {
             NEXT_ROSTER.lock().unwrap().as_ref().map_or_else(|| Arc::from([]), |(_, roster)| Arc::clone(roster))
         }));
         let image_path = launch.image_path.clone();
-        let backend = match super::signing_image::D28ImageFile::open(
+        let backend = match super::signing_image::SigningImageFile::open(
             &image_path,
             ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
             tenderlink::engine::durable::Limits { max_members: config.max_members, max_body: config.max_body },
         ) {
             Ok(backend) => backend,
             Err(error) => {
-                tracing::error!("D28 signing image limits are invalid: {error:?}");
+                tracing::error!("tenderlink signing image limits are invalid: {error:?}");
                 return;
             }
         };
         let size = tenderlink::engine::AtomicBlockStore::block_size(&backend);
         publish_tenderlink_held(false);
-        tracing::info!("starting D28 bounded engine at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
+        tracing::info!("starting tenderlink at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
         BFT_CHAIN.write().unwrap().is_activated = true;
         let rules = self.rules.clone();
         let read_state = self.read_state.clone();
         let host = tenderlink::engine::runtime::HostCallbacks {
             propose: tenderlink::ClosureToProposeNewBlock(Arc::new(move || {
                 Box::pin(async move {
-                    let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
+                    let permit = Arc::clone(&BFT_HOST_REQUESTS).acquire_owned().await.expect("tenderlink host budget is never closed");
                     let (reply, rx) = tokio::sync::oneshot::channel();
-                    if !send_request(bounded_d28_request(BftRequest::Propose { reply }, permit)) {
+                    if !send_request(bounded_request(BftRequest::Propose { reply }, permit)) {
                         return None;
                     }
                     rx.await.ok().flatten().map(|block| BlockValue(block.zcash_serialize_to_vec().unwrap()))
                 })
             })),
             validate: tenderlink::ClosureToValidateProposedBlock(Arc::new(move |block| {
-                // D28 calls this on its own validator thread, one body at a time
+                // Tenderlink calls this on its own validator thread, one body at a time
                 // (tenderlink `engine::validator`), so it validates right here: not
                 // on the sync thread, not behind the sync queue.
-                Box::pin(std::future::ready(validate_d28_body(&rules, &read_state, &block.0)))
+                Box::pin(std::future::ready(validate_proposal_body(&rules, &read_state, &block.0)))
             })),
             votes_for: tenderlink::engine::runtime::VotesFor(Arc::new({
                 let (rules, read_state) = (self.rules.clone(), self.read_state.clone());
@@ -3567,13 +3567,13 @@ impl BftRunner {
             })),
             push_decided: tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
                 Box::pin(async move {
-                    let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
+                    let permit = Arc::clone(&BFT_HOST_REQUESTS).acquire_owned().await.expect("tenderlink host budget is never closed");
                     let block = TFC::zcash_deserialize(&block.0[..]).unwrap();
                     let height = BftHeight64::from(block.height);
                     // Subscribe before the hand-off. The existing host admission and
                     // ledger transition remain the sole path for all decisions.
                     let mut tips = DECIDED_TIP.subscribe();
-                    if !send_request(bounded_d28_request(BftRequest::Decided { block, fat_pointer }, permit)) {
+                    if !send_request(bounded_request(BftRequest::Decided { block, fat_pointer }, permit)) {
                         return std::future::pending().await;
                     }
                     loop {
@@ -3600,7 +3600,7 @@ impl BftRunner {
                 *BFT_PEER_STRINGS.lock().unwrap() = peer_strings;
                 Box::pin(async {})
             })),
-            access: tenderlink::engine::runtime::AccessD28(Arc::new(publish_d28_status)),
+            access: tenderlink::engine::runtime::AccessEngine(Arc::new(publish_engine_status)),
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
         // The backend can still be writing when the sync thread exits or aborts the task.
@@ -3610,7 +3610,7 @@ impl BftRunner {
             if let Err(error) = tenderlink::engine::runtime::run(launch.signing_key, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
-                    "D28 stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
+                    "tenderlink stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
                     image_path.display(),
                 );
             }
@@ -3639,9 +3639,9 @@ impl BftRunner {
     }
 }
 
-/// Publish the bounded D28 live view through the existing monitoring structure.
+/// Publish tenderlink's live view through the existing monitoring structure.
 /// No historical round bank or new chain-facing structure is introduced.
-fn publish_d28_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
+fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
     use tenderlink::engine::{Status, Step};
     if let Some(config) = snapshot.engine_config {
         network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
@@ -3693,7 +3693,7 @@ fn publish_d28_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addr
                         roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace),
                     };
                     if certificate_is_valid(&certificate, pending_height, &voting) {
-                        report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
+                        report_conflicting_quorum(pending_height, stored, &certificate, "tenderlink holds a decision quorum for");
                     }
                 }
             }
@@ -3742,7 +3742,7 @@ mod tests {
     }
 
     #[test]
-    fn d28_export_passes_unchanged_host_certificate_rules() {
+    fn exported_certificates_pass_the_host_rules() {
         use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         use tenderlink::engine::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
             Timeouts, Vote, VoteContent, VoteKind, Votes};
@@ -3793,21 +3793,21 @@ mod tests {
     }
 
     #[test]
-    fn d28_host_requests_keep_capacity_after_response_cancellation() {
-        let budget = Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT));
+    fn bft_host_requests_keep_capacity_after_response_cancellation() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(BFT_HOST_REQUEST_LIMIT));
         let (tx, rx) = std::sync::mpsc::channel();
         // Cancellation before enqueue releases the owned request and permit.
         let permit = budget.clone().try_acquire_owned().unwrap();
         let (reply, response) = tokio::sync::oneshot::channel();
-        drop(bounded_d28_request(BftRequest::Propose { reply }, permit));
+        drop(bounded_request(BftRequest::Propose { reply }, permit));
         drop(response);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
         // A busy sync thread retains bodies even after every runtime waiter is
         // cancelled. Their four permits must remain charged to the queued work.
-        for _ in 0..D28_HOST_REQUEST_LIMIT {
+        for _ in 0..BFT_HOST_REQUEST_LIMIT {
             let permit = budget.clone().try_acquire_owned().unwrap();
             let (reply, response) = tokio::sync::oneshot::channel();
-            let request = bounded_d28_request(BftRequest::Validate { block: test_block(0), reply }, permit);
+            let request = bounded_request(BftRequest::Validate { block: test_block(0), reply }, permit);
             assert!(tx.send(request).is_ok());
             drop(response);
         }
@@ -3819,21 +3819,21 @@ mod tests {
         drop(permit);
         assert_eq!(budget.available_permits(), 1);
         let remaining: Vec<_> = rx.try_iter().collect();
-        assert_eq!(remaining.len(), D28_HOST_REQUEST_LIMIT - 1);
+        assert_eq!(remaining.len(), BFT_HOST_REQUEST_LIMIT - 1);
         drop(remaining);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
         // Failed enqueue owns the request until the error itself is dropped.
         drop(rx);
         let permit = budget.clone().try_acquire_owned().unwrap();
         let (reply, _response) = tokio::sync::oneshot::channel();
-        let failed = tx.send(bounded_d28_request(BftRequest::Propose { reply }, permit));
+        let failed = tx.send(bounded_request(BftRequest::Propose { reply }, permit));
         assert!(failed.is_err());
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT - 1);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT - 1);
         drop(failed);
-        assert_eq!(budget.available_permits(), D28_HOST_REQUEST_LIMIT);
+        assert_eq!(budget.available_permits(), BFT_HOST_REQUEST_LIMIT);
     }
 
-    fn d28_test_state() -> crate::service::finalized_state::FinalizedState {
+    fn bft_test_state() -> crate::service::finalized_state::FinalizedState {
         crate::service::finalized_state::FinalizedState::new(
             &crate::Config::ephemeral(),
             &Network::Mainnet,
@@ -3930,7 +3930,7 @@ mod tests {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
         use crate::service::finalized_state::disk_format::AggregatedStakes;
 
-        let state = d28_test_state();
+        let state = bft_test_state();
         if let Some(height) = height {
             TypedColumnFamily::<Hash, Height>::new(state.db.db(), "height_by_hash").unwrap()
                 .new_batch_for_writing().zs_insert(&hash(1), &height).write_batch().unwrap();
@@ -4420,8 +4420,8 @@ mod tests {
     }
 
     #[test]
-    fn host_integration_signing_files_beside_the_seed_decide_when_d28_starts() {
-        isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_d28_starts", || {
+    fn host_integration_signing_files_beside_the_seed_decide_when_tenderlink_starts() {
+        isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_tenderlink_starts", || {
             let _init = zebra_test::init();
             for (signing_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
                 let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
@@ -4447,7 +4447,7 @@ mod tests {
                 for _ in 0..2 {
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
                 }
-                // D28 starts at height 1, which only an import floor at or above holds back. Started,
+                // Tenderlink starts at height 1, which only an import floor at or above holds back. Started,
                 // it finds no transport in this fixture and gives up its launch.
                 let held = !has_signed || import_floor.is_some_and(|height| height >= 1);
                 assert_eq!(fixture.runner.launch.is_some(), held);

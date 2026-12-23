@@ -238,7 +238,7 @@ impl Net {
             lose_live: false,
             chaos: false,
             serial: 0,
-            rng: 0xd28,
+            rng: 3368,
             dec_deliveries: 0,
         }
     }

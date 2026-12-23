@@ -13,7 +13,7 @@ linearization point. Crashes discard staging, never a successful durable commit.
 The commit transition must satisfy the kernel's local rules; proving that Rust
 and its store implement this relation remains an external refinement obligation.
 -/
-namespace D28.Authorization
+namespace Tenderlink.Authorization
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -69,7 +69,7 @@ inductive Reachable (Q : Quorums Node) : Machine Node Value → Prop
   | next {M N} : Reachable Q M → Transition Q M N → Reachable Q N
 
 structure Invariant (Q : Quorums Node) (M : Machine Node Value) : Prop where
-  projected : D28.Reachable Q M.durable
+  projected : Tenderlink.Reachable Q M.durable
   signed_pv : ∀ n r v, M.signedPV n r v → M.durable.pv n r v
   signed_pc : ∀ n r v, M.signedPC n r v → M.durable.pc n r v
   published_pv : ∀ n r v, M.publishedPV n r v → M.signedPV n r v
@@ -87,7 +87,7 @@ private theorem pv_mono {Q : Quorums Node} {S T : State Node Value}
 theorem invariant_initial (Q : Quorums Node) :
     Invariant Q (Machine.initial Q : Machine Node Value) := by
   constructor
-  · exact D28.Reachable.initial
+  · exact Tenderlink.Reachable.initial
   · intro n r v hp; exact False.elim hp
   · intro n r v hp; exact False.elim hp
   · intro n r v hp; exact False.elim hp
@@ -101,7 +101,7 @@ theorem invariant_step {Q : Quorums Node} {M N : Machine Node Value}
   cases step with
   | stage candidate => exact ⟨I.projected, I.signed_pv, I.signed_pc, I.published_pv, I.published_pc⟩
   | commit candidate ready valid =>
-    exact ⟨D28.Reachable.next I.projected valid,
+    exact ⟨Tenderlink.Reachable.next I.projected valid,
       fun n r v hp => pv_mono valid (I.signed_pv n r v hp),
       fun n r v hp => valid.pc_mono (I.signed_pc n r v hp),
       I.published_pv, I.published_pc⟩
@@ -162,7 +162,7 @@ theorem signed_agreement {Q : Quorums Node} {M : Machine Node Value}
     (hv : Q.quorum (fun n => M.signedPC n r (some v)))
     (hu : Q.quorum (fun n => M.signedPC n s (some u))) : v = u := by
   have I := invariant h
-  exact D28.agreement I.projected
+  exact Tenderlink.agreement I.projected
     (Q.mono (fun n hp => I.signed_pc n r (some v) hp) hv)
     (Q.mono (fun n hp => I.signed_pc n s (some u) hp) hu)
 
@@ -175,13 +175,13 @@ theorem published_agreement {Q : Quorums Node} {M : Machine Node Value}
     (Q.mono (fun n hp => I.published_pc n r (some v) hp) hv)
     (Q.mono (fun n hp => I.published_pc n s (some u) hp) hu)
 
-#print axioms D28.Authorization.Machine.invariant_initial
-#print axioms D28.Authorization.Machine.invariant_step
-#print axioms D28.Authorization.Machine.invariant
-#print axioms D28.Authorization.Machine.signed_polka_authorized
-#print axioms D28.Authorization.Machine.signed_agreement
-#print axioms D28.Authorization.Machine.published_agreement
+#print axioms Tenderlink.Authorization.Machine.invariant_initial
+#print axioms Tenderlink.Authorization.Machine.invariant_step
+#print axioms Tenderlink.Authorization.Machine.invariant
+#print axioms Tenderlink.Authorization.Machine.signed_polka_authorized
+#print axioms Tenderlink.Authorization.Machine.signed_agreement
+#print axioms Tenderlink.Authorization.Machine.published_agreement
 
 end Machine
 end
-end D28.Authorization
+end Tenderlink.Authorization

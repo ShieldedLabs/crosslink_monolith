@@ -1,10 +1,10 @@
-//! Dependency-free D28 receive harness (Fix #412).
+//! Dependency-free tenderlink receive harness (Fix #412).
 //!
-//! Release benchmark (prints parseable `D28_PERF ...` lines):
+//! Release benchmark (prints parseable `TENDERLINK_PERF ...` lines):
 //!   cargo test --locked --release --manifest-path tenderlink/Cargo.toml \
 //!     --test perf -- --ignored --nocapture
-//! Env: D28_PERF_N="4,16,64,128" (add 256 optionally), D28_PERF_REPEATS (receives
-//! per sample; default max(1, 256/N)), D28_PERF_SAMPLES (default 5).
+//! Env: TENDERLINK_PERF_N="4,16,64,128" (add 256 optionally), TENDERLINK_PERF_REPEATS (receives
+//! per sample; default max(1, 256/N)), TENDERLINK_PERF_SAMPLES (default 5).
 //!
 //! Every fixture (config, keys, real ed25519 signatures, frames, engines, cached
 //! prestate) is built outside the timed interval; only the `receive` calls are
@@ -126,11 +126,11 @@ fn fixture(kind: Kind, n: usize) -> Fixture {
         Kind::Quorum | Kind::Conflict => {
             let q = quorum_size(n);
             assert!(c.quorum(q as u64) && !c.quorum(q as u64 - 1) && q < n);
-            let id = body_id(b"d28-perf-agreed");
+            let id = body_id(b"tenderlink-perf-agreed");
             group = CertKind::Polka { round: 0, id };
             votes = (0..q).map(|i| vote(&c, i, 0, Some(id))).collect();
             if kind == Kind::Conflict {
-                let bad = body_id(b"d28-perf-conflict");
+                let bad = body_id(b"tenderlink-perf-conflict");
                 // At most one quarter Byzantine; never the local signer (n-1).
                 pre = (0..n / 4).map(|i| vote(&c, i, 0, Some(bad))).collect();
                 assert!(!pre.is_empty() && pre.len() * 4 <= n && pre.len() < q);
@@ -287,7 +287,7 @@ fn run(kind: Kind, n: usize, repeats: usize, samples: usize, emit: bool) -> Repo
     if emit {
         let list: Vec<String> = times.iter().map(|t| t.to_string()).collect();
         println!(
-            "D28_PERF workload={} n={} repeats={} samples={} median_ns={} per_receive_ns={} \
+            "TENDERLINK_PERF workload={} n={} repeats={} samples={} median_ns={} per_receive_ns={} \
              min_ns={} max_ns={} samples_ns={} signed_votes={} groups=1 body_bytes=0 \
              cached_conflicts={} jump_round={} checksum={:016x}",
             kind.name(),
@@ -329,11 +329,11 @@ fn perf_fixtures_exercise_target_paths() {
 
 #[test]
 #[ignore]
-fn d28_receive_perf() {
-    let samples = env_one("D28_PERF_SAMPLES").unwrap_or(5);
+fn receive_perf() {
+    let samples = env_one("TENDERLINK_PERF_SAMPLES").unwrap_or(5);
     assert!(samples >= 1);
-    for n in env_list("D28_PERF_N", &[4, 16, 64, 128]) {
-        let repeats = env_one("D28_PERF_REPEATS").unwrap_or((256 / n).max(1));
+    for n in env_list("TENDERLINK_PERF_N", &[4, 16, 64, 128]) {
+        let repeats = env_one("TENDERLINK_PERF_REPEATS").unwrap_or((256 / n).max(1));
         assert!(repeats >= 1);
         for kind in Kind::ALL {
             let r = run(kind, n, repeats, samples, true);

@@ -1,5 +1,5 @@
-//! D28's signing image: the bounded record of what this node's finalizer key signed and may still
-//! sign (`tenderlink::engine::durable`), which D28 resumes from after a restart instead of signing
+//! Tenderlink's signing image: the bounded record of what this node's finalizer key signed and may still
+//! sign (`tenderlink::engine::durable`), which tenderlink resumes from after a restart instead of signing
 //! anything else. It is the node's only signing state.
 //!
 //! It lives in the seed's directory, not in the chain state: deleting or rebuilding the state, as
@@ -37,7 +37,7 @@ pub const LOCK_FILE_NAME: &str = "tenderlink_d28.lock";
 /// image run elsewhere, which is the operator's to prevent (FINALIZER_RECOVERY.md).
 pub(crate) const ASSUME_ONE_IMAGE_PER_KEY: () = ();
 
-/// Where D28's image lives for the node whose seed is at `seed`.
+/// Where tenderlink's image lives for the node whose seed is at `seed`.
 pub fn image_path_for_seed(seed: &Path) -> PathBuf {
     seed.with_file_name(IMAGE_FILE_NAME)
 }
@@ -68,7 +68,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the seed whose image would be at `image_path` holds any D28 signing state: either
+/// Whether the seed whose image would be at `image_path` holds any tenderlink signing state: either
 /// file, whatever it holds. Any entry at either path counts, a symlink to nowhere included, and so
 /// does a failure to tell: none of them may read as a fresh key.
 pub fn exists(image_path: &Path) -> bool {
@@ -269,8 +269,8 @@ enum State {
     Present { redo: Option<Vec<(Range<usize>, Vec<u8>)>> },
 }
 
-/// D28's image for one finalizer key, in its two files.
-pub(crate) struct D28ImageStore<F: Files> {
+/// Tenderlink's image for one finalizer key, in its two files.
+pub(crate) struct SigningImageStore<F: Files> {
     files: F,
     key: [u8; 32],
     block_size: usize,
@@ -278,17 +278,17 @@ pub(crate) struct D28ImageStore<F: Files> {
 }
 
 /// The store on disk, at the image path [`image_path_for_seed`] gives.
-pub(crate) type D28ImageFile = D28ImageStore<DiskFiles>;
+pub(crate) type SigningImageFile = SigningImageStore<DiskFiles>;
 
-impl D28ImageFile {
+impl SigningImageFile {
     pub(crate) fn open(image_path: &Path, key: [u8; 32], limits: tenderlink::engine::durable::Limits) -> Result<Self> {
-        Ok(D28ImageStore::new(DiskFiles::new(image_path), key, tenderlink::engine::durable::image_size(limits)?))
+        Ok(SigningImageStore::new(DiskFiles::new(image_path), key, tenderlink::engine::durable::image_size(limits)?))
     }
 }
 
-impl<F: Files> D28ImageStore<F> {
+impl<F: Files> SigningImageStore<F> {
     pub(crate) fn new(files: F, key: [u8; 32], block_size: usize) -> Self {
-        D28ImageStore { files, key, block_size, state: State::Unknown }
+        SigningImageStore { files, key, block_size, state: State::Unknown }
     }
 
     fn write_image_ranges<'a>(&mut self, ranges: impl Iterator<Item = (usize, &'a [u8])>) -> io::Result<()> {
@@ -310,7 +310,7 @@ impl<F: Files> D28ImageStore<F> {
     }
 }
 
-impl<F: Files> AtomicBlockStore for D28ImageStore<F> {
+impl<F: Files> AtomicBlockStore for SigningImageStore<F> {
     fn block_size(&self) -> usize {
         self.block_size
     }
@@ -322,7 +322,7 @@ impl<F: Files> AtomicBlockStore for D28ImageStore<F> {
         self.state = State::Unknown;
         let read = |files: &mut F, part| {
             files.read(part).map_err(|err| {
-                tracing::error!("cannot read D28's signing image; signing stops: {err}");
+                tracing::error!("cannot read tenderlink's signing image; signing stops: {err}");
                 Error::Storage
             })
         };
@@ -371,7 +371,7 @@ impl<F: Files> AtomicBlockStore for D28ImageStore<F> {
             State::Present { redo } => self.commit(next, changed, redo),
         };
         if let Err(err) = result {
-            tracing::error!("cannot write D28's signing image; signing stops: {err}");
+            tracing::error!("cannot write tenderlink's signing image; signing stops: {err}");
             return Err(Error::Storage);
         }
         self.state = State::Present { redo: None };
@@ -508,7 +508,7 @@ mod tests {
         }
     }
 
-    fn loaded<F: Files>(store: &mut D28ImageStore<F>) -> Result<Option<Vec<u8>>> {
+    fn loaded<F: Files>(store: &mut SigningImageStore<F>) -> Result<Option<Vec<u8>>> {
         let mut block = vec![0; store.block_size];
         Ok(store.load(&mut block)?.then_some(block))
     }
@@ -556,7 +556,7 @@ mod tests {
         for case in 0..cases {
             let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let size = rng.gen_range(1..600);
-            let mut store = D28ImageStore::new(SimFiles::default(), KEY, size);
+            let mut store = SigningImageStore::new(SimFiles::default(), KEY, size);
             let mut committed: Option<Vec<u8>> = loaded(&mut store).unwrap();
             assert_eq!(committed, None);
             for step in 0..rng.gen_range(1..80) {
@@ -578,7 +578,7 @@ mod tests {
                 }
                 if crash_now {
                     let files = store.files.crashed(&mut rng);
-                    store = D28ImageStore::new(files, KEY, size);
+                    store = SigningImageStore::new(files, KEY, size);
                     let back = loaded(&mut store).unwrap_or_else(|err| panic!("{context}: {err:?} after a crash"));
                     if let Some(file) = &mut trace {
                         let image = |bytes: Option<&[u8]>| bytes.map_or_else(|| "-".to_owned(), hex::encode);
@@ -608,7 +608,7 @@ mod tests {
                     committed = back;
                 } else if rng.gen_range(0..10) == 0 {
                     let files = store.files.clone();
-                    store = D28ImageStore::new(files, KEY, size);
+                    store = SigningImageStore::new(files, KEY, size);
                     assert_eq!(loaded(&mut store).unwrap(), committed, "{context}: reopened");
                 }
             }
@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn a_replacement_writes_only_what_changed() {
         let size = 10_000;
-        let mut store = D28ImageStore::new(SimFiles::default(), KEY, size);
+        let mut store = SigningImageStore::new(SimFiles::default(), KEY, size);
         assert_eq!(loaded(&mut store).unwrap(), None);
         let mut image = vec![7; size];
         store.replace_regions(&image, &[0..10]).unwrap();
@@ -651,7 +651,7 @@ mod tests {
     fn the_image_names_its_key_and_size_and_refuses_damage() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(IMAGE_FILE_NAME);
-        let open = |key, size| D28ImageStore::new(DiskFiles::new(&path), key, size);
+        let open = |key, size| SigningImageStore::new(DiskFiles::new(&path), key, size);
         assert!(!exists(&path));
         let mut store = open(KEY, 64);
         assert_eq!(loaded(&mut store).unwrap(), None);
@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    /// D28's own store keeps its image in these files: what it flushed is there when it is opened
+    /// Tenderlink's own store keeps its image in these files: what it flushed is there when it is opened
     /// again, nothing is written by opening or by dropping it, and a flipped byte is refused.
     #[test]
     fn durable_store_reopens_from_the_files() {
@@ -711,7 +711,7 @@ mod tests {
             Timeouts { propose: 30, prevote: 5, precommit: 10, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 },
         )
         .unwrap();
-        let open = || DurableStore::open_buffered(D28ImageFile::open(&path, KEY, limits).unwrap(), limits).unwrap();
+        let open = || DurableStore::open_buffered(SigningImageFile::open(&path, KEY, limits).unwrap(), limits).unwrap();
         let mut store = open();
         store.seal_config(&config).unwrap();
         drop(store);
@@ -734,7 +734,7 @@ mod tests {
         let mut damaged = written[0].clone();
         damaged[HEADER_LEN + 9] ^= 1;
         std::fs::write(&path, &damaged).unwrap();
-        assert!(matches!(DurableStore::open_buffered(D28ImageFile::open(&path, KEY, limits).unwrap(), limits), Err(Error::Corrupt)));
+        assert!(matches!(DurableStore::open_buffered(SigningImageFile::open(&path, KEY, limits).unwrap(), limits), Err(Error::Corrupt)));
     }
 
     // P-067. Feed real files to both layers. The trace contains only the
@@ -752,7 +752,7 @@ mod tests {
             if let Some(log) = log {
                 fs::write(dir.path().join(JOURNAL_FILE_NAME), log).unwrap();
             }
-            let file = D28ImageFile::open(&path, key, limits).unwrap();
+            let file = SigningImageFile::open(&path, key, limits).unwrap();
             let result = match DurableStore::open_buffered(file, limits) {
                 Err(Error::Corrupt) => "Reject",
                 Err(err) => panic!("{case}: unexpected error {err:?}"),

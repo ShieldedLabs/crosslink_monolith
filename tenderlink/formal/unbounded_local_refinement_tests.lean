@@ -2,7 +2,7 @@ import unbounded_local_refinement
 import unbounded_tests
 
 /-! Nonvacuity for the node-local, finite-continuation wrapper. -/
-namespace D28.Authorization.Local.Tests
+namespace Tenderlink.Authorization.Local.Tests
 noncomputable section
 
 private theorem replace_unit {Value : Type} (base image : State Unit Value) :
@@ -19,7 +19,7 @@ private theorem owned_unit {Value : Type} {Q : Quorums Unit} {S T : State Unit V
   | stutter => exact OwnedStep.stutter S
 
 private theorem local_path_of_solo {Value : Type} {Q : Quorums Unit} {S : State Unit Value}
-    (h : D28.Reachable Q S) : Path Q () (State.initial Q) S := by
+    (h : Tenderlink.Reachable Q S) : Path Q () (State.initial Q) S := by
   induction h with
   | initial => exact Path.refl _
   | next h step ih => exact Path.next ih (owned_unit step)
@@ -29,16 +29,16 @@ private theorem local_path_of_solo {Value : Type} {Q : Quorums Unit} {S : State 
     node-local barrier and materialization. The barrier's ghost continuation
     can include more than one local kernel event. -/
 theorem arbitrary_round_published {Value : Type} (r : Nat) (v : Value) :
-    ∃ M : Machine Unit Value, Local.Reachable D28.Tests.solo.toQuorums M ∧
-      D28.Tests.solo.toQuorums.quorum (fun n => M.view.publishedPC n r (some v)) := by
-  let Q := D28.Tests.solo.toQuorums
-  obtain ⟨S, hs, hd⟩ := D28.Tests.arbitrary_round_decision r v
+    ∃ M : Machine Unit Value, Local.Reachable Tenderlink.Tests.solo.toQuorums M ∧
+      Tenderlink.Tests.solo.toQuorums.quorum (fun n => M.view.publishedPC n r (some v)) := by
+  let Q := Tenderlink.Tests.solo.toQuorums
+  obtain ⟨S, hs, hd⟩ := Tenderlink.Tests.arbitrary_round_decision r v
   have path : Path Q () (State.initial Q) S := local_path_of_solo hs
   have auth : S.pc () r (some v) := by
     by_cases ha : S.pc () r (some v)
     · exact ha
     · simp [State.decision, Network.toQuorums, Network.quorum, Network.total,
-        D28.Tests.solo, mass, ha] at hd
+        Tenderlink.Tests.solo, mass, ha] at hd
   let A : Machine Unit Value := Local.initial Q
   let B := stagedAt A () (some S)
   let C := committed B () S
@@ -59,9 +59,9 @@ theorem arbitrary_round_published {Value : Type} (r : Nat) (v : Value) :
     (Transition.materializePC C () r (some v) authC)
   have signed : D.view.signedPC () r (some v) := Or.inr ⟨rfl, rfl, rfl⟩
   have hE : Local.Reachable Q E := Local.Reachable.next hD (Transition.publishPC D () r (some v) signed)
-  exact ⟨E, hE, D28.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)⟩
+  exact ⟨E, hE, Tenderlink.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)⟩
 
-#print axioms D28.Authorization.Local.Tests.arbitrary_round_published
+#print axioms Tenderlink.Authorization.Local.Tests.arbitrary_round_published
 
 end
-end D28.Authorization.Local.Tests
+end Tenderlink.Authorization.Local.Tests

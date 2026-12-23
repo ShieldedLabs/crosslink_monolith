@@ -7,7 +7,7 @@
 //! every group + the proposal header signature; "body bytes" = proposal body
 //! length per transmission. Real ed25519 signatures; non-empty bodies.
 //! Optional release benchmark (ignored):
-//!   D28_BW_N=32,64 D28_BW_BODY=65536 cargo test --locked --release \
+//!   TENDERLINK_BW_N=32,64 TENDERLINK_BW_BODY=65536 cargo test --locked --release \
 //!   --manifest-path tenderlink/Cargo.toml --test bandwidth -- --ignored --nocapture
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::collections::VecDeque;
@@ -508,11 +508,11 @@ fn healthy_round0_reduction_is_exact_and_needs_no_timer_wait() {
         let (r, _) = run_healthy(n, Emission::Reference, body_len);
         let (k, _) = run_healthy(n, Emission::CompactLive, body_len);
         println!(
-            "D28_BW healthy n={n} body={body_len} ref_tx={} ref_records={} ref_body={} compact_tx={} compact_records={} compact_body={}",
+            "TENDERLINK_BW healthy n={n} body={body_len} ref_tx={} ref_records={} ref_body={} compact_tx={} compact_records={} compact_body={}",
             r.tx, r.records, r.body_bytes, k.tx, k.records, k.body_bytes
         );
         println!(
-            "D28_BW classes n={n} [ENTER,PV,PC,proposal-only,DEC] ref_tx={:?} ref_rec={:?} compact_tx={:?} compact_rec={:?} (sig records and body bytes are typed-record counts, NOT wire bytes)",
+            "TENDERLINK_BW classes n={n} [ENTER,PV,PC,proposal-only,DEC] ref_tx={:?} ref_rec={:?} compact_tx={:?} compact_rec={:?} (sig records and body bytes are typed-record counts, NOT wire bytes)",
             r.by_tx, r.by_records, k.by_tx, k.by_records
         );
         assert!(k.records < r.records, "n={n}");
@@ -591,7 +591,7 @@ fn all_live_effects_dropped_still_decides_through_periodic_replay() {
             }
         }
         println!(
-            "D28_BW loss n={n} ref_periods={} compact_periods={}",
+            "TENDERLINK_BW loss n={n} ref_periods={} compact_periods={}",
             periods[0], periods[1]
         );
         assert_eq!(
@@ -714,7 +714,7 @@ fn weighted_offline_proposer_node0_silent_until_tick_120() {
             periods += 1;
         }
         assert_eq!(net.all_decided(0), Some(decided));
-        println!("D28_BW offline_proposer {em:?} decided_at_tick={t} adopt_periods={periods}");
+        println!("TENDERLINK_BW offline_proposer {em:?} decided_at_tick={t} adopt_periods={periods}");
     }
 }
 
@@ -795,12 +795,12 @@ fn directed_late_catchup_sends_one_decision_only_to_the_information_gap() {
 #[test]
 #[ignore]
 fn bandwidth_benchmark() {
-    let ns: Vec<usize> = std::env::var("D28_BW_N")
+    let ns: Vec<usize> = std::env::var("TENDERLINK_BW_N")
         .unwrap_or("4,8,16,32,64".into())
         .split(',')
         .map(|x| x.parse().unwrap())
         .collect();
-    let body_len: usize = std::env::var("D28_BW_BODY")
+    let body_len: usize = std::env::var("TENDERLINK_BW_BODY")
         .ok()
         .and_then(|x| x.parse().ok())
         .unwrap_or(4096);
@@ -808,7 +808,7 @@ fn bandwidth_benchmark() {
         let (r, _) = run_healthy(n, Emission::Reference, body_len);
         let (k, _) = run_healthy(n, Emission::CompactLive, body_len);
         println!(
-            "D28_BW n={n} body={body_len} ref_tx={} ref_records={} ref_body={} compact_tx={} compact_records={} compact_body={}",
+            "TENDERLINK_BW n={n} body={body_len} ref_tx={} ref_records={} ref_body={} compact_tx={} compact_records={} compact_body={}",
             r.tx, r.records, r.body_bytes, k.tx, k.records, k.body_bytes
         );
     }

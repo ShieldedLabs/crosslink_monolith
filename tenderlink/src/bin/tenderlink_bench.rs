@@ -8,7 +8,7 @@ const HELP: &str = "tenderlink_bench --nodes N --offline N --heights N --warmup 
   [--payload-mode inline|outlined|merkle] [--payload-leaf-bytes BYTES]
 OR tenderlink_bench --distributed CONFIG.json [--json REPORT.json]
 
-Real D28/STP/crypto/durable-image mock-chain benchmark.
+Real tenderlink/STP/crypto/durable-image mock-chain benchmark.
 Default: all validators on localhost. --distributed: one validator per process,
 exact private IPv6 peer roster and strict JSONL all-online ACK controller;
 configuration comes only from CONFIG.json, not mixed component CLI flags.
@@ -201,7 +201,7 @@ fn main() -> std::process::ExitCode {
             return 2.into();
         }
         println!(
-            "D28 distributed node {}: {} ({} measured ACKed heights)",
+            "tenderlink distributed node {}: {} ({} measured ACKed heights)",
             report.config.node, report.status, report.summary.measured_heights
         );
         if let Some(failure) = &report.failure {
@@ -234,7 +234,7 @@ fn main() -> std::process::ExitCode {
         return 2.into();
     }
     println!(
-        "D28 component benchmark: {} ({} measured cohort heights)",
+        "tenderlink component benchmark: {} ({} measured cohort heights)",
         report.status, report.summary.measured_heights
     );
     if let Some(error) = &report.failure {

@@ -1,4 +1,4 @@
-//! One real D28 validator per process, with an out-of-band all-online ACK barrier.
+//! One real tenderlink validator per process, with an out-of-band all-online ACK barrier.
 //! Predictable benchmark keys and mock headers: private test networks only.
 //! The controller never supplies a body, certificate, roster or trusted tip.
 use super::*;
@@ -703,7 +703,7 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
-        access: AccessD28(Arc::new(|_, _| {})),
+        access: AccessEngine(Arc::new(|_, _| {})),
     }
 }
 
@@ -723,7 +723,7 @@ fn runtime_failure(
     now: Instant,
     deadline: Instant,
 ) -> String {
-    let cause = format!("D28 runtime exited: {outcome:?}");
+    let cause = format!("tenderlink runtime exited: {outcome:?}");
     if now >= deadline {
         format!("whole-process benchmark deadline reached; {cause}")
     } else {
@@ -985,13 +985,13 @@ pub async fn run(config: DistributedConfig) -> io::Result<DistributedReport> {
         methodology: vec![
             "Payload mode/leaf size bind readiness and the benchmark signature/wire namespace; HostTip and parent/export certificate validation use that same namespace at every height. Body, PoW and ledger serialization are unchanged.",
             "Payload metrics are application offers, not delivery or wire bytes. Raw payload_bytes includes embedded inline bodies or outlined data and is a subset, not extra offered traffic. outlined_evidence_bytes is already in offered.evidence.bytes. payload.offered_control/data are separate offers; duplicate_payload_bytes is not total wasted network traffic.",
-            "One real D28/STP validator per process; fixed full equal-stake roster, predictable isolated benchmark keys/namespace; no PoW, ledger or transaction/TPS claim.",
-            "All-online controller ACK barrier is intentional benchmark overhead: both callback return and trusted read_tip wait for ACK. Bodies and certificates come only from local D28 export and unchanged production parsing/signature checks, never from controller.",
+            "One real tenderlink/STP validator per process; fixed full equal-stake roster, predictable isolated benchmark keys/namespace; no PoW, ledger or transaction/TPS claim.",
+            "All-online controller ACK barrier is intentional benchmark overhead: both callback return and trusted read_tip wait for ACK. Bodies and certificates come only from local tenderlink export and unchanged production parsing/signature checks, never from controller.",
             "Node latency uses one local monotonic clock: START to push_decided entry at height1, prior ACK/tip-publication to push_decided entry thereafter. Includes INIT, storage and host polling; excludes local export checks and ACK wait. Never subtract clocks across machines; controller receipt/cycle metrics are separate.",
             "Measured counter window starts before first measured height publication and ends after final ACK: includes global barrier overhead, excludes warmup and optional separate chatter. Partial zero-decision duration is retained. ACK wait is callback entry to ACK receipt, including host validation/control overhead.",
             "Optional chatter retains final-height evidence after final ACK without next-height publication; not idle traffic of a quiescent chain. Shutdown/in-flight tail excluded from measured counters.",
             crate::transport::protocol::SEMANTICS,
-            "Application offered bytes are not wire bytes; transport ring messages are not UDP packets. /proc/net/dev includes TX/RX of every non-lo interface and all VM traffic, including controller/management; not isolated D28 amplification. Serial snapshots have sampling skew.",
+            "Application offered bytes are not wire bytes; transport ring messages are not UDP packets. /proc/net/dev includes TX/RX of every non-lo interface and all VM traffic, including controller/management; not isolated tenderlink amplification. Serial snapshots have sampling skew.",
             "Host CPU/steal/cgroup counters include other VM processes. Process CPU is in reported clock ticks; RSS/maxRSS are gauges (not deltas). Missing system metrics carry errors, never fabricated zeros. In-memory atomic image is not fsync/crash-durable storage.",
             "store_replacements counts successful backend batches once, not regions. store_replacement_bytes counts actual RAM region-copy bytes (full first initialization, then metadata plus selected full Bmax body regions), NOT disk traffic, encoder work, staging or load bytes. The real durable adapter codec/cache/barriers are used; artificial synchronous delay/deadline occurs before the whole batch, never between regions.",
             "Synthetic solution padding uses unchanged BftBlock/header Vector serialization; it is NOT valid Equihash work or a production-valid ledger body. body_bytes targets the exact whole serialized body; payload_bytes counts only actual serialized headers and can vary with parent certificate length.",
@@ -1375,8 +1375,8 @@ mod tests {
     #[test]
     fn runtime_exit_reports_deadline_context_only_at_or_after_deadline() {
         let deadline = Instant::now();
-        let outcome = Ok::<io::Result<()>, tokio::task::JoinError>(Err(io::Error::other("D28: Storage")));
-        let original = format!("D28 runtime exited: {outcome:?}");
+        let outcome = Ok::<io::Result<()>, tokio::task::JoinError>(Err(io::Error::other("tenderlink: Storage")));
+        let original = format!("tenderlink runtime exited: {outcome:?}");
         assert_eq!(
             runtime_failure(&outcome, deadline - Duration::from_nanos(1), deadline),
             original,
@@ -1392,7 +1392,7 @@ mod tests {
         let completed = Ok::<io::Result<()>, tokio::task::JoinError>(Ok(()));
         assert_eq!(
             runtime_failure(&completed, deadline - Duration::from_nanos(1), deadline),
-            "D28 runtime exited: Ok(Ok(()))",
+            "tenderlink runtime exited: Ok(Ok(()))",
         );
     }
     #[tokio::test]

@@ -1538,7 +1538,7 @@ impl EngineFuzz {
         let signer = c.below(roster_n) as u32;
         // The writer cannot know the namespace the node's roster signs under, so these are real
         // packets of a roster with the same members under another one, the stranger sitting in
-        // the seat it claims: D28 signs only with the key of the member a vote names.
+        // the seat it claims: tenderlink signs only with the key of the member a vote names.
         let members: Vec<tenderlink::engine::Member> = self.scene.member_pub_keys.iter().enumerate()
             .map(|(i, key)| tenderlink::engine::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
             .collect();
@@ -1968,22 +1968,22 @@ impl EngineFuzz {
     /// timeout less two ticks of margin. A proposal any later finds the node already prevoting
     /// nil, and the synthetic finalizers are not a quorum without it.
     fn proposal_window_ticks(&self) -> u32 {
-        (d28_timeout_millis(D28_PROPOSE_TIMEOUT_MILLIS, self.round) / BFT_TICK_MILLIS) as u32 - 2
+        (bft_timeout_millis(BFT_PROPOSE_TIMEOUT_MILLIS, self.round) / BFT_TICK_MILLIS) as u32 - 2
     }
 
     /// Ticks until the engine leaves the current round, every synthetic finalizer having
-    /// precommitted in it, and moves the writer to the next round. D28 enters the next round when
+    /// precommitted in it, and moves the writer to the next round. Tenderlink enters the next round when
     /// its precommit timeout runs out, which starts once it holds a quorum of precommits; the
     /// node's own precommit can be part of that quorum, and comes after its prevote timeout at
     /// worst, which starts once it holds a quorum of prevotes, its own possibly after the timeout
     /// that waits for a proposal once a quorum has prevoted. (Votes of a later round, one to a
-    /// packet as the synthetic finalizers send them, never pull D28 into that round: it jumps on
+    /// packet as the synthetic finalizers send them, never pull tenderlink into that round: it jumps on
     /// a third of the stake within one packet.) The ticks beyond the shortest wait are counted
     /// against the next round, as `round_ticks`.
     fn wait_out_round(&mut self, node_precommitted: bool) {
-        let precommit = d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round).div_ceil(BFT_TICK_MILLIS);
-        let node_votes = if node_precommitted { 0 } else { 2 * d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, self.round) };
-        let longest = (node_votes + d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round)).div_ceil(BFT_TICK_MILLIS) + 1;
+        let precommit = bft_timeout_millis(BFT_PRECOMMIT_TIMEOUT_MILLIS, self.round).div_ceil(BFT_TICK_MILLIS);
+        let node_votes = if node_precommitted { 0 } else { 2 * bft_timeout_millis(BFT_PREVOTE_TIMEOUT_MILLIS, self.round) };
+        let longest = (node_votes + bft_timeout_millis(BFT_PRECOMMIT_TIMEOUT_MILLIS, self.round)).div_ceil(BFT_TICK_MILLIS) + 1;
         for _ in 0..longest {
             self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
         }

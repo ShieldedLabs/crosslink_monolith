@@ -1,6 +1,6 @@
 //! Versioned BFT-only wire records with bounded, allocation-free admission.
 //!
-//! These records are not legacy packets or ledger encodings. All integers are
+//! These records are not ledger encodings. All integers are
 //! little-endian; tags are explicit, optional scalar payloads occupy fixed space
 //! and must be zero when absent. No trailing bytes or unknown tags are accepted.
 //! A frame has a request sequence, message, optional outer vote, optional exact

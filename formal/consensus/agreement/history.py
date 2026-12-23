@@ -89,7 +89,7 @@ theorem agrees{i} {{r s a b : Nat}} (x : Event.output r a ∈ log{i}) (y : Event
 
 
 def module(examples):
-    return ("import signed_replay\nopen D28.Replay\nset_option maxRecDepth 8192\n"
+    return ("import signed_replay\nopen Tenderlink.Replay\nset_option maxRecDepth 8192\n"
             "set_option maxHeartbeats 2000000\n" +
             "".join(example(log, i, expected) for i, (log, expected) in enumerate(examples)))
 

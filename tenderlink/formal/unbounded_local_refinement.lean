@@ -9,7 +9,7 @@ A barrier may linearize a finite same-key kernel continuation. An implementation
 must establish that continuation from its successful flush/checkpoint and local
 control flow; a mere buffered commit(d) does NOT satisfy this interface.
 -/
-namespace D28.Authorization.Local
+namespace Tenderlink.Authorization.Local
 noncomputable section
 universe u v
 variable {Node : Type u} {Value : Type v}
@@ -64,10 +64,10 @@ private theorem step_pv_mono {Q : Quorums Node} {S T : State Node Value}
   | stutter => exact hp
 
 theorem Path.reachable {Q : Quorums Node} {owner : Node} {S T : State Node Value}
-    (path : Path Q owner S T) (h : D28.Reachable Q S) : D28.Reachable Q T := by
+    (path : Path Q owner S T) (h : Tenderlink.Reachable Q S) : Tenderlink.Reachable Q T := by
   induction path with
   | refl => exact h
-  | next path step ih => exact D28.Reachable.next ih step.kernel
+  | next path step ih => exact Tenderlink.Reachable.next ih step.kernel
 
 theorem Path.pv_mono {Q : Quorums Node} {owner : Node} {S T : State Node Value}
     (path : Path Q owner S T) {n : Node} {r : Nat} {v : Option Value}
@@ -176,16 +176,16 @@ theorem published_agreement {Q : Quorums Node} {M : Machine Node Value}
     (hv : Q.quorum (fun n => M.view.publishedPC n r (some v)))
     (hu : Q.quorum (fun n => M.view.publishedPC n s (some u))) : v = u := by
   have I := invariant h
-  exact D28.agreement I.projected
+  exact Tenderlink.agreement I.projected
     (Q.mono (fun n hp => I.signed_pc n r (some v) (I.published_pc n r (some v) hp)) hv)
     (Q.mono (fun n hp => I.signed_pc n s (some u) (I.published_pc n s (some u) hp)) hu)
 
-#print axioms D28.Authorization.Local.OwnedStep.kernel
-#print axioms D28.Authorization.Local.Path.reachable
-#print axioms D28.Authorization.Local.barrier_frame
-#print axioms D28.Authorization.Local.invariant_step
-#print axioms D28.Authorization.Local.invariant
-#print axioms D28.Authorization.Local.published_agreement
+#print axioms Tenderlink.Authorization.Local.OwnedStep.kernel
+#print axioms Tenderlink.Authorization.Local.Path.reachable
+#print axioms Tenderlink.Authorization.Local.barrier_frame
+#print axioms Tenderlink.Authorization.Local.invariant_step
+#print axioms Tenderlink.Authorization.Local.invariant
+#print axioms Tenderlink.Authorization.Local.published_agreement
 
 end
-end D28.Authorization.Local
+end Tenderlink.Authorization.Local

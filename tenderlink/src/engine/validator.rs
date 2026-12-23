@@ -1,4 +1,4 @@
-//! The validity channel between the D28 runtime and the host's validator.
+//! The validity channel between the tenderlink runtime and the host's validator.
 //!
 //! Host validation runs on its own thread, never on the engine's event loop.
 //! The runtime and that thread share ONE cell: the runtime puts one body in,
@@ -45,7 +45,7 @@ struct Shared {
     asked: Condvar,
 }
 
-/// Requests submitted, across every D28 runtime in the process, that the
+/// Requests submitted, across every tenderlink runtime in the process, that the
 /// validator has not answered yet. A test harness waits for zero.
 static OUTSTANDING: AtomicU32 = AtomicU32::new(0);
 
@@ -105,7 +105,7 @@ impl ValidationPort {
             .enable_time()
             .build()?;
         std::thread::Builder::new()
-            .name("d28-validator".into())
+            .name("tenderlink-validator".into())
             .spawn(move || {
                 while let Some(body) = validator.next() {
                     let answer = runtime.block_on((validate.0)(&body));

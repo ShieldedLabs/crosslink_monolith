@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Neutral D28 source inventory/drift checks; not a Rust control-flow proof.
+"""Neutral tenderlink source inventory/drift checks; not a Rust control-flow proof.
 
 Reads only the four named Engine implementation blocks and emits JSON to stdout.
 The brace extractor is trusted for these reviewed bodies, not a general Rust lexer.

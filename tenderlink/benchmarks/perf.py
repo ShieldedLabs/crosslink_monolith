@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sequential D28 trials in fresh, rootless Linux network namespaces.
+"""Sequential tenderlink trials in fresh, rootless Linux network namespaces.
 
 No shell, installs, external traffic, sudo, or host-network fallback. See README.md.
 """
@@ -335,7 +335,7 @@ def trial_worker(config_path):
     old_int = signal.signal(signal.SIGINT, interrupted)
     try:
         current = require_private_namespace(config["parent_namespace"])
-        if os.environ.get("D28_BENCH_NETNS_PARENT") != config["parent_namespace"]["link"]:
+        if os.environ.get("TENDERLINK_BENCH_NETNS_PARENT") != config["parent_namespace"]["link"]:
             raise TrialError("isolation_refused", "parent namespace environment marker mismatch")
         write_json(directory / "isolation.json", {"parent": config["parent_namespace"], "child": current})
         if sha256(config["binary"]) != config["binary_sha256"]:
@@ -447,7 +447,7 @@ def launch_trial(config):
     config["namespace_argv"] = command
     write_json(config_path, config)
     env = os.environ.copy()
-    env["D28_BENCH_NETNS_PARENT"] = config["parent_namespace"]["link"]
+    env["TENDERLINK_BENCH_NETNS_PARENT"] = config["parent_namespace"]["link"]
     started = time.monotonic()
     result = {"started_at": utc_now(), "timed_out": False, "interrupted": False, "returncode": None}
     with (directory / "namespace.stdout.txt").open("xb") as stdout, \
@@ -629,7 +629,7 @@ def print_table(title, fields, rows):
 def summarize(directory):
     directory = directory.resolve(strict=True)
     if not (directory / "manifest.json").is_file():
-        raise ValueError(f"not a D28 wrapper output directory: {directory}")
+        raise ValueError(f"not a tenderlink wrapper output directory: {directory}")
     rows = [summary_row(path.parent) for path in sorted(directory.glob("*/trial.json"))]
     latency_rows = []
     for row in rows:
@@ -764,7 +764,7 @@ class SelfTests(unittest.TestCase):
                 result = launch_trial(config)
             terminate.assert_called_once_with(child)
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
-            self.assertEqual(popen.call_args.kwargs["env"]["D28_BENCH_NETNS_PARENT"], "net:[123]")
+            self.assertEqual(popen.call_args.kwargs["env"]["TENDERLINK_BENCH_NETNS_PARENT"], "net:[123]")
             self.assertEqual(result["status"], "hard_timeout")
             self.assertTrue((directory / "result.json").exists())
             self.assertEqual((directory / "report.json").read_text(), raw)
@@ -831,7 +831,7 @@ class SelfTests(unittest.TestCase):
 
 
 class NetnsTests(unittest.TestCase):
-    """Opt-in prerequisite check with synthetic UDP, not a D28 performance result."""
+    """Opt-in prerequisite check with synthetic UDP, not a tenderlink performance result."""
     def test_live_clean_loss_and_timeout(self):
         fixture = '''import json, os, socket, sys, time
 from pathlib import Path

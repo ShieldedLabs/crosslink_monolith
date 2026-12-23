@@ -1,4 +1,4 @@
-//! Component-only mock-chain benchmark using the real D28 runtime, crypto,
+//! Component-only mock-chain benchmark using the real tenderlink runtime, crypto,
 //! codec, durable-image adapter and localhost STP. No PoW or ledger is run.
 //!
 //! The in-memory backend is NOT crash durable. Its optional blocking delay is
@@ -10,7 +10,7 @@
 use super::{
     atomic::AtomicBlockStore,
     durable,
-    runtime::{self, AccessD28, HostCallbacks, RuntimeConfig},
+    runtime::{self, AccessEngine, HostCallbacks, RuntimeConfig},
 };
 use crate::{
     BlockValue, ClosureToProposeNewBlock, ClosureToPushDecidedBlock, ClosureToReadDecidedTip,
@@ -677,17 +677,17 @@ fn parse_tc(text: &[u8]) -> io::Result<Option<TcCounters>> {
     }))
 }
 fn network_scope() -> io::Result<Option<String>> {
-    let Some(parent) = std::env::var_os("D28_BENCH_NETNS_PARENT") else {
+    let Some(parent) = std::env::var_os("TENDERLINK_BENCH_NETNS_PARENT") else {
         return Ok(None);
     };
     let current = std::fs::read_link("/proc/self/ns/net")?;
     if parent == current.as_os_str() {
         return Err(invalid(
-            "D28_BENCH_NETNS_PARENT matches current namespace; refusing misleading isolated counters",
+            "TENDERLINK_BENCH_NETNS_PARENT matches current namespace; refusing misleading isolated counters",
         ));
     }
     if parent.is_empty() || !parent.to_string_lossy().starts_with("net:[") {
-        return Err(invalid("invalid D28_BENCH_NETNS_PARENT marker"));
+        return Err(invalid("invalid TENDERLINK_BENCH_NETNS_PARENT marker"));
     }
     parse_loopback(&std::fs::read_to_string("/proc/net/dev")?)?;
     Ok(Some(current.to_string_lossy().into_owned()))
@@ -1251,7 +1251,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
-        access: AccessD28(Arc::new(move |snapshot, _| {
+        access: AccessEngine(Arc::new(move |snapshot, _| {
             let mut c = cohort.lock().unwrap();
             if snapshot.height == c.committed + 1 {
                 c.rounds[node] = c.rounds[node].max(snapshot.round);

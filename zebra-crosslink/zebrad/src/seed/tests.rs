@@ -21,7 +21,7 @@ fn malformed_seeds_are_never_replaced() {
     }
 }
 
-/// D28's signing image or journal beside a missing seed records what that seed's key signed: no
+/// Tenderlink's signing image or journal beside a missing seed records what that seed's key signed: no
 /// new key starts beside it, whichever of the two is left.
 #[test]
 fn missing_seed_beside_a_signing_image_is_not_first_start() {

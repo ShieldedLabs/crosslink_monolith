@@ -70,7 +70,7 @@ pub struct Config {
     /// Crosslink stores its wallet/default-finalizer seed separately (`seed_file`).
     /// Chain data cannot recover lost private keys.
     ///
-    /// The finalizer's BFT signing history (its D28 signing image) lives beside the seed, not
+    /// The finalizer's BFT signing history (its signing image) lives beside the seed, not
     /// here, so deleting this directory keeps it. Deleting chain data
     /// requires a re-sync.
     ///

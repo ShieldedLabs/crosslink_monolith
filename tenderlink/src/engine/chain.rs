@@ -1,10 +1,10 @@
-//! D28's boundary to the existing chain vote and fat-pointer formats.
+//! Tenderlink's boundary to the existing chain vote and fat-pointer formats.
 //!
 //! The host supplies an agreed, height-specific roster in active-chain order
-//! and its namespace. PV/PC signatures bind that namespace, not D28's config
+//! and its namespace. PV/PC signatures bind that namespace, not tenderlink's config
 //! hash or signer index; the
 //! chain contract cannot distinguish configs with the same namespace and keys.
-//! ENTER and proposal headers remain config-bound internal D28 messages.
+//! ENTER and proposal headers remain config-bound internal tenderlink messages.
 use super::*;
 use zcash_primitives::bft::{
     BftBlock, TFCHash, FAT_POINTER_SIGNATURES_MAX, FatPointerSignature, FatPointerToBftBlock,
@@ -34,7 +34,7 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
     .to_bytes())
 }
 
-/// Export the exact PRECOMMIT signatures already accepted by D28, without
+/// Export the exact PRECOMMIT signatures already accepted by tenderlink, without
 /// signing after decision or changing their order. This checks a canonical BFT
 /// body, its height and keyed ID, the internal header, and a distinct weighted
 /// quorum in active-roster order (as published by the core). Unordered input

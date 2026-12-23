@@ -1,4 +1,4 @@
-// D28 retained-evidence safety model. See README.md for the abstraction boundary.
+// Tenderlink retained-evidence safety model. See README.md for the abstraction boundary.
 // The network has no FIFO, timeliness, eventual-delivery, or fairness axiom.
 module engine {
   const WEIGHTS: int -> int

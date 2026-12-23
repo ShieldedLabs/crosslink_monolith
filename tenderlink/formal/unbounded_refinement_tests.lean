@@ -2,7 +2,7 @@ import unbounded_refinement
 import unbounded_tests
 
 /-! Concrete crash-cut witnesses for the authorization wrapper. -/
-namespace D28.Authorization.Tests
+namespace Tenderlink.Authorization.Tests
 noncomputable section
 open Machine
 
@@ -10,22 +10,22 @@ open Machine
     It never enters durable authorization history and cannot license signing. -/
 theorem speculative_crash_rolls_back {Value : Type} (v : Value) :
     ∃ before after : Machine Unit Value,
-      Machine.Reachable D28.Tests.solo.toQuorums before ∧
-      Machine.Transition D28.Tests.solo.toQuorums before after ∧
+      Machine.Reachable Tenderlink.Tests.solo.toQuorums before ∧
+      Machine.Transition Tenderlink.Tests.solo.toQuorums before after ∧
       before.staged ≠ none ∧
       after.staged = none ∧ after.durable.locked () = none ∧
       ¬ after.durable.pc () 0 (some v) ∧ ¬ after.signedPC () 0 (some v) := by
-  let A : Machine Unit Value := Machine.initial D28.Tests.solo.toQuorums
+  let A : Machine Unit Value := Machine.initial Tenderlink.Tests.solo.toQuorums
   let candidate := A.durable.addPC () (some v)
   let B : Machine Unit Value := { A with staged := some candidate }
   let C : Machine Unit Value := { B with staged := none }
-  have hA : Machine.Reachable D28.Tests.solo.toQuorums A := Machine.Reachable.initial
-  have hB : Machine.Reachable D28.Tests.solo.toQuorums B :=
+  have hA : Machine.Reachable Tenderlink.Tests.solo.toQuorums A := Machine.Reachable.initial
+  have hB : Machine.Reachable Tenderlink.Tests.solo.toQuorums B :=
     Machine.Reachable.next hA (Transition.stage A candidate)
   refine ⟨B, C, hB, Transition.crash B, ?_, rfl, rfl, ?_, ?_⟩
   · simp [B]
   · intro hp
-    exact hp D28.Tests.solo_correct
+    exact hp Tenderlink.Tests.solo_correct
   · exact fun hp => hp
 
 /-- A reachable durable lock plus PC authorization exists BEFORE PC signature
@@ -34,15 +34,15 @@ theorem speculative_crash_rolls_back {Value : Type} (v : Value) :
     lock_origin to literal produced-PC history would be false. -/
 theorem committed_lock_before_signature {Value : Type} (v : Value) :
     ∃ before crashed after : Machine Unit Value,
-      Machine.Reachable D28.Tests.solo.toQuorums before ∧
-      Machine.Transition D28.Tests.solo.toQuorums before crashed ∧
-      Machine.Reachable D28.Tests.solo.toQuorums after ∧
+      Machine.Reachable Tenderlink.Tests.solo.toQuorums before ∧
+      Machine.Transition Tenderlink.Tests.solo.toQuorums before crashed ∧
+      Machine.Reachable Tenderlink.Tests.solo.toQuorums after ∧
       before.durable.locked () = some v ∧ before.durable.pc () 0 (some v) ∧
       ¬ before.signedPC () 0 (some v) ∧ crashed.durable.locked () = some v ∧
       ¬ crashed.signedPC () 0 (some v) ∧
-      D28.Tests.solo.toQuorums.quorum (fun n => after.publishedPC n 0 (some v)) := by
-  let Q := D28.Tests.solo.toQuorums
-  have hc : Q.correct () := D28.Tests.solo_correct
+      Tenderlink.Tests.solo.toQuorums.quorum (fun n => after.publishedPC n 0 (some v)) := by
+  let Q := Tenderlink.Tests.solo.toQuorums
+  have hc : Q.correct () := Tenderlink.Tests.solo_correct
   let A : Machine Unit Value := Machine.initial Q
   let P := A.durable.addPV () (some v)
   let B : Machine Unit Value := { A with staged := some P }
@@ -67,7 +67,7 @@ theorem committed_lock_before_signature {Value : Type} (v : Value) :
   have hE : Machine.Reachable Q E := Machine.Reachable.next hD
     (Transition.publishPV D () 0 (some v) signedPV)
   have actualPolka : Q.quorum (fun n => E.publishedPV n 0 (some v)) :=
-    D28.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)
+    Tenderlink.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)
   have authorizedPolka : E.durable.polka Q 0 v := published_polka_authorized hE actualPolka
   have pcStep : Step Q E.durable PC :=
     Step.pc E.durable () (some v) hc ⟨some v, authPV⟩ (fun _ h => h hc)
@@ -85,10 +85,10 @@ theorem committed_lock_before_signature {Value : Type} (v : Value) :
   have locked : G.durable.locked () = some v := by
     simp [G, PC, State.addPC]
   exact ⟨G, H, J, hG, crashEdge, hJ, locked, authPC, (fun h => h), locked,
-    (fun h => h), D28.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)⟩
+    (fun h => h), Tenderlink.Tests.solo_quorum (Or.inr ⟨rfl, rfl, rfl⟩)⟩
 
-#print axioms D28.Authorization.Tests.speculative_crash_rolls_back
-#print axioms D28.Authorization.Tests.committed_lock_before_signature
+#print axioms Tenderlink.Authorization.Tests.speculative_crash_rolls_back
+#print axioms Tenderlink.Authorization.Tests.committed_lock_before_signature
 
 end
-end D28.Authorization.Tests
+end Tenderlink.Authorization.Tests

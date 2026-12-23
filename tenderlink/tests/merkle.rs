@@ -465,7 +465,7 @@ fn single_leaf_partial_tree_has_zero_length_proof_and_retains_no_body_copy() {
 
 #[test]
 fn deterministic_randomized_proofs_and_partial_cache_consistency() {
-    let mut rng = ChaCha8Rng::seed_from_u64(0xd28_0428);
+    let mut rng = ChaCha8Rng::seed_from_u64(220_726_312);
     for _ in 0..96 {
         let leaf = rng.random_range(MIN_LEAF_BYTES..=MIN_LEAF_BYTES * 3);
         let len = rng.random_range(1..=leaf * 19);

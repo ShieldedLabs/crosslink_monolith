@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile unchanged D28 Rust guard slices against explicit, non-cryptographic shims.
+"""Compile unchanged tenderlink Rust guard slices against explicit, non-cryptographic shims.
 
 Run from any directory with Python 3 and rustc. Only a temporary directory beside
 this file is written, and it is removed on exit. No cargo, network, real keys,

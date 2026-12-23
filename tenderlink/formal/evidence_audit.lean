@@ -10,7 +10,7 @@ No agreement, non-equivocation, cryptography, or storage-reachability assumption
 is smuggled into the row-update lemmas. In particular they allow ANY authenticated
 replacement; packet-support and own-column policies are stricter source rules.
 -/
-namespace D28EvidenceAudit
+namespace TenderlinkEvidenceAudit
 
 inductive Kind where
   | enter | prevote | precommit
@@ -206,4 +206,4 @@ theorem pv_branch_with_provenance
 #print axioms justified_history_mono
 #print axioms exact_latch_or_fresh_formA
 #print axioms pv_branch_with_provenance
-end D28EvidenceAudit
+end TenderlinkEvidenceAudit

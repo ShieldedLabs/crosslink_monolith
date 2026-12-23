@@ -1,6 +1,6 @@
-//! Bounded, one-height D28 WeightedPacketJump baseline.
+//! Tenderlink's consensus engine: weighted Tendermint for one height, in bounded memory.
 //!
-//! This module is deliberately independent of STP and of the legacy engine. All
+//! This module is deliberately independent of STP. All
 //! time is **online** time. The caller supplies complete borrowed frames and
 //! trimodal validity results; networking, body acquisition, INIT agreement and
 //! the decided archive are outside this core. A storage error poisons the live
@@ -8,8 +8,8 @@
 //! publication records for the executable reference. The application
 //! persistence contract is `AtomicBlockStore`; its adapter/backend are deferred.
 //! Two bounded CONFIG banks permit trusted roster replacement at higher INIT.
-//! This is a deliberate extension of static-roster D28, not a claim that its
-//! unchanged static-CONFIG proof or exact memory count covers configuration changes.
+//! The static-CONFIG proof and the exact memory count cover one roster; they say
+//! nothing about configuration changes.
 //!
 //! Workspace has three proposal slots, four certificate regions, three current
 //! OWN rows, one own header, two current raw rows and O(N) reusable scalar
@@ -33,7 +33,7 @@
 //! cannot change via `validity`; a newly evaluated same-id network copy may
 //! resolve a retained pending record to Valid without replacing its exact header.
 //! `Sink::acquire` does not await: the host supplies locally ready candidates
-//! before advancing online time if it relies on D28's zero-time getValue premise.
+//! before advancing online time if it relies on tenderlink's zero-time getValue premise.
 //! Timer arithmetic uses checked u64 durations and fails closed at exhaustion;
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
@@ -103,7 +103,7 @@ impl Config {
     ///
     /// The host must derive the roster in active-chain order, weights and namespace
     /// from its agreed chain state at this height. Votes cannot bind the full config;
-    /// ENTER and proposal headers still do. Proposers use D28 rotation.
+    /// ENTER and proposal headers still do. Proposers rotate by [`Config::proposer`].
     pub fn crosslink(
         namespace: Id,
         members: Vec<Member>,
@@ -182,7 +182,7 @@ impl Config {
     pub fn is_crosslink(&self) -> bool {
         self.crosslink
     }
-    /// Hash canonical block bytes in chain mode, or opaque native D28 bytes.
+    /// Hash canonical block bytes in chain mode, or opaque native bytes.
     pub fn body_id(&self, body: &[u8]) -> Id {
         if self.crosslink {
             zcash_primitives::bft::HashKeys::default()
@@ -276,7 +276,7 @@ fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
 impl Vote {
     /// Convenience for trusted callers; use `try_sign` for fallible input.
     pub fn sign(config: &Config, key: &SigningKey, content: VoteContent) -> Self {
-        Self::try_sign(config, key, content).expect("valid D28 vote signing input")
+        Self::try_sign(config, key, content).expect("valid tenderlink vote signing input")
     }
     pub fn try_sign(config: &Config, key: &SigningKey, content: VoteContent) -> Result<Self> {
         if config.crosslink {
@@ -370,7 +370,7 @@ impl Header {
     }
     /// Convenience for trusted callers; use `try_sign` for fallible input.
     pub fn sign(c: &Config, k: &SigningKey, content: ProposalContent) -> Self {
-        Self::try_sign(c, k, content).expect("valid D28 header signing input")
+        Self::try_sign(c, k, content).expect("valid tenderlink header signing input")
     }
     pub fn try_sign(c: &Config, k: &SigningKey, content: ProposalContent) -> Result<Self> {
         c.check_round(content.round)?;

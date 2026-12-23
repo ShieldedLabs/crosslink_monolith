@@ -1,4 +1,4 @@
-//! The D28 chain boundary uses the unchanged BFT block/vote/fat-pointer formats.
+//! The tenderlink chain boundary uses the unchanged BFT block/vote/fat-pointer formats.
 use ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
 use tenderlink::engine::{
     chain::{MAX_ROUND, decision_fat_pointer},

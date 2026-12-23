@@ -2,7 +2,7 @@
   "name": "tenderlink-formal",
   "version": "0.1.0",
   "private": true,
-  "description": "Local safety verification of the bounded D28 consensus abstraction above transport",
+  "description": "Local safety verification of tenderlink's consensus abstraction above transport",
   "scripts": {
     "typecheck": "for model in *.qnt; do printf '\\nTYPECHECK %s\\n' \"$model\"; quint typecheck \"$model\" || exit; done",
     "test": "npm run test:core && npm run test:boundaries && npm run test:validity && npm run test:retention-combined && npm run test:retention-monitor && npm run test:refinement && npm run test:retention-permissive && npm run test:detail-followup && npm run test:retention-followup",

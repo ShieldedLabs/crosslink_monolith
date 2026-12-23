@@ -2,7 +2,7 @@ import composition_unbounded
 
 /-! Nonvacuity: an actually reachable weighted decision at every Nat height,
     with pairwise disjoint physical rosters and explicitly bound parents. -/
-namespace D28.Composition.Tests
+namespace Tenderlink.Composition.Tests
 noncomputable section
 
 /-- The physical signer at height h is h itself: no adjacent overlap. -/
@@ -92,11 +92,11 @@ theorem three_heights :
     parent [1, 0] = some ([0], 1) :=
   ⟨all_heights_accepted 0, all_heights_accepted 1, all_heights_accepted 2, rfl⟩
 
-#print axioms D28.Composition.Tests.history_reachable
-#print axioms D28.Composition.Tests.history_decision
-#print axioms D28.Composition.Tests.all_heights_accepted
-#print axioms D28.Composition.Tests.disjoint_rosters
-#print axioms D28.Composition.Tests.model_agreement
-#print axioms D28.Composition.Tests.three_heights
+#print axioms Tenderlink.Composition.Tests.history_reachable
+#print axioms Tenderlink.Composition.Tests.history_decision
+#print axioms Tenderlink.Composition.Tests.all_heights_accepted
+#print axioms Tenderlink.Composition.Tests.disjoint_rosters
+#print axioms Tenderlink.Composition.Tests.model_agreement
+#print axioms Tenderlink.Composition.Tests.three_heights
 end
-end D28.Composition.Tests
+end Tenderlink.Composition.Tests

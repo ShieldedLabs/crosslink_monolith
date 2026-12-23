@@ -273,8 +273,8 @@ impl Schedule {
 
 #[test]
 fn lane_schedule_is_reproducible_and_unrelated_traffic_cannot_shift_loss() {
-    let mut a = Schedule::new(0xd28, true);
-    let mut b = Schedule::new(0xd28, true);
+    let mut a = Schedule::new(3368, true);
+    let mut b = Schedule::new(3368, true);
     for _ in 0..100 {
         b.next(9, 8, Lane::Evidence);
         b.next(0, 1, Lane::Status);
@@ -921,7 +921,7 @@ impl Net {
     }
     fn report(&self, case: &str) {
         println!(
-            "D28_RECEIVER case={case} mode={:?} n={} body={} seed={} chaos={} cap={} hold={} evidence_delay={} decision_ticks={:?} counts={:?} units=typed_records_body_bytes_and_packet_owned_capacity_bytes_NOT_wire_bytes_or_RSS",
+            "TENDERLINK_RECEIVER case={case} mode={:?} n={} body={} seed={} chaos={} cap={} hold={} evidence_delay={} decision_ticks={:?} counts={:?} units=typed_records_body_bytes_and_packet_owned_capacity_bytes_NOT_wire_bytes_or_RSS",
             self.mode,
             self.nodes.len(),
             self.body.len(),
@@ -940,7 +940,7 @@ impl Net {
 fn paired_healthy_guided_modes_decide_with_identical_transport() {
     for n in [4, 8] {
         for mode in [Mode::Sender, Mode::Receiver] {
-            let mut net = Net::new(mode, &vec![1; n], 512, 0xd28, false, K);
+            let mut net = Net::new(mode, &vec![1; n], 512, 3368, false, K);
             net.run(1200);
             net.report("healthy");
         }
@@ -953,7 +953,7 @@ fn paired_star_catchup_reduces_duplicate_offers_not_a_general_dominance_claim() 
         for cap in [K, n] {
             let mut results = vec![];
             for mode in [Mode::Sender, Mode::Receiver] {
-                let mut net = Net::new(mode, &vec![1; n], 4096, 0xd28, false, cap);
+                let mut net = Net::new(mode, &vec![1; n], 4096, 3368, false, cap);
                 net.star();
                 // Equal fixed measurement horizon, including late copies after
                 // the first decision; no hidden early stop of the cheaper arm.
@@ -1009,7 +1009,7 @@ fn paired_loss_duplication_and_reordering_are_reproducible() {
 #[test]
 fn paired_unavailable_first_source_fails_over_without_bulk_broadcast() {
     for mode in [Mode::Sender, Mode::Receiver] {
-        let mut net = Net::new(mode, &[1; 4], 512, 0xd28, false, K);
+        let mut net = Net::new(mode, &[1; 4], 512, 3368, false, K);
         net.star();
         // Source 0 advertises the real decision but refuses all evidence. It is
         // the receiver's deterministic first (lowest-handle) source. The other
@@ -1036,7 +1036,7 @@ fn paired_unavailable_first_source_fails_over_without_bulk_broadcast() {
 #[test]
 fn paired_delayed_owned_responses_saturate_without_releasing_on_timeout() {
     for mode in [Mode::Sender, Mode::Receiver] {
-        let mut net = Net::new(mode, &[1; 4], 4096, 0xd28, false, K);
+        let mut net = Net::new(mode, &[1; 4], 4096, 3368, false, K);
         net.star();
         // The first admitted copy lives across several logical leases. New
         // attempts must neither free it nor allocate past the physical cap.
@@ -1058,7 +1058,7 @@ fn paired_delayed_owned_responses_saturate_without_releasing_on_timeout() {
 #[test]
 fn paired_late_same_session_responses_are_valid_even_after_request_expiry() {
     for mode in [Mode::Sender, Mode::Receiver] {
-        let mut net = Net::new(mode, &[1; 4], 512, 0xd28, false, K);
+        let mut net = Net::new(mode, &[1; 4], 512, 3368, false, K);
         net.star();
         net.schedule.evidence_delay = 2 * GRANT_TIMEOUT;
         net.run(200);
@@ -1086,7 +1086,7 @@ fn paired_weighted_cohort_decides_then_late_proposer_catches_up() {
         net.offline[0] = false;
         net.run(800);
         println!(
-            "D28_RECEIVER_CATCHUP mode={mode:?} healed={healed} catchup_ticks={}",
+            "TENDERLINK_RECEIVER_CATCHUP mode={mode:?} healed={healed} catchup_ticks={}",
             net.decisions[0].unwrap() - healed
         );
         net.report("weighted_late_proposer");

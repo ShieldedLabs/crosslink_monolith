@@ -91,7 +91,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
                 base.state.explicit_bft_key_secret = file.state.explicit_bft_key_secret;
                 base.state.bft_payload_mode = file.state.bft_payload_mode;
             }
-            // Runs a scenario with the node sending its proposals in another D28 payload mode, as
+            // Runs a scenario with the node sending its proposals in another tenderlink payload mode, as
             // `state.bft_payload_mode` takes it, e.g. "outlined" or "merkle:102400". Synthetic peers
             // still send their proposals inline (`tenderlink::engine::runtime::proposal_packet`), so
             // no scenario has the node receive an outlined or Merkle proposal.
@@ -5744,14 +5744,14 @@ const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = z
 /// More than tenderlink's 250 ms send tick, so every ADVANCE_TIME by it runs exactly one tick.
 const BFT_TICK_MILLIS: u64 = 251;
 
-/// The node's D28 timeouts: milliseconds in round 0, and how many more each round adds.
-const D28_TIMEOUTS: tenderlink::engine::Timeouts = tenderlink::engine::runtime::DEFAULT_TIMEOUTS;
-const D28_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.propose, D28_TIMEOUTS.inc_propose);
-const D28_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.prevote, D28_TIMEOUTS.inc_prevote);
-const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.precommit, D28_TIMEOUTS.inc_precommit);
+/// The node's tenderlink timeouts: milliseconds in round 0, and how many more each round adds.
+const BFT_TIMEOUTS: tenderlink::engine::Timeouts = tenderlink::engine::runtime::DEFAULT_TIMEOUTS;
+const BFT_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (BFT_TIMEOUTS.propose, BFT_TIMEOUTS.inc_propose);
+const BFT_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (BFT_TIMEOUTS.prevote, BFT_TIMEOUTS.inc_prevote);
+const BFT_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (BFT_TIMEOUTS.precommit, BFT_TIMEOUTS.inc_precommit);
 
-/// One of the D28_*_TIMEOUT_MILLIS in `round`.
-fn d28_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
+/// One of the BFT_*_TIMEOUT_MILLIS in `round`.
+fn bft_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
     base + per_round * u64::from(round)
 }
 
@@ -6053,7 +6053,7 @@ fn push_scene_decision(tf: &mut TF, (_, block, fat_ptr): &SceneDecision, flags: 
 
 /// #469: a node importing a chain prefix with its finalizer key signs nothing at the heights the
 /// file decides. The node would propose 1.0; the file decides height 1 as an import, a little
-/// after BFT reaches it. Read the way `import-chain` reads it, the file holds D28 back until the
+/// after BFT reaches it. Read the way `import-chain` reads it, the file holds tenderlink back until the
 /// decided chain passes its last TFC, so the node never proposes a value of its own that races
 /// the file's.
 #[test]
@@ -6076,14 +6076,14 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     let decided = bft_rounds_decisions(&scene, 20, 1);
 
     // BFT reaches height 1, where the node proposes round 0, before the file's TFC loads. Held,
-    // D28 does not start below the file's last TFC at all; without the hold it runs and proposes.
+    // Tenderlink does not start below the file's last TFC at all; without the hold it runs and proposes.
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     if !held {
         tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     if held {
-        // Not running, D28 has signed nothing at 1.0 before the file's TFC arrives.
+        // Not running, tenderlink has signed nothing at 1.0 before the file's TFC arrives.
         tf.push_instr_expect_bft_restores(1, Some(true), 0);
     } else {
         // Any proposal of the node's at 1.0: signing it goes through the signing image, as every vote does.
@@ -6093,7 +6093,7 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     push_scene_decision(&mut tf, &decided[0], 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    // Above the file's last TFC, D28 starts.
+    // Above the file's last TFC, tenderlink starts.
     tf.push_instr_expect_bft_step(2, 0, None, 0);
     // Everything the node sent is still on record at 2.0. Held, it sent no proposal at 1.0; the
     // control's proposal there still counts, so this check sees what was sent below the floor.
@@ -6378,7 +6378,7 @@ fn crosslink_bft_finalizer_restarting_mid_round_votes_nothing_else_at_that_round
     finalizer_restarting_mid_round_scene(function_name!(), false);
 }
 
-/// A finalizer that restarts starts D28 at once when it holds a signing image: whatever it
+/// A finalizer that restarts starts tenderlink at once when it holds a signing image: whatever it
 /// signed at a height it passes while catching up is in it. One that has signed nothing is held
 /// back while it catches up. Either way the node restores its decided chain once per start.
 fn restarted_finalizer_scene(test_name: &'static str, signed_before_restart: bool) {
@@ -6393,7 +6393,7 @@ fn restarted_finalizer_scene(test_name: &'static str, signed_before_restart: boo
         tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
         tf.push_instr_restart(false);
     } else {
-        // D28 writes its image as it starts, a tick after the genesis decision, so whether the
+        // Tenderlink writes its image as it starts, a tick after the genesis decision, so whether the
         // node has one at a restart here would hang on when the restart lands. Deleting it makes
         // this the node the control means: a decided chain and no record of signing.
         tf.push_instr_restart_dropping_signing_image(false);
@@ -6416,7 +6416,7 @@ fn crosslink_bft_restarted_finalizer_with_a_signing_image_is_not_held_back_contr
 }
 
 /// A finalizer whose state is deleted and its seed kept, as an operator who resyncs leaves it,
-/// still holds D28's signing image, which lives in the seed's directory. It prevoted the proposal
+/// still holds tenderlink's signing image, which lives in the seed's directory. It prevoted the proposal
 /// for 1.0; its state goes, the chain comes back as it first came, and 1.0 runs again with no
 /// proposal. It knows it prevoted, so it does not prevote again: a node that had lost the record
 /// would prevote nil after the propose timeout, a second prevote at 1.0, which the harness reports
@@ -6814,18 +6814,18 @@ fn bft_absent_proposal(early: bool) {
         for k in scene.finalizers {
             tf.push_instr_bft_recv_vote(k, 0, 1, 0, &id, 0);
         }
-        D28_PREVOTE_TIMEOUT_MILLIS
+        BFT_PREVOTE_TIMEOUT_MILLIS
     } else {
-        D28_PROPOSE_TIMEOUT_MILLIS
+        BFT_PROPOSE_TIMEOUT_MILLIS
     };
     tf.push_instr_expect_bft_sent(0, 1, 0, None, SHOULD_FAIL);
-    for _ in 0..=d28_timeout_millis(timeout, 0).div_ceil(BFT_TICK_MILLIS) {
+    for _ in 0..=bft_timeout_millis(timeout, 0).div_ceil(BFT_TICK_MILLIS) {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
     tf.push_instr_expect_bft_sent(0, 1, 0, None, 0);
     tf.push_instr_expect_bft_sent(1, 1, 0, None, SHOULD_FAIL);
     if early {
-        for _ in 0..=d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+        for _ in 0..=bft_timeout_millis(BFT_PREVOTE_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
             tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
         }
         tf.push_instr_expect_bft_sent(1, 1, 0, None, 0);
@@ -6854,7 +6854,7 @@ fn crosslink_bft_precommits_advance_without_a_local_prevote() {
     for k in scene.finalizers {
         tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 0, &[0; 32], 0);
     }
-    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+    for _ in 0..=bft_timeout_millis(BFT_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
     tf.push_instr_expect_bft_step(1, 1, None, 0);
@@ -6986,7 +6986,7 @@ fn bft_lock_on_b_then_round_1(tf: &mut TF, scene: &BftRoundsScene) -> (Vec<u8>, 
     }
     // A quorum of precommits for anything starts round 0's precommit timeout; when it runs out the
     // engine enters round 1.
-    for _ in 0..d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+    for _ in 0..bft_timeout_millis(BFT_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
     tf.push_instr_expect_bft_step(1, 1, None, 0);
@@ -7051,7 +7051,7 @@ fn bft_after_nil_precommit(late_quorum: bool) {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     if late_quorum {
         tf.push_instr_expect_bft_sent(1, 1, 1, None, SHOULD_FAIL);
-        for _ in 0..d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+        for _ in 0..bft_timeout_millis(BFT_PREVOTE_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
             tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
         }
     }
@@ -7064,7 +7064,7 @@ fn bft_after_nil_precommit(late_quorum: bool) {
     for k in scene.finalizers {
         tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 1, &[0; 32], 0);
     }
-    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+    for _ in 0..=bft_timeout_millis(BFT_PRECOMMIT_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
     let expected = if late_quorum { &id_a } else { &id_b };

@@ -6,7 +6,7 @@ This is an abstract interface theorem, not a refinement of the Rust host.
 Context must include the ENTIRE interpretation (parent state, roster/weights,
 namespace and semantic IDs), not merely an untrusted peer's height number.
 -/
-namespace D28.Composition
+namespace Tenderlink.Composition
 noncomputable section
 universe u v w
 
@@ -100,7 +100,7 @@ def weightedSystem {Context : Type u} {Value : Type v} {Node : Type w}
   successor := successor
   certificate := fun h c v => ∃ r, (history h c).decision (network h c).toQuorums r v
 
-/-- Local agreement is DISCHARGED by D28.weighted_agreement, not postulated.
+/-- Local agreement is DISCHARGED by Tenderlink.weighted_agreement, not postulated.
     Networks carry the independently proved 3F ≤ W weighted honest intersection.
     Only authorized histories need be reachable in the abstract local protocol. -/
 theorem weighted_local_agreement {Context : Type u} {Value : Type v} {Node : Type w}
@@ -114,9 +114,9 @@ theorem weighted_local_agreement {Context : Type u} {Value : Type v} {Node : Typ
   intro h c hc v u hv hu
   obtain ⟨r, hr⟩ := hv
   obtain ⟨s, hs⟩ := hu
-  exact D28.weighted_agreement (network h c) (reachable h c hc) hr hs
+  exact Tenderlink.weighted_agreement (network h c) (reachable h c hc) hr hs
 
-/-- Machine-linked arbitrary-height weighted D28 certificate agreement. There is
+/-- Machine-linked arbitrary-height weighted tenderlink certificate agreement. There is
     no adjacent-roster overlap, fixed roster size, bounded round, fairness, or
     global agreement premise. Authentication, deterministic state reconstruction,
     and correct local reachable-history representation remain explicit contracts. -/
@@ -159,14 +159,14 @@ theorem weighted_behavior_agreement
   intro h c hc v u hv hu
   obtain ⟨i, r, hr⟩ := hv
   obtain ⟨j, s, hs⟩ := hu
-  exact D28.execution_agreement (trace h c) (start h c hc) (steps h c hc) hr hs
+  exact Tenderlink.execution_agreement (trace h c) (start h c hc) (steps h c hc) hr hs
 
-#print axioms D28.Composition.weighted_behavior_agreement
-#print axioms D28.Composition.System.context_unique
-#print axioms D28.Composition.System.agreement
-#print axioms D28.Composition.System.predecessor
-#print axioms D28.Composition.System.parent_binding
-#print axioms D28.Composition.weighted_local_agreement
-#print axioms D28.Composition.weighted_agreement
+#print axioms Tenderlink.Composition.weighted_behavior_agreement
+#print axioms Tenderlink.Composition.System.context_unique
+#print axioms Tenderlink.Composition.System.agreement
+#print axioms Tenderlink.Composition.System.predecessor
+#print axioms Tenderlink.Composition.System.parent_binding
+#print axioms Tenderlink.Composition.weighted_local_agreement
+#print axioms Tenderlink.Composition.weighted_agreement
 end
-end D28.Composition
+end Tenderlink.Composition

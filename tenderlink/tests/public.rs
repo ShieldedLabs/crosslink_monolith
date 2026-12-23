@@ -982,7 +982,7 @@ fn deterministic_mixed_evidence_trace() {
     }
     let mut c = config(&[0, 1, 2, 3], &[4, 3, 2, 1]);
     let (mut e, mut s) = engine(&c, 3, 0);
-    let mut seed = 0xd28_412_2026_u64;
+    let mut seed = 904158912550_u64;
     let mut digest = blake3::Hasher::new();
     let body = b"trace-value";
     for step in 0..128 {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract exact D28 signing-order slices and optionally run local Kani proofs."""
+"""Extract exact tenderlink signing-order slices and optionally run local Kani proofs."""
 import argparse
 import hashlib
 import json

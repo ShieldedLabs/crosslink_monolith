@@ -1,4 +1,4 @@
-//! Runnable D28 adapter for the node's shared STP transport and trusted host.
+//! Runnable tenderlink adapter for the node's shared STP transport and trusted host.
 //!
 //! This is not another consensus implementation or decision archive. Only a
 //! chain-derived host tip authorizes INIT. All host futures are owned here,
@@ -55,9 +55,9 @@ pub use super::metrics::WallTimeSnapshot;
 mod payload;
 pub use payload::{PayloadMetricsSnapshot, PayloadMode};
 
-// The unchanged chain body encodes height as u32, unlike D28's wider counters.
+// The unchanged chain body encodes height as u32, unlike tenderlink's wider counters.
 fn chain_height(height: u64) -> io::Result<u64> {
-    u32::try_from(height).map_err(|_| invalid("D28 height exceeds chain u32 domain"))?;
+    u32::try_from(height).map_err(|_| invalid("tenderlink height exceeds chain u32 domain"))?;
     Ok(height)
 }
 fn canonical_body(bytes: &[u8], height: u64, max_body: usize) -> bool {
@@ -396,7 +396,7 @@ impl Participation {
     }
 }
 
-/// All time values used by D28 and its request scheduler are milliseconds.
+/// All time values used by tenderlink and its request scheduler are milliseconds.
 /// Consensus rho/timeouts must be identical on every node in the configuration.
 pub struct RuntimeConfig {
     pub participation: Participation,
@@ -497,7 +497,7 @@ impl RuntimeConfig {
             return Ok(None);
         }
         if n > self.max_members {
-            return Err(invalid("D28 active roster exceeds fixed store bound"));
+            return Err(invalid("tenderlink active roster exceeds fixed store bound"));
         }
         Config::crosslink(
             namespace,
@@ -527,10 +527,10 @@ impl Default for NextRoster {
 }
 /// Called synchronously: read/copy a bounded view, never wait on host I/O here.
 #[derive(Clone)]
-pub struct AccessD28(
+pub struct AccessEngine(
     pub Arc<dyn for<'a> Fn(&Snapshot<'a>, &BftAddressMap) + Send + Sync + 'static>,
 );
-impl Default for AccessD28 {
+impl Default for AccessEngine {
     fn default() -> Self {
         Self(Arc::new(|_, _| {}))
     }
@@ -552,7 +552,7 @@ pub struct HostCallbacks {
     pub push_decided: ClosureToPushDecidedBlock,
     pub read_tip: ClosureToReadDecidedTip,
     pub update_peers: ClosureToUpdatePeers,
-    pub access: AccessD28,
+    pub access: AccessEngine,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct VoteConflict {
@@ -595,7 +595,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 fn core_error(error: Error) -> io::Error {
-    io::Error::other(format!("D28: {error:?}"))
+    io::Error::other(format!("tenderlink: {error:?}"))
 }
 fn next(value: u64) -> io::Result<u64> {
     value
@@ -737,7 +737,7 @@ impl Asker {
                 Ok(true)
             }
             Err(Refused::Busy) => Ok(false),
-            Err(Refused::Closed) => Err(invalid("D28 validator thread ended")),
+            Err(Refused::Closed) => Err(invalid("tenderlink validator thread ended")),
         }
     }
     /// The answer to the outstanding request, freeing the channel.
@@ -1024,7 +1024,7 @@ fn completion_tip<S: Storage>(
             .as_ref()
             != Some(engine.c())
     {
-        return Err(invalid("host changed D28 configuration at the same height"));
+        return Err(invalid("host changed tenderlink configuration at the same height"));
     }
     Ok(None)
 }
@@ -1312,7 +1312,7 @@ impl Network {
             || transport.consumer_inbox_peer_bytes == 0
             || transport.max_inbound_connections == 0
         {
-            return Err(invalid("D28 runtime/transport limits are inconsistent"));
+            return Err(invalid("tenderlink runtime/transport limits are inconsistent"));
         }
         let receiver = Receiver::try_new(ReceiverConfig {
             max_peers: config.max_members,
@@ -1320,14 +1320,14 @@ impl Network {
             request_timeout: config.request_timeout,
             status_ttl: config.status_ttl,
         })
-        .ok_or_else(|| invalid("invalid D28 receiver limits"))?;
+        .ok_or_else(|| invalid("invalid tenderlink receiver limits"))?;
         let responder = Responder::try_new(SenderConfig {
             max_peers: config.max_members,
             max_outgoing: config.max_outgoing,
             request_timeout: config.request_timeout,
             status_ttl: config.status_ttl,
         })
-        .ok_or_else(|| invalid("invalid D28 responder limits"))?;
+        .ok_or_else(|| invalid("invalid tenderlink responder limits"))?;
         Ok(Self {
             handle,
             pull: NetworkThreadPull::default(),
@@ -1926,7 +1926,7 @@ impl Network {
         }
         self.pull = measure(config.metrics.as_ref().map(|m| &m.transport_service), || {
             self.handle.service(push)
-        }).ok_or_else(|| io::Error::other("D28 shared transport stopped"))?;
+        }).ok_or_else(|| io::Error::other("tenderlink shared transport stopped"))?;
         drop(permit);
         for peer in &self.synthetic {
             let key = peer.address.connection_key();
@@ -2216,7 +2216,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let mut checkpoint_at = 1_000;
     let mut peers_at = 0;
     let mut acknowledged: Option<HostTip> = None;
-    eprintln!("D28 bounded engine: starting at height {height}; guided receiver-selected STP");
+    eprintln!("tenderlink: starting at height {height}; guided receiver-selected STP");
     loop {
         let now = millis(zebra_debug_time::std_instant_now().saturating_duration_since(start))?;
         // Request zero to observe the current trusted tip even while a saved
@@ -2258,7 +2258,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                         config.chain_config(&tip.next_roster, tip.next_vote_namespace.0)?;
                     let current = config.chain_config(&roster, namespace)?;
                     if expected != current {
-                        return Err(invalid("host changed D28 configuration at the same height"));
+                        return Err(invalid("host changed tenderlink configuration at the same height"));
                     }
                 }
             }
@@ -2276,7 +2276,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                         .is_some_and(|d| d.height == height && d.config != agreed.hash())
                     {
                         return Err(invalid(
-                            "restored D28 configuration disagrees with host chain",
+                            "restored tenderlink configuration disagrees with host chain",
                         ));
                     }
                     let storage = store.take().expect("unattached store");
@@ -2978,7 +2978,7 @@ mod tests {
             })),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
-            access: AccessD28::default(),
+            access: AccessEngine::default(),
         };
         let mut work = HostWork::default();
         work.schedule(&mut engine, &host, &mut events, 0, &config)
@@ -3988,7 +3988,7 @@ mod tests {
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
-            access: AccessD28::default(),
+            access: AccessEngine::default(),
         };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut work = HostWork::default();
@@ -4046,7 +4046,7 @@ mod tests {
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
-            access: AccessD28::default(),
+            access: AccessEngine::default(),
         };
         (host, release, calls)
     }

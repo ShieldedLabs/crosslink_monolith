@@ -168,14 +168,14 @@ pub fn last_tfc_height(bytes: &[u8], instrs: &[TFInstr]) -> Option<BftHeight> {
     instrs.iter().filter_map(|instr| test_format::read_load_pos(bytes, instr)).map(|(block, ..)| block.height).max()
 }
 
-/// Has `import` load once the node is running, and D28 start only above its last TFC. Call before
+/// Has `import` load once the node is running, and tenderlink start only above its last TFC. Call before
 /// the node starts.
 pub fn schedule_import(import: ChainImport) {
     hold_signing_for(&import);
     *CHAIN_IMPORT.lock().unwrap() = Some(import);
 }
 
-/// Has D28 start only above `import`'s last TFC. [`schedule_import`]'s half for D28; a test that
+/// Has tenderlink start only above `import`'s last TFC. [`schedule_import`]'s half for tenderlink; a test that
 /// runs the file itself calls it alone.
 /// Call before the node starts.
 pub fn hold_signing_for(import: &ChainImport) {

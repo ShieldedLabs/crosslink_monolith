@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private-6PN, stdlib-only D28 campaigns; never provision or alter host networking.
+"""Private-6PN, stdlib-only tenderlink campaigns; never provision or alter host networking.
 
 The campaign runs ON node 0, launching its fixed local benchmark and remote fixed-
 binary workers. The TCP controller exchanges readiness/decision metadata only;
@@ -399,7 +399,7 @@ class Coordinator:
         except BaseException:
             self.listener.close()
             raise
-        self.thread = threading.Thread(target=self.run, name="d28-coordinator", daemon=True)
+        self.thread = threading.Thread(target=self.run, name="tenderlink-coordinator", daemon=True)
 
     def launch(self):
         self.thread.start()
@@ -912,7 +912,7 @@ class NodeJob:
                 # Track before start: an interrupt can arrive after the thread starts.
                 self.log_threads.append(thread)
                 thread.start()
-            self.watcher = threading.Thread(target=self.watch, name="d28-child-watch", daemon=True)
+            self.watcher = threading.Thread(target=self.watch, name="tenderlink-child-watch", daemon=True)
             self.watcher.start()
         except BaseException as exc:
             # The caller cannot register this job until construction returns.
@@ -1124,7 +1124,7 @@ class WorkerServer(http.server.HTTPServer):
 
 class WorkerHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
-    server_version = "D28PrivateWorker/1"
+    server_version = "TenderlinkPrivateWorker/1"
 
     def log_message(self, *_args):
         pass  # No request/token/config logging.
@@ -1573,13 +1573,13 @@ def summarize(directory, quiet=False):
     """Read original artifacts; return JSON-ready analysis without writing summary.json."""
     directory = Path(directory)
     if (directory / "local.json").is_file():
-        if read_json(directory / "local.json").get("mode") != "d28_local":
+        if read_json(directory / "local.json").get("mode") != "tenderlink_local":
             raise ValueError("not a retained local run")
         directory = directory / "campaign"
     manifest = read_json(directory / "manifest.json")
-    if manifest.get("mode") not in ("d28_fly_campaign", "d28_local_campaign"):
-        raise ValueError("not a D28 campaign")
-    environment = "local" if manifest["mode"] == "d28_local_campaign" else "distributed"
+    if manifest.get("mode") not in ("tenderlink_fly_campaign", "tenderlink_local_campaign"):
+        raise ValueError("not a tenderlink campaign")
+    environment = "local" if manifest["mode"] == "tenderlink_local_campaign" else "distributed"
     trials = []
     for path in sorted(directory.glob("trial-*/trial.json")):
         case = read_json(path)
@@ -1674,7 +1674,7 @@ def campaign(args):
     metadata = dict(machine_metadata(binary), max_trial_tx_bytes=args.max_trial_tx_bytes,
                     interface=roster["interface"])
     write_json(output / "manifest.json", {
-        "schema_version": 1, "mode": "d28_local_campaign" if args.mode == "local" else "d28_fly_campaign",
+        "schema_version": 1, "mode": "tenderlink_local_campaign" if args.mode == "local" else "tenderlink_fly_campaign",
         "host": metadata, "roster": roster,
         "started_at": started_at, "cases_in_order": cases, "seed": args.seed,
         "heights": args.heights, "warmup": args.warmup, "body_bytes": args.body_bytes,
@@ -1782,7 +1782,7 @@ def local_campaign(args):
             servers.append(server)
             server.worker, server.token = worker, token
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
-                                      name=f"d28-local-worker-{node}", daemon=True)
+                                      name=f"tenderlink-local-worker-{node}", daemon=True)
             threads.append(thread)
             thread.start()
         # Reserve UDP endpoints and controller TCP port concurrently; no external
@@ -1806,7 +1806,7 @@ def local_campaign(args):
             roster = validate_roster({"peers": peers, "workers": worker_addresses,
                                       "coordinator": coordinator, "interface": "lo"})
             write_json(root / "roster.json", roster)
-            write_json(root / "local.json", {"schema_version": 1, "mode": "d28_local",
+            write_json(root / "local.json", {"schema_version": 1, "mode": "tenderlink_local",
                 "started_at": started_at, "nodes": args.nodes, "offline": args.offline,
                 "lifetime_secs": args.lifetime_secs, "campaign": "campaign", "roster": roster,
                 "host": machine_metadata(binary), "script_sha256": sha256(Path(__file__)),
@@ -1877,7 +1877,7 @@ class SelfTests(unittest.TestCase):
         return message
 
     def test_four_node_campaign_and_failed_zero_decision(self):
-        # Synthetic metadata-only peers test orchestration, NOT the D28 protocol.
+        # Synthetic metadata-only peers test orchestration, NOT the tenderlink protocol.
         fixture = '''import json,socket,sys,time
 from pathlib import Path
 config=json.loads(Path(sys.argv[2]).read_text())
@@ -1971,7 +1971,7 @@ finally:
                         if expected == 0:
                             self.assertFalse(worker_result["cancelled"])
                 # Exercise the retained CLI with SEVEN synthetic metadata-only
-                # processes, not a performance measurement or D28 simulation.
+                # processes, not a performance measurement or tenderlink simulation.
                 local_args = build_parser().parse_args(["local", "--binary", str(binary),
                     "--out", str(root / "local"), "--nodes", "7", "--body-bytes", "131072",
                     "--repetitions", "1", "--heights", "2", "--warmup", "1", "--timeout-secs", "5"])
@@ -2404,10 +2404,10 @@ finally:
             report["chatter_window"] = None  # Warmup completed, measured height did not.
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
             root = Path(temporary)
-            write_json(root / "local.json", {"mode": "d28_local"})
+            write_json(root / "local.json", {"mode": "tenderlink_local"})
             campaign = root / "campaign"
             campaign.mkdir()
-            write_json(campaign / "manifest.json", {"mode": "d28_local_campaign"})
+            write_json(campaign / "manifest.json", {"mode": "tenderlink_local_campaign"})
             for trial in (good, partial, empty):
                 path = campaign / trial["trial"]
                 path.mkdir()
@@ -2510,7 +2510,7 @@ finally:
         trial = self.counter_trial()
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
             root = Path(temporary)
-            write_json(root / "manifest.json", {"mode": "d28_fly_campaign", "script_sha256": "old-deployed-script"})
+            write_json(root / "manifest.json", {"mode": "tenderlink_fly_campaign", "script_sha256": "old-deployed-script"})
             write_json(root / "summary.json", {"old": "preserve byte for byte"})
             path = root / trial["trial"]
             path.mkdir()

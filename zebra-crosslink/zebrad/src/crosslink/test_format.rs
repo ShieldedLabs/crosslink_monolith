@@ -21,13 +21,13 @@ pub struct BftView {
     pub round: u32,
     pub step: tenderlink::engine::Step,
     pub roster: Vec<tenderlink::SortedRosterMember>,
-    pub d28: tenderlink::engine::runtime::EngineView,
+    pub engine: tenderlink::engine::runtime::EngineView,
 }
 
 fn engine_view() -> Option<BftView> {
-    let d28 = tenderlink::engine::runtime::engine_view()?;
+    let engine = tenderlink::engine::runtime::engine_view()?;
     // u64 to u32: a chain round has 31 bits.
-    Some(BftView { height: BftHeight64(d28.height), round: d28.round as u32, step: d28.step, roster: d28.roster.clone(), d28 })
+    Some(BftView { height: BftHeight64(engine.height), round: engine.round as u32, step: engine.step, roster: engine.roster.clone(), engine })
 }
 
 pub struct TFCAndFatPointerToItWrap(pub TFCAndFatPointerToIt);
@@ -390,7 +390,7 @@ impl TFInstr {
     /// the same identity (see # Restarts). With `val[0]` bit 0 clear the node exits once the sync
     /// loop has settled; set, it aborts at once, as a crash does. Both keep what the database
     /// committed, unless bit 1 ([`TF_RESTART_WIPE_STATE`]) deletes the state; bit 3
-    /// ([`TF_RESTART_DROP_SIGNING_IMAGE`]) deletes D28's signing image. Either keeps the seed.
+    /// ([`TF_RESTART_DROP_SIGNING_IMAGE`]) deletes tenderlink's signing image. Either keeps the seed.
     /// The non-finalized blocks are kept too, as their backup holds them, except with `val[1]` n
     /// above 0, when those at height n and above are lost, as from a backup that had not caught up.
     /// Data, if any, is a zebrad.toml fragment like the leading SET_PARAMS's node config, which the
@@ -654,7 +654,7 @@ pub const SHOULD_FAIL: u32 = 1 << 0;
 pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
 // RESTART's `val[0]` bit 2 is retired: it put the node's tenderlink WAL back in its state. A file
 // that sets it does not parse.
-/// RESTART's `val[0]` bit for a restart that deletes D28's signing image and its journal, beside
+/// RESTART's `val[0]` bit for a restart that deletes tenderlink's signing image and its journal, beside
 /// the seed, keeping the seed and the state: a finalizer that comes back with its decided chain and
 /// no record of what it signed.
 pub const TF_RESTART_DROP_SIGNING_IMAGE: u64 = 1 << 3;
@@ -1086,7 +1086,7 @@ impl TF {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WIPE_STATE, 0])
     }
 
-    /// As `push_instr_restart`, the node coming back with D28's signing image deleted and its seed
+    /// As `push_instr_restart`, the node coming back with tenderlink's signing image deleted and its seed
     /// and state kept: a finalizer with a decided chain and no record of what it signed.
     pub fn push_instr_restart_dropping_signing_image(&mut self, abort: bool) {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_DROP_SIGNING_IMAGE, 0])
@@ -1952,13 +1952,13 @@ pub(crate) async fn handle_instr(
                 } else {
                     value_id
                 };
-                let mut signs_under = view.d28.clone();
+                let mut signs_under = view.engine.clone();
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
-                    let config = &view.d28.config;
+                    let config = &view.engine.config;
                     let mut namespace = config.domain();
                     namespace[0] ^= 1;
                     signs_under.config = tenderlink::engine::Config::crosslink(namespace, config.members().to_vec(), config.max_body(), config.rho(), config.timeouts())
-                        .map_err(|err| format!("no D28 configuration under another namespace: {err:?}"))?;
+                        .map_err(|err| format!("no tenderlink configuration under another namespace: {err:?}"))?;
                 }
                 let kind = if is_precommit { tenderlink::engine::VoteKind::Precommit } else { tenderlink::engine::VoteKind::Prevote };
                 if let (false, 0, Some(id)) = (is_precommit, bits & TF_BFT_WRONG_NAMESPACE, value_id) {
@@ -1995,8 +1995,8 @@ pub(crate) async fn handle_instr(
                     } else {
                         value
                     };
-                    TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), view.d28.config.body_id(&value)));
-                    // A D28 proposal travels whole, so one that a chunk mask leaves short of a
+                    TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), view.engine.config.body_id(&value)));
+                    // A tenderlink proposal travels whole, so one that a chunk mask leaves short of a
                     // chunk does not arrive.
                     let chunks_n = value.len().div_ceil(TF_PROPOSAL_CHUNK_SIZE);
                     let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
@@ -2006,7 +2006,7 @@ pub(crate) async fn handle_instr(
                     // usize to u32: a roster index, or none, which signs as no member.
                     let packet = match valid_round.and_then(|valid_round| proposal_packet_with_polka(internal_handle, &view, &key, height, u64::from(round), valid_round, &value, signer as u32)) {
                         Some(packet) => packet,
-                        None => tenderlink::engine::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32)
+                        None => tenderlink::engine::runtime::proposal_packet(&view.engine, &key, height, u64::from(round), valid_round, &value, signer as u32)
                             .map(|(packet, _)| packet)
                             .map_err(|err| format!("the proposal cannot be signed: {err}")),
                     };
@@ -2812,7 +2812,7 @@ static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(u64, u64, [u8; 32], u64)>> = Mute
 
 /// A frame carrying synthetic finalizer `key`'s proposal of `value` at `height` and `round` with
 /// valid round `valid_round`, and the quorum of prevotes for it there that a real proposer
-/// carries with it: D28 takes such a proposal as justified only on that certificate in the same
+/// carries with it: tenderlink takes such a proposal as justified only on that certificate in the same
 /// frame. The prevotes are the synthetic finalizers' that BFT_RECV_VOTE delivered at the valid
 /// round, and the node's own if it sent one there, signed again as it signed it. None when no
 /// prevote at the valid round is known, so the proposal goes as `proposal_packet` sends it.
@@ -2827,7 +2827,7 @@ fn proposal_packet_with_polka(
     signer: u32,
 ) -> Option<Result<Vec<u8>, String>> {
     use tenderlink::engine::{runtime::SentConsensus, CertKind, Frame, Group, Header, Message, Proposal, ProposalContent, Vote, VoteContent, VoteKind, Votes};
-    let config = &view.d28.config;
+    let config = &view.engine.config;
     let id = config.body_id(value);
     let prevote = |signer: u32| VoteContent { height, round: valid_round, kind: VoteKind::Prevote, id: Some(id), signer };
     let mut signed: Vec<(ed25519_zebra::SigningKey, VoteContent)> = Vec::new();
@@ -2859,7 +2859,7 @@ fn proposal_packet_with_polka(
             .map_err(|err| format!("the proposal cannot be signed: {err:?}"))?;
         let groups = [Group { kind: CertKind::Polka { round: valid_round, id }, votes: Votes::Dense(&votes) }];
         let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body: value }), groups: &groups };
-        tenderlink::engine::wire::encode_frame(frame, None, view.d28.limits).map_err(|err| format!("the proposal cannot be encoded: {err:?}"))
+        tenderlink::engine::wire::encode_frame(frame, None, view.engine.limits).map_err(|err| format!("the proposal cannot be encoded: {err:?}"))
     })();
     Some(packet)
 }
@@ -2884,7 +2884,7 @@ fn test_node_finalizer_secret(internal_handle: &NodeHandle) -> [u8; 32] {
 }
 
 fn view_proposer(view: &BftView, height: u64, round: u32) -> Option<usize> {
-    Some(view.d28.config.proposer(height, u64::from(round)))
+    Some(view.engine.config.proposer(height, u64::from(round)))
 }
 
 /// The last engine view the harness saw at each height. A round's proposer, and a finalizer's
@@ -2929,7 +2929,7 @@ fn bft_engine_running() -> bool {
 /// height, waits for it to start; the bound is for a node that never starts it, which the
 /// instruction then reports. Below the activation height BFT is not due, so nothing waits: a wait
 /// there would only let the clock driver move the clock for the instruction. Nor does anything
-/// wait while an import's signing floor holds D28 back: it starts only once the file's TFCs above
+/// wait while an import's signing floor holds tenderlink back: it starts only once the file's TFCs above
 /// the decided chain have loaded, which no wait brings.
 async fn bft_await_start(internal_handle: &NodeHandle) {
     let Some(activation_height) = internal_handle.params.bootstrap.activation_height() else {
@@ -2980,7 +2980,7 @@ fn bft_peer_index(peers: &mut Vec<HarnessBftPeer>, k: u16) -> usize {
     peers.len() - 1
 }
 
-/// Synthetic finalizer `peer`'s identity hello. D28 forgets which peer is which member when it
+/// Synthetic finalizer `peer`'s identity hello. Tenderlink forgets which peer is which member when it
 /// moves to a new height, and a real peer's next hello, which it sends every second, tells it
 /// again; so the harness sends one ahead of everything a synthetic finalizer sends.
 fn bft_hello(peer: &HarnessBftPeer) {
@@ -2997,7 +2997,7 @@ static TEST_BFT_STATUS_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomi
 fn bft_connect_and_ask() {
     let Ok(view) = bft_engine_view() else { return };
     let sequence = TEST_BFT_STATUS_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let Ok(status) = tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view.d28, view.d28.height, view.d28.round, sequence) else { return };
+    let Ok(status) = tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view.engine, view.engine.height, view.engine.round, sequence) else { return };
     let mut peers = TEST_BFT_PEERS.lock().unwrap();
     for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
         if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
@@ -3032,7 +3032,7 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
         }
         bft_hello(peer);
     }
-    // The hello is taken in before the packets, not beside them. D28 reads a peer's control
+    // The hello is taken in before the packets, not beside them. Tenderlink reads a peer's control
     // messages (hellos, statuses, small frames) and its bulk ones (frames over 160 bytes, so every
     // vote and proposal) in turn, so a packet sent with its hello can be read first, and a peer
     // with no seat yet at the engine's height has its packet dropped. A parked decision stops the
@@ -4047,7 +4047,7 @@ pub struct LifeCarry {
     /// beside it.
     #[serde(default)]
     pub wipe_state: bool,
-    /// The driver deletes D28's signing image and its journal before the next life starts, keeping
+    /// The driver deletes tenderlink's signing image and its journal before the next life starts, keeping
     /// the seed and the state.
     #[serde(default)]
     pub drop_signing_image: bool,

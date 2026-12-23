@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated real-zebrad D28 acceptance network (Python 3.11+, standard library).
+"""Isolated real-zebrad tenderlink acceptance network (Python 3.11+, standard library).
 
   python3 bft_network.py selftest
   python3 bft_network.py check --binary /absolute/path/to/zebrad --wallet /absolute/path/to/crosslink-wallet
@@ -32,7 +32,7 @@ header must carry a retained post-restart decision, giving a shared BFT checkpoi
 (not an exhaustive BFT-prefix comparison). A survivor must also observe a NEW
 certificate signed by the restarted finalizer. Full pointers/headers are retained;
 Ed25519 verification is by the real nodes, not independently repeated in Python.
-Startup logs must contain --require-log (default D28), and the restarted boot must
+Startup logs must contain --require-log (default its start line), and the restarted boot must
 restore its decided chain. This finite run is not a liveness or memory proof.
 
 A native debug build can need tens of minutes, including cold shielded-key/prover
@@ -118,7 +118,7 @@ def dump(path, value):
 
 def new_output(path):
     if path is None:
-        return Path(tempfile.mkdtemp(prefix="d28-network-")).resolve()
+        return Path(tempfile.mkdtemp(prefix="tenderlink-network-")).resolve()
     # lexists also refuses a dangling symlink. mkdir(exist_ok=False) closes the race.
     require(not os.path.lexists(path), f"output already exists: {path}")
     require(path.parent.is_dir(), f"output parent must exist: {path.parent}")
@@ -281,7 +281,7 @@ def certificate(pointer):
 
 
 def header_pointer(header_hex):
-    """Decode the existing chain header, not a proposed D28-only wire format."""
+    """Decode the existing chain header, not a proposed Tenderlink-only wire format."""
     require(isinstance(header_hex, str), "raw header is not hex text")
     try:
         raw = bytes.fromhex(header_hex)
@@ -696,7 +696,7 @@ class Network:
         first = self.progress("initial progress", ACTIVATION + 30, 3)
         for node in self.active():
             require(re.search(self.args.require_log, node.text()),
-                    f"node{node.index} did not start the required D28 runtime")
+                    f"node{node.index} did not start the required tenderlink runtime")
             info = node.rpc("getblockchaininfo")
             dump(node.path / "blockchain-info.json", info)
             roster = node.rpc("get_tfl_roster_with_addresses")
@@ -804,7 +804,7 @@ def preflight(args):
     require(args.dilation >= 1, "--dilation must be positive")
     require(all(x > 0 for x in (args.timeout, args.phase_timeout, args.startup_timeout,
                                args.shutdown_grace, args.sample_every, args.max_finality_lag)), "budgets must be positive")
-    require(bool(args.require_log), "--require-log must identify the D28 runtime")
+    require(bool(args.require_log), "--require-log must identify the tenderlink runtime")
     re.compile(args.require_log)
     if args.out is not None:
         args.out = args.out.expanduser().absolute()
@@ -812,7 +812,7 @@ def preflight(args):
         require(args.out.parent.is_dir(), "--out parent must exist")
     args.start_unix = int(time.time())
     template = (HERE / "node0.toml.in").read_text()
-    render(template, args.out or Path("/NEW/d28-check"), 0, args, [])
+    render(template, args.out or Path("/NEW/tenderlink-check"), 0, args, [])
     return template
 
 
@@ -824,7 +824,7 @@ def parse_args(argv=None):
     parser.add_argument("--out", type=Path, help="NEW directory (parent must exist); default new system-temp directory")
     parser.add_argument("--nodes", type=int, default=4, help="equal-stake finalizers (only 4 is supported)")
     parser.add_argument("--port-base", type=int, default=28000, help="five ports/node, stride 10, inside NEW namespace")
-    parser.add_argument("--seed", default="d28-local", help="reproducible transport/finalizer identity seed prefix")
+    parser.add_argument("--seed", default="tenderlink-local", help="reproducible transport/finalizer identity seed prefix")
     parser.add_argument("--target", type=int, default=650, help="minimum final PoW height; may mine beyond it for catch-up")
     parser.add_argument("--dilation", type=int, default=90)
     parser.add_argument("--timeout", type=int, default=3600, help="whole network wall-clock budget (seconds)")
@@ -833,7 +833,7 @@ def parse_args(argv=None):
     parser.add_argument("--shutdown-grace", type=int, default=30)
     parser.add_argument("--sample-every", type=int, default=10, help="PoW blocks between mining samples")
     parser.add_argument("--max-finality-lag", type=int, default=40)
-    parser.add_argument("--require-log", default="D28", help="required D28 startup log regex, on EVERY node")
+    parser.add_argument("--require-log", default="starting tenderlink at BFT height", help="required tenderlink startup log regex, on EVERY node")
     parser.add_argument("--late-finalizer", action="store_true")
     parser.add_argument("--offline-finalizer", action="store_true")
     parser.add_argument("--crash-restart", action="store_true", help="SIGKILL only the owned finalizer at the restart checkpoint")
@@ -877,7 +877,7 @@ def selftest():
                 set_key('[a]\nx=1\nx=2\n', "a", "x", 3)
 
         def test_binary_is_pinned_across_source_replacement(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 root = Path(temp)
                 source = root / "build-output"
                 source.write_bytes(b"first executable")
@@ -901,7 +901,7 @@ def selftest():
                     pow_hash_display(invalid)
 
         def test_output_refusal(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 root = Path(temp)
                 out = new_output(root / "new")
                 sentinel = out / "keep"
@@ -979,7 +979,7 @@ def selftest():
             self.assertEqual(env["HOME"], str(Path("/NEW/home")))
 
         def test_reaped_pid_never_signalled(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 args = parse_args(["run"])
                 node = Node(0, Path(temp), args, time.monotonic() + 2)
                 node.proc = mock.Mock(returncode=0)
@@ -1023,7 +1023,7 @@ def selftest():
                 launch.assert_called_once_with(["/usr/bin/ip", "link", "set", "lo", "up"], check=True)
 
         def test_launch_owns_process_and_preserves_boots(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 args = parse_args(["run", "--binary", "/never/executed"])
                 node = Node(0, Path(temp), args, time.monotonic() + 2)
                 proc = mock.Mock(pid=123456, returncode=0)
@@ -1047,7 +1047,7 @@ def selftest():
                 self.assertTrue((node.path / "boot2.log").exists())
 
         def test_offline_progress_uses_current_survivor_maximum(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 net = Network(parse_args(["run"]), Path(temp), "unused")
                 survivors = [mock.Mock(index=i, proc=object()) for i in range(3)]
                 survivors[0].rpc.side_effect = [{"height": 30}, 500]
@@ -1065,7 +1065,7 @@ def selftest():
 
         def test_restart_witness_requires_new_height_and_correct_signer(self):
             for before, peer_height in ((20, 12), (12, 20)):
-                with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+                with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                     net = Network(parse_args(["run"]), Path(temp), "unused")
                     key = bytes(range(32))
                     source = mock.Mock(index=0, proc=object())
@@ -1099,7 +1099,7 @@ def selftest():
                     self.assertTrue((Path(temp) / "restart-signer.json").is_file())
 
         def test_checkpoint_requires_actual_shared_nonnull_accepted_pointer(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 net = Network(parse_args(["run"]), Path(temp), "unused")
                 prefix = (5).to_bytes(4, "little") + bytes(136) + b"\x24" + bytes(36)
                 vote = bytes([7]) * 32 + (9).to_bytes(8, "little") + (0x80000003).to_bytes(4, "little")
@@ -1124,7 +1124,7 @@ def selftest():
                     net.accepted_checkpoint(ACTIVATION, 9)
 
         def test_sample_late_catchup_orders_finality_before_tip(self):
-            with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
+            with tempfile.TemporaryDirectory(prefix="tenderlink-selftest-") as temp:
                 args = parse_args(["run"])
                 net = Network(args, Path(temp), "unused")
                 seen_finality = []
