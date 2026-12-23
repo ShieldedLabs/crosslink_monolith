@@ -32,7 +32,8 @@ use zebra_chain::serialization::ZcashSerialize;
 use tenderlink::stp::*;
 use tenderlink::native_sockets::*;
 use tenderlink::transport::{
-    service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport, TransportLimits,
+    application_id, service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport,
+    TransportLimits,
 };
 use tenderlink::{SliceWrite, SliceRead};
 use tenderlink::{dbg_panic, dbg_verify};
@@ -2321,6 +2322,7 @@ pub fn sync(
     // it starts (`bft::BftNetwork`).
     // small min keeps the send buffer rate-adaptive (clamp(1s * rate, 512KiB, 256MiB)) instead of a flat 256MiB/conn
     let limits = TransportLimits {
+        application_id: application_id(read_state.network().magic().0),
         max_upload_bytes_per_second: config.network_max_upload_bytes_per_second,
         max_download_bytes_per_second: config.network_max_download_bytes_per_second,
         max_inbound_connections: config.network_max_stp_inbound_connections,

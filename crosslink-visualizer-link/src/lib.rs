@@ -60,8 +60,8 @@
 //!   control calls can be authorized by an allowlist of client keys.
 //! - Application protocol: a pump lists the `magic2` IDs it speaks
 //!   (`NetworkThreadOptions::application_protocols`, src/stp.rs:7748); the default is
-//!   `MAGIC2_APP_CROSSLINK` (src/stp.rs:35), which tenderlink's BFT traffic uses. This
-//!   endpoint uses its own, [STP_APP_PROTOCOL].
+//!   `MAGIC2_APP_CROSSLINK` (src/stp.rs:35). Nodes talk to each other under one ID per network
+//!   (tenderlink's `transport::application_id`). This endpoint uses its own, [STP_APP_PROTOCOL].
 
 use serde::{Deserialize, Serialize};
 use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
@@ -86,7 +86,7 @@ pub const PROTOCOL_VERSION: u32 = 2;
 pub const MAX_MESSAGE_SIZE: usize = 64 << 20;
 
 /// The STP application protocol (`magic2`) of the node's wallet endpoint, distinct from
-/// tenderlink's `MAGIC2_APP_CROSSLINK`.
+/// every ID that nodes use between themselves (tenderlink's `transport::application_id`).
 pub const STP_APP_PROTOCOL: u64 = 0x6c6e_6b31_c2a7_5d93;
 
 /// The TLS server name of the node's self-signed gRPC certificate.

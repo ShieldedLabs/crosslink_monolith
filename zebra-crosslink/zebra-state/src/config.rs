@@ -20,7 +20,7 @@ use crate::{
     service::finalized_state::restorable_db_versions,
     state_database_format_version_in_code, BoxError,
 };
-use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
+use zebra_chain::parameters::{Magic, SlashForkConfig, SlashForkSchedule};
 
 use std::sync::Arc;
 
@@ -272,6 +272,10 @@ pub struct Config {
 /// Lite checkpoint pin: `(height, hash)`. `None` means disabled.
 pub type NetworkCheckpoint = (u32, block::Hash);
 
+/// The magic of the featurenet chain that holds [`featurenet_checkpoint`]. A chain with another
+/// magic has no such block.
+pub const FEATURENET_CHECKPOINT_MAGIC: Magic = Magic(*b"ClT1");
+
 /// The built-in lite checkpoint: a featurenet block, the default for `network_checkpoint`.
 pub fn featurenet_checkpoint() -> NetworkCheckpoint {
     (125202, "000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120".parse().expect("valid checkpoint hash"))
@@ -325,9 +329,8 @@ impl Config {
     /// peer could prove it holds the block and nothing would be downloaded. A checkpoint set in
     /// the config applies on any network, and an explicit disable everywhere.
     pub fn network_checkpoint_for(&self, network: &Network) -> Option<NetworkCheckpoint> {
-        use zebra_chain::parameters::constants::magics;
         match self.network_checkpoint {
-            Some(checkpoint) if checkpoint == featurenet_checkpoint() && network.magic() != magics::CROSSLINK_FEATURENET => None,
+            Some(checkpoint) if checkpoint == featurenet_checkpoint() && network.magic() != FEATURENET_CHECKPOINT_MAGIC => None,
             other => other,
         }
     }

@@ -63,8 +63,8 @@ use std::time::{Duration, Instant};
 
 use shielded_transport_pigeon::pump::{Event, LockfreeEndpoint, RingConfig};
 use shielded_transport_pigeon::stp::{
-    ConnectionKey, Dscp, IdentityKeyPair, NetworkThreadOptions, Pump, RateLimits, STPAddress,
-    new_pump_with_options,
+    ConnectionKey, Dscp, IdentityKeyPair, MAGIC2_APP_CROSSLINK, NetworkThreadOptions, Pump, RateLimits,
+    STPAddress, new_pump_with_options,
 };
 
 #[cfg(feature = "bench")]
@@ -136,8 +136,18 @@ pub fn message_family(first_byte: u8) -> u8 {
 /// header fits with room to spare; the receive side refuses anything bigger.
 pub const MAX_MESSAGE_SIZE: usize = 4 << 20;
 
+/// The STP application ID (`magic2`) of the network with this magic. An STP handshake completes only
+/// between endpoints that share one, so nodes of different networks cannot connect, even when they
+/// learn each other's addresses and share a genesis block. Distinct magics give distinct IDs, none of
+/// them zero, which STP reserves.
+pub const fn application_id(network_magic: [u8; 4]) -> u64 {
+    MAGIC2_APP_CROSSLINK ^ u32::from_le_bytes(network_magic) as u64
+}
+
 #[derive(Debug, Clone)]
 pub struct TransportLimits {
+    /// The only STP application this endpoint speaks: see [`application_id`].
+    pub application_id: u64,
     pub max_message_size: usize,
     pub rings: RingConfig,
     /// Bytes one (peer, channel) outbox may hold before new messages to it are dropped.
@@ -180,6 +190,7 @@ pub struct TransportLimits {
 impl Default for TransportLimits {
     fn default() -> Self {
         Self {
+            application_id: MAGIC2_APP_CROSSLINK,
             max_message_size: MAX_MESSAGE_SIZE,
             rings: RingConfig {
                 send: 1024,
@@ -1022,6 +1033,7 @@ impl NetworkThreadHandle {
             send_buffer_params,
             limits.max_message_size,
             NetworkThreadOptions {
+                application_protocols: vec![limits.application_id],
                 rings: limits.rings.clone(),
                 send_queue_count: Channel::ALL.len(),
                 rate_limits: limits.rate_limits,
@@ -2734,6 +2746,52 @@ mod tests {
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Nodes of random networks all dial each other: every two with the same magic connect, and
+    /// no two with different magics do.
+    #[test]
+    fn nodes_connect_exactly_when_their_network_magics_match() {
+        use rand::Rng;
+        let (seed, mut rng) = fuzz_rng();
+        for round in 0..4 {
+            let first: [u8; 4] = rng.random();
+            // One bit apart, the closest that two magics can be.
+            let mut second = first;
+            second[rng.random_range(0..4)] ^= 1 << rng.random_range(0..8);
+            let networks = [first, second, rng.random()];
+            let magics: Vec<[u8; 4]> = (0..6)
+                .map(|i| if i < 3 { networks[i] } else { networks[rng.random_range(0..3)] })
+                .collect();
+            let nodes: Vec<_> = magics
+                .iter()
+                .map(|&magic| shared_node_with(TransportLimits { application_id: application_id(magic), ..Default::default() }))
+                .collect();
+            let addresses: Vec<STPAddress> = nodes.iter().map(|(_, address)| address.clone()).collect();
+            let mut loops: Vec<Loop> = nodes.iter().map(|(node, _)| Loop::new(node, Consumer::Base)).collect();
+
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut all_connected_at: Option<Instant> = None;
+            // After the last wanted connection, the unwanted ones get two more seconds of handshakes.
+            while all_connected_at.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) {
+                let mut all_connected = true;
+                for (i, node) in loops.iter_mut().enumerate() {
+                    node.tick(NetworkThreadPush { initiate_connections: addresses.clone(), ..Default::default() });
+                    for (j, address) in addresses.iter().enumerate().filter(|&(j, _)| j != i) {
+                        let connected = node.connections.iter().any(|(a, _)| a.connection_key() == address.connection_key());
+                        let same = magics[i] == magics[j];
+                        assert!(same || !connected, "seed {seed}, round {round}: {:?} connected to {:?}", magics[i], magics[j]);
+                        all_connected &= connected || !same;
+                    }
+                }
+                if all_connected && all_connected_at.is_none() {
+                    all_connected_at = Some(Instant::now());
+                }
+                assert!(all_connected_at.is_some() || Instant::now() < deadline,
+                        "seed {seed}, round {round}: nodes of one network did not connect, magics {magics:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
     }
 

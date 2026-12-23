@@ -179,9 +179,9 @@ that test never ends, and its nodes all bind port 23485, so they crash the test 
 2. Packet type 10 is the `HAVE` of section 2, sent to every peer without negotiation, and it
    means validated and incorporated. `WANT` and receive credit are not built. Do not change
    `MAGIC2_APP_CROSSLINK` or renumber the vote types. The magic2 negotiation is a list, so
-   offering `[V2, V1]` is the backwards-compatible route for a future STP-level change; the
-   offered and accepted lists are constants inside the STP crate, so that means changing the
-   crate, not the wrapper.
+   offering `[V2, V1]` is the backwards-compatible route for a future STP-level change. The
+   wrapper sets the list through `NetworkThreadOptions::application_protocols`: one ID, made
+   from the network's magic by `application_id`.
 3. Later and optional: STP reports per-message ACK and loss to the sender as a faster "maybe
    delivered" signal.
 4. NewNet needs no new transport mechanism; it uses its existing request path on the Bulk and

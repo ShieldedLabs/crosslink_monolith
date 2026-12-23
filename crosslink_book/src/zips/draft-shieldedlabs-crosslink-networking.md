@@ -179,6 +179,11 @@ TODO: Cite the STP wire specification.
 
 TODO: Is STP's specification to become a ZIP of its own?
 
+### Network identifier
+
+TODO: The identifier in the handshake that keeps nodes of different networks from connecting. Code:
+`application_id` in `tenderlink/src/transport.rs`.
+
 ## Message types
 
 The first byte of every message selects its family. If its highest bit is 0, the message is a
