@@ -189,6 +189,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
 const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters =
     zcash_primitives::bft::ZcashCrosslinkParameters {
         bootstrap: PROTOTYPE_PARAMETERS.bootstrap,
+        finality_wait: PROTOTYPE_PARAMETERS.finality_wait,
         ..HARNESS_PARAMETERS
     };
 
@@ -6019,7 +6020,7 @@ impl BftRoundsScene {
     }
 }
 
-/// VR3–4. Four finalizers, of one base stake apart from the scene's rank steps, compete for two
+/// VR3–4. Four finalizers, of one base stake apart from the scene's rank stakes, compete for two
 /// seats. A newcomer's bonds on the same branch, more than any of them holds, must not change the
 /// installed voters in the middle of height 1. A tie at the cap is zebra-state's
 /// `a_tie_at_the_roster_cap_seats_the_larger_identity`.
@@ -7169,7 +7170,7 @@ fn crosslink_bft_node_locked_on_a_value_proposes_it_again() {
 fn bft_after_nil_precommit(late_quorum: bool) {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[false, false, true]);
-    // The four stakes differ only by the scene's rank steps, so any three members are a quorum and
+    // The four stakes differ only by the scene's rank stakes, so any three members are a quorum and
     // no two are.
     let stakes: Vec<u64> = scene.member_pub_keys.iter().map(|&(_, stake)| stake).collect();
     assert!(stakes.iter().all(|&left_out| 3 * (scene.total_stake - left_out) > 2 * scene.total_stake));

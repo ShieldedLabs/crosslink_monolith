@@ -393,7 +393,7 @@ impl WriteBlockWorkerTask {
 
     /// Older databases can already be past activation without a stored marker.
     /// Restore or initialize it before BFT starts, even if no new block arrives.
-    pub(crate) fn restore_crosslink_fin(&self) {
+    pub(crate) fn restore_crosslink_fin(&mut self) {
         let db = &self.finalized_state.db;
         fin::load(db);
         let tip = self.non_finalized_state.best_tip_block()
@@ -405,7 +405,7 @@ impl WriteBlockWorkerTask {
     }
 
     /// Rule L3. Return whether L1 may run. A supplied BFT chain has no finality height.
-    fn ensure_initial_fin(&self, best_height: block::Height) -> bool {
+    fn ensure_initial_fin(&mut self, best_height: block::Height) -> bool {
         let bootstrap = self.finalized_state.network().crosslink_parameters().bootstrap;
         let (Some(roster_height), Some(finality_height)) = (bootstrap.roster_height(), bootstrap.finality_height()) else {
             return true;
@@ -415,11 +415,16 @@ impl WriteBlockWorkerTask {
         }
 
         if fin::fin().is_none() {
-            // The bootstrap gap exceeds the reorg limit. Depth finalization has
-            // already committed the best chain's roster block to Zebra's database.
-            let db = &self.finalized_state.db;
             let height = block::Height(roster_height);
-            let hash = db.hash(height).expect("the roster block is beyond the reorg limit at the finality height");
+            // Depth finalization has already committed the roster block where the finality wait is
+            // the reorg limit. On a shorter wait the best chain still holds it, and `fin` must name
+            // a block in the database.
+            let held = self.non_finalized_state.best_chain().and_then(|chain| chain.hash_by_height(height));
+            if let Some(hash) = held {
+                self.handle_crosslink_finalize(hash).expect("the best chain holds the roster block");
+            }
+            let db = &self.finalized_state.db;
+            let hash = db.hash(height).expect("the roster block is finalized at the finality height");
             // Do not publish an activated tip or start BFT without its durable floor.
             fin::advance(db, height, hash).expect("activation requires a durable initial fin");
         }

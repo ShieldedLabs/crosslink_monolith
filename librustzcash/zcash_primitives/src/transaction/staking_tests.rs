@@ -325,7 +325,7 @@ fn kat_staking_json() {
             // up to the signature, then by the BLAKE3 hash of the whole.
             let json = json(action);
             assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"finalizer_signature":[3,"#), "{json}");
-            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "UNRECORDED"); // @Todo: Record.
+            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "6f004c2e2d1c8da36f3146717e84d0e0166e2e296db132c0103ced9cce7af7b5");
             continue;
         }
         assert_eq!(json(action), expected);

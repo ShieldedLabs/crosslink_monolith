@@ -137,7 +137,7 @@ pub enum ParametersBuilderError {
     #[non_exhaustive]
     InsufficientCheckpointCoverage,
 
-    #[error("the Crosslink bootstrap needs an activation height that is a multiple of the staking period, and a finality offset more than the reorg limit above the roster offset")]
+    #[error("the Crosslink bootstrap needs an activation height that is a multiple of the staking period, and a finality offset above the roster offset by more than the finality wait, which is the reorg limit on a network with its own heights")]
     #[non_exhaustive]
     InvalidCrosslinkBootstrap,
 

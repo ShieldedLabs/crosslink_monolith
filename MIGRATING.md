@@ -107,8 +107,8 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 | Network magic in the default build | `ClT1` | `CNi2` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
 | Nightly magic | `CNi1` | `CNi2` | | same file, `CROSSLINK_NIGHTLYNET` |
 | Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261222` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
-| Chain directory name in the wallet app | | `crosslink_nightly_20261222` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261223` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | `crosslink_nightly_20261223` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
@@ -146,7 +146,8 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 |---|---|---|---|---|
 | `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 150 | 2 × period |
 | `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 150, so h1 is 300 | period + window |
-| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 1,151, so h2 is 1,301 | 3 × period / 2 |
+| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 251, so h2 is 401 | 3 × period / 2 |
+| `finality_wait` | h2 − h1 must be more than this many blocks | the reorganization limit | 100, a test value shorter than the reorganization limit | the reorganization limit |
 | `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 24,192 |
 | `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
 | `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
@@ -880,7 +881,7 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 | Subject | Draft says | Code does |
 |---|---|---|
 | Staking period, staking day | `…-staking.md`, `…-finality.md`: 24,192 and 3,456, which are seven days and one day | 150 and 70 in the default (Nightly) build, a short calendar for testing. The draft's values are the commented Featurenet lines. |
-| h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, too close together for the reorganization limit. |
+| h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 401 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, closer together than Nightly's wait of 100 blocks, a test value shorter than the draft's, the reorganization limit. |
 | Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
 | Slash window | `…-slash-forks.md`: 44,928 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |

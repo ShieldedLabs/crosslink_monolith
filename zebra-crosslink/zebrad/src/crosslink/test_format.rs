@@ -1117,6 +1117,8 @@ impl TF {
         let ZcashCrosslinkParameters {
             bc_confirmation_depth_sigma,
             bootstrap,
+            // Read back from the bootstrap (`BftBootstrap::finality_wait`).
+            finality_wait: _,
             staking,
             active_roster_max_n,
         } = *params;
@@ -1669,6 +1671,7 @@ use crate::crosslink::*;
 /// set here. A file with no `SET_PARAMS` is read as `PROTOTYPE_PARAMETERS`, not these.
 pub const HARNESS_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameters {
     bootstrap: BftBootstrap::Supplied,
+    finality_wait: zebra_state::MAX_BLOCK_REORG_HEIGHT,
     // Sigma is pinned here rather than inherited from `PROTOTYPE_PARAMETERS`. The
     // scenes in the test suite are hand-built at specific heights: a TFC carries exactly
     // sigma headers. Inheriting sigma would
@@ -1905,6 +1908,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::SetParams(ZcashCrosslinkParameters {
                 bc_confirmation_depth_sigma: instr.val[0],
                 bootstrap,
+                finality_wait: bootstrap.finality_wait(),
                 staking,
                 active_roster_max_n,
             }))

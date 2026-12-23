@@ -2177,8 +2177,8 @@ impl BftRules {
     /// is the first real decision, and its previous-block pointer is this one.
     ///
     /// None until the chain has the headers (the caller only asks once the tip is at or past the
-    /// finality height, where h1 is finalized-by-depth, so the headers are the same on every
-    /// node).
+    /// finality height, more than the network's `finality_wait` above h1, so that the headers are
+    /// the same on every node).
     fn build_bootstrap_genesis(&self, read_state: &ReadState) -> Option<(TFC, FatPointerToTFC)> {
         let params = &self.params;
         let roster_height = params.bootstrap.roster_height()?;
@@ -4953,8 +4953,8 @@ mod tests {
             let _init = zebra_test::init();
             let bootstrap = host_bootstrap();
             // The fixture opens a checkpointed database with no fin row or BFT decisions.
-            let fixture = HostFixture::with_bootstrap(bootstrap.finality_height().unwrap() + 1, bootstrap);
-            let db = &fixture.writer.finalized_state.db;
+            let mut fixture = HostFixture::with_bootstrap(bootstrap.finality_height().unwrap() + 1, bootstrap);
+            let db = fixture.writer.finalized_state.db.clone();
             let roster = (Height(1), host_pow_block(1).hash());
             assert_eq!(db.crosslink_fin(), Some(roster));
             assert_eq!(crate::new_network::fin::fin(), Some(roster));
