@@ -28,9 +28,9 @@ use crate::config::mining::{default_miner_address, MinerAddressType};
 
 use super::{MinerParams, ShieldedPool::*};
 
-/// PoW test networks can restart a stalled chain, but must still be synchronized.
+/// Mainnet mines only when synchronized on a recent tip. A test network always mines.
 #[test]
-fn mining_requires_sync_but_only_mainnet_requires_a_recent_tip() {
+fn only_mainnet_mining_requires_sync_and_a_recent_tip() {
     use zebra_chain::{chain_sync_status::MockSyncStatus, chain_tip::mock::MockChainTip};
 
     let (tip, sender) = MockChainTip::new();
@@ -52,8 +52,8 @@ fn mining_requires_sync_but_only_mainnet_requires_a_recent_tip() {
             (chrono::Duration::minutes(1), true, true),
             (chrono::Duration::hours(3), true, !network.is_mainnet()),
             (chrono::Duration::days(3650), true, !network.is_mainnet()),
-            (chrono::Duration::minutes(1), false, false),
-            (chrono::Duration::hours(3), false, false),
+            (chrono::Duration::minutes(1), false, !network.is_mainnet()),
+            (chrono::Duration::hours(3), false, !network.is_mainnet()),
         ] {
             sender.send_best_tip_block_time(chrono::Utc::now() - age);
             sync.set_is_close_to_tip(close);
