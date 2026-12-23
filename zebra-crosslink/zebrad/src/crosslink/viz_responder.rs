@@ -56,9 +56,9 @@ const BFT_TIP_MARGIN: usize = 16;
 /// not hold yet; null pointers are left out.
 ///
 /// The [min..max] index extent over a served PoW span covers exactly the TFCs decided over it.
-/// Two extents, not one: the near-tip one (window and frontier pages) and the jump one (backfill
-/// and PoS-jump pages, plus the wanted height, which may sit arbitrarily deep below the tip). A
-/// single extent over both would cover the whole range in between, and its page cap, which cuts
+/// Three extents, not one: the near-tip one (window and frontier pages), the jump one (backfill
+/// and PoS-jump pages) and the wanted height, which may sit arbitrarily deep below either. A
+/// single extent over them would cover the whole range in between, and its page cap, which cuts
 /// the oldest indices, would cut exactly the era that was jumped to. Each is widened by
 /// `BFT_TIP_MARGIN` above and cut to `BFT_PAGE_SIZE` from below, so under pressure the tip lane
 /// keeps moving and a jumped-to era shows the era asked for.
@@ -82,15 +82,12 @@ fn served_tfc_indices(
     if near_tip.is_empty() && chain_len > 0 {
         near_tip_extent = Some((chain_len.saturating_sub(BFT_TIP_MARGIN), chain_len - 1));
     }
-    let mut jump_extent = extent(jump);
-    if let Some(want) = want.filter(|&want| want < chain_len) {
-        jump_extent = Some(jump_extent.map_or((want, want), |(lo, hi)| (lo.min(want), hi.max(want))));
-    }
+    let want_extent = want.filter(|&want| want < chain_len).map(|want| (want, want));
     let mut indices = std::collections::BTreeSet::new();
     if chain_len == 0 {
         return indices;
     }
-    for (lo, hi) in [near_tip_extent, jump_extent].into_iter().flatten() {
+    for (lo, hi) in [near_tip_extent, extent(jump), want_extent].into_iter().flatten() {
         let hi = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
         let lo = lo.max((hi + 1).saturating_sub(BFT_PAGE_SIZE));
         indices.extend(lo..=hi);
@@ -1117,7 +1114,7 @@ mod scene_tests {
             let ctx = format!("case {case_i}: chain_len {chain_len}, near_tip {} pointers, jump {}, want {want:?}", near_tip.len(), jump.len());
 
             assert!(served.iter().all(|&i| i < chain_len), "{ctx}: an index past the chain");
-            assert!(served.len() <= 2 * BFT_PAGE_SIZE, "{ctx}: {} served", served.len());
+            assert!(served.len() <= 2 * BFT_PAGE_SIZE + BFT_TIP_MARGIN + 1, "{ctx}: {} served", served.len());
 
             let want = want.filter(|&w| w < chain_len);
             let known = |p: &[Option<usize>]| p.iter().flatten().copied().collect::<Vec<_>>();
@@ -1135,9 +1132,8 @@ mod scene_tests {
                 restoring += 1;
                 assert!(served.is_empty(), "{ctx}: served {} TFCs no served block points at", served.len());
             }
-            let mut jump_all = jump_known.clone();
-            jump_all.extend(want);
-            for group in [&near_known, &jump_all] {
+            let want_known: Vec<usize> = want.into_iter().collect();
+            for group in [&near_known, &jump_known, &want_known] {
                 let (Some(&lo), Some(&hi)) = (group.iter().min(), group.iter().max()) else { continue };
                 let top = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
                 if top + 1 - lo > BFT_PAGE_SIZE { cut += 1; }
