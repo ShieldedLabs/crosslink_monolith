@@ -704,13 +704,14 @@ pub const ZIP212_GRACE_PERIOD: u32 = 32256;
 
 /// The maximum chain reorganisation depth.
 ///
-/// This threshold determines the maximum length of the best non-finalized chain.
-/// Larger reorganisations would allow double-spends of coinbase transactions.
+/// This threshold determines the maximum length of the best non-finalized chain. A node
+/// finalizes its oldest blocks once the chain grows past it, and follows no reorganisation
+/// deeper than it. It is the value Zebra uses.
 ///
-/// It lives here rather than in the node so that wallets, which must be able to roll
-/// their state back across any reorg the node will accept, derive their rewind depth
-/// from the same value the node enforces.
-pub const MAX_BLOCK_REORG_HEIGHT: u32 = 100 - 1;
+/// It lives here rather than in the node so that the Crosslink bootstrap heights in
+/// `zcash_primitives` are checked against the same value the node enforces.
+pub const MAX_BLOCK_REORG_HEIGHT: u32 = 1000;
+
 /// The number of blocks after which a coinbase output is considered mature and spendable.
 ///
 /// From [§ 7.1.2 of the Zcash Protocol Specification][txnconsensus]:

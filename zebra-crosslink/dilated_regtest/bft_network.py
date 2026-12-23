@@ -65,7 +65,7 @@ import urllib.error
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-STAKING, ROSTER, ACTIVATION = 150, 300, 450
+STAKING, ROSTER, ACTIVATION = 150, 300, 1301
 BOND = 10_000_000
 FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfin[a-z]*1[02-9ac-hj-np-z]+)")
 # The log carries the address twice, bare and as the end of a quoted field, in either order.
@@ -824,7 +824,7 @@ def parse_args(argv=None):
     parser.add_argument("--nodes", type=int, default=4, help="equal-stake finalizers (only 4 is supported)")
     parser.add_argument("--port-base", type=int, default=28000, help="five ports/node, stride 10, inside NEW namespace")
     parser.add_argument("--seed", default="tenderlink-local", help="reproducible transport/finalizer identity seed prefix")
-    parser.add_argument("--target", type=int, default=650, help="minimum final PoW height; may mine beyond it for catch-up")
+    parser.add_argument("--target", type=int, default=1501, help="minimum final PoW height; may mine beyond it for catch-up")
     parser.add_argument("--dilation", type=int, default=90)
     parser.add_argument("--timeout", type=int, default=3600, help="whole network wall-clock budget (seconds)")
     parser.add_argument("--phase-timeout", type=int, default=600, help="individual readiness/progress/funding budget")

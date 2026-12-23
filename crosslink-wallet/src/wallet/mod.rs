@@ -51,7 +51,7 @@ use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, Tx
 pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
 use zcash_proofs::prover::LocalTxProver;
-use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId, MAX_BLOCK_REORG_HEIGHT};
+use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedProtocol};
@@ -4505,7 +4505,11 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     // checkpoints every 8 or 16 blocks and rounding a reorg target down to the nearest
     // checkpoint; a later alternative considered 16/32 blocks and always syncing from the
     // start of one. Choose and document the interval before replacing per-block checkpoints.
-    const REWIND_DISTANCE: u64 = (MAX_BLOCK_REORG_HEIGHT as u64 + 1); // must exceed max reorg height
+    // @Todo: Wallets should follow a reorganization of any depth: rewind to the fork point the node
+    // reports, bounded by the finalized height. The checkpoints below cover one rewind of this
+    // distance, the same as librustzcash's PRUNING_DEPTH. The node follows reorganizations up to
+    // MAX_BLOCK_REORG_HEIGHT deep, and one deeper than this distance needs a rescan, which a restart does.
+    const REWIND_DISTANCE: u64 = 100;
 
     const T_ADDR_RECHECK_WINDOW: u64 = REWIND_DISTANCE;
 
@@ -4539,7 +4543,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     let mut roster: Vec<RosterMember> = Vec::new();
     let mut pow_cache = PoWCache::new(0, genesis_hash);
     // NOTE: checkpoints allow us to reset the tree after a reorg & also create spend anchors.
-    // Retention must exceed the deepest reorg rewind.
+    // Retention must exceed one rewind.
     const CHECKPOINTS_N: usize = (REWIND_DISTANCE + 1) as usize;
     let mut orchard_tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), CHECKPOINTS_N);
     orchard_tree.checkpoint(BlockHeight(0)).unwrap();

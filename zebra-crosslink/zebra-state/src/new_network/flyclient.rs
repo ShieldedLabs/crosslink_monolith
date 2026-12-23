@@ -56,8 +56,8 @@ use crate::{constants::MAX_BLOCK_REORG_HEIGHT, service::finalized_state::ZebraDb
 
 /// Random samples in one proof. A chain of `n` blocks of which only a share `c` of the work past
 /// its fork point was mined gets through with probability at most `(1 - 1/k)^SAMPLES`, where
-/// `k = log(n / SLACK_BLOCKS) / log(1 / c)`. At 200,000 blocks that is about 1 in 300 for
-/// `c = 1/2` and 1 in 100,000 for `c = 1/4`; at 3,500,000 blocks, 1 in 60 and 1 in 4,000. A
+/// `k = log(n / SLACK_BLOCKS) / log(1 / c)`. At 200,000 blocks that is about 1 in 4,500 for
+/// `c = 1/2` and 1 in 80 million for `c = 1/4`; at 3,500,000 blocks, 1 in 200 and 1 in 70,000. A
 /// failed try costs the peer its connection.
 pub const SAMPLES: usize = 60;
 /// The most offsets one request may name: the samples, and one forced for each tree after the
@@ -1126,28 +1126,31 @@ mod tests {
 
     #[test]
     fn download_sources_follow_the_proofs() {
-        let proven = |work, tip_height| PeerState { proven: Some(Proven { work, tip_height, slack: 100 }), ..Default::default() };
-        let view = |offers_proofs, tip_height| PeerView { offers_proofs, tip_height, finalized_height: tip_height.saturating_sub(99) };
-        let (long, short, unasked, silent) = (proven(201, 201), proven(51, 51), PeerState::default(), PeerState { unanswered: 3, ..Default::default() });
+        // Heights in units of the reorg limit, which the thresholds follow.
+        const L: u32 = MAX_BLOCK_REORG_HEIGHT;
+        let proven = |work: u32, tip_height| PeerState { proven: Some(Proven { work: work.into(), tip_height, slack: L.into() }), ..Default::default() };
+        let view = |offers_proofs, tip_height: u32| PeerView { offers_proofs, tip_height, finalized_height: tip_height.saturating_sub(L) };
+        let (long, short, unasked, silent) = (proven(2 * L, 2 * L), proven(L / 2, L / 2), PeerState::default(), PeerState { unanswered: 3, ..Default::default() });
+        let (long_tip, short_tip) = (3 * L, 3 * L / 2);
 
         // A short fork beside a long chain is left out; alone, it is all there is.
-        assert_eq!(download_sources(0, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150))]), [true, false]);
-        assert_eq!(download_sources(0, &[(Some(&short), view(true, 150))]), [true]);
+        assert_eq!(download_sources(0, &[(Some(&long), view(true, long_tip)), (Some(&short), view(true, short_tip))]), [true, false]);
+        assert_eq!(download_sources(0, &[(Some(&short), view(true, short_tip))]), [true]);
         // A peer near our finalized tip is used whatever the proofs say.
-        assert_eq!(download_sources(120, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150)), (None, view(true, 225))]), [true, true, true]);
-        assert_eq!(download_sources(41, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150))]), [true, false]);
+        assert_eq!(download_sources(6 * L / 5, &[(Some(&long), view(true, long_tip)), (Some(&short), view(true, short_tip)), (None, view(true, 9 * L / 4))]), [true, true, true]);
+        assert_eq!(download_sources(short_tip - NEEDS_PROOF_BLOCKS - 1, &[(Some(&long), view(true, long_tip)), (Some(&short), view(true, short_tip))]), [true, false]);
         // A proof that was disowned stands for nothing, and its peer is not waited on.
-        let mut disowned = proven(9000, 300);
+        let mut disowned = proven(90 * L, long_tip);
         disowned.disown();
-        assert_eq!(download_sources(0, &[(Some(&disowned), view(true, 300)), (Some(&short), view(true, 150))]), [false, true]);
+        assert_eq!(download_sources(0, &[(Some(&disowned), view(true, long_tip)), (Some(&short), view(true, short_tip))]), [false, true]);
         // A peer far ahead waits for its proof; one that cannot give any is used only while
         // nobody can.
-        assert_eq!(download_sources(0, &[(Some(&unasked), view(true, 300)), (None, view(false, 300))]), [false, false]);
-        assert_eq!(download_sources(0, &[(Some(&silent), view(true, 300)), (None, view(false, 300))]), [true, true]);
-        assert_eq!(download_sources(0, &[(Some(&long), view(true, 300)), (None, view(false, 300))]), [true, false]);
+        assert_eq!(download_sources(0, &[(Some(&unasked), view(true, long_tip)), (None, view(false, long_tip))]), [false, false]);
+        assert_eq!(download_sources(0, &[(Some(&silent), view(true, long_tip)), (None, view(false, long_tip))]), [true, true]);
+        assert_eq!(download_sources(0, &[(Some(&long), view(true, long_tip)), (None, view(false, long_tip))]), [true, false]);
         // A proof that its peer has outgrown no longer stands for it.
-        assert_eq!(download_sources(0, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 400))]), [true, false]);
-        assert_eq!(download_sources(0, &[(Some(&short), view(false, 400))]), [true]);
+        assert_eq!(download_sources(0, &[(Some(&long), view(true, long_tip)), (Some(&short), view(true, 4 * L))]), [true, false]);
+        assert_eq!(download_sources(0, &[(Some(&short), view(false, 4 * L))]), [true]);
     }
 
     /// `sync_target` and `heavier_fork_height` against a plain reading of their contracts, on
@@ -1164,24 +1167,27 @@ mod tests {
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
         const WORK: u128 = 1000;
+        // Every distance is in units of the reorg limit, which the thresholds follow.
+        const L: u32 = MAX_BLOCK_REORG_HEIGHT;
+        let work_jitter = WORK * u128::from(L) / 2;
         let mut counts: HashMap<&str, u32> = HashMap::new();
 
         for _ in 0..20_000 {
-            let our_finalized_height: u32 = rng.gen_range(0..2_000);
-            let our_tip_height = our_finalized_height + rng.gen_range(0..=MAX_BLOCK_REORG_HEIGHT + 1);
-            let our_work = rng.gen_bool(0.85).then(|| u128::from(our_tip_height) * WORK + rng.gen_range(0..WORK * 50));
+            let our_finalized_height: u32 = rng.gen_range(0..20 * L);
+            let our_tip_height = our_finalized_height + rng.gen_range(0..=L + 1);
+            let our_work = rng.gen_bool(0.85).then(|| u128::from(our_tip_height) * WORK + rng.gen_range(0..work_jitter));
             let n = rng.gen_range(0..=6);
             let owned: Vec<(Option<PeerState>, PeerView)> = (0..n)
                 .map(|_| {
-                    let tip_height = (our_tip_height + rng.gen_range(0..450)).saturating_sub(50);
-                    let view = PeerView { offers_proofs: rng.gen_bool(0.8), tip_height, finalized_height: tip_height.saturating_sub(rng.gen_range(0..=120)) };
+                    let tip_height = (our_tip_height + rng.gen_range(0..9 * L / 2)).saturating_sub(L / 2);
+                    let view = PeerView { offers_proofs: rng.gen_bool(0.8), tip_height, finalized_height: tip_height.saturating_sub(rng.gen_range(0..=6 * L / 5)) };
                     if rng.gen_bool(0.1) {
                         return (None, view);
                     }
                     let mut state = PeerState { unanswered: rng.gen_range(0..=4), ..Default::default() };
                     if rng.gen_bool(0.6) {
-                        let tip = view.finalized_height.saturating_sub(rng.gen_range(0..90));
-                        state.proven = Some(Proven { work: u128::from(tip) * WORK + rng.gen_range(0..WORK * 50), tip_height: tip, slack: u128::from(SLACK_BLOCKS) * WORK });
+                        let tip = view.finalized_height.saturating_sub(rng.gen_range(0..9 * L / 10));
+                        state.proven = Some(Proven { work: u128::from(tip) * WORK + rng.gen_range(0..work_jitter), tip_height: tip, slack: u128::from(SLACK_BLOCKS) * WORK });
                     }
                     if rng.gen_bool(0.12) {
                         state.disown();

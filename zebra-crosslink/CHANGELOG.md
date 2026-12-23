@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
   certificate history's roots by height and its frontier. A 35.x or older database is not opened
   or converted; the node starts a new one and resyncs.
+- A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
+  Bootstrap heights must leave more than 1000 blocks between the roster height and the activation
+  height, so a Nightly chain opens staking at height 150, picks its first roster at 300 and starts
+  BFT at 1,301. A custom test network with a smaller gap does not start. Merge only for a new chain.
 - A block may be 2,000,000 bytes, the Zcash limit, where it was 100,000. A transaction too large to
   parse is reported as larger than the largest block. Merge only for a new chain
   ([#168](https://github.com/ShieldedLabs/crosslink_monolith/issues/168),

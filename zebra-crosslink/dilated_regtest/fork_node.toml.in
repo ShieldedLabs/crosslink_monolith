@@ -20,11 +20,11 @@ max_connections_per_ip = 1
 network = "Regtest"
 peerset_initial_target_size = 25
 
-# No stake is ever placed, so BFT stays off and the chains are proof of work alone.
+# No stake is ever placed, and activation is above both chains, so they are proof of work alone.
 [network.testnet_parameters.crosslink]
 bootstrap_staking_height = 150
 bootstrap_roster_height = 300
-bootstrap_activation_height = 450
+bootstrap_activation_height = 10000
 staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75

@@ -31,7 +31,7 @@ peerset_initial_target_size = 25
 [network.testnet_parameters.crosslink]
 bootstrap_staking_height = 150
 bootstrap_roster_height = 300
-bootstrap_activation_height = 450
+bootstrap_activation_height = 1301
 staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75

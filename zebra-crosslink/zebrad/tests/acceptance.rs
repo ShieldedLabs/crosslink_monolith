@@ -3705,9 +3705,9 @@ async fn has_spending_transaction_ids() -> Result<()> {
 
     tracing::info!("checking indexes of spending transaction ids");
 
-    // Read the last 500 blocks - should be greater than the MAX_BLOCK_REORG_HEIGHT so that
-    // both the finalized and non-finalized state are checked.
-    let num_blocks_to_check = 500;
+    // Read more than the last MAX_BLOCK_REORG_HEIGHT blocks, so that both the finalized and
+    // non-finalized state are checked.
+    let num_blocks_to_check = zebra_state::MAX_BLOCK_REORG_HEIGHT + 100;
     let mut is_failure = false;
     for i in 0..num_blocks_to_check {
         let ReadResponse::Block(block) = read_state

@@ -12,12 +12,12 @@ static BLOCK_LOCATOR_CASES: &[(u32, u32)] = &[
     (1, 0),
     (10, 0),
     (99, 0),
-    (100, 1),
-    (999, 900),
-    (1000, 901),
-    (1001, 902),
-    (2000, 1901),
-    (10000, 9901),
+    (100, 0),
+    (999, 0),
+    (1000, 0),
+    (1001, 1),
+    (2000, 1000),
+    (10000, 9000),
 ];
 
 /// Tests that `find_fork_point` returns the most recent locator entry on the best chain.

@@ -27,7 +27,7 @@ pub const SLOW_START_SHIFT: Height = Height(SLOW_START_INTERVAL.0 / 2);
 /// sized as a defence-in-depth measure against sustained consensus splits.
 //
 // TODO: change to HeightDiff
-pub const MAX_BLOCK_REORG_HEIGHT: u32 = 1000;
+pub use zcash_protocol::consensus::MAX_BLOCK_REORG_HEIGHT;
 
 /// Magic numbers used to identify different Zcash networks.
 pub mod magics {

@@ -699,11 +699,11 @@ Before comparing work, the node needs a branch it can actually switch to.
 The branch must keep fin and fit the rollback limit. The two tests are independent.
 A missing PoW block by itself does not establish a B4 conflict."""
 example = """
-Current tip 249, fin 100, rollback limit 99
+Current tip 1150, fin 100, rollback limit 1000
 
-Fork at 150   replaces  99 blocks   eligible if it wins fork choice
-Fork at 149   replaces 100 blocks   outside rollback capacity
-Fork at 120   replaces 129 blocks   still contains fin
+Fork at 150   replaces 1000 blocks   eligible if it wins fork choice
+Fork at 149   replaces 1001 blocks   outside rollback capacity
+Fork at 120   replaces 1030 blocks   still contains fin
 
 If BFT has decided a shared snapshot at 100, none of those alternatives alone
 forces a B4 stop. Issue #79 concerns the separate deep PoW reorganization policy."""

@@ -2,7 +2,7 @@
 # Time-dilated four-node local Crosslink network: four zebrads peered with each other, nodes 0
 # and 1 running the internal miner, one headless crosslink-wallet per node linked to it over STP
 # (wallet 0 holds the built-in faucet), and a bond from wallet 0 to each node's finalizer placed
-# before the bootstrap roster height, so all four finalize once BFT activates at height 450.
+# before the bootstrap roster height, so all four finalize once BFT activates at height 1301.
 # Needs a built zebrad (cargo build -p zebrad), a built crosslink-wallet (cargo build --bin
 # crosslink-wallet in crosslink-wallet/), curl and jq. macOS and Linux.
 #
@@ -36,7 +36,7 @@ MULT=${MULT:-20}                    # time dilation: chain seconds per real seco
 BOND=10000000                       # 0.1 cTAZ, a power of ten as bonds must be
 SEND=5000000                        # wallet 0 -> wallet 2, before activation
 SEND2=1000000                       # wallet 0 -> wallet 3, after activation
-STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=450
+STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=1301
 SEEDS=("This is node one." "This is node two." "This is node three." "This is node four.")
 # Each node's peer key follows from its seed string alone (zebra-state new_network.rs).
 KEYS=(t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g

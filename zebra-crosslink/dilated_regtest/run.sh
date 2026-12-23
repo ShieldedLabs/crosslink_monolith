@@ -8,7 +8,7 @@
 # The wallet is a separate headless crosslink-wallet linked to node 0 over STP. It holds the
 # built-in faucet (the miner's wallet) and serves the wallet_* JSON-RPCs on WALLET_RPC_PORT.
 #
-#   dilated_regtest/run.sh [TARGET=500]
+#   dilated_regtest/run.sh [TARGET=1351]
 #
 # LOSE_BACKUP=<n> deletes node n's non-finalized backup between the stop and the restart, so that
 # node restarts holding BFT decisions whose snapshots it no longer has. It must resume BFT below
@@ -17,7 +17,7 @@
 # Mining never pauses once stake is placed: an idle tip makes every BFT proposal empty and the
 # round timeouts grow with the round number, so a pause of minutes costs minutes more to recover.
 set -u
-TARGET=${1:-500}
+TARGET=${1:-1351}
 LOSE_BACKUP=${LOSE_BACKUP:-}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT;; esac
@@ -26,7 +26,7 @@ ZEBRAD=$ROOT/target/release-iter/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
 WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/debug/crosslink-wallet}; [ $WIN = 1 ] && WALLET=${WALLET%.exe}.exe
 [ -x "$WALLET" ] || { echo "no crosslink-wallet at $WALLET"; exit 2; }
 WALLET_RPC_PORT=${WALLET_RPC_PORT:-8252}
-BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=450
+BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=1301
 PORT=(8232 8242); PID=(); FAIL=0
 # A run gets three minutes of wall clock, pass or fail. The signal is only handled between
 # commands, so no RPC may outlast the deadline.

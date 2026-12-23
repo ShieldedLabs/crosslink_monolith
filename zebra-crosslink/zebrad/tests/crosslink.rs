@@ -2308,7 +2308,7 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     let next = next_signed_pos(&mut pos_h.clone(), &mut fat_ptr.clone(), &pow[11..14]);
 
     // Advance local fin to pow[0] before branch B falls outside the reorg limit.
-    for _ in 21..108 {
+    for _ in 21..REORG_LIMIT as usize + 9 {
         tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
     }
     gen.next_block(&miner_addr);
@@ -2338,9 +2338,9 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     gen.next_block(&miner_addr);
     tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &common_decision.0.fat_ptr), 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
-    tf.push_instr_expect_pow_chain_length(111 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_pow_chain_length(REORG_LIMIT as usize + 12 + BONDED_SHIFT, 0);
     tf.push_instr_mine_from_template(0);
-    tf.push_instr_expect_pow_chain_length(112 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_pow_chain_length(REORG_LIMIT as usize + 13 + BONDED_SHIFT, 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
     tf.push_instr_restart(false);
@@ -5811,10 +5811,16 @@ fn crosslink_new_bonds_must_be_a_power_of_10() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// How deep a reorganization the node follows.
+const REORG_LIMIT: u32 = zebra_state::MAX_BLOCK_REORG_HEIGHT;
+
+/// The height at which BFT starts under BFT_ROUNDS_PARAMETERS.
+const BFT_ROUNDS_ACTIVATION: u32 = 10 + REORG_LIMIT + 1;
+
 /// Crosslink parameters whose bootstrap a scenario can reach: the roster is the stakes at height
-/// 10, and BFT starts at height 111, the first more than MAX_BLOCK_REORG_HEIGHT above it.
+/// 10, and BFT starts at the first height more than the reorganization limit above it.
 const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
-    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 10, activation_height: 111 },
+    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 10, activation_height: BFT_ROUNDS_ACTIVATION },
     ..HARNESS_PARAMETERS
 };
 
@@ -5838,7 +5844,7 @@ fn bft_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
 /// picked so that the node proposes round r of height 1 exactly when `node_proposes[r]`. Which
 /// member proposes follows from the stakes and keys alone, so it is known before the node runs.
 fn bft_rounds_scene(tf: &mut TF, node_proposes: &[bool]) -> BftRoundsScene {
-    bft_rounds_scene_loading_to(tf, node_proposes, 111)
+    bft_rounds_scene_loading_to(tf, node_proposes, BFT_ROUNDS_ACTIVATION)
 }
 
 /// As `bft_rounds_scene`, generating the same blocks up to BFT activation but loading those
@@ -5929,7 +5935,7 @@ fn bft_rounds_scene_with(
     assert!(height(&gen) < 10, "the bonds land by the roster height");
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
     let mut pow = Vec::new();
-    while height(&gen) < 111 {
+    while height(&gen) < BFT_ROUNDS_ACTIVATION {
         let txs = txs_at(height(&gen) + 1, gen.next_upgrade(), &finalizers);
         let block = gen.next_block_with_txs(&miner, &txs);
         if height(&gen) <= last_loaded {
@@ -6012,7 +6018,7 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
         ..BFT_ROUNDS_PARAMETERS
     };
     let mut tf = TF::new(&params);
-    let mut scene = bft_rounds_with_params(&mut tf, &[], 111, &params);
+    let mut scene = bft_rounds_with_params(&mut tf, &[], BFT_ROUNDS_ACTIVATION, &params);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(1, 0, None, 0);
 
@@ -6097,7 +6103,7 @@ fn fresh_node_behind_its_peers_scene(lapse_millis: u64) -> Vec<u8> {
     /// Decided heights the peer holds above the genesis.
     const DECIDED: u64 = 20;
     /// The last PoW height loaded before the fetch: below activation, above every snapshot's tail.
-    const BEFORE_ACTIVATION: u32 = 100;
+    const BEFORE_ACTIVATION: u32 = BFT_ROUNDS_ACTIVATION - 11;
     const PEER: u64 = 7;
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene_loading_to(&mut tf, &[false], BEFORE_ACTIVATION);
@@ -7024,7 +7030,7 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     );
     let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose");
 
-    // A side chain at heights 112..115 off the scene's tip; its first block is the snapshot.
+    // A side chain of four blocks off the scene's tip; its first block is the snapshot.
     let miner2 = zcash_keys::address::Address::Transparent(
         zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
     );
@@ -7043,13 +7049,13 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     // A prevote for it: the node validated it as Pass, and tenderlink has cached that.
     tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
 
-    // The main chain runs on until committing its height 112 drops the side chain. One block
-    // more publishes the chains as they are after that commit.
+    // The main chain runs on until committing its first block above activation drops the side
+    // chain. One block more publishes the chains as they are after that commit.
     let miner = scene.miner.clone();
-    for _ in 112..=212 {
+    for _ in 0..REORG_LIMIT + 2 {
         tf.push_instr_load_pow(&scene.gen.next_block(&miner), 0);
     }
-    tf.push_instr_expect_pow_chain_length(213, 0);
+    tf.push_instr_expect_pow_chain_length((BFT_ROUNDS_ACTIVATION + REORG_LIMIT + 3) as usize, 0);
 
     // The rest of the roster precommits it, which decides it as the precommit that makes the
     // quorum arrives. The node parks the decision, and its status says so, and the engine waits on
@@ -7073,7 +7079,7 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     tf.push_instr_expect_bft_dropped(true, Some(&side[0].hash()), 0);
     tf.push_instr_expect_node_alive(0);
     tf.push_instr_load_pow(&scene.gen.next_block(&miner), 0);
-    tf.push_instr_expect_pow_chain_length(214, 0);
+    tf.push_instr_expect_pow_chain_length((BFT_ROUNDS_ACTIVATION + REORG_LIMIT + 4) as usize, 0);
 
     test_bytes(tf.write_to_bytes());
 }
@@ -7213,11 +7219,17 @@ mod fuzz;
 #[path = "crosslink/stale_race.rs"]
 mod stale_race;
 
+/// The height at which BFT starts under TWELVE_SEATS_PARAMETERS.
+const TWELVE_SEATS_ACTIVATION: u32 = 20 + REORG_LIMIT + 1;
+
+/// The chain's length, genesis included, once BFT has started under TWELVE_SEATS_PARAMETERS.
+const TWELVE_SEATS_LENGTH: usize = TWELVE_SEATS_ACTIVATION as usize + 1;
+
 /// Crosslink parameters for twelve seats: a dozen funded bonds land by
-/// the roster height, 20, and BFT starts at 121, the first height more than
-/// MAX_BLOCK_REORG_HEIGHT above it.
+/// the roster height, 20, and BFT starts at the first height more than
+/// the reorganization limit above it.
 const TWELVE_SEATS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
-    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 20, activation_height: 121 },
+    bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 20, activation_height: TWELVE_SEATS_ACTIVATION },
     active_roster_max_n: 12,
     ..HARNESS_PARAMETERS
 };
@@ -7297,7 +7309,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     assert!(height(&gen) < 20, "the bonds land by the roster height");
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
     let mut pow = Vec::new();
-    while height(&gen) < 121 {
+    while height(&gen) < TWELVE_SEATS_ACTIVATION {
         let block = gen.next_block(&miner);
         tf.push_instr_load_pow(&block, 0);
         pow.push(block);
@@ -7476,7 +7488,7 @@ fn crosslink_fat_pointer_certificates_are_checked() {
     scene.gen.next_block(&miner);
     let honest_block = point_tip_at_bft(&mut scene.gen, &honest);
     tf.push_instr_load_pow(&honest_block, 0);
-    tf.push_instr_expect_pow_chain_length(123, 0);
+    tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
     tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
 
     // A height-2 proposal citing height 1 by hash, with forged signatures or with a certificate.
@@ -7514,10 +7526,10 @@ fn crosslink_pow_reorg_limit_is_independent_of_bft_conflict() {
     tf.push_instr_load_pow(&extend(&mut best, &miner), 0);
     let other = diagram_fork_miner();
     tf.push_instr_load_pow(&extend(&mut early, &other), 0); // accepted while within the limit
-    for _ in 152..=249 {
+    for _ in 152..=150 + REORG_LIMIT {
         tf.push_instr_load_pow(&extend(&mut best, &miner), 0);
     }
-    // Now a switch at 149 would require replacing 100 blocks. Try a
+    // Now a switch at 149 would require replacing one block more than the limit. Try a
     // previously known fork and a branch discovered only at this point.
     tf.push_instr_load_pow(&extend(&mut early, &other), SHOULD_DEFER); // missing parent
     let third = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([3; 20]));
@@ -7526,7 +7538,7 @@ fn crosslink_pow_reorg_limit_is_independent_of_bft_conflict() {
     tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[snapshot].hash()), 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
-    for _ in 151..=250 {
+    for _ in 151..=151 + REORG_LIMIT {
         tf.push_instr_load_pow(&extend(&mut eligible, &other), 0);
     }
     tf.push_instr_expect_pow_tip(&eligible.tip.hash(), 0);
@@ -7757,14 +7769,14 @@ fn crosslink_fat_pointer_binding_covers_the_signature_list() {
         assert_eq!(copy.hash(), honest_block.hash());
         tf.push_instr_load_pow(copy, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
-        tf.push_instr_expect_pow_chain_length(122, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH, 0);
     }
     tf.push_instr_load_pow(&honest_block, 0);
-    tf.push_instr_expect_pow_chain_length(123, 0);
+    tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
     tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
     for copy in &copies {
         tf.push_instr_load_pow(copy, ANY_OUTCOME);
-        tf.push_instr_expect_pow_chain_length(123, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
         tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
     }
     tf.push_instr_expect_node_alive(0);
@@ -7778,7 +7790,7 @@ struct CertifiedTip {
     honest: FatPointerToTFC,
     /// Two other certificates of the same vote: the nine after the first signer, and all ten.
     other_signers: [FatPointerToTFC; 2],
-    /// The PoW block at height 122 citing `honest`, its commitment over that certificate.
+    /// The PoW block just above activation citing `honest`, its commitment over that certificate.
     honest_block: Arc<Block>,
     /// `honest_block` with each of `other_signers` in place of its certificate, and so the same
     /// header bytes and hash.
@@ -7856,12 +7868,12 @@ fn body_certificate_against_its_commitment(name: &'static str, matches: bool) {
 
     if matches {
         tf.push_instr_load_pow(&copy, 0);
-        tf.push_instr_expect_pow_chain_length(123, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
         tf.push_instr_expect_pow_tip(&tip.honest_block.hash(), 0);
     } else {
         tf.push_instr_load_pow(&copy, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
-        tf.push_instr_expect_pow_chain_length(122, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH, 0);
     }
     tf.push_instr_expect_node_alive(0);
 
@@ -7901,9 +7913,9 @@ fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bo
     } else {
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
     }
-    tf.push_instr_expect_pow_chain_length(122, 0);
+    tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH, 0);
     tf.push_instr_load_pow(&tip.honest_block, 0);
-    tf.push_instr_expect_pow_chain_length(123, 0);
+    tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
@@ -7938,10 +7950,10 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
     tf.push_instr_recv_pow_claimed(claim, &bytes, 0, if bits.is_some() { SHOULD_FAIL } else { 0 });
     if bits.is_some() {
         tf.push_instr_expect_rejection_reason("Failed to deserialize block", 0);
-        tf.push_instr_expect_pow_chain_length(122, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH, 0);
         tf.push_instr_recv_pow(&tip.honest_block, 1, 0);
     }
-    tf.push_instr_expect_pow_chain_length(123, 0);
+    tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
     tf.push_instr_expect_pow_tip(&tip.honest_block.hash(), 0);
     tf.push_instr_expect_node_alive(0);
 
@@ -8749,7 +8761,7 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
         );
         vec![hot_key_tx(upgrade, certificate)]
     };
-    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], 111, &certificate_tx);
+    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], BFT_ROUNDS_ACTIVATION, &certificate_tx);
     assert!(
         3 * (scene.total_stake - scene.node_stake) >= 2 * scene.total_stake,
         "the synthetic finalizers decide without the node",
@@ -8952,7 +8964,7 @@ fn bft_rounds_scene_with_certificate(tf: &mut TF, at: u32, certificate: zcash_pr
     let txs_at = move |height: u32, upgrade: NetworkUpgrade, _: &[u16; 3]| {
         if height == at { vec![hot_key_tx(upgrade, certificate.clone())] } else { Vec::new() }
     };
-    bft_rounds_scene_with_txs(tf, &[true], 111, &txs_at)
+    bft_rounds_scene_with_txs(tf, &[true], BFT_ROUNDS_ACTIVATION, &txs_at)
 }
 
 /// The node co-signs with a new hot key only once a decided BFT block carries the block that
@@ -9096,7 +9108,7 @@ fn old_key_proposal_scene(name: &'static str, at: u32, proposal: RotatingProposa
     let txs_at = move |height: u32, upgrade: NetworkUpgrade, _: &[u16; 3]| {
         if height == at { vec![hot_key_tx(upgrade, certificate.clone())] } else { Vec::new() }
     };
-    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], 111, &txs_at);
+    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], BFT_ROUNDS_ACTIVATION, &txs_at);
     assert_eq!(scene.proposer(1, 0), u64::from(rotating), "the certificate's block leaves the proposer alone");
     let decided = bft_rounds_decisions(&scene, 20, 1);
     let value = bft_proposal_value(&decided[0].1);
@@ -9264,7 +9276,7 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
     assert!(height(&gen) <= 10, "the bonds and certificates land by the roster height");
     let mut pow = Vec::new();
-    while height(&gen) < 111 {
+    while height(&gen) < BFT_ROUNDS_ACTIVATION {
         let block = gen.next_block(&miner);
         tf.push_instr_load_pow(&block, 0);
         pow.push(block);

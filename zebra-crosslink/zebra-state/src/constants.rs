@@ -39,7 +39,7 @@ pub const FINALIZER_COMMISSION_DIVISOR: u64 = 10;
 // pub const MAX_BLOCK_REORG_HEIGHT: u32 = MIN_TRANSPARENT_COINBASE_MATURITY - 1;
 // Note(Sam): Because of Judah's change to MIN_TRANSPARENT_COINBASE_MATURITY we have to change this to be a manual constant.
 //          ---->     pub const MIN_TRANSPARENT_COINBASE_MATURITY: u32 = 2; // @TODO(JUDAH): This is hardcoded so we can spend coinbase transactions before they mature. This is very temporary!
-// Defined in zcash_protocol so the wallet derives its reorg rewind from the same value.
+// Defined in zcash_protocol, so the Crosslink bootstrap heights are checked against the same value.
 pub use zcash_protocol::consensus::MAX_BLOCK_REORG_HEIGHT;
 
 /// The directory name used to distinguish the state database from Zebra's other databases or flat files.

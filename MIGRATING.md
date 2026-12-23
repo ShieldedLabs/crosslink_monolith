@@ -60,7 +60,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Connect a wallet app that is allowed to control the node: put the wallet's STP address or public key in `[stp] control_keys`.
 5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)).
 6. Publish a hot key: send the staking action `PublishHotKey` with `key_version` 1. A finalizer with no published hot key is left off the voting roster, whatever its stake.
-7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1` (970 on the default build).
+7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1` (300 on the default build).
 8. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
 
 ### Block explorer or indexer
@@ -138,9 +138,9 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 
 | Constant | Meaning | Old (Featurenet) | New (Nightly, default build) | Commented Featurenet line on `dev` |
 |---|---|---|---|---|
-| `staking_height` (h0) | First block that may carry a staking action | 20,736 | 300 | 2 × period |
-| `roster_height` (h1) | The stake at this block picks the first voting roster | 34,560 | 970 | 3 × period + window |
-| `activation_height` (h2) | The BFT chain and the staking subsidy start. Blocks at or below it carry a null fat pointer. | 36,288 | 1,100 | 7 × period / 2 |
+| `staking_height` (h0) | First block that may carry a staking action | 20,736 | 150 | 2 × period |
+| `roster_height` (h1) | The stake at this block picks the first voting roster | 34,560 | 300 | 3 × period + window |
+| `activation_height` (h2) | The BFT chain and the staking subsidy start. Blocks at or below it carry a null fat pointer. | 36,288 | 1,301 | 7 × period / 2 |
 | `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 10,368 |
 | `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
 | `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
@@ -155,6 +155,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 
 | Item | Old | New | Where in the repo | What to do |
 |---|---|---|---|---|
+| Deepest reorganization a node follows (`MAX_BLOCK_REORG_HEIGHT`) | 99 blocks | 1,000 blocks | `librustzcash/components/zcash_protocol/src/consensus.rs` | Be able to undo 1,000 blocks. |
 | Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
 | Largest relayed transaction (`MAX_TX_BYTES`) | equals `MAX_BLOCK_BYTES` | equals `MAX_BLOCK_BYTES` | `zebra-crosslink/zebra-state/src/new_network/tx_relay.rs` | Same as above. |
 | Transaction message budget (`TX_MESSAGE_BUDGET`) | 1,048,576 bytes | `MAX_TX_BYTES + 3 + 4` | same file | Only a custom peer needs this. |
@@ -862,14 +863,12 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 | Subject | Draft says | Code does |
 |---|---|---|
 | Staking period, staking day | `…-staking.md`, `…-finality.md`: 10,368 and 3,456 on the test network | 150 and 70 in the default (Nightly) build. The draft's values are the commented Featurenet lines. |
-| h0, h1, h2 | `…-finality.md`: 2P, 3P + D, 7P/2 = 20,736, 34,560, 36,288 | 300, 970, 1,100. With P = 150 and D = 70 the formulas give 300, 520 and 525. |
+| h0, h1, h2 | `…-finality.md`: 2P, 3P + D, 7P/2 = 20,736, 34,560, 36,288 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the formulas give 300, 520 and 525, too close together for the reorganization limit. |
 | Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
 | Slash window | `…-slash-forks.md`: 17,280 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 
 Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
-
-One code comment is out of date: the comment on `VoteNamespace` in `librustzcash/zcash_primitives/src/bft.rs` says that a zero namespace appends nothing to a vote. The function below it, `signed_vote_bytes`, always appends 32 bytes.
 
 ## Planned next: Zebra 8.0.1
 

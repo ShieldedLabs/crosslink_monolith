@@ -2680,7 +2680,7 @@ enum Verdict {
 
 /// Seconds a child may run before it is a hang. Every harness wait is bounded at 30 s, so a run
 /// far past its longest normal time is not still working.
-const CHILD_LIMIT_SECS: u64 = 150;
+const CHILD_LIMIT_SECS: u64 = 600;
 
 /// The longest a new guided input's passes may take, together, for it to join the corpus.
 const GUIDED_KEEP_SECS: f64 = 10.0;

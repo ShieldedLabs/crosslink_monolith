@@ -4,7 +4,7 @@ A two-node Crosslink regtest run under 90x time dilation, as a system test of a 
 funds a wallet, bonds stake to both finalizers, bootstraps BFT from the chain and checks that
 BFT keeps deciding while PoW runs. It exercises the node, the in-node wallet, the light-wallet
 server, tenderlink and the finality rules together, which no unit test does. Its node templates
-pin a short 150-block staking period and the 150/300/450 bootstrap heights, rather than using the
+pin a short 150-block staking period and the 150/300/1301 bootstrap heights, rather than using the
 real-network three-day calendar, and disable the shipped slashfork schedule so the system test
 remains practical.
 
@@ -38,14 +38,14 @@ clock stops its nodes and fails.
    about once in 2.4 seconds of real time however fast blocks arrive, so blocks mined faster
    leave finality behind. It prints a sample of both nodes every 24 blocks.
 5. Kills both nodes, moves their logs aside and starts them again against the same state
-   directories, then mines on to `TARGET` (default 500). The kill is hard, so each node comes
+   directories, then mines on to `TARGET` (default 1351). The kill is hard, so each node comes
    back at its committed height rather than its old tip and re-mines the difference.
 6. Checks both nodes and prints `PASS` or every failed check.
 
 ## What it checks
 
 - Both nodes reach `TARGET` and agree on the tip within two blocks.
-- Node 0 logged the bootstrap at the activation height (450) and neither node reported an
+- Node 0 logged the bootstrap at the activation height (1301) and neither node reported an
   empty roster.
 - No panic, and no `ERROR` line.
   every BFT block it builds.
@@ -64,7 +64,7 @@ clock stops its nodes and fails.
 The dilation applies to the consensus clock and the miner's pacing, all through
 `zebra_debug_time::real_duration`. Tenderlink's request and round timers, transport and the wallet's
 proving time run on real time. In a debug build `generate` takes about three seconds per block, so a
-run to 450 takes some twenty minutes. Node 0's internal miner mines alongside it, at about three
+run to 1301 takes about an hour. Node 0's internal miner mines alongside it, at about three
 blocks a second.
 
 Mining must not pause once stake is placed. While the tip sits within σ of the last final
@@ -82,9 +82,8 @@ round number, so a pause of three minutes has cost seven minutes of BFT recovery
 ## Towards a post-commit system test
 
 - A mining toggle RPC (setting `wallet::GUI_ENABLE_MINE`) lets the run use the internal miner
-  once stake is placed, cutting a run to 450 to a few minutes; a release build cuts the
-  wallet's proving time further. The target is a full run in about two minutes, stopping
-  between heights 300 and 600.
+  once stake is placed, cutting the time to activation; a release build cuts the
+  wallet's proving time further. The target is a full run in about two minutes.
 - A `generate` that returns as soon as the block is submitted, rather than after the template
   round trip, would give the same speedup without a new RPC.
 - The run is a step of every change under the rules in `CRATE_REMOVAL.md`, after the node tests pass

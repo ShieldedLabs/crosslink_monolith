@@ -293,7 +293,7 @@ assumptions = []
 proof = """
 TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
 fail. Writer replay compares the selected tip with the required tip after each admission.
-At tip 249, verify a 99-block switch and two paths outside the rollback limit. A separate
+At tip 1,150, verify a 1,000-block switch and two paths outside the rollback limit. A separate
 model varies the finality floor and evidence of a BFT conflict independently."""
 limitation = """
 The check assumes a tie policy and observes block admissions only. It cannot establish that a

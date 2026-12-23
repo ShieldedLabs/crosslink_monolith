@@ -5,14 +5,14 @@
 # FlyClient proofs (new_network/flyclient.rs) node 3 should take the long chain every time;
 # without them the first chain to arrive wins. Needs a built zebrad and curl.
 #
-#   dilated_regtest/fork_sync.sh [LONG=300] [SHORT=150]
+#   dilated_regtest/fork_sync.sh [LONG=2400] [SHORT=1200]
 #
 # Prints one line, `RESULT: long|short|none ...`, and exits 0 only for `long`.
 # ZEBRAD=<path> runs another build, to compare with one that has no FlyClient.
 # UPGRADE_AT=<height> activates a network upgrade there, inside both chains.
 # SLOT=<0..7> gives a run its own ports and output folder, so several can run at once.
 set -u
-LONG=${1:-300}; SHORT=${2:-150}; SLOT=${SLOT:-0}; RPC=$(( 2 + SLOT ))
+LONG=${1:-2400}; SHORT=${2:-1200}; SLOT=${SLOT:-0}; RPC=$(( 2 + SLOT ))
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out; [ "$SLOT" = 0 ] || OUT=$HERE/out/slot$SLOT
 mkdir -p "$OUT"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W); OUT_TOML=$(cd "$OUT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT; OUT_TOML=$OUT;; esac

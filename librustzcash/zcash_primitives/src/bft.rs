@@ -719,20 +719,22 @@ impl ZcashCrosslinkParameters {
 
 /// Crosslink parameters chosed for prototyping / testing
 ///
-/// `h0` opens staking two periods after genesis. `h1` is the first block after the staking window
-/// in the following period has closed. `h2` is halfway through that same period.
+/// `h0` opens staking, the stake at `h1` picks the first voting roster, and `h2` starts BFT, as
+/// [`BftBootstrap`] describes.
 ///
 /// <div class="warning">No verification has been done on the security or performance of these parameters.</div>
 pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameters {
     bc_confirmation_depth_sigma: 4,
     bootstrap: BftBootstrap::FromChain {
         // The nightly calendar is too short for the derived heights, whose roster and activation
-        // heights fall within the reorg limit of each other. The @Nightly heights give stakers five
-        // staking days (heights 300 to 969) before the roster is fixed, then start BFT. A build
-        // uses either every @Nightly line or every @Featurenet line.
-        staking_height: 300, // @Nightly
-        roster_height: 970, // @Nightly
-        activation_height: 1_100, // @Nightly
+        // heights fall within the reorg limit of each other. The @Nightly heights are the shortest
+        // that leave one staking period to mine and shield the coinbase that funds the first
+        // bonds, one more, with its staking day at its start, to bond and publish hot keys, and
+        // then the first gap wider than the reorg limit. A build uses either every @Nightly line
+        // or every @Featurenet line.
+        staking_height: 150, // @Nightly
+        roster_height: 300, // @Nightly
+        activation_height: 1_301, // @Nightly
         // staking_height: 2 * crate::transaction::STAKING_PERIOD, // @Featurenet
         // roster_height: 3 * crate::transaction::STAKING_PERIOD // @Featurenet
         //     + crate::transaction::STAKING_DAY_WINDOW,
@@ -774,14 +776,13 @@ pub struct TFCHash(pub [u8; 32]);
 
 /// The domain separator a BFT height's votes and proposal chunks are signed under: a cumulative
 /// BLAKE3 hash of the slashforks in effect at that height, and of the strict-quorum rule where it
-/// applies. Its bytes are appended to what is signed, except [VoteNamespace::NIL], which appends
-/// nothing, so a height with neither signs exactly as before vote namespacing. It is computed for
-/// each height and never stored or sent.
+/// applies. Its 32 bytes are appended to what is signed; a height with neither appends
+/// [VoteNamespace::NIL], 32 zero bytes. It is computed for each height and never stored or sent.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VoteNamespace(pub [u8; 32]);
 
 impl VoteNamespace {
-    /// No slashfork and no strict quorum: votes sign their bytes alone.
+    /// No slashfork and no strict quorum.
     pub const NIL: Self = Self([0; 32]);
 
     /// What a prevote or precommit signature covers, under [`VOTE_SIGNATURE_CONTEXT`] through

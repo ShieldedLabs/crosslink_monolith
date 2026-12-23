@@ -34,11 +34,12 @@ use zcash_primitives::bft::{BftHeight64, BlockHeight64};
 
 
 /// Max best-chain blocks served per response. Bounds the startup burst (a fresh GUI
-/// acks 0, which used to request the entire chain). Must comfortably exceed the
-/// non-finalized window (~100) so the always-served [finalized tip..tip] span is
-/// never cut. History below the window is served on demand as the camera reaches
-/// the bottom of loaded coverage (bc_want_below).
+/// acks 0, which used to request the entire chain). Must exceed the non-finalized
+/// window so the always-served [finalized tip..tip] span is never cut. History below
+/// the window is served on demand as the camera reaches the bottom of loaded coverage
+/// (bc_want_below).
 const BC_PAGE_SIZE: u64 = 1024;
+const _: () = assert!(BC_PAGE_SIZE > zebra_state::MAX_BLOCK_REORG_HEIGHT as u64);
 
 /// Max TFCs served per response: a safety cap on the fat-pointer extent.
 /// TFCs are served strictly in sync with the PoW blocks served (the extent
