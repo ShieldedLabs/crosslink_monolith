@@ -1,8 +1,8 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
 - **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `1edafe41982bb2968721c165e3533df54d7bdd3b`.
-- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 1edafe419:<path>` the new one, and `git diff 21782f00f 1edafe419 -- <path>` the change.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `4de04079085d84f17ebc2dddd06114b334376c2e`.
+- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 4de040790:<path>` the new one, and `git diff 21782f00f 4de040790 -- <path>` the change.
 
 Conventions:
 
@@ -921,6 +921,5 @@ Nothing in this file was tested by running a node. It was read from the source.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
 7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
-8. **Test hash.** `kat_staking_json` in `librustzcash/zcash_primitives/src/transaction/staking_kat_tests.rs` has the placeholder `UNRECORDED` for the JSON of a reward conversion, so that JSON has no recorded known answer.
-9. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
-10. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
+8. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
+9. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
