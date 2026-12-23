@@ -213,6 +213,8 @@ ignores.
 | 0x44 | Tip | control | The claim. |
 | 0x45 | Proof request | control | Asks for samples of the claimed chain. |
 | 0x46 | Proof | bulk | The samples. |
+| 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
+| 0x48 | Certificate proof | bulk | The proof, with what it proves. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -230,14 +232,14 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
-0x40 to 0x7F to a peer whose hello does not set bit 0, nor a tip or proof request to one whose hello
-does not set bit 2. A node that has not yet received a peer's hello treats the peer as having no
-capabilities.
+0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
+does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
+has not yet received a peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
 
@@ -554,6 +556,12 @@ peer by more than the slack, except from peers whose tips are near its own, and 
 from a peer that proves a chain conflicting with the node's own finalized chain. The node's fork
 choice (the fork choice of Crosslink: Trailing Finality [^crosslink-finality-fork-choice]) does not
 follow such a chain, even a heavier one.
+
+## Proofs of certificates
+
+TODO: The certificate proof request (type byte 0x47) and certificate proof (type byte 0x48), the two
+chains of certificates they number, and what a receiver checks: `proof_sync.rs` and `proof_threads.rs` in
+`zebra-crosslink/zebra-state/src/new_network/`, and `librustzcash/zcash_primitives/src/bft/proof_input.rs`.
 
 ## Peer identity and handshake
 

@@ -469,8 +469,8 @@ namespace Full
 
 /-- Concrete constants for the 1,024 + 1,024 row fixture in
 `full_fixture_uses_the_predicted_bands`. The final 128-column band
-holds 108 source words and 20 zero words per row. -/
-def shape : Shape := ⟨fun _ => 1024, fun _ => 19564⟩
+holds 102 source words and 26 zero words per row. -/
+def shape : Shape := ⟨fun _ => 1024, fun _ => 19558⟩
 
 def bands : List Band :=
   [⟨false, 0,     16384,        0, 1024⟩, ⟨false, 16384, 2048, 44040192, 1024⟩,
@@ -478,8 +478,8 @@ def bands : List Band :=
    ⟨true,  0,     16384, 16777216, 1024⟩, ⟨true,  16384, 2048, 46137344, 1024⟩,
    ⟨true,  18432,  1024, 49283072, 1024⟩, ⟨true,  19456,  128, 50462720, 1024⟩]
 
-def prediction : Layout := ⟨bands, 51380224, 33554432, 8388608, 2097152, 32768, 32768⟩
-def fixture : Layout := ⟨bands, 51380224, 33554432, 8388608, 2003128, 30194, 30720⟩
+def prediction : Layout := ⟨bands, 51380224, 33554432, 8388608, 2097152, 36864, 36864⟩
+def fixture : Layout := ⟨bands, 51380224, 33554432, 8388608, 2015416, 33330, 36864⟩
 
 theorem safe : Storage shape bands where
   separated := by decide
@@ -510,7 +510,7 @@ theorem same (x : Rows) (t : Top) :
   rw [reconcile, ite_eq_left direct] at h
   exact h
 
-theorem all_rows (x : Rows) (t : Top) (c : Child) {r k : Nat} (hr : r < 1024) (hk : k < 19564) :
+theorem all_rows (x : Rows) (t : Top) (c : Child) {r k : Nat} (hr : r < 1024) (hk : k < 19558) :
     read (overlay fixture t (store shape x prediction.bands)) c r k bands = x c r k := by
   have h := read_final x (guess := prediction) t safe actual (c := c) (r := r) (k := k) hr hk
   rw [reconcile, ite_eq_left direct] at h
@@ -602,8 +602,8 @@ def build (s : Shape) (calls words : Nat) : Option Layout := do
   let lane := (roundUp used) / 64
   return ⟨assigned, multiple used lane, top, start, words, calls, stride⟩
 
-theorem predicted : build Full.shape 32768 2097152 = some Full.prediction := by decide +kernel
-theorem actual : build Full.shape 30194 2003128 = some Full.fixture := by decide +kernel
+theorem predicted : build Full.shape 36864 2097152 = some Full.prediction := by decide +kernel
+theorem actual : build Full.shape 33330 2015416 = some Full.fixture := by decide +kernel
 
 end Compact.Staging.Geometry
 

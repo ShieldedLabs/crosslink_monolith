@@ -38,11 +38,11 @@ fn call<'a>(cv: H<'a>, m: Block<'a>, counter: u64, count: usize, flags: u64) -> 
 }
 
 /// Both roster derivation contexts are public and fit a single block.
-/// The material is 56 bytes for a leaf or 64 for an internal node.
+/// The material is 88 bytes for a leaf or 64 for an internal node.
 pub(super) fn roster<'a>(bytes: &[W<'a>]) -> H<'a> {
     let b = bytes[0].builder();
     let ctx: &[u8] = match bytes.len() {
-        7 => b"crosslink_zkp_epoch 2026-12-18 roster leaf v1",
+        11 => b"crosslink_zkp_epoch 2026-12-18 roster leaf v1",
         8 => b"crosslink_zkp_epoch 2026-12-18 roster node v1",
         _ => unreachable!(),
     };
@@ -59,16 +59,17 @@ pub(super) fn roster<'a>(bytes: &[W<'a>]) -> H<'a> {
     public[26] = ctx.len() as u32;
     public[27] = (CONTEXT | START | END | ROOT) as u32;
     let key = native_blake3::compress(&public).map(u32::to_le_bytes);
-    let cv = constant(b, key.as_flattened().first_chunk().unwrap());
-    let mut m = [b.zero(); 8];
-    m[..bytes.len()].copy_from_slice(bytes);
-    low(call(
-        cv,
-        m,
-        0,
-        bytes.len() * 8,
-        MATERIAL | START | END | ROOT,
-    ))
+    let mut cv = constant(b, key.as_flattened().first_chunk().unwrap());
+    let last = bytes.len().div_ceil(8) - 1;
+    for (j, chunk) in bytes.chunks(8).enumerate() {
+        let mut m = [b.zero(); 8];
+        m[..chunk.len()].copy_from_slice(chunk);
+        let flags = MATERIAL
+            | if j == 0 { START } else { 0 }
+            | if j == last { END | ROOT } else { 0 };
+        cv = low(call(cv, m, 0, chunk.len() * 8, flags));
+    }
+    cv
 }
 
 /// One nonempty chunk with complete blocks. Needed for transcript frames,

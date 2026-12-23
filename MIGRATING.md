@@ -1,8 +1,8 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
 - **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `1edafe41982bb2968721c165e3533df54d7bdd3b`, plus the merge of Zebra 8.0.1 and librustzcash 0.32 on top of it.
-- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 1edafe419:<path>` the new one, and `git diff 21782f00f 1edafe419 -- <path>` the change.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `4de04079085d84f17ebc2dddd06114b334376c2e`, plus the merge of Zebra 8.0.1 and librustzcash 0.32 on top of it.
+- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 4de040790:<path>` the new one, and `git diff 21782f00f 4de040790 -- <path>` the change.
 
 Conventions:
 
@@ -222,6 +222,8 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
+| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. For BLINCS builds. | none |
+| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for | none |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
@@ -483,6 +485,8 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Peer address suffix | `-fCmrBqp` | same | |
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
+| Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads message 0x47 | same file |
+| Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 
@@ -777,7 +781,7 @@ Inputs: the hot key, a context string, a message, a signature. Every hot key of 
 With tag 4 (a key of 48 bytes and a signature of 6,656 after their tags):
 
 1. Check that the key's tag and the signature's tag are both 4, and check both lengths.
-2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 48-byte hot key. The identity and the context string are not signed.
+2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 32-byte identity. The context string is not signed. Two finalizers may have one hot key, so check each vote with the identity of the seat it is counted for.
 3. For anything else, signed bytes = `0x00` ‖ context length (1 byte) ‖ context ‖ message.
 4. Verify the BLINCS signature over the signed bytes with the hot key.
 

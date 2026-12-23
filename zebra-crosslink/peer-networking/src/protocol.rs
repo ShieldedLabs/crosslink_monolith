@@ -19,7 +19,9 @@ pub const PROTOCOL_VERSION: u16 = 1;
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
 /// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
 pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT;
+/// Reads requests for proofs of certificates (0x47), and answers those it has a proof for.
+pub const CAPABILITY_CERTIFICATE_PROOFS: u64 = 1 << 3;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT | CAPABILITY_CERTIFICATE_PROOFS;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -156,8 +158,8 @@ mod tests {
         peer.receive_hello(&hello[1..]).unwrap();
         assert_eq!(
             peer.capabilities(),
-            0b101,
-            "Crosslink and FlyClient"
+            0b1101,
+            "Crosslink, FlyClient and certificate proofs"
         );
         assert_eq!(
             read_hello(&hello[1..]),

@@ -275,10 +275,14 @@ impl<W: Wiring> Builder<W> {
         heads
     }
     fn signature(&mut self, p: &Path) {
-        let msg = self.call(0, 48);
+        let name = match &p.finalizer {
+            Some(finalizer) => &finalizer[..],
+            None => &p.pk[..],
+        };
+        let msg = self.call(0, 8 * name.len());
         let mut j = 0;
-        while j < p.pk.len() {
-            self.sink.fix(msg, 4 + j, p.pk[j]);
+        while j < name.len() {
+            self.sink.fix(msg, 4 + j, name[j]);
             j += 1;
         }
         self.key = p.pk[..4].try_into().unwrap();
@@ -608,8 +612,9 @@ mod tests {
         };
         let key = std::array::from_fn(|_| word());
         let mut paths: Vec<_> = (0..16)
-            .map(|_| Path {
+            .map(|i| Path {
                 pk: std::array::from_fn(|_| word()),
+                finalizer: (i % 2 == 0).then(|| std::array::from_fn(|_| word())),
                 digest: std::array::from_fn(|_| word()),
                 messages: std::array::from_fn(|_| [word(), word()]),
             })

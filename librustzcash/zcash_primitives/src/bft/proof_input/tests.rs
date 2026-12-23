@@ -11,6 +11,7 @@ use crate::bft::{BftHeight64, Certificate, PubKeyID, TFCHash, Vote, CERTIFICATE_
 struct Case<'a> {
     vote: Vote,
     namespace: VoteNamespace,
+    identities: Vec<PubKeyID>,
     keys: Vec<&'a SecretKey>,
     stakes: Vec<u64>,
     signers: Vec<usize>,
@@ -19,16 +20,22 @@ struct Case<'a> {
 impl Case<'_> {
     /// The certificate the signers make.
     fn pointer(&self) -> FatPointerToTFC {
-        let signed_bytes = self.namespace.signed_vote_bytes(&self.vote.to_bytes());
         let certificate = Certificate::from_signers(self.signers.iter().map(|&seat| {
-            // A signer past the roster signs with the key of some member.
-            let key = self.keys[seat % self.keys.len()];
+            // A signer past the roster signs as some member.
+            let member = seat % self.keys.len();
+            let key = self.keys[member];
+            let vote = Vote { validator_address: self.identities[member], ..self.vote.clone() };
+            let signed_bytes = self.namespace.signed_vote_bytes(&vote.to_bytes());
             (seat, TaggedSignature::from(&key.sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap()))
         }))
         .unwrap();
         let mut pointer = FatPointerToTFC::from_parts(self.vote.value, self.vote.height, self.vote.round as u32, certificate);
         pointer.vote_for_block_without_finalizer_public_key.copy_from_slice(&self.vote.to_bytes()[32..]);
         pointer
+    }
+
+    fn roster<'k>(&self, public_keys: &'k [PublicKey]) -> Vec<(PubKeyID, &'k PublicKey, u64)> {
+        (0..public_keys.len()).map(|seat| (self.identities[seat], &public_keys[seat], self.stakes[seat])).collect()
     }
 }
 
@@ -41,6 +48,7 @@ fn reference_batch(case: &Case, pointer: &FatPointerToTFC) -> Batch {
     let rows = case.keys.iter().zip(&case.stakes).enumerate().map(|(seat, (key, &stake))| Seat {
         key: key.public_key().to_bytes()[1..].to_vec(),
         stake,
+        finalizer: case.identities[seat].0,
         signature: pointer.certificate.iter().find(|(position, _)| *position == seat).map(|(_, signature)| signature.as_bytes()[1..].to_vec()),
     });
     Batch {
@@ -67,8 +75,12 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
     eprintln!("seed {seed}");
     let mut rng = StdRng::seed_from_u64(seed);
 
-    const FAULTS: [&str; 8] =
-        ["none", "signature", "genesis", "prevote", "stake of zero", "one key twice", "no quorum", "signer past the roster"];
+    // The first two leave a certificate that a proof can cover, and the next two a signature that
+    // is invalid in one.
+    const FAULTS: [&str; 10] = [
+        "none", "one key twice", "signature", "another member's signature",
+        "genesis", "prevote", "stake of zero", "one identity twice", "no quorum", "signer past the roster",
+    ];
     let pool: Vec<SecretKey> = (0..24).map(|i| SecretKey::derive(Scheme::Blincs, &rng.random(), i).unwrap()).collect();
     let mut seen = [0u32; FAULTS.len()];
     while seen.iter().any(|&count| count < 12) {
@@ -100,20 +112,27 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
                 round: (rng.random::<u32>() >> rng.random_range(1..32)) as i32,
             },
             namespace: VoteNamespace(if rng.random() { rng.random() } else { [0; 32] }),
+            identities: (0..seats).map(|_| PubKeyID(rng.random())).collect(),
             keys,
             stakes: stakes.clone(),
             signers,
         };
+        let mut shared = None;
         match FAULTS[fault] {
             "genesis" => case.vote.height = BftHeight64(0),
             "prevote" => case.vote.typ = false,
             "stake of zero" => case.stakes[rng.random_range(0..seats)] = 0,
-            "one key twice" if seats > 1 => {
+            "one key twice" | "one identity twice" | "another member's signature" if seats == 1 => continue,
+            fault @ ("one key twice" | "one identity twice" | "another member's signature") => {
                 let from = rng.random_range(0..seats);
                 let to = (from + rng.random_range(1..seats)) % seats;
-                case.keys[to] = case.keys[from];
+                if fault == "one identity twice" {
+                    case.identities[to] = case.identities[from];
+                } else {
+                    case.keys[to] = case.keys[from];
+                }
+                shared = Some((from, to));
             }
-            "one key twice" => continue,
             // The signer that makes the quorum is left out.
             "no quorum" => {
                 case.signers = order[..quorum - 1].to_vec();
@@ -124,6 +143,16 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         }
 
         let mut pointer = case.pointer();
+        if FAULTS[fault] == "another member's signature" {
+            // Two members share a hot key, and one's vote stands in the other's seat.
+            let (from, to) = shared.unwrap();
+            let Some(at) = case.signers.iter().position(|&seat| seat == to) else { continue };
+            let vote = Vote { validator_address: case.identities[from], ..case.vote.clone() };
+            let signed_bytes = case.namespace.signed_vote_bytes(&vote.to_bytes());
+            let mut signatures = pointer.certificate.signatures().to_vec();
+            signatures[at] = TaggedSignature::from(&case.keys[from].sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap());
+            pointer.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures).unwrap();
+        }
         if FAULTS[fault] == "signature" {
             let mut signatures = pointer.certificate.signatures().to_vec();
             let one = rng.random_range(0..signatures.len());
@@ -135,7 +164,7 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         }
 
         let public_keys: Vec<PublicKey> = case.keys.iter().map(|key| key.public_key()).collect();
-        let roster: Vec<(&PublicKey, u64)> = public_keys.iter().zip(case.stakes.iter().copied()).collect();
+        let roster = case.roster(&public_keys);
         let ours = statement(
             &pointer.vote_for_block_without_finalizer_public_key,
             pointer.certificate.signer_bitmap(),
@@ -146,12 +175,12 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         let reference = reference_batch(&case, &pointer);
         let context: String = std::format!("{} with {seats} seats", FAULTS[fault]);
         assert_eq!(ours, reference.statement().ok().map(|statement| prover::encode(&statement)), "{context}");
-        assert_eq!(ours.is_some(), fault < 2, "{context}");
+        assert_eq!(ours.is_some(), fault < 4, "{context}");
         assert_eq!(input.is_some(), ours.is_some(), "{context}");
         if let Some(input) = input {
             let read = Batch::parse(&input).unwrap();
             assert_eq!(read, reference, "{context}");
-            assert_eq!(read.check().is_ok(), fault == 0, "{context}");
+            assert_eq!(read.check().is_ok(), fault < 2, "{context}");
         }
         seen[fault] += 1;
     }
@@ -172,12 +201,13 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
                 round: 0,
             },
             namespace: VoteNamespace::NIL,
+            identities: (0..secrets.len()).map(|_| PubKeyID(rng.random())).collect(),
             stakes: std::vec![100_000_000_000; secrets.len()],
             signers: (0..67).collect(),
             keys: secrets.iter().collect(),
         };
         let public_keys: Vec<PublicKey> = case.keys.iter().map(|key| key.public_key()).collect();
-        let roster: Vec<(&PublicKey, u64)> = public_keys.iter().zip(case.stakes.iter().copied()).collect();
+        let roster = case.roster(&public_keys);
         let pointer = case.pointer();
         let statement = statement(
             &pointer.vote_for_block_without_finalizer_public_key,

@@ -144,30 +144,30 @@ pub enum Error {
 /// circuit has it built in (`Vote::identity` in `pq-fat-pointer/statement`).
 pub const BLINCS_VOTE_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 identity v1";
 
-/// What the BLINCS hot key `key` signs for a prevote or precommit whose
-/// `VoteNamespace::signed_vote_bytes` are `signed_vote`: BLAKE3 of `key`, keyed with [`derive`]
-/// under [`BLINCS_VOTE_CONTEXT`] of the namespace (32), the TFC hash (32), the height (u64 LE) and
-/// the round with its precommit bit (u32 LE). `pq-fat-pointer` proves signatures of exactly these
+/// What a BLINCS hot key signs for a prevote or precommit whose `VoteNamespace::signed_vote_bytes`
+/// are `signed_vote`: BLAKE3 of the finalizer's identity (32), keyed with [`derive`] under
+/// [`BLINCS_VOTE_CONTEXT`] of the namespace (32), the TFC hash (32), the height (u64 LE) and the
+/// round with its precommit bit (u32 LE). `pq-fat-pointer` proves signatures of exactly these
 /// bytes, so any change to them leaves a chain's certificates unprovable.
 ///
-/// The finalizer's identity is left out, so where two finalizers publish one hot key, a signature
-/// by it is a vote of either.
-pub fn blincs_vote_message(key: &[u8; BLINCS_PUBLIC_KEY_BYTES], signed_vote: &[u8; 108]) -> [u8; 32] {
+/// Two finalizers may publish one hot key. The identity makes each signature the vote of one of
+/// them. The hot key needs no place here, because BLINCS hashes a message under the public key.
+pub fn blincs_vote_message(signed_vote: &[u8; 108]) -> [u8; 32] {
     let mut material = [0u8; 76];
     material[..32].copy_from_slice(&signed_vote[76..]);
     material[32..].copy_from_slice(&signed_vote[32..76]);
     let mut digest = [0u8; 32];
     derive(BLINCS_VOTE_CONTEXT, &material, &mut digest);
-    blake3_servil_core::convenience::hash_with(blake3_servil_core::Mode::Keyed(&digest), key).into()
+    blake3_servil_core::convenience::hash_with(blake3_servil_core::Mode::Keyed(&digest), &signed_vote[..32]).into()
 }
 
-/// The bytes the BLINCS hot key `key` signs for `message` in `context`: [`blincs_vote_message`]
+/// The bytes a BLINCS hot key signs for `message` in `context`: [`blincs_vote_message`]
 /// for a chain's prevote or precommit, and otherwise the framing of [`context_message`]. The two
 /// never meet: under every context tenderlink and the chain use, the framing is over 32 bytes.
-fn blincs_hot_message(key: &[u8; BLINCS_PUBLIC_KEY_BYTES], context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+fn blincs_hot_message(context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     if context == super::VOTE_SIGNATURE_CONTEXT {
         if let Ok(signed_vote) = message.try_into() {
-            return Some(blincs_vote_message(key, signed_vote).to_vec());
+            return Some(blincs_vote_message(signed_vote).to_vec());
         }
     }
     context_message(context, message)
@@ -398,7 +398,7 @@ impl PublicKey {
             (PublicKey::Blincs(key), Scheme::Blincs) => {
                 let (Ok(sig), Some(bytes)) = (
                     <&[u8; BLINCS_SIGNATURE_BYTES]>::try_from(body),
-                    blincs_hot_message(key, context, message),
+                    blincs_hot_message(context, message),
                 ) else {
                     return false;
                 };
@@ -724,7 +724,7 @@ impl SecretKey {
             }
             #[cfg(any(test, feature = "blincs-signing"))]
             SecretKey::Blincs(key) => {
-                let bytes = blincs_hot_message(&key.public_key, context, message).ok_or(Error::ContextTooLong)?;
+                let bytes = blincs_hot_message(context, message).ok_or(Error::ContextTooLong)?;
                 Ok(Signature::Blincs(key.sign(&bytes)))
             }
         }

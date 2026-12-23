@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use peer_networking::{
     initial_peer, InitialPeer, PeerAction, PeerManager, PeerProtocol, CRYPTO_MAGIC,
-    CAPABILITY_FLYCLIENT,
+    CAPABILITY_CERTIFICATE_PROOFS, CAPABILITY_FLYCLIENT,
     PACKET_TYPE_HELLO, PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
     PACKET_TYPE_WANT_HOLE_PUNCH, PROTOCOL_VERSION,
 };
@@ -48,6 +48,9 @@ mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
 pub mod flyclient;
+mod proof_program;
+pub mod proof_sync;
+mod proof_threads;
 pub mod signing_image;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
@@ -84,8 +87,10 @@ const PACKET_TYPE_FLY_TIP_REQ:       u8 = 0x43;
 const PACKET_TYPE_FLY_TIP:           u8 = 0x44;
 const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
 const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
+const PACKET_TYPE_CERT_PROOF_REQ:    u8 = 0x47;
+const PACKET_TYPE_CERT_PROOF:        u8 = 0x48;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
-const_assert!(PACKET_TYPE_FLY_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
+const_assert!(PACKET_TYPE_CERT_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 // Indexed by the whole type byte, so every byte has an entry.
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -109,6 +114,8 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_FLY_TIP           as usize] = "FLY_TIP";
     names[PACKET_TYPE_FLY_PROOF_REQ     as usize] = "FLY_PROOF_REQ";
     names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
+    names[PACKET_TYPE_CERT_PROOF_REQ    as usize] = "CERT_PROOF_REQ";
+    names[PACKET_TYPE_CERT_PROOF        as usize] = "CERT_PROOF";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -2432,6 +2439,8 @@ pub fn sync(
     let lifetime = block_writer.begin_finality_trace();
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
     block_writer.start_fork_trace(lifetime);
+    let mut proof_threads = proof_threads::start(config, &block_writer.finalized_state.db);
+    let mut proof_requests_to_serve: Vec<(ConnectionKey, proof_sync::Chain, u64)> = Vec::new();
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 
@@ -2731,6 +2740,21 @@ pub fn sync(
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);
         }
+        // Proofs of certificates asked for, under the same backpressure.
+        for (connection_key, chain, index) in proof_requests_to_serve.drain(..) {
+            if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
+                continue;
+            }
+            let Some(packet) = proof_threads.packet(PACKET_TYPE_CERT_PROOF, chain, index) else { continue };
+            let reserved = reserved_send_bytes.entry(connection_key).or_insert(0);
+            let is_synthetic = synthetic_peers.iter().any(|p| p.address.connection_key() == connection_key);
+            if !is_synthetic && network_thread_handle.send_budget(connection_key, Channel::Bulk) < reserved.saturating_add(packet.len() as u64) {
+                deferred_block_responses += 1;
+                continue;
+            }
+            *reserved += packet.len() as u64;
+            bulk_packets_to_send.push((connection_key, packet));
+        }
         if deferred_block_responses > 0 {
             tracing::debug!("NewNet: deferred {deferred_block_responses} block responses: peer send backlog full");
         }
@@ -2884,6 +2908,13 @@ pub fn sync(
         // Discard statuses of disconnected peers
         peers.retain(|connection_key, _| current_connections.iter().any(|(addr, _)| addr.connection_key() == *connection_key));
         fly_peers.retain(|connection_key, _| peers.contains_key(connection_key));
+        packets_to_send.extend(proof_threads.poll(PACKET_TYPE_CERT_PROOF_REQ, || {
+            peers
+                .iter()
+                .filter(|(_, peer)| peer.protocol.capabilities() & CAPABILITY_CERTIFICATE_PROOFS != 0)
+                .map(|(key, peer)| proof_threads::ProofPeer { key: *key, decided_len: peer.their_bft_len, pow_final: peer.their_tree.finalized_height })
+                .collect()
+        }));
 
         let dl_init_floor_passed = std::time::Instant::now() >= last_dl_init + std::time::Duration::from_millis(DL_INIT_WOKEN_MIN_MS);
         if clock() >= next_dl_init || (dl_init_wanted && dl_init_floor_passed) { 'init_dls: {
@@ -4160,6 +4191,19 @@ pub fn sync(
                         continue 'process_packets;
                     }
                 }
+
+            } else if packet_type == PACKET_TYPE_CERT_PROOF_REQ {
+                let Some((chain, index)) = some_or_kill!(proof_sync::read_proof_request(msg), "Malformed CERT_PROOF_REQ") else {
+                    continue 'process_packets;
+                };
+                proof_requests_to_serve.retain(|(key, ..)| *key != connection_key);
+                proof_requests_to_serve.push((connection_key, chain, index));
+
+            } else if packet_type == PACKET_TYPE_CERT_PROOF {
+                let Some(proof) = some_or_kill!(proof_sync::read_proof(msg), "Malformed CERT_PROOF") else {
+                    continue 'process_packets;
+                };
+                proof_threads.on_proof(connection_key, proof);
 
             } else if packet_type == PACKET_TYPE_BFT_STATUS {
                 let Some(their_bft_len) = some_or_kill!(bft_sync::read_bft_status(msg), "Malformed BFT_STATUS") else {

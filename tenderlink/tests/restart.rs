@@ -586,7 +586,7 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
         precommit: 15,
         inc_propose: 5,
         inc_prevote: 2,
-        inc_precommit: 2,
+        inc_precommit: 3,
     };
     let config = if rng.random_bool(0.5) {
         Config::crosslink([42; 32], members, LIMITS.max_body, 10, timeouts)

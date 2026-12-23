@@ -152,6 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- `certificate_prover` and `certificate_verifier` in `[state]`, each the path of the
+  `crosslink-proofs` program: with the first a node proves the certificates of its chain and serves
+  the proofs to peers, and with the second it asks peers for proofs while it syncs and checks them.
+  Both need BLINCS hot keys, and neither decides what a node accepts.
 - `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier
   grind found for the node's seed on the chain. The node
   takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and

@@ -1323,7 +1323,7 @@ impl Certificate {
 
     /// Whether nobody signed.
     pub fn is_empty(&self) -> bool {
-        self.signatures.is_empty()
+        self.signers == [0; SIGNER_BITMAP_LEN]
     }
 
     /// BLAKE2b-256 of the tagged signatures alone, in roster order. The bitmap fixes their count,
@@ -1484,10 +1484,10 @@ impl FatPointerToTFC {
             .collect()
     }
 
-    /// Whether every signature verifies under the hot key of the roster member at its position,
-    /// over that member's vote: `member` gives the identity and hot key at a position, and `None`
-    /// past the roster's end, which fails. Each signs its vote's bytes and the namespace, under
-    /// [`VOTE_SIGNATURE_CONTEXT`].
+    /// Whether somebody signed, and every signer's signature is here and verifies under the hot key
+    /// of the roster member at its position, over that member's vote: `member` gives the identity
+    /// and hot key at a position, and `None` past the roster's end, which fails. Each signs its
+    /// vote's bytes and the namespace, under [`VOTE_SIGNATURE_CONTEXT`].
     pub fn validate_signatures_with<'a>(
         &self,
         vote_namespace: &VoteNamespace,
@@ -1496,6 +1496,11 @@ impl FatPointerToTFC {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
+            return false;
+        }
+        // `votes` pairs signers with signatures and `all` holds of no pairs, so a signer without a
+        // signature would pass unseen.
+        if self.certificate.is_empty() || self.certificate.positions().count() != self.certificate.signatures.len() {
             return false;
         }
         self.votes(member).is_some_and(|votes| {

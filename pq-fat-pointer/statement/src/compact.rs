@@ -1,6 +1,7 @@
 //! V5 public statements and private batches. Keep historical u32 artifacts
 //! out of this API. All public lengths and integers have fixed little-endian
-//! encodings. The signer's vote and BLINCS message have not changed.
+//! encodings. A roster row and a signer's BLINCS message both name the
+//! finalizer, so two finalizers may hold the same hot key and stay apart.
 
 use super::{derive, parent, Check, Context, Hash, Statement, MAX};
 use bincode::Options;
@@ -8,21 +9,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const STATEMENT: usize = 238;
-pub const ROW: usize = 56;
+pub const ROW: usize = 88;
 pub const HINT: usize = 80;
-pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (65 + 6664);
+pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (97 + 6664);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Member {
     pub key: [u8; 48],
     pub stake: u64,
+    pub finalizer: [u8; 32],
 }
 
 impl Member {
     pub fn wire(self) -> [u8; ROW] {
         let mut row = [0; ROW];
         row[..48].copy_from_slice(&self.key);
-        row[48..].copy_from_slice(&self.stake.to_le_bytes());
+        row[48..56].copy_from_slice(&self.stake.to_le_bytes());
+        row[56..].copy_from_slice(&self.finalizer);
         row
     }
 
@@ -30,13 +33,16 @@ impl Member {
         let row: &[u8; ROW] = row.try_into().map_err(|_| "bad member length")?;
         Ok(Self {
             key: row[..48].try_into().unwrap(),
-            stake: u64::from_le_bytes(row[48..].try_into().unwrap()),
+            stake: u64::from_le_bytes(row[48..56].try_into().unwrap()),
+            finalizer: row[56..].try_into().unwrap(),
         })
     }
 }
 
-/// Preserve seat order and duplicate no member. Zero digests extend the
-/// bottom level to the smallest enclosing power of two only.
+/// Preserve seat order and seat no finalizer twice. A second seat of one
+/// finalizer would count its one signature twice. A repeated key is fine.
+/// Zero digests extend the bottom level to the smallest enclosing power of
+/// two only.
 pub fn roster_digest(members: &[Member]) -> Check<Hash> {
     if !(1..=usize::from(MAX)).contains(&members.len()) {
         return Err("unsupported roster length");
@@ -44,8 +50,8 @@ pub fn roster_digest(members: &[Member]) -> Check<Hash> {
     let mut seen = BTreeSet::new();
     let mut level = Vec::with_capacity(members.len().next_power_of_two());
     for m in members {
-        if m.stake == 0 || !seen.insert(m.key) {
-            return Err("zero stake or duplicate key");
+        if m.stake == 0 || !seen.insert(m.finalizer) {
+            return Err("zero stake or duplicate finalizer");
         }
         level.push(derive(
             "crosslink_zkp_epoch 2026-12-18 roster leaf v1",
@@ -98,6 +104,7 @@ pub fn decode(raw: &[u8]) -> Check<Statement> {
 pub struct Seat {
     pub key: Vec<u8>,
     pub stake: u64,
+    pub finalizer: [u8; 32],
     pub signature: Option<Vec<u8>>,
 }
 
@@ -110,6 +117,7 @@ impl Seat {
                 .try_into()
                 .map_err(|_| "bad key length")?,
             stake: self.stake,
+            finalizer: self.finalizer,
         })
     }
 }
@@ -120,22 +128,40 @@ pub struct Batch {
     pub rows: Vec<Seat>,
 }
 
-/// This conversion is for old signed test batches. It never changes a vote
-/// or truncates a stake. The old byte reader stays outside v5 verification.
-impl From<super::Batch> for Batch {
-    fn from(batch: super::Batch) -> Self {
-        Self {
-            context: batch.context,
-            rows: batch
-                .rows
-                .into_iter()
-                .map(|row| Seat {
-                    key: row.key,
-                    stake: u64::from(row.stake),
-                    signature: row.signature,
-                })
-                .collect(),
-        }
+/// One seat with a deterministic, public test key. Never use these keys for
+/// validator signing.
+#[cfg(feature = "fixtures")]
+pub fn fixture_seat(vote: &super::Vote, seat: u16, stake: u64, signs: bool) -> Seat {
+    let seed = |context| blake3::derive_key(context, &seat.to_le_bytes());
+    let secret = pq_blincs::FixtureKey::new(seed("crosslink TEST ONLY fixture seat"));
+    let finalizer = seed("crosslink TEST ONLY fixture finalizer");
+    Seat {
+        key: secret.public().to_vec(),
+        stake,
+        finalizer,
+        signature: signs.then(|| secret.sign(&vote.finalizer_message(&finalizer)).to_vec()),
+    }
+}
+
+/// Two finalizers with a strict quorum only if both sign, as they do.
+#[cfg(feature = "fixtures")]
+pub fn fixture_pair() -> Batch {
+    let vote = super::Vote {
+        namespace: [9; 32],
+        tfc_hash: [42; 32],
+        height: 10,
+        round: super::PRECOMMIT | 2,
+    };
+    let mut bitmap = [0; 32];
+    bitmap[0] = 3;
+    let seat = |i: u16| fixture_seat(&vote, i, u64::from(2 - i) * 0x1_0000_0001, true);
+    Batch {
+        context: Context {
+            vote,
+            seats: 2,
+            bitmap,
+        },
+        rows: vec![seat(0), seat(1)],
     }
 }
 
@@ -180,6 +206,7 @@ impl Batch {
             rows.push(Seat {
                 key: member.key.to_vec(),
                 stake: member.stake,
+                finalizer: member.finalizer,
                 signature,
             });
         }
@@ -224,6 +251,7 @@ impl Batch {
     /// compact proofs need never load this witness.
     pub fn check(&self) -> Check<Statement> {
         let st = self.statement()?;
+        let message = |id| self.context.vote.finalizer_message(id);
         for row in &self.rows {
             if let Some(sig) = &row.signature {
                 let key = row.member()?.key;
@@ -231,7 +259,7 @@ impl Batch {
                     .as_slice()
                     .try_into()
                     .map_err(|_| "bad signature length")?;
-                if !pq_blincs::verify(&key, &self.context.vote.message(&key), sig) {
+                if !pq_blincs::verify(&key, &message(&row.finalizer), sig) {
                     return Err("invalid BLINCS signature");
                 }
             }

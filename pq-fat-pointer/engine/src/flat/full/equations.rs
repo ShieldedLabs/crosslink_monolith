@@ -265,13 +265,7 @@ pub(super) mod tests {
     use pq_statement::compact as wire;
 
     pub fn pair() -> Result<(Statement, Vec<u8>)> {
-        let mut batch = wire::Batch::from(bincode::deserialize::<pq_statement::Batch>(
-            include_bytes!("../../../../lean/tests/vectors/pair.batch"),
-        )?);
-        for row in &mut batch.rows {
-            row.stake *= 0x1_0000_0001;
-        }
-        v5::prove(&batch, None)
+        v5::prove(&wire::fixture_pair(), None)
     }
 
     /// This is an oracle for testing the non-link stages independently.

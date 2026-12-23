@@ -379,13 +379,13 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         ),
         Err(Error::Invalid)
     );
-    let mut noncanonical = bytes.clone();
-    // The discarded legacy finalization-candidate field must canonically be 0.
-    noncanonical[8 + 44 + 2] = 1;
+    let mut too_many_headers = bytes.clone();
+    // The header count follows the version, height, parent hash and history root.
+    too_many_headers[4 + 4 + 32 + 32 + 2] = 1;
     let mut trailing = bytes.clone();
     trailing.push(0);
     for bad_body in [
-        noncanonical,
+        too_many_headers,
         trailing,
         vec![1, 2, 3],
         block(2, 8).zcash_serialize_to_vec().unwrap(),
