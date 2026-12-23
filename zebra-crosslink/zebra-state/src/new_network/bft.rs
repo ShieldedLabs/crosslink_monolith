@@ -17,13 +17,10 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use network_trace::snapshot::{Event as SnapshotEvent, SnapshotTrace};
-use tenderlink::{
-    BftAddressMap, BlockValue, ConsensusCounts,
-    RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
-};
+use tenderlink::{BftAddressMap, BlockValue, SortedRosterMember, TMStatus, TMStatusReason};
 use zcash_primitives::bft::{
     TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
-    ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
+    ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
 use zcash_primitives::block::{
@@ -580,32 +577,6 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
     }
 }
 
-fn note_decided_missing_pow_blocks(bft_state: &TMState) {
-    if bft_is_dropped() {
-        return;
-    }
-    for round in &bft_state.rounds_data {
-        if round.height != bft_state.height {
-            continue;
-        }
-        let (TMStatus::Fail, TMStatusReason::NeedsBlock { hash }) = round.proposal_checked_validity else {
-            continue;
-        };
-        if round.proposal_sigs_n == 0 || round.proposal_sigs_n != round.proposal_sigs.len() {
-            continue;
-        }
-        // Tenderlink's own decision threshold over the active roster.
-        let total_stake: u64 = round.roster.iter().map(|member| member.stake).sum();
-        if total_stake == 0 {
-            continue;
-        }
-        let threshold = tenderlink::decision_threshold(total_stake);
-        if round.counts.yes_precommits >= threshold {
-            promote_requested_block(Hash(hash.0));
-        }
-    }
-}
-
 static RECENCY_STATUS: LazyLock<tokio::sync::watch::Sender<TFLRecencyStatus>> =
     LazyLock::new(|| tokio::sync::watch::channel(TFLRecencyStatus::default()).0);
 
@@ -630,14 +601,10 @@ static PARKED_DECISION_HEIGHT: Mutex<Option<BftHeight64>> = Mutex::new(None);
 /// How many times `restore` has run since this node started, for the recency status.
 static BFT_RESTORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Tenderlink is held back while catching up, for the recency status.
-static TENDERLINK_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// How many distinct conflicting quorums this node has reported, for the recency status.
 static CONFLICTING_QUORUMS_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn publish_tenderlink_held(held: bool) {
-    TENDERLINK_HELD.store(held, std::sync::atomic::Ordering::Relaxed);
     RECENCY_STATUS.send_modify(|status| status.tenderlink_held = held);
 }
 
@@ -1070,49 +1037,6 @@ pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -
     } else {
         decided_block(chain, one_based_height as usize).map(|next| next.previous_block_fat_ptr.clone())
     }
-}
-
-/// The round data tenderlink keeps for an already-decided height, as the live path would have
-/// left it: precommit signatures placed by roster index, counts from the fat pointer, no proposal
-/// signatures and no valid round (-1), since a decision is its block and certificate only.
-fn decided_round_data(
-    block: &TFC,
-    fat_pointer: &FatPointerToTFC,
-    roster: Vec<SortedRosterMember>,
-    voting: &VotingRoster,
-    bft_height: BftHeight64,
-    active_roster_max_n: usize,
-) -> RoundData {
-    let mut round_data = RoundData::EMPTY;
-    round_data.msg_val_sigs = roster
-        .iter()
-        .map(|v| {
-            fat_pointer
-                .signatures
-                .iter()
-                .find(|s| s.pub_key == v.pub_key)
-                .map(|s| s.vote_signature)
-                .unwrap_or([0u8; 64])
-        })
-        .map(|s| {
-            [
-                (ValueId::NIL, TMSig::NIL),
-                (ValueId::from(fat_pointer.points_at_block_hash()), TMSig(s)),
-            ]
-        })
-        .collect();
-    round_data.msg_nil_sigs = vec![[TMSig::NIL; 2]; roster.len()];
-    round_data.roster = roster;
-    round_data.counts.precommits = fat_pointer.signatures.len() as u64;
-    round_data.counts.yes_precommits = fat_pointer.signatures.len() as u64;
-    round_data.proposal_valid_round = -1;
-    round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
-    round_data.proposal_id = ValueId::from(fat_pointer.points_at_block_hash());
-    round_data.height = bft_height;
-    round_data.round = fat_pointer.get_vote_template().round as u32;
-    round_data.vote_namespace = voting.vote_namespace;
-    round_data.active_roster_max_n = active_roster_max_n;
-    round_data
 }
 
 /// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
@@ -1550,10 +1474,10 @@ pub(super) struct BftRunner {
     /// Held until BFT starts (a loaded chain, or the bootstrap genesis); `None` once tenderlink
     /// is spawned, or when this node runs no BFT at all.
     launch: Option<BftLaunch>,
-    /// A bootstrap genesis that has been decided but whose commit has not finished yet, so
+    /// The id of a bootstrap genesis that has been decided but whose commit has not finished yet, so
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
-    pending_bootstrap: Option<PendingBootstrap>,
+    pending_bootstrap: Option<TFCHash>,
     /// A decision whose re-validation failed for a missing block (a reason that may pass later): its snapshot was here when
     /// tenderlink validated the proposal and has been dropped from the non-finalized state since.
     /// The decision is final either way, so it is retried at the start of every tick until the
@@ -1983,27 +1907,6 @@ impl BftRules {
     }
 }
 
-/// The BFT height after the last of `rounds`: where tenderlink starts when it is given them.
-fn height_after(rounds: &[RoundData]) -> BftHeight64 {
-    rounds.last().map_or(BftHeight64(0), |round| round.height.next())
-}
-
-/// The round that decided `height`, as tenderlink holds it: the stored decision, voted on by
-/// `voting`. Its roster is the active one, which is all of a roster tenderlink reads. `None` when
-/// the height is not stored.
-fn stored_round(db: &ZebraDb, voting: &VotingRoster, height: BftHeight64, active_roster_max_n: usize) -> Option<RoundData> {
-    let StoredDecision { block, fat_pointer } = db.bft_decision(BftHeight::try_from(height).ok()?)?;
-    Some(decided_round_data(&block, &fat_pointer, voting.roster.clone(), voting, height, active_roster_max_n))
-}
-
-/// The round that decided `height`, read back for tenderlink when it no longer holds it: a peer
-/// that far behind is still sent the rounds it lacks.
-fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Option<RoundData> {
-    let voting = Arc::clone(BFT_CHAIN.read().unwrap().voting_rosters.get(height.index())?);
-    let db = BFT_DB.read().unwrap();
-    stored_round(db.as_ref()?, &voting, height, active_roster_max_n)
-}
-
 /// The newest decided tip whose decision is stored: what tenderlink follows, read on its own task
 /// (`ClosureToReadDecidedTip`). A live decision publishes it after its row is written and never
 /// lowers it; `restore` replaces it with the chain it rebuilt, while tenderlink is not running.
@@ -2090,7 +1993,7 @@ pub fn push_candidate(block: TFC, fat_pointer: FatPointerToTFC) -> bool {
 }
 
 /// Assumption, kept by `store_decision` and `restore`: a published tip's decision is stored, so
-/// tenderlink can read the tip's round back (`fetch_decided_round`) once it takes the tip.
+/// the TFC and certificate a tip names can be read back from the store.
 const ASSUME_TIP_PUBLISHED_AFTER_ROW: () = ();
 
 /// Assumption, kept by `store_decision`: a decision's row is written before the decision is
@@ -2359,22 +2262,6 @@ fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Resul
     })
 }
 
-/// The rounds tenderlink starts with: those that decided the newest
-/// `RECENT_COMMIT_ROUND_CACHE_LIMIT` heights below `decided_n`, read back from the store as an
-/// older one is read when a peer needs it (`fetch_decided_round`). Those below a round that cannot be read back are left out.
-fn startup_rounds(db: &ZebraDb, voting_rosters: &[Arc<VotingRoster>], decided_n: BftHeight64, active_roster_max_n: usize) -> Vec<RoundData> {
-    let from = decided_n.saturating_sub(tenderlink::RECENT_COMMIT_ROUND_CACHE_LIMIT as u64);
-    // Only the unbroken run ending at the tip: tenderlink's cache is contiguous, and it reads a
-    // round below it back when a peer needs one.
-    let mut rounds: Vec<RoundData> = (from.0..decided_n.0)
-        .rev()
-        .map(BftHeight64)
-        .map_while(|height| stored_round(db, voting_rosters.get(height.index())?, height, active_roster_max_n))
-        .collect();
-    rounds.reverse();
-    rounds
-}
-
 /// Replay relies on this node's prior block validation. Check the stored
 /// pairing, linkage and signatures again before using a live voting roster.
 const ASSUME_REPLAY_ROWS_ARE_THIS_NODES: () = ();
@@ -2442,32 +2329,6 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
     );
 }
 
-/// Reports, loudly, a quorum of precommits tenderlink holds at its height for a value other than
-/// the decision this node already stored there: finalizers precommitted both. Tenderlink takes
-/// the stored decision and moves on, and BFT keeps running: stopping it here would let anyone
-/// holding finalizer keys from the past, which cost nothing once unbonded, stop BFT on every node
-/// catching up. Called just before tenderlink takes the decided heights, while it still holds its
-/// rounds at this height.
-fn note_conflicting_quorum(bft_state: &TMState) {
-    let height = bft_state.height;
-    let stored = {
-        let chain = BFT_CHAIN.read().unwrap();
-        if BftHeight64::from_index(chain.blocks.len()) <= height {
-            return;
-        }
-        let Some(block) = decided_block(&chain, height.index()) else { return };
-        block.blake3_hash()
-    };
-    for round in bft_state.rounds_data.iter().filter(|round| round.height == height && round.proposal_is_certified(&round.roster)) {
-        if round.proposal_id.0 == stored.0 {
-            continue;
-        }
-        let how = format!("tenderlink holds a quorum of precommits in round {} for", round.round);
-        let certificate = tenderlink::round_data_to_fat_pointer(round, &round.roster);
-        report_conflicting_quorum(height, stored, &certificate, &how);
-    }
-}
-
 /// The last TFC height an `import-chain` loads, set before the node starts. D28 starts only above
 /// it: the import decides those heights, and a TFC of this node's own there would race the
 /// file's. Read at each D28 launch, not taken, so a relaunch keeps it.
@@ -2478,13 +2339,6 @@ pub(super) struct ParkedDecision {
     block: TFC,
     fat_pointer: FatPointerToTFC,
     reply: Option<ImportReply>,
-}
-
-/// The genesis bootstrap decided, waiting to be stored (it may park on its snapshot) before
-/// tenderlink starts on it.
-struct PendingBootstrap {
-    genesis: TFC,
-    fat_pointer: FatPointerToTFC,
 }
 
 impl Drop for BftRunner {
@@ -3526,28 +3380,22 @@ impl BftRunner {
         }
     }
 
-    /// Starts tenderlink at the height after the decided tip held in memory, with the newest
-    /// decided rounds that can be read back from the store. False, starting nothing, when there is
-    /// no tip or the tip's own round cannot be read back (every applied decision's row was
-    /// written, so only a read that fails): a later decision publishes a tip that can be.
+    /// Starts tenderlink at the height after the decided tip held in memory. False, starting
+    /// nothing, when there is no tip or the tip's own decision cannot be read back (every applied
+    /// decision's row was written, so only a read that fails): a later decision publishes a tip
+    /// that can be.
     fn start_from_tip(&mut self, block_writer: &WriteBlockWorkerTask) -> bool {
-        let started = {
-            let chain = BFT_CHAIN.read().unwrap();
-            let Some(tip) = chain.tip.clone() else { return false };
-            let db = &block_writer.finalized_state.db;
-            (tip.clone(), startup_rounds(db, &chain.voting_rosters, tip.height.next(), self.rules.params.active_roster_max_n))
-        };
-        let (tip, ingest) = started;
-        // Tenderlink starts at the height after its newest round, so the tip's own must be read.
-        if ingest.last().map(|round| round.height) != Some(tip.height) {
+        let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return false };
+        let db = &block_writer.finalized_state.db;
+        if BftHeight::try_from(tip.height).ok().and_then(|height| db.bft_decision(height)).is_none() {
             tracing::warn!(
-                "crosslink: the decided BFT round at the tip, height {}, cannot be read back from the store; \
+                "crosslink: the BFT decision at the tip, height {}, cannot be read back from the store; \
                  tenderlink starts once a later height is decided",
                 tip.height,
             );
             return false;
         }
-        self.spawn_tenderlink(tip.next_roster.clone(), ingest, tip.next_voting.vote_namespace);
+        self.spawn_tenderlink(tip.next_roster.clone(), tip.height.next(), tip.next_voting.vote_namespace);
         true
     }
 
@@ -3582,7 +3430,7 @@ impl BftRunner {
         );
         match self.store_decision(Source::Tenderlink, &genesis, &fat_pointer, None, read_state, block_writer) {
             Ok(_) => {
-                self.pending_bootstrap = Some(PendingBootstrap { genesis, fat_pointer });
+                self.pending_bootstrap = Some(genesis.blake3_hash());
                 self.finish_bootstrap(block_writer);
             }
             Err(refusal) => tracing::error!("crosslink bootstrap: genesis could not be finalized: {}", refusal.why),
@@ -3597,28 +3445,21 @@ impl BftRunner {
             return;
         }
         // Stored once the chain has a tip; a parked genesis waits for its snapshot.
-        let (tip, genesis_voting) = {
-            let chain = BFT_CHAIN.read().unwrap();
-            let Some(tip) = chain.tip.clone() else { return };
-            // Who decided genesis, as stored with it: the roster `next_voting` gives before
-            // genesis, computed there only.
-            (tip, Arc::clone(chain.voting_rosters.first().expect("a decided tip means genesis is stored")))
-        };
-        let PendingBootstrap { genesis, fat_pointer } = self.pending_bootstrap.take().unwrap();
+        let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return };
+        self.pending_bootstrap = None;
         if tip.height > BftHeight64(0) {
             // More than genesis was decided while it waited: start from the tip as any start does.
             self.start_from_tip(block_writer);
             return;
         }
-        let genesis_round = decided_round_data(&genesis, &fat_pointer, genesis_voting.roster.clone(), &genesis_voting, BftHeight64(0), self.rules.params.active_roster_max_n);
-        self.spawn_tenderlink(tip.next_roster.clone(), vec![genesis_round], tip.next_voting.vote_namespace);
+        self.spawn_tenderlink(tip.next_roster.clone(), tip.height.next(), tip.next_voting.vote_namespace);
     }
 
-    /// Start tenderlink at the height after `ingest` with `roster`, and mark BFT active. Refuses
+    /// Start tenderlink at `initial_height` with `roster`, and mark BFT active. Refuses
     /// an empty roster: BFT height 1's roster is fixed by the stakes at h1, so nothing would ever
     /// change. Dropping the launch on that path is what stops the caller retrying: genesis is
     /// already decided and stored, and `store_decision` refuses to store it twice.
-    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace) {
+    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, initial_height: BftHeight64, vote_namespace: VoteNamespace) {
         if bft_is_suspended() {
             self.spawn_deferred = true;
             publish_tenderlink_held(true);
@@ -3627,7 +3468,7 @@ impl BftRunner {
         if roster.is_empty() {
             tracing::error!(
                 "BFT height {} has an empty roster: no stake was bonded by the bootstrap roster height ({:?}). BFT will not run on this chain.",
-                height_after(&ingest), self.rules.params.bootstrap,
+                initial_height, self.rules.params.bootstrap,
             );
             self.launch = None;
             return;
@@ -3649,7 +3490,6 @@ impl BftRunner {
         if self.launch.is_none() {
             return;
         }
-        let initial_height = height_after(&ingest);
         // D28 does not know the heights an `import-chain` is still loading
         // (`IMPORT_SIGNING_FLOOR`): a vote of its own at one of them could race the import's. It
         // starts only above them.
@@ -3876,65 +3716,6 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
         conflicts: CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().map(|(conflict, _)| conflict.clone()).collect(),
     });
-}
-
-fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
-    let now_utc = chrono::Utc::now().timestamp();
-    let mut finalizer_statuses = Vec::<(PubKeyID, FinalizerRecencyStatus)>::new();
-
-    for round in &bft_state.rounds_data {
-        let is_my_height = round.height == bft_state.height;
-
-        // The vote arrays are sized to the *active* roster (the top `active_roster_max_n` by
-        // stake); members past that have no slot.
-        let active_n = round.msg_val_sigs.len().min(round.msg_nil_sigs.len());
-        for (roster_i, member) in round.roster.iter().take(active_n).enumerate() {
-            let st = if let Some(v) = finalizer_statuses.iter_mut().find(|(key, _st)| *key == member.pub_key) {
-                v
-            } else {
-                let last_i = finalizer_statuses.len();
-                finalizer_statuses.push((member.pub_key, FinalizerRecencyStatus::default()));
-                &mut finalizer_statuses[last_i]
-            };
-
-            // Simple (not weighted) counts.
-            let cs = ConsensusCounts::from(&(round.msg_val_sigs[roster_i], round.msg_nil_sigs[roster_i], 1, round.proposal_id));
-            if cs.anys > 0 && is_my_height {
-                st.1.no_yes_votes_in_my_height[0][0] += cs.nil_prevotes;
-                st.1.no_yes_votes_in_my_height[0][1] += cs.yes_prevotes;
-                // There are no explicit nil precommits.
-                st.1.no_yes_votes_in_my_height[1][0] += cs.precommits.saturating_sub(cs.yes_precommits);
-                st.1.no_yes_votes_in_my_height[1][1] += cs.yes_precommits;
-                st.1.highest_round_vote = st.1.highest_round_vote.max(round.round);
-            }
-
-            if member.pub_key == bft_state.my_pub_key {
-                st.1.last_direct_connection_utc = Some(now_utc);
-            } else {
-                let utc = bft_key_address_map.last_packet_utcs.get(&member.pub_key);
-                st.1.last_direct_connection_utc = st.1.last_direct_connection_utc.max(utc.copied());
-            }
-        }
-    }
-
-    TFLRecencyStatus {
-        now_utc,
-        my_height: bft_state.height,
-        my_round: bft_state.round,
-        my_step: match bft_state.step {
-            TMStep::Propose => 0,
-            TMStep::Prevote => 1,
-            TMStep::Precommit => 2,
-        },
-        my_locked_round: bft_state.locked_value_round.1,
-        my_valid_round: bft_state.valid_value_round.1,
-        finalizer_statuses,
-        parked_decision_height: *PARKED_DECISION_HEIGHT.lock().unwrap(),
-        bft_restores: BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed),
-        tenderlink_held: TENDERLINK_HELD.load(std::sync::atomic::Ordering::Relaxed),
-        conflicting_quorums: CONFLICTING_QUORUMS_SEEN.load(std::sync::atomic::Ordering::Relaxed),
-        conflicts: CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().map(|(conflict, _)| conflict.clone()).collect(),
-    }
 }
 
 #[cfg(test)]
@@ -4701,7 +4482,7 @@ mod tests {
                 assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(0)));
                 assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_none());
                 assert_eq!(fixture.writer.finalized_state.db.bft_pending(),
-                    Some((BftHeight(0), fixture.runner.pending_bootstrap.as_ref().unwrap().genesis.blake3_hash())));
+                    Some((BftHeight(0), fixture.runner.pending_bootstrap.unwrap())));
                 assert!(fixture.writer.finalized_state.db.test_sequence_number() > before_rows);
             }
             fixture.aggregate(1, Some(host_stakes(37)));

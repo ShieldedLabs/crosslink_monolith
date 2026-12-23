@@ -568,7 +568,8 @@ impl World<'_> {
 /// in a crash, which no rule of the protocol survives.
 fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
     let n = rng.random_range(4..=LIMITS.max_members);
-    let weights: Vec<u64> = (0..n).map(|_| rng.random_range(1..=9)).collect();
+    let heaviest = [1, 9, 1 << rng.random_range(4..=56)][rng.random_range(0..3)];
+    let weights: Vec<u64> = (0..n).map(|_| rng.random_range(1..=heaviest)).collect();
     let keys: Vec<SigningKey> = (0..n)
         .map(|i| SigningKey::from([i as u8 + 1; 32]))
         .collect();
@@ -596,6 +597,13 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
     .unwrap();
 
     let total: u64 = weights.iter().sum();
+    // The host checks a certificate against `decision_threshold` and the engine
+    // decides by `quorum`: a gap between them decides what no other node accepts.
+    let least = tenderlink::decision_threshold(total);
+    assert!(
+        config.quorum(least) && !config.quorum(least - 1),
+        "weights {weights:?}: the host takes {least} as the least quorum"
+    );
     let mut faulty = vec![false; n];
     let mut faulty_weight = 0;
     let mut order: Vec<usize> = (0..n).collect();

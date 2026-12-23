@@ -5934,7 +5934,7 @@ fn crosslink_bft_round_decides_the_nodes_proposal() {
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
 
     for k in finalizers {
         tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL | TF_BFT_PRECOMMIT, 1, 0, &[0; 32], 0);
@@ -6134,7 +6134,7 @@ fn crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided()
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
 
     for decision in &decided {
         push_scene_decision(&mut tf, decision, 0);
@@ -6353,7 +6353,7 @@ fn finalizer_restarting_mid_round_scene(test_name: &'static str, restart: bool) 
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
 
     if restart {
         tf.push_instr_restart(true);
@@ -6747,7 +6747,7 @@ fn crosslink_bft_votes_under_the_wrong_namespace_do_not_count() {
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), SHOULD_FAIL);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), SHOULD_FAIL);
     tf.push_instr_expect_bft_sent(1, 1, 0, None, SHOULD_FAIL);
 
     test_bytes(tf.write_to_bytes());

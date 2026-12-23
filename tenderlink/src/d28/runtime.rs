@@ -1946,7 +1946,7 @@ impl Network {
         let connected: std::collections::HashSet<PubKeyID> = self.peers.iter().filter_map(|peer| peer.public).collect();
         for peer in &self.peers {
             if let Some(public) = peer.public {
-                self.addresses.insert(&connected, &public, &peer.address, None);
+                self.addresses.insert(&connected, &public, &peer.address);
                 self.addresses
                     .last_packet_utcs
                     .insert(public, peer.last_packet_utc);

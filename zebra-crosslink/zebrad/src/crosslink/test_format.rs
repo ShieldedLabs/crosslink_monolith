@@ -9,9 +9,10 @@ use zerocopy_derive::*;
 
 use zcash_primitives::bft::*;
 use zcash_primitives::transaction::TxId;
-pub use tenderlink::TMStep;
-/// For writers of BFT_RECV_PACKET payloads and of expectations that turn on the quorum.
-pub use tenderlink::{decision_threshold, id_hello_packet, proposal_chunk_packets, status_packet_needing_everything, vote_packet, ValueId};
+/// The step an `EXPECT_BFT_STEP` names.
+pub use tenderlink::d28::Step as BftStep;
+/// For writers of expectations that turn on the quorum.
+pub use tenderlink::decision_threshold;
 
 /// The engine as the harness reads it: where it is, and what it signs under there.
 #[derive(Clone, Debug)]
@@ -130,9 +131,12 @@ pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) 
     finalizer_key_from_node_secret(&test_finalizer_secret(seed))
 }
 
+/// How many bytes of a proposal's value each bit of a `BFT_RECV_PROPOSAL`'s chunk mask covers.
+pub const TF_PROPOSAL_CHUNK_SIZE: usize = 990;
+
 /// The id tenderlink gives a proposal of `value`.
 pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
-    tenderlink::value_id_of(&HashKeys::default(), value).0
+    HashKeys::default().value_id.hash(value)
 }
 
 /// The finalizer that proposes at `height` and `round` when the roster is `members` (finalizer
@@ -1027,7 +1031,7 @@ impl TF {
         self.push_instr_ex(TFInstr::BFT_RECV_VOTE, flags, data, [u64::from(finalizer) | bits, bft_height_round(height, round)])
     }
 
-    /// `chunk_mask` 0 sends every chunk; `valid_round` is -1 for none.
+    /// `chunk_mask` has a bit for each [`TF_PROPOSAL_CHUNK_SIZE`] bytes of `value`; 0 sends every chunk; `valid_round` is -1 for none.
     pub fn push_instr_bft_recv_proposal(&mut self, finalizer: u16, height: u64, round: u32, valid_round: i64, chunk_mask: u32, value: &[u8], flags: u32) {
         let valid_round = u64::try_from(valid_round + 1).unwrap_or(0) & 0xffff;
         let val0 = u64::from(finalizer) | valid_round << 16 | u64::from(chunk_mask) << 32;
@@ -1039,11 +1043,12 @@ impl TF {
     }
 
     /// `step` is `None` for any step.
-    pub fn push_instr_expect_bft_step(&mut self, height: u64, round: u32, step: Option<tenderlink::TMStep>, flags: u32) {
+    pub fn push_instr_expect_bft_step(&mut self, height: u64, round: u32, step: Option<BftStep>, flags: u32) {
         let step = match step {
-            Some(tenderlink::TMStep::Propose) => 0,
-            Some(tenderlink::TMStep::Prevote) => 1,
-            Some(tenderlink::TMStep::Precommit) => 2,
+            Some(BftStep::Propose) => 0,
+            Some(BftStep::Prevote) => 1,
+            Some(BftStep::Precommit) => 2,
+            Some(BftStep::PreRound | BftStep::Decided) => panic!("the format has no code for {step:?}"),
             None => TF_BFT_ANY_STEP,
         };
         self.push_instr_ex(TFInstr::EXPECT_BFT_STEP, flags, &[0; 0], [height, u64::from(round) << 8 | step])
@@ -1993,7 +1998,7 @@ pub(crate) async fn handle_instr(
                     TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), view.d28.config.body_id(&value)));
                     // A D28 proposal travels whole, so one that a chunk mask leaves short of a
                     // chunk does not arrive.
-                    let chunks_n = tenderlink::proposal_chunks_n(value.len());
+                    let chunks_n = value.len().div_ceil(TF_PROPOSAL_CHUNK_SIZE);
                     let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
                     let signer = roster_index(&view.roster, &key).unwrap_or(usize::MAX);
                     // i64 to u64: no valid round is negative.
