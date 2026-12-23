@@ -405,7 +405,7 @@ mod finalizer_address_tests {
             .zcash_deserialize_into()
             .unwrap();
         block.transactions.push(Arc::new(Transaction::test_v7_with_staking(
-            NetworkUpgrade::Nu8,
+            NetworkUpgrade::Crosslink,
             Vec::new(),
             Vec::new(),
             LockTime::unlocked(),

@@ -161,6 +161,8 @@ impl Version {
             // ZIP 280 assigns the NU8 versions.
             (Testnet(params), Nu8) if params.is_default_testnet() || params.is_regtest() => 170_200,
             (Mainnet, Nu8) => 170_210,
+            // Crosslink has no version of its own.
+            (Mainnet, Crosslink) => CURRENT_NETWORK_PROTOCOL_VERSION.0,
 
             // It should be fine to reject peers with earlier network protocol versions on custom testnets for now.
             (Testnet(_), _) => CURRENT_NETWORK_PROTOCOL_VERSION.0,

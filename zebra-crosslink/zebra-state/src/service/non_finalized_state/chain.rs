@@ -3645,7 +3645,7 @@ mod staking_pool_fuzz {
                         let action = candidate(&mut rng, &block_context, &in_block_txids);
                         unique += 1;
                         let transaction = Arc::new(Transaction::test_v7_with_staking(
-                            NetworkUpgrade::Nu8,
+                            NetworkUpgrade::Crosslink,
                             Vec::new(),
                             Vec::new(),
                             LockTime::unlocked(),

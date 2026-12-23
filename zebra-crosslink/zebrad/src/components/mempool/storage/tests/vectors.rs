@@ -353,7 +353,7 @@ fn staking_transaction(
     use zebra_chain::{parameters::NetworkUpgrade, transaction::LockTime};
 
     let tx = Transaction::test_v7_with_staking(
-        NetworkUpgrade::Nu8,
+        NetworkUpgrade::Crosslink,
         vec![],
         vec![],
         LockTime::Height(Height(lock_height)),

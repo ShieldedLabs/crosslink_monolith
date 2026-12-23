@@ -5215,7 +5215,7 @@ mod tests {
         let (index, funding) = coinbase.outputs().iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
         assert!(u64::from(funding.value) >= 1000);
         let bond = Arc::new(Transaction::test_v7_with_staking(
-            zebra_chain::parameters::NetworkUpgrade::Nu8,
+            zebra_chain::parameters::NetworkUpgrade::Crosslink,
             vec![zebra_chain::transparent::Input::PrevOut {
                 outpoint: zebra_chain::transparent::OutPoint { hash: coinbase.hash(), index: u32::try_from(index).unwrap() },
                 unlock_script: zebra_chain::transparent::Script::new(&[]),

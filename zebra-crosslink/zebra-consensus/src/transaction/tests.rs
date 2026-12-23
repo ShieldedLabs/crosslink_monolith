@@ -1037,7 +1037,7 @@ async fn mempool_rejects_oversized_staking_amount() {
     let verifier = MempoolTxVerifier::new_for_tests(&network, state);
 
     let transaction = Transaction::test_v7_with_staking(
-        NetworkUpgrade::Nu8,
+        NetworkUpgrade::Crosslink,
         vec![],
         vec![],
         LockTime::unlocked(),
@@ -6956,7 +6956,7 @@ mod staking_signature {
 
     use crate::{error::TransactionError, transaction::check};
 
-    const NU: NetworkUpgrade = NetworkUpgrade::Nu8;
+    const NU: NetworkUpgrade = NetworkUpgrade::Crosslink;
     const FINALIZER: [u8; 32] = [0xf0; 32];
     const SALT: BondSalt = BondSalt([0x5a; 32]);
     const AMOUNT: u64 = 100_000;

@@ -539,6 +539,7 @@ const NETWORK_UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     Nu7,
     #[cfg(any(test, feature = "zebra-test"))]
     Nu8,
+    Crosslink,
 ];
 
 #[test]

@@ -31,8 +31,8 @@ staking_action_delay = 75
 
 # An upgrade inside the chains starts a second history tree, which a proof then has to span.
 [network.testnet_parameters.activation_heights]
-"NU6.2" = 1
-"NU6.3" = @UPGRADE@
+"NU8" = 1
+Crosslink = @UPGRADE@
 
 [rpc]
 cookie_dir = "@OUT@/fork@N@"

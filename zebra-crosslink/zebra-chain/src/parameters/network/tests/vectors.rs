@@ -103,7 +103,7 @@ fn activates_network_upgrades_correctly() {
     let network = testnet::Parameters::build()
         .with_slow_start_interval(Height(0))
         .with_activation_heights(ConfiguredActivationHeights {
-            nu8: Some(expected_activation_height),
+            crosslink: Some(expected_activation_height),
             ..Default::default()
         })
         .expect("failed to set activation heights")
