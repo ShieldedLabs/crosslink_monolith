@@ -110,8 +110,8 @@ Staking pools
 Crosslink's finalizers vote with the stake that holders delegate to them. This ZIP specifies how
 they delegate it and what it pays. A holder locks an amount of ZEC in a bond, controlled by a key of
 its own, and delegates it to a finalizer that has consented to act as one. Staking actions, carried
-in transactions of the Crosslink transaction version, create a bond, move it to another finalizer,
-unbond it and withdraw it. Creating, unbonding and withdrawing happen only on recurring staking
+in bundles of version 7 transactions, create a bond, move it to another finalizer, unbond it and
+withdraw it. Creating, unbonding and withdrawing happen only on recurring staking
 days, and an exit takes two of them and waits for finality, so that a slash fork has time to burn a
 bond before its value leaves. From the bonds, every node computes the voting roster, which decides
 who votes at each BFT height, and the rewards roster, which decides who is paid commission. Each
@@ -443,7 +443,7 @@ General rules, for every staking action $a$ with bond key $k$:
 
 - **G1.** $n \ge h_0$, specified in the activation stages [^crosslink-finality-activation-stages].
   This holds for all six kinds.
-- **G2.** $T$ is of the Crosslink transaction version and is not a coinbase transaction.
+- **G2.** $T$ is a version 7 transaction and is not a coinbase transaction.
 - **G3.** $k$ is a valid bond key and $\mathsf{SIG}(a)$.
 - **G4.** $\mathsf{FA}(x)$ for every finalizer address $x$ in $a$.
 - **G5.** For a redelegate, unbond or withdraw, the transaction named in $a$ is
@@ -594,34 +594,55 @@ hot key, until a later certificate replaces it.
 
 ### Transaction encoding
 
-A staking action is carried in a transaction of the Crosslink transaction version. Its encoding is
-that of the version 6 transaction format [^zip-0229], field for field, with a version group ID of
-its own, up to and including the Ironwood bundle; its consensus branch ID is that of the network
-upgrade that introduces the Ironwood pool or a later one. All other transactions, including every
-coinbase transaction, keep their own versions and have no staking action.
+A staking action is carried in a version 7 transaction [^zip-0248], as a bundle of its own. Each
+staking pool has one bundle type, and a bundle type belongs to one staking pool: staking pools that
+become one pool have one bundle type. The staking bundles have bundle variant 0.
 
-| | Transaction version | Version group ID |
+| Bundle type | Staking pool | Staking actions |
 |---|---|---|
-| Mainnet | TODO | TODO |
-| Crosslink test network | 7 | `0xFFFFFFFE` |
+| 7 | delegated | create, redelegate, publish hot key |
+| 8 | undelegated | unbond, withdraw |
+| 9 | finalizer rewards | convert finalizer reward |
 
-After the Ironwood bundle, the transaction carries one staking action field. All integers are
-little-endian.
+TODO: The bundle types 7, 8 and 9 are provisional until the ZIP editors assign them (`BundleType::STAKED_POOL` and the two after it).
+
+A transaction MUST NOT carry a bundle, or a value pool delta, of these types in a block below the
+Crosslink upgrade, nor a bundle of another variant of them, nor more than one staking bundle.
+
+The value pool deltas of the staking bundle types MUST be exactly those that the action gives, with
+$v$ the amount in the action. As in every version 7 transaction, a positive delta is what a pool pays
+into the transaction, and a delta of zero has no entry.
+
+| Action | Delegated pool | Undelegated pool | Finalizer rewards pool |
+|---|---|---|---|
+| Create | $-v$ | | |
+| Withdraw | | $+v$ | |
+| Convert finalizer reward | $-v$ | | $+v$ |
+| Unbond, redelegate, publish hot key | | | |
+
+TODO: Whether an unbond, which moves a bond's value from the delegated to the undelegated pool, states that movement in the value pool deltas (`StakingAction::value_pool_deltas`).
+
+The effecting data of a staking bundle is one kind byte and the body of that kind, with nothing after
+it. All integers are little-endian. The kinds are 1: create, 5: convert finalizer reward, 6: unbond,
+7: withdraw, 8: redelegate and 9: publish hot key. A bundle whose kind byte is any other, or belongs
+to another bundle type, is invalid. The kinds 6, 7 and 8 act on an existing bond, and the body of
+each ends with the 32-byte identifier of the bond's current transaction.
+
+The authorizing data of a staking bundle is the bond key's signature:
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert finalizer reward. 6: unbond. 7: withdraw. 8: redelegate. 9: publish hot key. |
-| varies | action body | | The body of the kind below. |
+| 2 | sighash information | byte[2] | 1, the length of the sighash information, then 0, the sighash variant. |
+| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 
-The kinds 6, 7 and 8 are the kinds that act on an existing bond: each ends with the 32-byte
-identifier of the bond's current transaction.
+A bundle that publishes a hot key has no authorizing data, since no bond key signs it. Every other
+staking bundle MUST have it. Sighash variant 0 is the only one defined, with no associated data.
 
 Create (kind 1):
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
 | 48 | target finalizer address | byte[48] | The finalizer's cold key hash $K$, then its intent secret $r$. |
 | 8 | amount | u64 | The amount in zatoshi. |
@@ -631,7 +652,6 @@ Convert finalizer reward (kind 5):
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
 | 32 | finalizer | byte[32] | The identity of the finalizer whose rewards are converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
@@ -648,7 +668,6 @@ Unbond (kind 6):
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The bond's key. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
 Withdraw (kind 7):
@@ -656,7 +675,6 @@ Withdraw (kind 7):
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The bond's key. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 8 | amount | u64 | The bond's value as the unbond fixed it, in zatoshi. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
@@ -665,7 +683,6 @@ Redelegate (kind 8):
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
 | 32 | bond key | byte[32] | The bond's key. |
-| 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 48 | from finalizer address | byte[48] | The bond's current target. |
 | 48 | to finalizer address | byte[48] | The new target. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
@@ -682,33 +699,25 @@ Publish hot key (kind 9), the certificate:
 | 32 | intent commitment | byte[32] | The commitment to the finalizer's intent secret. |
 | 1 + n | cold signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the cold key, under the context string `Crosslink/hot-key-cert/v1`, over every byte of the certificate before it. |
 
-A transaction of any other kind byte, including 2, 3 and 4, is invalid.
-
 TODO: Encoding of the finalizer's signature in the conversion under post-quantum finalizer keys.
 
 ### Transaction digests
 
-The transaction identifier commits to the staking action as one more leaf after the digests of the
-shielded bundles. The leaf is the 32-byte BLAKE2b-256 hash, personalized with the 16 ASCII bytes
-`ZTxCrosslinkHash`, of the action kind byte followed by the action body with the bond signature
-replaced by 64 zero bytes. The identifier excludes the bond signature, so the signature can sign the
-transaction's signature hash without signing itself; the finalizer's signature in a conversion is
-included, since it does not sign the signature hash. A transaction of the Crosslink version without
-a staking action contributes 32 zero bytes in place of the leaf.
+The digests are those of ZIP 248 [^zip-0248]. This section gives what that ZIP leaves to each bundle
+type, and is the same for the three staking bundle types, since ZIP 248 hashes the bundle type beside
+each of them.
 
-The signature hash of a transaction of the Crosslink version is computed as for the other
-transaction versions of ZIP 244 [^zip-0244], with the staking action leaf of the identifier in place
-of the leaf of a transaction that has none, so that the bond key's signature binds the action. The
-bond key's signature is over this hash with the signature type "all".
-
-The authorizing data digest is the digest of ZIP 244 with the digest of the staking action appended
-last, for every transaction version: the BLAKE2b-256 hash, with the same personalization, of the
-action kind byte and the action body with its bond signature as carried. A transaction without a
-staking action contributes the same hash of the empty message. The authorizing data digest therefore
-commits to the bond signature, so that a relayed block cannot carry a different one.
-
-Every other digest of the Crosslink transaction version, transparent, Sapling, Orchard and Ironwood,
-is that of the version 6 transaction format, and the staking action leaf follows them.
+- The effects digest of a staking bundle is the BLAKE2b-256 hash, personalized with the 16 ASCII
+  bytes `ZTxIdStakingH_v7`, of its effecting data. The transaction identifier commits to it. A bond
+  signature is authorizing data, so the identifier excludes it, and it can sign a hash of the
+  identifier. The finalizer's signature in a conversion is effecting data, since it does not sign the
+  signature hash.
+- The authorizing digest of a staking bundle is the BLAKE2b-256 hash, personalized with the 16 ASCII
+  bytes `ZTxAuthStakeH_v7`, of its authorizing data. The authorizing data commitment therefore
+  commits to the bond signature, so that a relayed block cannot carry a different one.
+- The signature hash that a bond key signs is the variant 0 signature digest for the staking bundle's
+  type and variant, with an empty signature context. It commits to the whole action through the
+  transaction identifier.
 
 ### Staking days
 
@@ -1129,9 +1138,9 @@ from the rules above.
 TODO: Names and encodings of the node methods that return a bond's record, a finalizer's rewards and the rosters.
 
 
-## Changes to ZIP 244 [^zip-0244]
+## Changes to ZIP 248 [^zip-0248]
 
-TODO: Specify as changes to ZIP 244 the staking action leaf that Transaction digests add to the transaction identifier, the signature hash and the authorizing data digest.
+TODO: Specify as changes to ZIP 248 the rows that the staking bundle types add to its registry of bundle types, and the row that the staking subsidy's deposit adds to its registry of lockbox identifiers.
 
 ## Changes to the Zcash Protocol Specification
 
@@ -1331,9 +1340,10 @@ vote sets, so the protocol cannot judge them. See the slash fork rules
 # Deployment
 
 This ZIP is deployed with the network upgrade that activates Crosslink, as specified in Crosslink:
-Trailing Finality [^crosslink-finality-network-upgrade]. The Crosslink transaction version, the
-staking actions and the issuance split activate with it, from the heights $h_0$ and $h_2$ of the
-activation stages [^crosslink-finality-activation-stages]. This ZIP requires Crosslink: Trailing
+Trailing Finality [^crosslink-finality-network-upgrade]. The staking actions and the issuance split
+activate with it, from the heights $h_0$ and $h_2$ of the activation stages
+[^crosslink-finality-activation-stages]. Version 7 transactions [^zip-0248] are Zcash's own and MUST
+be active before it. This ZIP requires Crosslink: Trailing
 Finality [^crosslink-finality] and Crosslink: Slash Forks [^crosslink-slash-forks].
 
 TODO: Name the network upgrade and its ZIP.
@@ -1344,8 +1354,6 @@ TODO: Which values of the staking period, staking day window and roster size doe
 # Reference implementation
 
 TODO: Link the reference implementation.
-
-TODO: A transaction with a staking action may use pools other than the Ironwood pool; the rule under Staking from wallets is not enforced (GitHub issue #136).
 
 # Open issues
 
@@ -1376,15 +1384,11 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 
 [^zip-0215]: [ZIP 215: Explicitly Defining and Modifying Ed25519 Validation Rules](https://zips.z.cash/zip-0215)
 
-[^zip-0229]: [ZIP 229: Version 6 Transaction Format](https://zips.z.cash/zip-0229)
-
 [^zip-0235]: [ZIP 235: Remove 60% of Transaction Fees From Circulation](https://zips.z.cash/zip-0235)
 
 [^zip-0236]: [ZIP 236: Blocks should balance exactly](https://zips.z.cash/zip-0236)
 
 [^zip-0237]: [ZIP 237: Network Sustainability Mechanism: Halving-Preserving Issuance](https://zips.z.cash/zip-0237)
-
-[^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](https://zips.z.cash/zip-0248)
 
