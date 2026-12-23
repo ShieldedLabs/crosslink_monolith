@@ -1723,7 +1723,7 @@ pub(super) fn decided_len() -> u64 {
 }
 
 /// The next height to decide: the decided chain's length, [`decided_len`].
-fn next_height() -> BftHeight64 {
+pub(super) fn next_height() -> BftHeight64 {
     BftHeight64(decided_len())
 }
 
@@ -2937,7 +2937,7 @@ impl BftRunner {
     /// roster whatever the upgrade: no tenderlink round vouches for it.
     pub(super) fn feed_fetched(&mut self, decision: super::bft_sync::WireDecision, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) -> FeedOutcome {
         // The message's own label, before anything about the decision: no honest peer mislabels.
-        if BftHeight64::from(decision.block.height) != BftHeight64(decision.height) {
+        if BftHeight64::from(decision.block.height) != decision.height {
             return FeedOutcome::Refused {
                 why: format!("a block for BFT height {} sent as height {}", decision.block.height, decision.height),
                 peer_fault: true,

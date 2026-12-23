@@ -863,7 +863,7 @@ impl SyncWakes {
 /// between PoW commits, so a decision lands as soon as its snapshot does and the PoW blocks
 /// citing it find it decided.
 fn feed_ready_decisions(
-    fetched: &mut std::collections::BTreeMap<u64, (ConnectionKey, bft_sync::WireDecision)>,
+    fetched: &mut std::collections::BTreeMap<zcash_primitives::bft::BftHeight64, (ConnectionKey, bft_sync::WireDecision)>,
     bft_runner: &mut bft::BftRunner,
     read_state: &ReadState,
     block_writer: &mut crate::service::write::WriteBlockWorkerTask,
@@ -881,7 +881,7 @@ fn feed_ready_decisions(
         if taken > 0 {
             tracing::info!("took in {taken} stored BFT decision(s) that restore had stopped below");
         }
-        let next = bft::decided_len();
+        let next = bft::next_height();
         // Heights decided meanwhile, by tenderlink or an earlier feed, are not stored again: each
         // is the decided block or a conflicting quorum.
         while fetched.first_key_value().is_some_and(|(&height, _)| height < next) {
@@ -2490,7 +2490,7 @@ pub fn sync(
 
     // Decided BFT heights fetched from peers and waiting for their snapshot, and the BFT_REQs still
     // open for an answer: (peer, first height asked for, count, when).
-    let mut bft_fetched: std::collections::BTreeMap<u64, (ConnectionKey, bft_sync::WireDecision)> = std::collections::BTreeMap::new();
+    let mut bft_fetched: std::collections::BTreeMap<zcash_primitives::bft::BftHeight64, (ConnectionKey, bft_sync::WireDecision)> = std::collections::BTreeMap::new();
     let mut bft_requests: Vec<(ConnectionKey, u64, u16, std::time::Instant)> = Vec::new();
     let mut bft_request_cursor = 0usize;
     let mut bft_peer_rejections: HashMap<ConnectionKey, Rejection> = HashMap::new();
@@ -2721,7 +2721,7 @@ pub fn sync(
             if decisions.is_empty() {
                 continue;
             }
-            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| (from + i as u64, &d.block, &d.fat_pointer)));
+            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| (zcash_primitives::bft::BftHeight64(from + i as u64), &d.block, &d.fat_pointer)));
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);
@@ -3360,7 +3360,7 @@ pub fn sync(
             let our_len = bft::decided_len();
             // On a chain-bootstrapped network genesis is derived, never fetched.
             let mut want = our_len.max(if bft_runner.rules.fetches_genesis() { 0 } else { 1 });
-            while bft_fetched.contains_key(&want) {
+            while bft_fetched.contains_key(&zcash_primitives::bft::BftHeight64(want)) {
                 want += 1;
             }
             let room = (our_len + BFT_FETCH_AHEAD).saturating_sub(want);
@@ -4180,21 +4180,21 @@ pub fn sync(
                 }
                 let next = bft::decided_len();
                 let first_fetchable = if bft_runner.rules.fetches_genesis() { 0 } else { 1 };
-                let requested = bft_requests.iter().position(|&(key, from, ..)| key == connection_key && decisions.first().is_some_and(|d| d.height == from));
+                let requested = bft_requests.iter().position(|&(key, from, ..)| key == connection_key && decisions.first().is_some_and(|d| d.height.0 == from));
                 if let Some((_, from, count, _)) = requested.map(|i| bft_requests.swap_remove(i)) {
                     // The answer to a request still open, however late: keep the heights asked
                     // for, and who sent them.
                     for decision in decisions {
                         let height = decision.height;
-                        if height < from.max(first_fetchable) || height >= from + u64::from(count) {
+                        if height.0 < from.max(first_fetchable) || height.0 >= from + u64::from(count) {
                             continue;
                         }
-                        if height < next {
+                        if height.0 < next {
                             // Decided here since we asked: the same block, or a conflicting quorum.
                             if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer served") {
                                 note_rejection(&mut bft_peer_rejections, connection_key);
                             }
-                        } else if height < next + BFT_FETCH_AHEAD {
+                        } else if height.0 < next + BFT_FETCH_AHEAD {
                             bft_fetched.insert(height, (connection_key, decision));
                         }
                     }
@@ -4209,10 +4209,10 @@ pub fn sync(
                         continue 'process_packets;
                     }
                     for decision in decisions {
-                        if decision.height < first_fetchable {
+                        if decision.height.0 < first_fetchable {
                             continue;
                         }
-                        if decision.height < bft::decided_len() {
+                        if decision.height < bft::next_height() {
                             // A height decided here: the same block, or a conflicting quorum. A peer
                             // whose certificate does not hold is backed off, and so not heard here.
                             if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer sent") {
@@ -4221,7 +4221,7 @@ pub fn sync(
                             }
                             continue;
                         }
-                        if decision.height != bft::decided_len() {
+                        if decision.height != bft::next_height() {
                             continue;
                         }
                         match bft_runner.feed_fetched(decision, &read_state, &mut block_writer) {

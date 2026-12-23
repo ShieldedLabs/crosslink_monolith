@@ -6116,7 +6116,7 @@ fn fresh_node_behind_its_peers_scene(lapse_millis: u64) -> Vec<u8> {
     // the answer ages by `lapse_millis` alone, however long the harness takes.
     tf.push_instr_advance_time(1, 0);
     tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(DECIDED + 1), PEER, 0);
-    let answer = bft_sync::bft_decisions_packet(decided.iter().map(|(height, block, fat_ptr)| (*height, block, fat_ptr)));
+    let answer = bft_sync::bft_decisions_packet(decided.iter().map(|(height, block, fat_ptr)| (BftHeight64(*height), block, fat_ptr)));
     tf.push_instr_recv_stp_packet(&answer, PEER, 0);
     tf.push_instr_expect_pos_chain_length(0, 0);
     tf.push_instr_advance_time(lapse_millis, 0);
@@ -6290,7 +6290,7 @@ fn crosslink_bft_engine_jumps_to_the_decided_tip_in_one_tick() {
     let decided = bft_rounds_decisions(&scene, 20, DECIDED);
     use zebra_state::new_network::bft_sync;
     for batch in decided.chunks(usize::from(bft_sync::MAX_DECISIONS_PER_MESSAGE)) {
-        let packet = bft_sync::bft_decisions_packet(batch.iter().map(|(height, block, fat_ptr)| (*height, block, fat_ptr)));
+        let packet = bft_sync::bft_decisions_packet(batch.iter().map(|(height, block, fat_ptr)| (BftHeight64(*height), block, fat_ptr)));
         tf.push_instr_recv_stp_packet(&packet, PEER, 0);
     }
     tf.push_instr_expect_pos_chain_length(DECIDED as usize + 1, 0);
@@ -6426,7 +6426,7 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
     tf.push_instr_expect_pos_chain_length(1, 0);
 
     let packet = zebra_state::new_network::bft_sync::bft_decisions_packet(
-        decisions.iter().map(|(height, block, fat_ptr)| (*height, block, fat_ptr)),
+        decisions.iter().map(|(height, block, fat_ptr)| (BftHeight64(*height), block, fat_ptr)),
     );
     tf.push_instr_recv_stp_packet(&packet, 7, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
@@ -6669,7 +6669,7 @@ fn decision_at_a_decided_height_scene(test_name: &'static str, sent: AtDecidedHe
         // An import of a decided height is refused whatever it carries.
         push_scene_decision(&mut tf, &(2, block, fat_ptr), SHOULD_FAIL);
     } else {
-        let packet = bft_sync::bft_decisions_packet(std::iter::once((2u64, &block, &fat_ptr)));
+        let packet = bft_sync::bft_decisions_packet(std::iter::once((BftHeight64(2), &block, &fat_ptr)));
         tf.push_instr_recv_stp_packet(&packet, PEER, 0);
     }
     tf.push_instr_expect_bft_conflicts(u64::from(sent == AtDecidedHeight::Conflicting), 0);
@@ -6741,7 +6741,7 @@ fn fetched_decision_on_a_made_up_snapshot_scene(test_name: &'static str, bad_pee
     let honest = bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, genesis.clone(), 0, &later[1..]);
     let honest_fat_ptr = scene_certificate(&scene, &honest, 1);
     let decision_packet = |block: &TFC, fat_ptr: &FatPointerToTFC| {
-        bft_sync::bft_decisions_packet(std::iter::once((1u64, block, fat_ptr)))
+        bft_sync::bft_decisions_packet(std::iter::once((BftHeight64(1), block, fat_ptr)))
     };
 
     if bad_peer_answers {
@@ -9283,7 +9283,7 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_pos_chain_length(1, 0);
     tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(2), PEER, 0);
-    tf.push_instr_recv_stp_packet(&bft_sync::bft_decisions_packet([(1u64, &block_1, &certificate)].into_iter()), PEER, 0);
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_decisions_packet([(BftHeight64(1), &block_1, &certificate)].into_iter()), PEER, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_pos_chain_length(if fourth_certifies { 1 } else { 2 }, 0);

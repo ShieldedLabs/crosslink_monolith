@@ -12,7 +12,7 @@
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
-use zcash_primitives::bft::{TFC, FatPointerToTFC};
+use zcash_primitives::bft::{TFC, BftHeight64, FatPointerToTFC};
 
 use super::{PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_STATUS};
 
@@ -27,7 +27,7 @@ pub const DECISIONS_MESSAGE_BUDGET: usize = 2 << 20;
 /// One decided height as it travels between peers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WireDecision {
-    pub height: u64,
+    pub height: BftHeight64,
     pub block: TFC,
     pub fat_pointer: FatPointerToTFC,
 }
@@ -48,7 +48,7 @@ pub fn bft_req_packet(from: u64, count: u16) -> Vec<u8> {
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
 /// first is always included, so a large decision still travels alone). Each is its height
 /// (u64 LE), then its block and its fat pointer, each as a u32 LE length and the bytes.
-pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
+pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_BFT_DECISIONS, 0, 0];
     let mut n: u16 = 0;
     for (height, block, fat_pointer) in decisions {
@@ -56,7 +56,7 @@ pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a TF
             break;
         }
         let mut item = Vec::new();
-        item.extend_from_slice(&height.to_le_bytes());
+        item.extend_from_slice(&height.0.to_le_bytes());
         let block_bytes = block.zcash_serialize_to_vec().expect("a decided TFC serializes");
         let mut fp_bytes = Vec::new();
         fat_pointer.zcash_serialize(&mut fp_bytes).expect("writing a fat pointer to a Vec cannot fail");
@@ -130,7 +130,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
     }
     let mut decisions = Vec::with_capacity(n.into());
     for _ in 0..n {
-        let height = r.u64()?;
+        let height = BftHeight64(r.u64()?);
         let block_len = r.u32()? as usize;
         // Tenderlink decides nothing larger, so a larger block is not a decision.
         if block_len > tenderlink::PROPOSAL_MAX_SIZE {
@@ -150,7 +150,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
         }
         if let Some(prev) = decisions.last().map(|d: &WireDecision| d.height) {
             // Both heights are the peer's: nothing follows u64::MAX.
-            if prev.checked_add(1) != Some(height) {
+            if prev.checked_next() != Some(height) {
                 return None;
             }
         }
@@ -186,7 +186,7 @@ mod tests {
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
         };
-        WireDecision { height, block, fat_pointer: FatPointerToTFC::null() }
+        WireDecision { height: BftHeight64(height), block, fat_pointer: FatPointerToTFC::null() }
     }
 
     fn encode(decisions: &[WireDecision]) -> Vec<u8> {
@@ -261,7 +261,7 @@ mod tests {
         let read = read_bft_decisions(&packet[1..]).unwrap();
         assert!(read.len() <= MAX_DECISIONS_PER_MESSAGE as usize);
         assert!(packet.len() <= DECISIONS_MESSAGE_BUDGET);
-        assert_eq!(read[0].height, 0);
+        assert_eq!(read[0].height, BftHeight64(0));
     }
 
     #[test]
@@ -282,7 +282,7 @@ mod tests {
 
     use proptest::prelude::*;
     use proptest::sample::Index;
-    use zcash_primitives::bft::{BftHeight64, PubKeyID, SlashForkConfig};
+    use zcash_primitives::bft::{PubKeyID, SlashForkConfig};
 
     fn bytes<const N: usize>() -> impl Strategy<Value = [u8; N]> {
         proptest::collection::vec(any::<u8>(), N).prop_map(|v| v.try_into().expect("N bytes"))
@@ -341,7 +341,7 @@ mod tests {
             decisions
                 .into_iter()
                 .enumerate()
-                .map(|(i, (block, fat_pointer))| WireDecision { height: from + i as u64, block, fat_pointer })
+                .map(|(i, (block, fat_pointer))| WireDecision { height: BftHeight64(from + i as u64), block, fat_pointer })
                 .collect()
         })
     }
@@ -465,9 +465,9 @@ mod tests {
         fn decisions_at_heights_that_do_not_follow_on_are_refused(decisions in any_decisions(4, 3), heights in proptest::collection::vec(prop_oneof![Just(0), Just(u64::MAX), any::<u64>()], 4)) {
             let mut decisions = decisions;
             for (decision, height) in decisions.iter_mut().zip(heights) {
-                decision.height = height;
+                decision.height = BftHeight64(height);
             }
-            let consecutive = decisions.windows(2).all(|w| w[0].height.checked_add(1) == Some(w[1].height));
+            let consecutive = decisions.windows(2).all(|w| w[0].height.checked_next() == Some(w[1].height));
             let read = read_bft_decisions(&encode(&decisions)[1..]);
             prop_assert_eq!(read.is_some(), consecutive);
         }
@@ -494,7 +494,7 @@ mod tests {
             let mut template = decision(0);
             template.block.headers = vec![template.block.headers[0].clone(); headers];
             let block_len = template.block.zcash_serialize_to_vec().unwrap().len();
-            let decisions: Vec<WireDecision> = (0..count as u64).map(|height| WireDecision { height, ..template.clone() }).collect();
+            let decisions: Vec<WireDecision> = (0..count as u64).map(|height| WireDecision { height: BftHeight64(height), ..template.clone() }).collect();
             let packet = encode(&decisions);
             let read = read_bft_decisions(&packet[1..]);
             if block_len > tenderlink::PROPOSAL_MAX_SIZE {
