@@ -1,10 +1,12 @@
 //! The running adapter, not just the typed core: bounded host work, persisted
 //! authority/restart, and real localhost shared STP with receiver-selected frames.
+mod common;
+
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::{
     collections::VecDeque,
     future::pending,
-    net::{Ipv6Addr, UdpSocket},
+    net::Ipv6Addr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -97,9 +99,7 @@ fn roster(n: usize) -> Vec<SortedRosterMember> {
 fn node() -> (SharedTransport, STPAddress) {
     let identity =
         new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
-    let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    drop(socket);
+    let port = common::free_port();
     let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &identity);
     (
         SharedTransport::new(vec![identity], port, None, (1_000_000, 512 * 1024, 8 << 20)),

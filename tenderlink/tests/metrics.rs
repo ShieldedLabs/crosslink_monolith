@@ -1,8 +1,10 @@
 //! Observational metrics on the real durable runtime and localhost STP path.
+mod common;
+
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::{
     future::pending,
-    net::{Ipv6Addr, UdpSocket},
+    net::Ipv6Addr,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -49,9 +51,7 @@ impl AtomicBlockStore for Disk {
 fn node() -> (SharedTransport, STPAddress) {
     let identity =
         new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
-    let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    drop(socket);
+    let port = common::free_port();
     let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &identity);
     (
         SharedTransport::new(vec![identity], port, None, (1_000_000, 512 * 1024, 8 << 20)),
