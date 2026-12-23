@@ -46,6 +46,7 @@ dispatch = { path = "upstream/crates/dispatch" }
 [dev-dependencies]
 crosslink-sme = { path = "sme" }
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
+pq-statement = { path = "../statement", features = ["fixtures"] }
 
 # Whole-program optimization is worth 16% of proving time on Apple Silicon,
 # so the release profile carries it. The release-lto name stays for scripts.

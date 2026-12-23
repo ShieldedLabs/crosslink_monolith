@@ -160,9 +160,29 @@ pub fn join_batch(
 }
 
 /// Trace a single selected vote without allocating an execution proof.
+/// The vote's message hashes the public key, as in the u32 batches.
 pub fn signature_calls(
     key: &[u8],
     identity: [u8; 32],
+    signature: &[u8],
+) -> Result<Vec<native_blake3::Call>> {
+    named_calls(key, identity, key, signature)
+}
+
+/// The v5 trace, where the vote's message hashes the finalizer's name.
+pub fn finalizer_calls(
+    key: &[u8],
+    identity: [u8; 32],
+    finalizer: &[u8; 32],
+    signature: &[u8],
+) -> Result<Vec<native_blake3::Call>> {
+    named_calls(key, identity, finalizer, signature)
+}
+
+fn named_calls(
+    key: &[u8],
+    identity: [u8; 32],
+    name: &[u8],
     signature: &[u8],
 ) -> Result<Vec<native_blake3::Call>> {
     ensure!(
@@ -171,7 +191,14 @@ pub fn signature_calls(
     );
     let mut trace = Vec::with_capacity(CALLS);
     let pk = tree::words::<12>(key);
-    let root = blincs::verify_blincs(&mut trace, pk, tree::words::<8>(&identity), signature);
+    let name: Vec<_> = name
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&w| u32::from_le_bytes(w))
+        .collect();
+    let identity = tree::words::<8>(&identity);
+    let root = blincs::verify_named(&mut trace, pk, identity, &name, signature);
     ensure!(root == pk[8..] && trace.len() == CALLS, "invalid signature");
     Ok(trace)
 }

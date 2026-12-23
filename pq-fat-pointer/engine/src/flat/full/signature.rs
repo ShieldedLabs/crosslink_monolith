@@ -211,9 +211,9 @@ impl<'a> Schedule<'a, '_> {
 
     fn signature(&mut self, key: [u64; 4], p: &Path<'a>) {
         let b = self.b;
-        let msg = self.call(b.zero(), 48);
+        let msg = self.call(b.zero(), 32);
         self.fix(msg, 0, &key.map(|x| b.num(x)));
-        self.fix(msg, 4, &p.pk);
+        self.fix(msg, 4, &p.finalizer);
         let salt = self.call(b.num(1 << 54), 32);
         let inner = self.call(b.zero(), 32);
         self.copy4(inner, 0, salt);
@@ -272,6 +272,7 @@ fn external<'a>(
     let start = index * CALLS;
     let mut ports = Vec::with_capacity(96);
     ports.extend(path.pk.map(W::source));
+    ports.extend(path.finalizer.map(W::source));
     ports.extend(path.digest.map(W::source));
     ports.extend(path.messages.as_flattened().iter().copied().map(W::source));
     // These direct wires come from one link claim and one set of
@@ -341,6 +342,7 @@ fn row_with_scratch(
     };
     let path = Path {
         pk: std::array::from_fn(|_| read(false)),
+        finalizer: std::array::from_fn(|_| read(false)),
         digest: std::array::from_fn(|_| read(false)),
         messages: std::array::from_fn(|_| std::array::from_fn(|_| read(false))),
     };
@@ -633,6 +635,10 @@ pub(super) fn preview(
     let b = Builder::new(Mode::Row);
     let path = |p: &wiring::Path| Path {
         pk: p.pk.map(|v| b.word(v)),
+        finalizer: p
+            .finalizer
+            .expect("a v5 row names its finalizer")
+            .map(|v| b.word(v)),
         digest: p.digest.map(|v| b.word(v)),
         messages: p.messages.map(|pair| pair.map(|v| b.word(v))),
     };
@@ -683,6 +689,7 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
     };
     let blank = Path {
         pk: [b.zero(); 6],
+        finalizer: [b.zero(); 4],
         digest: [b.zero(); 4],
         messages: [[b.zero(); 2]; 3],
     };
@@ -714,7 +721,7 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
     altered.common.start -= 1;
     assert!(tape.shared_extensions(g, &altered).is_none());
     altered = roles.clone();
-    altered.counters[1] = 72..80;
+    altered.counters[1] = 76..84;
     assert!(tape.shared_extensions(g, &altered).is_none());
     assert!(
         tape.shared_extensions(
@@ -745,6 +752,7 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         let seed = 0xa867_b1ca_98ed_0347u64.wrapping_mul(index as u64 + 1);
         let path = Path {
             pk: std::array::from_fn(|j| b.word(seed.rotate_left(j as u32))),
+            finalizer: std::array::from_fn(|j| b.word(seed.rotate_left(17 + j as u32))),
             digest: std::array::from_fn(|j| b.word(seed.rotate_right(j as u32))),
             messages: [
                 [b.word(0); 2],

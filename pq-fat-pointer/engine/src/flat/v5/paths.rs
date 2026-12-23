@@ -1,7 +1,7 @@
 //! Extracted v5 signer mapping. Validate all lengths before the first
 //! append. A selected seat consumes exactly one hint in bitmap order.
 
-pub const ROW: usize = 56;
+pub const ROW: usize = 88;
 pub const HINT: usize = 80;
 
 pub enum Error {
@@ -12,7 +12,13 @@ pub enum Error {
 }
 
 pub trait Sink {
-    fn push_path(&mut self, pk: [u64; 6], digest: [u64; 4], messages: [[u64; 2]; 3]);
+    fn push_path(
+        &mut self,
+        pk: [u64; 6],
+        finalizer: [u64; 4],
+        digest: [u64; 4],
+        messages: [[u64; 2]; 3],
+    );
 }
 
 #[inline]
@@ -51,6 +57,11 @@ fn key(row: &[u8]) -> [u64; 6] {
         word(row, 32),
         word(row, 40),
     ]
+}
+
+#[inline]
+fn finalizer(row: &[u8]) -> [u64; 4] {
+    [word(row, 56), word(row, 64), word(row, 72), word(row, 80)]
 }
 
 #[inline]
@@ -94,7 +105,7 @@ pub fn read<S: Sink>(
         if selected(bitmap, i) {
             let (_, row) = rows.split_at(ROW * i);
             let (_, slot) = hints.split_at(HINT * k);
-            out.push_path(key(row), digest(slot), messages(slot));
+            out.push_path(key(row), finalizer(row), digest(slot), messages(slot));
             k += 1;
         }
         i += 1;
@@ -105,15 +116,25 @@ pub fn read<S: Sink>(
 #[derive(Clone, Copy)]
 pub struct Path {
     pub pk: [u64; 6],
+    /// What the vote's own message names. The historical u32 batches name
+    /// no finalizer and hash the 48-byte key there.
+    pub finalizer: Option<[u64; 4]>,
     pub digest: [u64; 4],
     pub messages: [[u64; 2]; 3],
 }
 
 impl Sink for Vec<Path> {
     #[inline]
-    fn push_path(&mut self, pk: [u64; 6], digest: [u64; 4], messages: [[u64; 2]; 3]) {
+    fn push_path(
+        &mut self,
+        pk: [u64; 6],
+        finalizer: [u64; 4],
+        digest: [u64; 4],
+        messages: [[u64; 2]; 3],
+    ) {
         self.push(Path {
             pk,
+            finalizer: Some(finalizer),
             digest,
             messages,
         });
@@ -140,14 +161,20 @@ pub fn read_vec(
 mod tests {
     use super::*;
 
-    type Entry = ([u64; 6], [u64; 4], [[u64; 2]; 3]);
+    type Entry = ([u64; 6], [u64; 4], [u64; 4], [[u64; 2]; 3]);
 
     #[derive(Default)]
     struct Trace(Vec<Entry>);
 
     impl Sink for Trace {
-        fn push_path(&mut self, pk: [u64; 6], digest: [u64; 4], messages: [[u64; 2]; 3]) {
-            self.0.push((pk, digest, messages));
+        fn push_path(
+            &mut self,
+            pk: [u64; 6],
+            finalizer: [u64; 4],
+            digest: [u64; 4],
+            messages: [[u64; 2]; 3],
+        ) {
+            self.0.push((pk, finalizer, digest, messages));
         }
     }
 
@@ -158,7 +185,7 @@ mod tests {
 
     #[test]
     fn seat_and_hint_order() {
-        let rows: Vec<u8> = (0..1024 * 56).map(|i| (i * 17 + i / 56) as u8).collect();
+        let rows: Vec<u8> = (0..1024 * ROW).map(|i| (i * 17 + i / ROW) as u8).collect();
         let hints: Vec<u8> = (0..1024 * 80).map(|i| (i * 37 + i / 80) as u8).collect();
         for seats in 1..=1024 {
             let mut expected = Vec::new();
@@ -167,9 +194,10 @@ mod tests {
                 if seats == 1024 || i % 32 == 0 || i % 32 == 31 || i + 1 == seats {
                     bitmap[i / 32] |= 1 << (i % 32);
                     let slot = &hints[expected.len() * 80..][..80];
-                    let row = &rows[i * 56..][..56];
+                    let row = &rows[i * ROW..][..ROW];
                     expected.push((
                         words::<6>(&row[..48]),
+                        words::<4>(&row[56..]),
                         words::<4>(&slot[..32]),
                         [
                             words::<2>(&slot[32..48]),
@@ -180,14 +208,15 @@ mod tests {
                 }
             }
             let mut trace = Trace::default();
-            let rows = &rows[..seats * 56];
+            let rows = &rows[..seats * ROW];
             let hints = &hints[..expected.len() * 80];
             assert!(read(&mut trace, seats, &bitmap, rows, hints).is_ok());
             assert_eq!(trace.0, expected);
             let paths = read_vec(seats, &bitmap, rows, hints).ok().unwrap();
             assert_eq!(paths.len(), expected.len());
             for (path, entry) in paths.iter().zip(expected) {
-                assert_eq!((path.pk, path.digest, path.messages), entry);
+                let finalizer = path.finalizer.unwrap();
+                assert_eq!((path.pk, finalizer, path.digest, path.messages), entry);
             }
         }
     }
@@ -196,7 +225,7 @@ mod tests {
     fn errors_before_any_append() {
         let mut bitmap = [0; 32];
         bitmap[0] = 3;
-        let previous = ([9; 6], [8; 4], [[7; 2]; 3]);
+        let previous = ([9; 6], [6; 4], [8; 4], [[7; 2]; 3]);
         let mut trace = Trace(vec![previous]);
         let mut check = |seats, mask: &[u32; 32], r, h| {
             let rows = vec![0; r];
@@ -213,23 +242,23 @@ mod tests {
         for seats in [0, 1025, usize::MAX] {
             assert!(matches!(check(seats, &bitmap, 0, 0), Err(Error::Roster)));
         }
-        for len in [0, 56, 111, 113, 168] {
+        for len in [0, ROW, 2 * ROW - 1, 2 * ROW + 1, 3 * ROW] {
             assert!(matches!(check(2, &bitmap, len, 79), Err(Error::Roster)));
         }
         for len in [1, 79, 81, 159, 161] {
             assert!(matches!(
-                check(2, &bitmap, 112, len),
+                check(2, &bitmap, 2 * ROW, len),
                 Err(Error::PartialHint)
             ));
         }
         for len in [0, 80] {
             assert!(matches!(
-                check(2, &bitmap, 112, len),
+                check(2, &bitmap, 2 * ROW, len),
                 Err(Error::MissingHint)
             ));
         }
-        assert!(matches!(check(2, &bitmap, 112, 240), Err(Error::HintCount)));
-        assert!(matches!(check(2, &[0; 32], 112, 0), Err(Error::HintCount)));
-        assert!(matches!(check(2, &[0; 32], 112, 80), Err(Error::HintCount)));
+        assert!(matches!(check(2, &bitmap, 2 * ROW, 240), Err(Error::HintCount)));
+        assert!(matches!(check(2, &[0; 32], 2 * ROW, 0), Err(Error::HintCount)));
+        assert!(matches!(check(2, &[0; 32], 2 * ROW, 80), Err(Error::HintCount)));
     }
 }

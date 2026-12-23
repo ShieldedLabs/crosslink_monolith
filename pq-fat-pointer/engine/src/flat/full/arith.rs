@@ -304,13 +304,13 @@ impl Tape {
             Shifted,
         }
         use Class::*;
-        // Fail closed on any new direct-port schedule. There are 16
+        // Fail closed on any new direct-port schedule. There are 20
         // per-row path words, 44 common ports (18 + 18 + 1 + 7),
         // three (8 counter bits + 2 unrestricted heads) groups and
         // one unrestricted terminal before the factor ports.
-        if roles.common != (16..60)
-            || roles.counters != [60..68, 70..78, 80..88]
-            || group.ports != 91 + factors::PORTS
+        if roles.common != (20..64)
+            || roles.counters != [64..72, 74..82, 84..92]
+            || group.ports != 95 + factors::PORTS
         {
             return None;
         }
