@@ -494,7 +494,7 @@ fn ironwood_block_auth_commitment_accepts_honest_body_and_detects_a_forgery() {
     let commitment = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &history_tree_root,
         &block.auth_data_root(),
-        &zebra_chain::block::fat_pointer_history::crosslink(&pointer_history.root()),
+        &[0; 32],
     );
     Arc::make_mut(&mut block.header).commitment_bytes =
         commitment.bytes_in_serialized_order().into();

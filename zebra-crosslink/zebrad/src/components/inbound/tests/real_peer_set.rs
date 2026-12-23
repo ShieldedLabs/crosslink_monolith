@@ -754,7 +754,7 @@ async fn setup(
     // State
     // UTXO verification doesn't matter for these tests.
     let state_config = StateConfig::ephemeral();
-    let (state_service, _read_only_state_service, latest_chain_tip, chain_tip_change, _block_writer) =
+    let (state_service, _read_only_state_service, latest_chain_tip, chain_tip_change, block_writer) =
         zebra_state::init(
             state_config,
             &network,
@@ -862,10 +862,12 @@ async fn setup(
         Some(submitblock_channel.receiver()),
     ));
 
-    let tx_gossip_task_handle = tokio::spawn(gossip_mempool_transaction_id(
-        transaction_subscriber.subscribe(),
-        peer_set.clone(),
-    ));
+    let tx_gossip = gossip_mempool_transaction_id(transaction_subscriber.subscribe(), peer_set.clone());
+    let tx_gossip_task_handle = tokio::spawn(async move {
+        // The block writer holds the sender of the tip changes the block gossip task waits on.
+        let _block_writer = block_writer;
+        tx_gossip.await
+    });
 
     // Set up the inbound service response for the isolated peer
     let isolated_peer_response = isolated_peer_response.unwrap_or(Response::Nil);

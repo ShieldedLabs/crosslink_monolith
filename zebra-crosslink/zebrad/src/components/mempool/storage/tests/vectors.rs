@@ -348,7 +348,7 @@ fn mempool_expired_basic_for_network(network: Network) -> Result<()> {
 /// differing only in `lock_height` have different IDs.
 fn staking_transaction(
     staking_action: zcash_primitives::transaction::StakingAction,
-    lock_height: u32,
+    expiry_height: u32,
 ) -> VerifiedUnminedTx {
     use zebra_chain::{parameters::NetworkUpgrade, transaction::LockTime};
 
@@ -356,8 +356,8 @@ fn staking_transaction(
         NetworkUpgrade::Crosslink,
         vec![],
         vec![],
-        LockTime::Height(Height(lock_height)),
-        Height(0),
+        LockTime::unlocked(),
+        Height(expiry_height),
         Some(staking_action),
     );
 

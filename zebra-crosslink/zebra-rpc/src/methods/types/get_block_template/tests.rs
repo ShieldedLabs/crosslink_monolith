@@ -1094,9 +1094,10 @@ fn coinbase_skips_receivers_in_frozen_pools() {
         );
     }
 
-    // On Testnet, NU8 closes the Sapling pool to coinbase outputs after NU6.3. So an Ironwood
-    // freeze from NU6.3 leaves an address with only Orchard and Sapling receivers without a
-    // receiver from NU8, or from the freeze height when the Sapling pool is also rejected.
+    // On Testnet, NU8 closes the Sapling pool to coinbase outputs. So an Ironwood freeze from
+    // NU6.3 leaves an address with only Orchard and Sapling receivers without a receiver from NU8,
+    // or from the freeze height when the Sapling pool is also rejected. The rejection isn't needed
+    // where NU8 activates together with NU6.3.
     let testnet = Network::new_default_testnet();
     let testnet_nu6_3 = NetworkUpgrade::Nu6_3.activation_height(&testnet).unwrap();
     let testnet_nu8 = NetworkUpgrade::Nu8.activation_height(&testnet).unwrap();
@@ -1120,7 +1121,7 @@ fn coinbase_skips_receivers_in_frozen_pools() {
 
     for (rejected, warning) in [
         (vec![], Some((testnet_nu8, vec![Ironwood], false))),
-        (vec![Sapling], Some((testnet_nu6_3, vec![Ironwood], true))),
+        (vec![Sapling], Some((testnet_nu6_3, vec![Ironwood], testnet_nu6_3 < testnet_nu8))),
     ] {
         assert_eq!(
             params.first_height_frozen_pools_leave_without_receiver(&testnet, &frozen, &rejected),

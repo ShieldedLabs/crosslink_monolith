@@ -1116,9 +1116,7 @@ fn nsm_subsidy_tracks_the_nsm_value_balance() -> Result<()> {
         let commitment = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             history_root,
             &child.auth_data_root(),
-            &zebra_chain::block::fat_pointer_history::crosslink(
-                &zebra_chain::block::fat_pointer_history::History::new(zebra_chain::block::fat_pointer_history::Layer::Pow).root(),
-            ),
+            &[0; 32],
         );
 
         child.set_block_commitment(commitment.into())
@@ -1177,7 +1175,8 @@ fn nsm_subsidy_tracks_the_nsm_value_balance() -> Result<()> {
         zats(0),
         Vec::new(),
         &CHAIN_HISTORY_ACTIVATION_RESERVED.into(),
-    );
+    )
+    .set_block_commitment(CHAIN_HISTORY_ACTIVATION_RESERVED);
     assert_eq!(
         activation_block.transactions[0].outputs()[0].value(),
         scheduled_block_subsidy(activation, &network)?,
@@ -1459,7 +1458,7 @@ fn backup_update_skips_blocks_shared_by_chains() -> Result<()> {
     }
     assert_eq!(3, state.chain_count());
 
-    // Claim every block is already backed up, so nothing should be written.
+    // Claim every block is already backed up, so only the choice among the equal-work tips is written.
     let backup_dir = tempfile::tempdir()?;
     let backup_blocks = state
         .chain_iter()
@@ -1472,7 +1471,10 @@ fn backup_update_skips_blocks_shared_by_chains() -> Result<()> {
         backup_blocks,
     );
 
-    assert_eq!(0, std::fs::read_dir(backup_dir.path())?.count());
+    let written: Vec<_> = std::fs::read_dir(backup_dir.path())?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(written, ["tied-tip"]);
 
     Ok(())
 }

@@ -4861,6 +4861,7 @@ mod tests {
         static BLOCKS: LazyLock<Vec<Arc<zebra_chain::block::Block>>> = LazyLock::new(|| {
             use crate::tests::FakeChainHelper;
             let mut blocks: Vec<Arc<zebra_chain::block::Block>> = Vec::new();
+            let mut network = None;
             for height in 0..=crate::constants::MAX_BLOCK_REORG_HEIGHT + 6 {
                 let mut block = if height <= 10 {
                     Arc::<zebra_chain::block::Block>::zcash_deserialize(zebra_test::vectors::MAINNET_BLOCKS[&height]).unwrap()
@@ -4891,6 +4892,17 @@ mod tests {
                 if let Some(parent) = blocks.last() {
                     header.previous_block_hash = parent.hash();
                     header.time = parent.header.time + chrono::Duration::seconds(150);
+                    // The rule on a TFC's carried headers holds them to the difficulty the network requires.
+                    let network = network.get_or_insert_with(|| {
+                        host_network_with_checkpoints(BftBootstrap::Supplied, blocks[0].hash(), Hash([1; 32]))
+                    });
+                    header.difficulty_threshold = AdjustedDifficulty::new_from_header_time(
+                        header.time,
+                        Height(height - 1),
+                        network,
+                        blocks.iter().rev().take(MAX_POW_ADJUSTMENT_BLOCK_SPAN)
+                            .map(|block| (block.header.difficulty_threshold, block.header.time)),
+                    ).expected_difficulty_threshold();
                 }
                 blocks.push(block);
             }
@@ -4900,12 +4912,17 @@ mod tests {
     }
 
     fn host_network(bootstrap: BftBootstrap) -> Network {
+        let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
+        host_network_with_checkpoints(bootstrap, host_pow_block(0).hash(), host_pow_block(last).hash())
+    }
+
+    fn host_network_with_checkpoints(bootstrap: BftBootstrap, genesis: Hash, last_block: Hash) -> Network {
         use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, ConfiguredCheckpoints, Parameters};
         let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
         Parameters::build()
             .with_network_name("HostBoundaryTest").unwrap()
             .with_slow_start_interval(Height::MIN)
-            .with_genesis_hash(host_pow_block(0).hash()).unwrap()
+            .with_genesis_hash(genesis).unwrap()
             .with_activation_heights(ConfiguredActivationHeights {
                 sapling: Some(1), canopy: Some(last + 1), ..Default::default()
             }).unwrap()
@@ -4913,7 +4930,7 @@ mod tests {
             .with_disable_pow(true)
             .with_crosslink_parameters(ZcashCrosslinkParameters { bootstrap, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS }).unwrap()
             .with_checkpoints(ConfiguredCheckpoints::HeightsAndHashes(vec![
-                (Height(0), host_pow_block(0).hash()), (Height(last), host_pow_block(last).hash())
+                (Height(0), genesis), (Height(last), last_block)
             ])).unwrap()
             .to_network().unwrap()
     }

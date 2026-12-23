@@ -3234,19 +3234,22 @@ mod bond_status_tests {
         let unbond = StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
         let withdraw = StakingAction::Withdraw { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
         let hash = transaction::Hash([0; 32]);
+        // The block that carries the actions restores the bond's txid, so it stays spent below.
+        chain.bond_txids.push(HashMap::new());
+        let spent = disk_format::Bond { bond_txid: Some(TxId::from(hash)), ..bond };
 
         chain.update_chain_tip_with_bond(&unbond, &hash, loc(200)).unwrap();
         chain.update_chain_tip_with_bond(&withdraw, &hash, loc(300)).unwrap();
         assert_eq!(
             chain.bonds[&key],
-            (bond, BondStatusInChain::Withdrawn { withdrawn_at: loc(300), unbonded_at: Some(loc(200)) })
+            (spent, BondStatusInChain::Withdrawn { withdrawn_at: loc(300), unbonded_at: Some(loc(200)) })
         );
 
         chain.revert_bond(&withdraw, RevertPosition::Tip);
-        assert_eq!(chain.bonds[&key], (bond, BondStatusInChain::Unbonding { unbonded_at: loc(200) }));
+        assert_eq!(chain.bonds[&key], (spent, BondStatusInChain::Unbonding { unbonded_at: loc(200) }));
 
         chain.revert_bond(&unbond, RevertPosition::Tip);
-        assert_eq!(chain.bonds[&key], (bond, BondStatusInChain::Active));
+        assert_eq!(chain.bonds[&key], (spent, BondStatusInChain::Active));
     }
 }
 
@@ -3508,6 +3511,7 @@ mod staking_pool_fuzz {
         // BFT is supplied, so a block with nothing at stake leaves its staking share unpaid; on a
         // network that starts BFT from its chain the node stops there.
         let network = zebra_chain::parameters::testnet::Parameters::build()
+            .with_slow_start_interval(Height::MIN)
             .with_crosslink_parameters(zcash_primitives::bft::ZcashCrosslinkParameters {
                 bootstrap: zcash_primitives::bft::BftBootstrap::Supplied,
                 ..Network::new_default_testnet().crosslink_parameters()
