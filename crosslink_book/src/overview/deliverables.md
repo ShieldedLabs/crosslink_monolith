@@ -14,6 +14,17 @@ The active list of [Code Deliverables](https://github.com/ShieldedLabs/zebra-cro
 - [GH #106](https://github.com/ShieldedLabs/zebra-crosslink/issues/106) a basic, minimal stake delegation tool - this will not be an easily usable or recommended product for end users
 - [GH #112](https://github.com/ShieldedLabs/zebra-crosslink/issues/112) all necessary Continuous Integration / Continuous Deployment source code is an explicit code deliverable
 
+The full node is built on [zebra](https://github.com/ZcashFoundation/zebra).
+
+<details>
+<summary>Alternatives and questions: building on Zakura</summary>
+
+- **Why not build on Zakura?** [Zakura](https://github.com/zakura-core/zakura) is a Zcash full node forked from zebra and built for speed. Building Crosslink on it is worth considering, but it is more work than Shielded Labs would prefer to take on. The reason is project planning alone.
+- **Why not support both?** Two nodes would each need the whole of Crosslink, kept in step and tested, which is more work again.
+- **Could someone else build a Zakura node with Crosslink?** Yes. The [ZIPs](../zips.md) are written so that an independent implementation can agree with this one.
+
+</details>
+
 All code products will be open source and suitable for merging or bundling with [zebra](https://github.com/ZcashFoundation/zebra) source and binary distributions.
 
 All code products are first developed and released as testnet prototypes (such as our [Feature Nets](https://shieldedlabs.net/crosslink-incentivized-feature-nets/)) which are then matured into production-ready status during the current productionization phase (see [Status](../overview.md#status)).
