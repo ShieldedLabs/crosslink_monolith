@@ -1,0 +1,92 @@
+# Local P-108 pilot
+
+An executable reference for Tenderlink's prevote, precommit and lock transitions.
+This is a candidate specification requiring human fidelity review. Existing reviewed
+TLA+ rules remain authoritative. No general refinement, agreement or liveness proof is claimed.
+
+| File | Purpose |
+|---|---|
+| `spec.rs` | Pure voting interpreter; abstract values, explicit validity and host replies |
+| `effects.rs` | Pending authorization, installed image, signing, publication and restart rules |
+| `REFINEMENT.md` | Mapping to Rust, premises and remaining gaps |
+| `model_tests.rs`, `check_models.py` | Standalone rule checks and intentional rule mutations |
+| `check_replay.py` | Compare a fixed real-engine script with production probes on and off |
+| `check_signer_trace.py` | Replay independently counted completed signatures against `SignOnce` |
+| `test_signer_trace.py` | Reject incomplete or malformed controlled-signer evidence |
+
+The specifications contain no tests or engine dependencies. Tests live under
+`tenderlink/src/d28/tests/refinement_pilot*.rs`. The small Boolean compatibility adapter
+calls `spec.rs`; it does not contain another copy of the voting rules.
+
+## Fidelity review
+
+Review `spec.rs` for the intended voting choices and reaction order, then `effects.rs`
+for which installed state authorizes signing and publication. Tests are separate evidence;
+passing them does not establish that these candidate rules express the intended protocol.
+
+| Candidate behavior | Existing specification to compare |
+|---|---|
+| Fresh/re-proposal prevotes | `../spec/Choices.tla`: `FreshPrevote`, `ReproposalPrevote` |
+| Polka adoption and lock | `../spec/Choices.tla`: `AdoptValue` |
+| Nil precommit preserves lock and valid value | `../spec/Choices.tla`: `NilPrecommit` |
+| Strict stake threshold | `../spec/Voting.tla`: `Quorum` |
+| No conflicting same-round signatures | `../spec/Signing.tla`: `SignOnce` |
+
+Expiry inputs, round-entry evidence and coherent prior histories are caller premises.
+The additional immediate prevote replay is observed implementation output, beyond the choices
+checked by these TLA+ predicates. Its place in an authoritative executable spec needs review;
+it must not become a protocol requirement merely because the current engine emits it.
+
+## Coverage
+
+- Four weighted seats, one height, two abstract values and earlier locks; selected sequences
+  span rounds 0–2. Observer behavior and ordered host approval replies are explicit.
+- Differential matrices vary positive weights, strict quorum boundaries, delivery order,
+  validity, deadlines and host participation. Large-weight cases approach the engine's
+  configured `u64` arithmetic boundary; the reference sums with `u128`.
+- Independent model exploration checks reference invariants. This checks the reference,
+  not the implementation. Differential tests provide the separate implementation comparison.
+- Buffered failure tests decode actual installed backend bytes and observe signing and
+  publication through the real interfaces. They cover retained and applied write errors,
+  uncertain signer results and recovery from the surviving backend.
+- Negative controls remove or change required votes, locks, certificates, persistence
+  barriers and outputs. Missing callback replies or trace records are inconclusive.
+- A deterministic component script compares canonical working images and every non-key
+  engine field after each public input, the store's pending-write/error flags, installed images,
+  complete wire frames, signing
+  callbacks and host queries with tracing enabled and disabled in all three emission modes.
+  Explicit completeness counts reject missing snapshots/effects. The cache representation
+  is excluded. This is one fixture, not a production-runtime replay facility.
+
+The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
+why every failed vote-signing callback must deactivate the engine before another vote can be
+attempted. The standard runtime does not normally return an error after invoking its signer;
+this is an engine API failure case, not a demonstrated external attack on a running node.
+
+## Run
+
+Use Rust supporting edition 2024 and the repository's locked dependencies. The TLA+ trace
+check also requires Java and `tlc` on `PATH`; no live network or production keys are used.
+Cargo dependencies must already be available for an offline run.
+
+```sh
+cargo test --locked --manifest-path tenderlink/Cargo.toml --lib refinement_pilot -- --nocapture
+cargo test --locked --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery
+python3 -B formal/consensus/p108_pilot/check_models.py
+python3 -B formal/consensus/p108_pilot/check_replay.py
+python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'
+```
+
+To replay the controlled signer test, capture its production signing probes, read the
+independent completed-signature count printed by the test, then supply that count:
+
+```sh
+SIGNING_TRACE=/tmp/p108-signing.trace cargo test --locked \
+  --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery \
+  -- --exact d28::tests::signer_errors::signer_error_requires_recovery_before_more_votes --nocapture
+python3 -B formal/consensus/p108_pilot/check_signer_trace.py \
+  /tmp/p108-signing.trace --expected-signatures 105
+```
+
+Use a fresh trace path: production trace writers append. Runtime integration tests require
+localhost sockets. Keep this pilot local until its scope, rule mapping and API fix are reviewed.
