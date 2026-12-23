@@ -840,10 +840,6 @@ fn write_descriptor(w: &mut Writer<'_>, d: &Descriptor) -> Result<()> {
     })?;
     w.flag(d.proposal_published)
 }
-/// On-disk validity codes. Writes use 1 (Valid) and 2 (Invalid), the same
-/// values as the old three-state encoding. Code 0 was `Indeterminate`; an old
-/// record holding it reads as Invalid ("no"), which is asked again on later
-/// ticks, as Indeterminate was. A restart never restores a check in flight.
 fn status_code(s: Status) -> u8 {
     match s {
         Status::Valid => 1,
@@ -852,8 +848,8 @@ fn status_code(s: Status) -> u8 {
 }
 fn status_from_code(code: u8) -> Result<Status> {
     match code {
-        0 | 2 => Ok(Status::Invalid),
         1 => Ok(Status::Valid),
+        2 => Ok(Status::Invalid),
         _ => Err(Error::Corrupt),
     }
 }
@@ -1601,52 +1597,6 @@ mod tests {
             encode(&reopened.memory, limits, &mut again).unwrap();
             assert!(again == written, "the full {max_members}-member image changed on reopening");
         }
-    }
-
-    #[test]
-    fn validity_codes_keep_old_indeterminate_records_readable() {
-        // The three-state encoding wrote `Status as u8`: Indeterminate=0,
-        // Valid=1, Invalid=2. Code 0 now reads as Invalid ("no", asked again).
-        assert_eq!(status_from_code(0), Ok(Status::Invalid));
-        assert_eq!(status_from_code(1), Ok(Status::Valid));
-        assert_eq!(status_from_code(2), Ok(Status::Invalid));
-        assert_eq!(status_from_code(3), Err(Error::Corrupt));
-        for s in [Status::Valid, Status::Invalid] {
-            assert_eq!(status_from_code(status_code(s)), Ok(s));
-        }
-        let limits = Limits {
-            max_members: 4,
-            max_body: 1024,
-        };
-        let m = populated(limits);
-        let d = m.descriptor().unwrap().clone();
-        assert_eq!(d.statuses, [Status::Invalid, Status::Valid, Status::Invalid]);
-        let mut buf = vec![0; 1 << 16];
-        let mut w = Writer {
-            bytes: &mut buf,
-            at: 0,
-        };
-        write_descriptor(&mut w, &d).unwrap();
-        let n = w.at;
-        let mut r = Reader {
-            bytes: &buf[..n],
-            at: 0,
-        };
-        assert_eq!(read_descriptor(&mut r).unwrap(), d);
-        assert_eq!(r.at, n);
-        // The same record as an old writer stored it, with slot 0 Indeterminate:
-        // only that status byte differs, and it reads back as Invalid.
-        let new_bytes = buf[..n].to_vec();
-        let at = (0..n)
-            .find(|&i| new_bytes[i..].starts_with(&[2, 1, 2]))
-            .expect("status bytes");
-        let mut old = new_bytes.clone();
-        old[at] = 0;
-        let mut r = Reader {
-            bytes: &old,
-            at: 0,
-        };
-        assert_eq!(read_descriptor(&mut r).unwrap(), d);
     }
 
     fn assert_cached_image<B: AtomicBlockStore>(store: &mut DurableStore<B>) {

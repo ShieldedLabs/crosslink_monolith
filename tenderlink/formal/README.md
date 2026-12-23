@@ -64,8 +64,7 @@ final. An Invalid ("no") is asked again on later ticks, and a node holding the
 whole proposal votes on the answer at once. The only wait is the install-time
 host check, a volatile mark (`Engine::asking`) that the answer ends, at most 2
 rho. Either voting deadline forces nil even while that mark is set.
-Old Indeterminate durable records read as Invalid. See
-`../PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
+See `../PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
 M9e) and the weakened termination statement without M9e.
 
 Re-run against the changed source on 2026-12-11 (macOS arm64; Quint 0.35.0,
