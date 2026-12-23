@@ -1,4 +1,4 @@
-# D28 physical retention and callback lifetime checks
+# Tenderlink physical retention and callback lifetime checks
 
 This is a defensive, local abstraction audit of baseline `e1ccfcd53`. It changes
 no Rust, wire protocol, deployed system, or production test. It supplements—not

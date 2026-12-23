@@ -106,7 +106,7 @@ ID `3` is objectively invalid. Nil (`0`) is not a body ID.
 
 ## Additive construction and guards
 
-The wrapper imports the frozen parameterized `d28` module and updates its
+The wrapper imports the frozen parameterized `engine` module and updates its
 qualified state. It does not copy the consensus model. `fullStep` is literally
 `any { detail::fullStep, additionalStep, additionalFrame }`: all original
 full-step branches remain, including their original restrictions. Added branches

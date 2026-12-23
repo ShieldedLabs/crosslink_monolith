@@ -1,9 +1,9 @@
-# D28 baseline: proof boundary and lossy-STP termination
+# Tenderlink: proof boundary and lossy-STP termination
 
 ## Status
 
-The executable reference is `src/engine.rs` and `src/engine/`. It follows D28's
-one-height rules, with an explicit extension for trusted configuration changes
+The executable reference is `src/engine.rs` and `src/engine/`. It follows the reference
+specification's one-height rules, with an explicit extension for trusted configuration changes
 at higher heights. `src/engine/runtime.rs` connects the guided receiver-selected
 engine to Zebra's existing host callbacks and shared STP bridge; `chain.rs`
 preserves the chain's BFT block and fat-pointer contracts. The finite core,
@@ -28,7 +28,7 @@ and retains only bounded current signing contents rather than a history of votes
 Reference-mode signatures bind the configuration hash/domain and height. In the
 chain-compatible mode, prevote/precommit signing bytes instead preserve the existing
 public-key/value/height/round and namespace contract; they do NOT additionally bind
-D28's configuration hash or signer index. Enter and proposal headers remain
+tenderlink's configuration hash or signer index. Enter and proposal headers remain
 configuration-bound. Thus the chain mode relies on the host's unique immutable
 height/namespace-authorized roster below, not a cryptographic distinction between
 two different rosters carrying the same keys and namespace.
@@ -1447,7 +1447,7 @@ halts the engine before further output. Pending logical/publication dirt clears
 only after successful replacement. Encoder-cache updates made while preparing
 an unsuccessful commit cannot be reused: recovery discards the working copy and
 reloads the backend, checking limits, identity, checksum and semantic publication
-invariants before signing. Drop does not flush. D28's image is separate from
+invariants before signing. Drop does not flush. Tenderlink's image is separate from
 decided-chain rows. `MemoryStore` and the benchmark's RAM-backed
 region copies do not implement physical durability; power-loss guarantees depend
 on the filesystem/device.

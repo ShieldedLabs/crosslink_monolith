@@ -1,4 +1,4 @@
-# Independent D28 fixed-height safety kernel
+# Independent tenderlink fixed-height safety kernel
 
 `kernel.qnt` is a deliberately small specification, independent of the retained
 row/slot implementation model. It checks the safety argument **above the

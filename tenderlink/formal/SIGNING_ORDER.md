@@ -1,4 +1,4 @@
-# D28 source-slice signing-order checks
+# Tenderlink source-slice signing-order checks
 
 This is a **local, reduced-interface source-slice proof**, not a whole-engine
 refinement, physical durability theorem, cryptographic proof, or arbitrary

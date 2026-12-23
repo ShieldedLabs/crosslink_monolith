@@ -1,4 +1,4 @@
-# D28 public API, continuation and retirement source audit
+# Tenderlink public API, continuation and retirement source audit
 
 **Source-review result:** the bounded inventory contains **24 public `Engine`
 methods**. The reviewed consensus mutators have an active/initialized guard and
@@ -44,7 +44,7 @@ reviewed bodies. No result below is established just by a grep/token match.
 Reproduce the neutral inventory (no compilation):
 
 ```sh
-python3 tenderlink/formal/public_api_audit.py > /tmp/d28-public-api-inventory.json
+python3 tenderlink/formal/public_api_audit.py > /tmp/tenderlink-public-api-inventory.json
 sha256sum -c tenderlink/formal/results/public-api-audit-SHA256SUMS
 ```
 
@@ -288,7 +288,7 @@ Integrated runtime supplies additional discipline:
   (707–735,758–779); old work is retired on higher-height transition (1849–1851).
 * `Config::crosslink` explicitly delegates roster/order/namespace provenance to
   host agreed state (D:102–106). Chain PV/PC signatures do **not** bind the full
-  D28 config hash (H:1–7). Historical consistency is therefore an external safety
+  tenderlink config hash (H:1–7). Historical consistency is therefore an external safety
   premise, not supplied by config hashing or an equality check at one height.
 
 ## Raw exposure versus integrated enforcement
@@ -311,7 +311,7 @@ active state or durable storage. They are trusted low-level cryptographic
 primitives, not a safe one-signer consensus API. Any theorem about guarded
 `Engine` invocations must not quantify over arbitrary module-wide calls with
 that key. `runtime::hello_packet` (T:788–799) signs a transport-session-domain
-message, not a D28 vote. `chain::decision_fat_pointer` (H:37–49) exports already
+message, not a tenderlink vote. `chain::decision_fat_pointer` (H:37–49) exports already
 accepted signatures and performs no new signing. Transport/body-attestation
 cryptography and its domain separation are not proved by this audit.
 

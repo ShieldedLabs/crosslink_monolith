@@ -1,4 +1,4 @@
-# D28 model-to-Rust correspondence audit
+# Tenderlink model-to-Rust correspondence audit
 
 ## Result and scope
 
@@ -257,7 +257,7 @@ For fixed-height **agreement**, the essential external premises are:
 
 1. One agreed immutable ordered key/weight/domain configuration for that height;
    positive weights and Byzantine weight strictly below one third. Chain-mode
-   PV/PC bytes bind namespace/key/value/height/kind/round, **not** the whole D28
+   PV/PC bytes bind namespace/key/value/height/kind/round, **not** the whole tenderlink
    config or signer index (`chain.rs:1–7,17–34`). Two rosters sharing keys and
    namespace are not cryptographically separated.
 2. Authentication and content identity: no forged correct signatures, and no

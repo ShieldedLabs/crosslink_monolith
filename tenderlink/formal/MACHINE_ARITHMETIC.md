@@ -71,7 +71,7 @@ premises, never as replacements for the checked production operations.
 * Chain-boundary tests use one actual member, signer 0 and fixed public key;
   round, height, kind and optional ID remain symbolic. The standalone actual
   codec roundtrip independently quantifies over every public-key/value byte.
-  No blake3 collision-resistance or native D28 hashed-tail injectivity is proved.
+  No blake3 collision-resistance or native tenderlink hashed-tail injectivity is proved.
 * PV assumes the accepted slot/header is for the current round, its claimed
   valid round is older (the actual header predicate), and `justified` for a
   supplied valid round implies a genuine polka at that round. Under these

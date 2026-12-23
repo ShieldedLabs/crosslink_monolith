@@ -1,7 +1,7 @@
 # External validity, separately from agreement
 
 `validity_unbounded.lean` adds a checked operational wrapper around the existing
-unbounded D28 protocol. It does not alter `unbounded*.lean`, the generic kernel,
+unbounded tenderlink protocol. It does not alter `unbounded*.lean`, the generic kernel,
 production code, or the finite/composition models. **External validity does not
 follow from agreement.** The wrapper embeds in the original `Reachable` relation,
 so its certificates also satisfy the existing agreement theorem, independently
@@ -46,7 +46,7 @@ infinite checked behavior is covered by `behavior_reachable`.
 | `certificate_valid_of_sound_witness` | For an arbitrary certificate acceptance predicate over signer sets, every accepted set needs **one** signer with PC judgment provenance and sound judgments. Then each accepted PC certificate is valid. No `Quorums`, honest pairwise intersection, voting rules, or weight bound occurs in this theorem. |
 | `certificate_valid` | Specializes that lemma to checked histories: every quorum must contain a correct, judgment-sound participant. Other correct signers can have unsound judgments. |
 | `weighted_certificate_valid` | Uses `Network.quorum_correct` to supply that witness if all correct judgments are sound. `Network` already carries `3 × faultyWeight ≤ totalWeight`, and its strict quorum is `2 × totalWeight < 3 × signedWeight`. These stronger agreement assumptions suffice here but are **not claimed necessary for validity alone**. |
-| `checked_agreement` | Uses only the embedding and original `D28.agreement`; no objective validity or judgment-soundness premise. |
+| `checked_agreement` | Uses only the embedding and original `Tenderlink.agreement`; no objective validity or judgment-soundness premise. |
 
 The generic witness theorem accepts an arbitrary PC record relation and derives
 validity from separate judgment provenance and soundness. It does not assume the

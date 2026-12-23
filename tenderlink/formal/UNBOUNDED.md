@@ -17,7 +17,7 @@ mathlib dependency. `omega` constructs proof terms checked by Lean.
 
 ## Exact theorem and domains
 
-`D28.weighted_agreement` in [`unbounded_protocol.lean`](unbounded_protocol.lean)
+`Tenderlink.weighted_agreement` in [`unbounded_protocol.lean`](unbounded_protocol.lean)
 states that **any two nonnil precommit-quorum certificates in any reachable
 state have the same value**, for:
 
@@ -28,11 +28,11 @@ state have the same value**, for:
 * any value type, with `Option.none` distinguished from every nonnil value;
 * arbitrary `Nat` rounds, unbounded monotone jumps, and arbitrary execution length.
 
-The structural `D28.agreement` theorem needs an upward-closed quorum system with
+The structural `Tenderlink.agreement` theorem needs an upward-closed quorum system with
 honest pairwise intersection. **The weighted theorem discharges that interface:**
 `Network.toQuorums` is built from the independently proved finite-sum
 `Network.quorum_intersection` and `Network.quorum_mono`, not an assumed weighted
-intersection axiom. `D28.execution_agreement` also compares certificates at
+intersection axiom. `Tenderlink.execution_agreement` also compares certificates at
 different positions of an arbitrary infinite `Nat`-indexed behavior, with no
 fairness or delivery condition.
 
@@ -79,7 +79,7 @@ by application validity, since agreement does not require that restriction.
    correct nodes alone form a quorum, still requires the strict bound. This is
    **not** a recommendation to change the implementation's fault contract.
 4. `ThresholdNetwork` additionally proves safety for integer threshold `Qmin`
-   under `W + F < 2*Qmin`. `strict_iff_minimum` proves that D28's strict threshold
+   under `W + F < 2*Qmin`. `strict_iff_minimum` proves that tenderlink's strict threshold
    is exactly `Qmin = floor(2W/3)+1`; therefore rounding can provide extra honest
    overlap. `threshold_agreement` connects this proved intersection to the same
    protocol theorem. The condition is uniformly sufficient, not claimed necessary

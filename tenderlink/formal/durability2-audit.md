@@ -1,4 +1,4 @@
-# D28 durable-authority implementation assumption audit
+# Tenderlink durable-authority implementation assumption audit
 
 Scope: local defensive source inspection, no production Rust changes, no live
 network. Paths/line numbers below refer to the source present at baseline
@@ -39,7 +39,7 @@ filesystem/device proof. Formal results are in [DURABILITY.md](DURABILITY.md).
 6. **Stable context and cryptography.** One authorized configuration/parent per
    height and namespace, uncompromised signer, collision-resistant value IDs and
    verified signatures are separate premises. PV/PC chain compatibility does
-   not bind the entire D28 configuration hash. The model abstracts semantic
+   not bind the entire tenderlink configuration hash. The model abstracts semantic
    signatures, not signature-byte determinism or cryptographic implementations.
 
 ## What the implementation actually checks
@@ -63,7 +63,7 @@ filesystem/device proof. Formal results are in [DURABILITY.md](DURABILITY.md).
 | A journal that fails its checksum or is shorter than it says is torn and ignored; a whole one is applied again on load and before the next replacement; a whole journal for another key or size is corrupt | `new_network/signing_image.rs:77–120,305–312` |
 | Creation writes and syncs a temporary file, renames it to the image and syncs the directory; a replacement writes and syncs the checksummed journal of changed ranges, then writes and syncs those ranges in the image | `new_network/signing_image.rs:202–216,262–271` |
 | Any failed read or write stops signing: the store goes to `Failed` and returns `Storage` | `new_network/signing_image.rs:284–289,322–337` |
-| Either D28 file counts as existing signer state, whatever it holds; a failure to tell counts as state, so it cannot bootstrap fresh authority | `new_network/signing_image.rs:38–41`; `new_network/bft.rs:2463` |
+| Either tenderlink file counts as existing signer state, whatever it holds; a failure to tell counts as state, so it cannot bootstrap fresh authority | `new_network/signing_image.rs:38–41`; `new_network/bft.rs:2463` |
 
 Paths in the last five rows are beneath
 `zebra-crosslink/zebra-state/src/`. Core/adapter paths are beneath
@@ -104,7 +104,7 @@ adapter's Storage error propagates. Its scheduling fence (`600–602`), completi
 handlers (`714–735`), progress checkpoint (`1668–1673`), and main-loop calls
 (`1859–1875`) all propagate failures with `?`, so the normal run returns rather
 than later draining uncertain staged events. The outer task
-`zebra-state/src/new_network/bft.rs:3393–3395` logs that D28 stopped; it does not
+`zebra-state/src/new_network/bft.rs:3393–3395` logs that tenderlink stopped; it does not
 retry that engine in place. A later recovery must use a fresh backend load.
 
 This is a claim about the supplied `DurableStore`, not an arbitrary malicious

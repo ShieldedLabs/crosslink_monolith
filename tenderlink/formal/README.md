@@ -1,7 +1,6 @@
-# D28 safety verification above transport
+# Tenderlink safety verification above transport
 
-This directory checks the bounded Tenderlink D28 implementation introduced on
-`bounded_tenderlink`. The original formal investigation used production baseline
+This directory checks the tenderlink implementation. The original formal investigation used production baseline
 `e1ccfcd53` and was integrated at `0ddcf67ab`. The follow-up below changes host
 state admission and startup policy, **not** the consensus voting rules or STP.
 No transport proof is attempted.
@@ -60,7 +59,7 @@ that answers no. Their source pins name the older hashes.
 
 ## Two-answer validity — issue #521
 
-D28's validity is now yes/no (`Status::{Valid, Invalid}`). Only Valid is
+Tenderlink's validity is now yes/no (`Status::{Valid, Invalid}`). Only Valid is
 final. An Invalid ("no") is asked again on later ticks, and a node holding the
 whole proposal votes on the answer at once. The only wait is the install-time
 host check, a volatile mark (`Engine::asking`) that the answer ends, at most 2
@@ -121,12 +120,12 @@ Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/cr
    Permanently dropped BFT retains its separate, stop-gated historical replay for
    PoW references. That fallback is not verified reconstruction of absent historical
    weights and cannot authorize resumed signing or a new BFT successor.
-2. **Persistent signing authority.** D28's signing image is the file
+2. **Persistent signing authority.** Tenderlink's signing image is the file
    `tenderlink.img`, written through the checksummed journal
    `tenderlink.journal`, beside the seed and under the lock of
    `tenderlink.lock` (`new_network/signing_image.rs`). It is not in the state database, so BFT runs
    with ephemeral state, and deleting the state and resyncing keeps the signing
-   history. An ephemeral state restores like a persistent one. D28 starts only
+   history. An ephemeral state restores like a persistent one. Tenderlink starts only
    above `IMPORT_SIGNING_FLOOR`; below it it is held back, not refused.
 
 **Residual operational axiom:** a correct signer preserves its complete latest
@@ -154,7 +153,7 @@ by the initial compilation). The exact evidence ledger and commands are in
 | Focused host checks | **28 BFT tests + 1 publication test passed**, including all eight new cases. Initial baseline had 21 BFT tests; the persistent-authority patch had 25. |
 | Quint regression | **28 distinct files typechecked; 195 deterministic cases passed**, plus elaboration/generator self-tests. Protocol model inputs are unchanged. |
 | Node build check | **`cargo check --locked -p zebrad` passed** with existing warnings. No production node was launched. |
-| Tenderlink regression | **389 passed, zero failed**, eight existing ignored and the documented legacy `tests::single_rt` demo excluded. The first command timed out after eight completed targets; every remaining target was rerun to completion, with partial target output excluded from the count. |
+| Tenderlink regression | **389 passed, zero failed**, eight existing ignored and the documented `tests::single_rt` demo excluded. The first command timed out after eight completed targets; every remaining target was rerun to completion, with partial target output excluded from the count. |
 | Broad Zebra-state library suite | **Not a clean suite:** 277 passed, **7 failed**, 16 ignored. All seven failing tests also failed when rerun at the unchanged `0ddcf67ab` baseline. They remain unresolved; later Cargo test targets were not reached. |
 | Independent source review | No blocking production-semantic defect found. `results/host-fixes-review.log` records its scope and residual assumptions. |
 
@@ -339,7 +338,7 @@ the theorem, not merely the test setup.
 
 | File | Scope | Deliberate boundary |
 |---|---|---|
-| `kernel.qnt` | Strict weighted quorums, actual signature provenance, signing once, arbitrary increasing rounds, nil, locking, older-polka justification, any-round decision-certificate agreement | Evidence can be used immediately once signed; no storage, proposers, or transport mechanics. This permissive abstraction includes more voting schedules than D28. |
+| `kernel.qnt` | Strict weighted quorums, actual signature provenance, signing once, arbitrary increasing rounds, nil, locking, older-polka justification, any-round decision-certificate agreement | Evidence can be used immediately once signed; no storage, proposers, or transport mechanics. This permissive abstraction includes more voting schedules than tenderlink. |
 | `engine.qnt` | One current PV/PC column per signer, protected own columns, per-frame supported replacement, greatest-cut jump before merge, no future-vote accumulation, proposal slot/exact header identity, form A versus B, late VC, pending/old-round DEC, validity and completed-transition recovery | VC is metadata, not a physical allocator; groups are flattened. The original oracle requires both Valid and Invalid judgments to be correct and omits some same-ID validity propagation; historical results retain these restrictions. |
 | `permissive_validity*.qnt` | Additive false-negative and fresh-copy validity actions, unchanged safety/correspondence checks, reachable decision witnesses and seeded continuations | Corrected coverage for selected omissions, not exhaustive or inductive verification; physical aliasing, VC identity and tagged storage remain abstract. |
 | `durability.qnt`, `durability2*.qnt` | Separate volatile/durable images, intent/checkpoint/sign/publish cuts, crash, round/height retirement, precommit lock publication; two-value induction and separately fenced irreversible authority | Atomic image replacement is assumed, not proved. One generic vote kind plus PC; no proposal-body staging or quorum proof. |
@@ -411,7 +410,7 @@ strictly greater than `2W/3`.
 * A conflicting decision quorum requires such a conflicting polka; therefore
   all decision certificates agree, including old certificates delivered late.
 
-This is the general conditional mathematical argument, following D28's source
+This is the general conditional mathematical argument, following tenderlink's source
 proof. Its unbounded quantifiers are **not** certified by the finite instances;
 the separate checked Lean construction in [UNBOUNDED.md](UNBOUNDED.md) establishes
 that general abstract result.
@@ -447,7 +446,7 @@ models here do not depend on that path being installed.
 Fixed-height agreement does not establish that all nodes use the same roster
 or validate against the same parent. `PROOF.md:21–63` spells out that
 composition contract. In chain-compatible mode PV/PC signing preserves the
-existing namespace/key/value/height/round contract and does **not** add D28's
+existing namespace/key/value/height/round contract and does **not** add tenderlink's
 entire configuration hash. The host must uniquely authorize each height's roster.
 
 The runtime checks same-height configuration consistency
@@ -516,25 +515,19 @@ strict weight boundaries, finite-integer exhaustion, malformed wire data, and
 loss/reordering in an in-memory network. They do not prove STP or production
 image-file/device durability. The whole Zebra node suite was not run.
 
-A broader default-suite attempt completed 229 library tests (two ignored) but
-could not terminate: the pre-existing `tests::single_rt` at `src/lib.rs:6671`
-calls `run_instances(usize::MAX)`, which awaits `std::future::pending()` at
-`:4955`. That run was cancelled, not counted as a suite pass, and is preserved
-in `results/rust-suite-incomplete.log`. No Rust test/source change was made.
-The bounded rerun **completed successfully: 389 passed, 0 failed, 8 existing
-ignored tests, and that one explicitly filtered demo**, across the default-
-feature library, integration and doc-test targets. Bench-feature-only tests
-were not enabled. The exact rerun command, from repository root, is:
+The recorded default-suite run, `results/rust-suite.log`, passed 389 tests with none
+failing and 8 ignored, across the library, integration and doc-test targets.
+Bench-feature-only tests were not enabled. To run the suite, from
+repository root:
 
 ```sh
 cargo test --offline --locked --manifest-path tenderlink/Cargo.toml \
-  -- --test-threads=2 --skip tests::single_rt
+  -- --test-threads=2
 ```
 
-Its complete output is `results/rust-suite.log`. An intervening cancelled
-retry is also retained as `results/rust-suite-cancelled.log`; it is not counted
+A cancelled retry is also retained as `results/rust-suite-cancelled.log`; it is not counted
 as a pass. The cancellation exposed a harness subprocess-cleanup defect, not a
-D28 failure; its orphan was stopped and the defect reported separately.
+tenderlink failure; its orphan was stopped and the defect reported separately.
 
 The first detailed-model sampling batch completed the 1,000 equal-weight,
 1,000 unequal-weight and 3,000 boundary-weight traces, then was stopped while

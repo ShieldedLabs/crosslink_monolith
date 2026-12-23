@@ -161,7 +161,7 @@ installation, not a proof of that installation or of its source bootstrap.
 
 This closes the **finite-domain durability abstraction** gap, including the
 bounded-current-image authorization/forgetting and lock bridge. It is not a
-checked Rust-to-machine refinement, a proof of all D28 agreement, or a proof of
+checked Rust-to-machine refinement, a proof of all tenderlink agreement, or a proof of
 physical persistence. The handwritten implementation correspondence and external
 contracts in [durability2-audit.md](durability2-audit.md) still apply: one live
 owner per signing identity, stable context/cryptography, acknowledged writes

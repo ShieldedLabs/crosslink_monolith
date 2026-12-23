@@ -6,7 +6,7 @@ Each case starts from what the node logs.
 ## Run each finalizer key in one place
 
 Every guard against signing a height twice relies on one rule: a finalizer key signs from one
-node, with one signing image (D28's record of what the key signed and may still sign). Two nodes
+node, with one signing image (tenderlink's record of what the key signed and may still sign). Two nodes
 with one key, or one key resumed from another node's image or an older copy of its own, can
 sign two values at a height, and a finalizer can be slashed for that. Nothing in the node can
 catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/signing_image.rs`).
@@ -30,7 +30,7 @@ image.
 ## The node lost chain data but kept its signing image
 
 The node's signing image reaches a height its chain no longer does, as after its state was
-deleted to resync. D28 signs nothing until the node's decided chain reaches the height the
+deleted to resync. Tenderlink signs nothing until the node's decided chain reaches the height the
 image holds, and resumes from the image there. Meanwhile the node follows the others. To get
 there:
 
@@ -126,8 +126,8 @@ abandon.
 
 `import-chain` logs how the file went, and with `--exit` its status says so: 0 if every
 instruction did what the file expects, 1 if not or the file could not be read, 2 for a usage
-error. D28 does not start until the decided chain passes the last TFC the file loads
-(`import-chain: D28 does not start until the decided chain passes BFT height N, ...`). If the
+error. Tenderlink does not start until the decided chain passes the last TFC the file loads
+(`import-chain: tenderlink does not start until the decided chain passes BFT height N, ...`). If the
 file stops short of N, the node waits there as in the case above.
 
 1. **Read the errors.** `chain import: done ...; K of M instructions did not do what the file

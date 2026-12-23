@@ -122,14 +122,14 @@ and finalizer key, and nothing is copied. It refuses while the configured node i
 holds the seed locked, because two nodes with one seed vote as the same finalizer. Stop the
 configured node first.
 
-The key's signing history comes with it: the rebuilt node runs on the configured node's D28
+The key's signing history comes with it: the rebuilt node runs on the configured node's
 signing image, `tenderlink.img` and `tenderlink.journal` in the seed's directory, the
 record of what its key signed and may still sign. So it never signs a value its key already
 signed against, which a finalizer can be slashed for. Where the image holds a height above the
-imported chain, D28 signs nothing until the chain reaches it, and resumes from the image there.
+imported chain, tenderlink signs nothing until the chain reaches it, and resumes from the image there.
 
-Every import also holds D28 back from the heights the file decides. Before the node starts,
-the import reads the file and finds the last TFC it loads, after any `--height` cut. D28 does
+Every import also holds tenderlink back from the heights the file decides. Before the node starts,
+the import reads the file and finds the last TFC it loads, after any `--height` cut. Tenderlink does
 not start until the decided chain passes that height, so it never decides a TFC of its own that
 races the one the file is about to load. Above that height it signs as usual. If the file fails
 to load part of the way up, the node follows the others up to that height; a lone finalizer with

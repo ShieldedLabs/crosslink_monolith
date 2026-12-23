@@ -1,4 +1,4 @@
-# Independent review of the unbounded D28 agreement proofs
+# Independent review of the unbounded tenderlink agreement proofs
 
 ## Verdict and claim boundary
 
@@ -121,7 +121,7 @@ exactly one-third faulty weight.
 
 The final arithmetic extension also proves `ThresholdNetwork` intersection from
 `total + faulty < 2 * minimum` and quorum weight `>= minimum`; it specializes
-D28's strict integer threshold to `minimum = floor(2*total/3)+1`. This is a
+tenderlink's strict integer threshold to `minimum = floor(2*total/3)+1`. This is a
 sufficient aggregate-weight condition, not a necessary fault bound for every
 particular roster with indivisible unequal weights. No progress conclusion or
 permission to weaken implementation fault policy follows from this extension.

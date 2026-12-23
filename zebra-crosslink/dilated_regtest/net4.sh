@@ -142,7 +142,7 @@ setup() {
   mkdir -p "$OUT"
   take_lock
   rm -rf "$OUT"/state? "$OUT"/state?.seed "$OUT"/seed? "$OUT"/tenderlink* "$OUT"/w? "$OUT"/*.log* "$OUT"/*.err* "$OUT"/net4.env
-  for n in $NODES; do mkdir -p "$OUT/seed$n"; done   # the tenderlink WAL lives beside each seed
+  for n in $NODES; do mkdir -p "$OUT/seed$n"; done   # the signing image lives beside each seed
   START=$(date +%s)
   for n in $NODES; do start_node $n; done
   for n in $NODES; do

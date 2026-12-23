@@ -74,8 +74,8 @@ See [UNBOUNDED.md](UNBOUNDED.md) and
 Keys, weights, semantic height, signing namespace, certificate-acceptance rules,
 parent state, and value meaning must have one authorized interpretation. Agreement
 on a namespace or key list without agreement on weights is insufficient.
-Chain-compatible PV/PC signatures do **not** bind the entire D28 configuration hash.
-The strict-quorum D28 theorem does not certify the host's separate legacy/genesis
+Chain-compatible PV/PC signatures do **not** bind the entire tenderlink configuration hash.
+The strict-quorum tenderlink theorem does not certify the host's separate legacy/genesis
 certificate-admission rules; those historical/upgrade boundaries need their own
 authorized-prefix argument.
 
@@ -148,7 +148,7 @@ Unkeyed checksums and a generation counter stored inside the same image cannot
 detect restoring an older, otherwise valid whole image. Filesystem/device sync
 semantics, malicious storage modification, backups and operator restore policy are
 not proved by the models. Recovery that discards the signing image while retaining
-its key violates this requirement. The host keeps D28's image in a file beside the
+its key violates this requirement. The host keeps tenderlink's image in a file beside the
 seed, outside the state, so ephemeral state and a state resync do not discard it.
 It does not detect every rollback or loss of the image file.
 
@@ -172,7 +172,7 @@ storage loss cannot occur or that operator instructions mechanically prevent it.
 All uses of a key in an overlapping vote scope must share the same nonrollbackable
 authority or be provably disjoint. Rust ownership of one `Engine`, a non-Clone store,
 and the image's lock do not fence a second independent image, raw signer,
-legacy engine, or deployment using the same physical key. Ordinary startup was not
+or deployment using the same physical key. Ordinary startup was not
 found to launch duplicate engines, but global key/scope exclusivity remains an
 operational requirement. The chain namespace alone is not network/genesis isolation.
 

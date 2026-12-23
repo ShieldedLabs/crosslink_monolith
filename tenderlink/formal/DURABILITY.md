@@ -1,7 +1,7 @@
-# D28 durable signing authority: abstract Quint model
+# Tenderlink durable signing authority: abstract Quint model
 
 `durability.qnt` is a small, finite, standalone Quint 0.35.0 model of the
-discipline D28 uses so that one honest signer can crash at any point without
+discipline tenderlink uses so that one honest signer can crash at any point without
 equivocating or losing a lock. It is an abstraction *above* storage and STP. It
 says nothing about transport, quorums, gossip, Tendermint agreement, or the
 bytes/codec/file behaviour of `AtomicBlockStore`.
@@ -22,11 +22,11 @@ One signer, state split into:
 An image holds the current `(h, r)`, a **bounded** per-kind current intent
 (`intent: kind -> value | -1`, only for the current `(h, r)`), the precommit
 lock `(lr, lv)`, and own signed records of the current `(h, r)`. History lives
-only in the ghosts, as in D28 (no WAL, no intent history).
+only in the ghosts, as in tenderlink (no WAL, no intent history).
 
-Actions and their D28 counterparts (tenderlink/src/engine.rs):
+Actions and their tenderlink counterparts (tenderlink/src/engine.rs):
 
-| Quint          | D28                                                                  |
+| Quint          | Tenderlink                                                                  |
 |----------------|----------------------------------------------------------------------|
 | `SetIntent`    | `vote()`: writes `d.intents[k]` once; an existing intent with a different id is `Corrupt`. A nonnil precommit sets the lock in the same descriptor. |
 | `Checkpoint`   | `commit`/`checkpoint()` (atomic image replacement)                    |

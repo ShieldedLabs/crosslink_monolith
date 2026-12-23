@@ -725,7 +725,7 @@ impl<S: Storage> Engine<S> {
                     }
                     match self.d().statuses[s.index] {
                         // "No", whatever the reason: prevote nil at once (lines
-                        // 22/28), as the old engine does. Not final: the body is
+                        // 22/28), and do not wait. Not final: the body is
                         // asked again and lines 36/49 use a later Valid.
                         Status::Invalid => Some(None),
                         Status::Valid => {

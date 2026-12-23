@@ -1,4 +1,4 @@
-# D28 host-state and signing-authority implementation audit
+# Tenderlink host-state and signing-authority implementation audit
 
 ## Result and scope
 
@@ -20,8 +20,8 @@ read-only check results are in `results/host-audit-source.sha256` and
 | Rank / classification | Observed fact | Safety qualification |
 |---|---|---|
 | 1 — **Genuine host consistency failure, source-level** | A successful depth-finalizing commit can leave `ReadState` advertising a pruned side-chain snapshot while `stakes_at` reads only the writer's newer state. Missing aggregate becomes the ghost roster. | Ordinary current control flow violates the implied “known snapshot has its corresponding stakes” precondition. Applying a next decision during that interval additionally needs a valid certificate/body for that snapshot. No complete consensus fork was constructed or proved. |
-| 2 — **Verified placement** | D28's signing image is the file `tenderlink.img`, with its journal `tenderlink.journal`, beside `secret.seed` and `tenderlink.wal`. It is not in the state database, so an ephemeral state, or one deleted and resynced, keeps the key's signing history. | The image and the seed share one directory and the WAL's lock. A key whose seed survives finds its image. A host that copies the seed without the image, or restores an old image, is outside this placement (finding 3). |
-| 3 — **Contract / proof gap** | One BFT task and one WAL lock do not provide exclusive authority for the physical key across independent engines, stores, protocols, or deployments. | Raw signers and the legacy engine are not mediated by a common authority service. Correct operation needs key/scope ownership beyond Rust ownership of one `Engine`. |
+| 2 — **Verified placement** | Tenderlink's signing image is the file `tenderlink.img`, with its journal `tenderlink.journal`, beside `secret.seed`. It is not in the state database, so an ephemeral state, or one deleted and resynced, keeps the key's signing history. | The image and the seed share one directory; `tenderlink.lock` there admits one node. A key whose seed survives finds its image. A host that copies the seed without the image, or restores an old image, is outside this placement (finding 3). |
+| 3 — **Contract / proof gap** | One BFT task and one image lock do not provide exclusive authority for the physical key across independent engines, stores, protocols, or deployments. | Raw signers are not mediated by a common authority service. Correct operation needs key/scope ownership beyond Rust ownership of one `Engine`. |
 | 4 — **Hardening / remaining proof gap** | `None` and `Some(empty)` are collapsed; there is no automatic stake census in the reviewed format-upgrade path. | The current ordinary write/replay paths otherwise maintain aggregate rows. Historical pre-atomic writes are real, but their old format alone does not establish a supported migration to today's format. |
 
 ## 1. Current ordinary pruning can split the two host views
@@ -94,7 +94,7 @@ admitted next decision names such a snapshot before republishing, the host uses
 the ghost rule for *unavailable* rather than *known-empty* stake state. If the true
 nonempty aggregate differs from the previous roster, this host's successor
 configuration differs from a host retaining that same snapshot. This is a
-configuration-derivation failure, not a counterexample to fixed-config D28.
+configuration-derivation failure, not a counterexample to fixed-config tenderlink.
 
 **Not established:** a full reachable multi-node execution producing conflicting
 certificates, the probability/duration of the interval, or a deployed occurrence.
@@ -116,15 +116,15 @@ weights. Merely adding a runtime config hash comparison does not repair the host
 * There is one `BftRunner` in the ordinary sync loop
   (`new_network.rs:2489`). `spawn_tenderlink` consumes `self.launch.take()`
   (`BFT:3288`); later ticks do not manufacture another launch.
-* The signing image is `D28ImageFile` (`new_network/signing_image.rs`), opened in
+* The signing image is `SigningImageFile` (`new_network/signing_image.rs`), opened in
   `spawn_tenderlink` for the key's public bytes and the runtime's size limits. A
   replacement first writes and syncs a checksummed journal of the changed ranges,
   then writes those ranges into the image in place and syncs it. Loading finds the
   whole old image or the whole new one: a torn journal beside the old image is
   ignored, and a whole journal beside a half-written image is applied again. A
   journal or image for another key or size is corrupt, not fresh.
-* The node takes the tenderlink WAL's lock when it starts, and the image lives
-  under that lock. This is not a physical-key lock.
+* The node locks `tenderlink.lock` beside the image when it starts. This is not a
+  physical-key lock.
 * The core checks intent/lock durability before signing (`tenderlink/src/engine.rs:
   1193–1197,1567–1570`), deactivates on storage/corrupt/exhaustion failures
   (`:984–1012`), and runtime propagates those failures rather than retrying a
@@ -152,23 +152,21 @@ database. Shutdown removes that database
 (`service/finalized_state/disk_db.rs:1726–1747`).
 `zebra-crosslink/zebrad/src/commands/start.rs:327–349` reads or creates
 `secret.seed` under the configured cache directory, with no ephemeral branch. The
-tenderlink WAL and D28's image sit beside the seed
-(`signing_image::image_path_for_wal`). Nothing the state holds is part of the signing
+signing image sits beside the seed (`signing_image::image_path_for_seed`). Nothing the state holds is part of the signing
 history, so an ephemeral state restores and starts like a persistent one, and the
 same seed on a new state finds its image.
 
-Either D28 file counts as signing history, whatever it holds
-(`signing_image::exists`): a damaged image is not a fresh key. D28 starts only above
-the old WAL's highest record and above `IMPORT_SIGNING_FLOOR`. Below those heights
-it is held back, not refused, and `tick` starts it once the decided chain passes
-them. If the WAL cannot be read, D28 does not start.
+Either image file counts as signing history, whatever it holds
+(`signing_image::exists`): a damaged image is not a fresh key. Tenderlink starts only
+above `IMPORT_SIGNING_FLOOR`. Below it, it is held back, and `tick` starts it once
+the decided chain passes that height.
 
 The built-in BFT-drop message (`BFT:475–480`) tells the operator to delete the
 state directory and resync. That removes no signing history, because the image is
-outside the state directory. If D28 stops, the log says to keep the image with the
+outside the state directory. If tenderlink stops, the log says to keep the image with the
 seed.
 
-### Key ownership beyond one instance and legacy compatibility
+### Key ownership beyond one instance
 
 `Engine` owns a `SigningKey`, not an uncloneable key-global lease
 (`engine.rs:885–925`; runtime itself clones it at `:1778,1784`). Public
@@ -179,15 +177,8 @@ because each satisfies `AtomicBlockStore`'s single-writer contract
 (`tenderlink/src/engine/atomic.rs:25–50`). No ordinary duplicate launch in one node
 was found; independent processes/stores remain a deployment contract.
 
-The production host reviewed here has no legacy-versus-D28 runtime selector:
-`:3393` launches D28. Forward migration rejects legacy WAL at or above the next
-height (`BFT:3301–3306`). Old decided blocks remain readable. The public legacy
-`entry_point` still exists (`tenderlink/src/lib.rs:3477–3506`) and takes independent
-WAL callbacks/records; its vote output intentionally has the same chain signature
-scope as D28 (`lib.rs:1230–1235,2190–2197`; `engine/chain.rs:17–34`). Its API is not a
-reverse D28-image migration or a global ownership guard. Arbitrary binary
-downgrades/custom adapters are not certified here. Coordinated handoff beyond all
-old intents, or explicit state-preserving migration, remains necessary.
+Running a different binary or a custom adapter on the same key is not certified here:
+it needs every old signing intent passed, or an explicit migration that keeps the state.
 
 ### Other signing uses and parallel network scopes
 
@@ -197,9 +188,9 @@ The node also retains a finalizer-key copy for its wallet
 * Finalizer-address proof: fixed literal, `librustzcash/zcash_primitives/src/bft.rs:
   856–857,889–893`.
 * Reward conversion: fixed tagged **86-byte** message, `bft.rs:988–1009`.
-* D28 connection hello: domain-derived **32-byte** message,
+* Tenderlink connection hello: domain-derived **32-byte** message,
   `tenderlink/src/engine/runtime.rs:788–799` (only this boundary, not STP internals).
-* D28 proposal header: a digest incorporating `BFT/prop/v1`, config, height and
+* Tenderlink proposal header: a digest incorporating `BFT/prop/v1`, config, height and
   proposal content (`engine.rs:350–385`).
 
 No chain-vote alias was found in those uses: chain PV/PC signs 76 bytes or those
@@ -208,7 +199,7 @@ bytes plus 32 namespace bytes; the distinct fixed-length messages differ, and
 not an exhaustive cross-protocol cryptographic proof or a key-isolation claim.
 
 `namespace_for_bft_height` hashes slashforks plus the strict-upgrade branch ID,
-**not** network magic, genesis, state path, port or process (`BFT:827–854`). D28
+**not** network magic, genesis, state path, port or process (`BFT:827–854`). Tenderlink
 chain PV/PC also omit the full Config hash (`engine/chain.rs:1–7`). Independent
 networks/test deployments reusing one physical key and identical namespace rules
 therefore do not automatically have disjoint signing authority. Require distinct
@@ -223,7 +214,7 @@ weight vector is not a substitute. No cross-network traffic or replay was tested
 | Ordinary fork/reorg | `Chain::fork` clones and pops tips (`:588–602`); tip reversion pops the aggregate (`:2351–2357`). Lookup indexes from current root (`:681–685`). No aggregate-only removal in a retained chain was found. |
 | Root finalization | `pop_root` removes the matching first aggregate (`:499–518`). Finalized commit stages block, bond state and aggregate in one batch (`finalized_state/zebra_db/block.rs:653,688–701`), written at `:567–588`. This does not fix the stale-reader mismatch in section 1. |
 | Nonfinalized backup/restore | Backup stores block data, not an aggregate vector (`non_finalized_state/backup.rs:200–223`). Production restore runs normal contextual commit (`:34–68`), recomputing aggregates. Bad/old files are skipped for resync (`:235–246,305–335`); disabled/lost backup is missing block state, not a fabricated empty row. |
-| BFT startup replay | `restore`/`feed_stored` stops or waits at a missing snapshot (`BFT:3021–3030,3074–3094,2109–2133`). Saved D28 height ahead of restored chain waits in runtime. `Source::Stored` intentionally trusts local decision rows, not a fresh authentication proof (`:2715–2724`). |
+| BFT startup replay | `restore`/`feed_stored` stops or waits at a missing snapshot (`BFT:3021–3030,3074–3094,2109–2133`). Saved tenderlink height ahead of restored chain waits in runtime. `Source::Stored` intentionally trusts local decision rows, not a fresh authentication proof (`:2715–2724`). |
 | Dropped-BFT replay | `load_dropped_chain` can carry old roster where snapshots are gone (`BFT:3103–3125`), but `restore` calls `stop_bft` and returns (`:3061–3071`). This route is not evidence of resumed active signing. |
 | Stake repair | `service/stake_fixup.rs:81–90` detects absent rows; replay verifies all existing rows and refuses mismatches (`:202–237`), then fills only missing rows (`:245–260`). It is an explicit offline operator command, not an automatic startup invariant. Existing empty rows are not silently replaced. |
 | Format changes | The complete reviewed upgrade registry (`disk_format/upgrade.rs:92–135`) contains no aggregate backfill/census. DB open creates missing CFs and launches format work (`zebra_db.rs:163–198`; `disk_db.rs:1364–1365`). This absence alone does not show an ordinary current-format missing aggregate. |
@@ -236,7 +227,7 @@ command was added by `82c5ab383320bbcefffc747217d3381a0fce9bf6`. But the old sch
 was 27.1; current schema is 31.6 (`constants.rs:61,106`). Format 31 deliberately
 requires resync (`constants.rs:88–97`), and current major-reuse logic only allows
 listed reusable upgrades (`disk_db.rs:1227–1245`). **Do not call old pre-atomic
-rows a demonstrated supported migration into current D28.** Old backups/custom
+rows a demonstrated supported migration into current tenderlink.** Old backups/custom
 resync/rollback procedures still need an explicit policy. The current pruning
 mismatch is independent of that historical issue.
 
@@ -257,7 +248,7 @@ Separate trust cases remain: already-decided blocks return Pass from the trusted
 chain index (`:2405–2408`); bootstrap genesis is derived from the node's chain
 (`:2411–2422`); stored replay skips crypto/block rules; explicit legacy imports
 can omit quorum (`:2696–2701`). Those paths do not independently establish an
-authenticated initial prefix. Strict D28 agreement cannot certify arbitrary
+authenticated initial prefix. Strict tenderlink agreement cannot certify arbitrary
 legacy/import histories. Same-height runtime fences compare Config, not
 `HostTip.block_id` (`runtime.rs:758–779,1749–1755`), so immutable host parent
 adoption remains a contract. This audit found no ordinary same-height parent

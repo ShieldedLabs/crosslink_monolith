@@ -1,8 +1,8 @@
-# D28 evidence admission and retained-row correspondence audit
+# Tenderlink evidence admission and retained-row correspondence audit
 
 ## Result and boundary
 
-**No reachable D28 core agreement violation was established.** The reviewed
+**No reachable tenderlink core agreement violation was established.** The reviewed
 admission and row guards support a smaller, useful proof interface: authenticated,
 current, signer-aligned rows imply historical kernel certificates. Complete
 packet support is a stricter replacement policy, not an extra premise needed to
@@ -23,7 +23,7 @@ The independent findings/qualifications are:
    an unclosed proof obligation, not established reachable extra behavior.
 3. **Qualified key-admission lifecycle gap:** the host's FeaturenetUpgrade3
    small-order-key check is enforced for newly admitted staking actions, but is
-   not a blanket validation of all keys in the active D28 roster. Legacy active
+   not a blanket validation of all keys in the active tenderlink roster. Legacy active
    bonds and reward banks pass through aggregation/roster selection without that
    check. If unsuitable positive-weight legacy keys exist in an active roster,
    their weight must be treated as adversary-usable, not as unforgeably honest.
@@ -97,7 +97,7 @@ supply the successful verification result. No public fast-path bypass was found.
 
 ### 1.3 Checked body: immutable hash work, not a vote or Valid certificate
 
-`CheckedBody` and its constructor are scoped inside D28; fields are private.
+`CheckedBody` and its constructor are scoped inside tenderlink; fields are private.
 Construction checks size and configured body hash, stores config/height/ID, and
 exposes only immutable bytes (`src/engine/checked_body.rs:25–59`). Runtime's private
 `VerifiedBody` additionally checks canonical chain encoding
@@ -113,7 +113,7 @@ hashes are checked again (`core.rs:940–958`).
 | Item | Independently checked source fact |
 |---|---|
 | Native votes | Bytes bind a vote-domain tag, full config hash, domain, height, round, kind, signer index, and a tagged optional-ID digest. Nil does not alias a nonnil all-zero ID (`src/engine.rs:258–274`). Verification selects the configured key for that index (`:308–334`). |
-| Chain PV/PC | Bytes bind raw public key, value, height, kind/round and the namespace; they do **not** bind D28's config hash or index (`src/engine/chain.rs:17–34`; `librustzcash/zcash_primitives/src/bft.rs:1350–1383`; `tenderlink/src/lib.rs:2186–2198`). The checked 31-bit round domain and rejected nonnil zero ID preserve the nil/kind/round distinction. Config/weight interpretation remains host-authorized. |
+| Chain PV/PC | Bytes bind raw public key, value, height, kind/round and the namespace; they do **not** bind tenderlink's config hash or index (`src/engine/chain.rs:17–34`; `librustzcash/zcash_primitives/src/bft.rs:1350–1383`; `tenderlink/src/lib.rs:2186–2198`). The checked 31-bit round domain and rejected nonnil zero ID preserve the nil/kind/round distinction. Config/weight interpretation remains host-authorized. |
 | Headers | The signed digest binds config/domain, height, round, optional validRound, the full value ID and signer; verification checks the designated proposer and `validRound < round` (`src/engine.rs:350–402`). Identity also hashes signature bytes (`:404–409`). |
 | Configuration | Positive weights, exact raw-byte key uniqueness, decodable verification keys, checked sum and checked `3*total` are enforced (`src/engine.rs:124–144`). Decodability is **not** a proof of key suitability; see section 6. |
 | Whole groups | Every member must authenticate at current height, and no earlier occupied vote may name the same signer (`core.rs:9–22`). Sparse physical positions are not trusted signer identities. |
@@ -369,7 +369,7 @@ such a key/signature. A successful `VerificationKey::try_from` is only decoding.
 small-order rejection **when FeaturenetUpgrade3 is active** (`bft.rs:896–907`).
 Reward conversion has the corresponding height-aware authorizer
 (`:1012–1021`). The gate uses network upgrade activation at the **PoW action/block
-height**, not D28's consensus round or BFT index
+height**, not tenderlink's consensus round or BFT index
 (`librustzcash/components/zcash_protocol/src/consensus.rs:403–410`). The pinned
 default Testnet schedule activates FNU3 at **189,000** (`:524–528,587–589`);
 configured networks can select another schedule. No live height was inspected.
@@ -402,7 +402,7 @@ The ordinary next-roster construction is:
    There is no FNU3/small-order filtering in either function.
 4. `host_tip_of` passes that roster to runtime (`:1593–1600`);
    `runtime::chain_config` copies active public keys/weights to `Config::crosslink`
-   (`tenderlink/src/engine/runtime.rs:408–434`). D28's constructor rejects duplicate
+   (`tenderlink/src/engine/runtime.rs:408–434`). Tenderlink's constructor rejects duplicate
    raw bytes, zero weights and decoding failures, not all unsuitable keys
    (`src/engine.rs:124–144`).
 5. Core vote verification uses the configured key with the same signature scheme

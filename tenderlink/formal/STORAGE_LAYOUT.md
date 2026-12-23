@@ -1,4 +1,4 @@
-# D28 durable storage layout and fail-closed source slices
+# Tenderlink durable storage layout and fail-closed source slices
 
 This package checks the **production x86_64 machine-width layout arithmetic**,
 not a whole-engine refinement, physical durability, codec correctness, checksum

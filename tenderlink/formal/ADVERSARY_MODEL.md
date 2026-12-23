@@ -9,7 +9,7 @@ or application-correctness proof.
 
 ## Real-side model and exact simulation
 
-For arbitrary node/value types and one fixed `Q : D28.Quorums Node`:
+For arbitrary node/value types and one fixed `Q : Tenderlink.Quorums Node`:
 
 * `Initial Q S` requires empty PV/PC histories, round zero, no lock and lock-round
   zero **only for `Q.correct` keys**. All other histories and local fields are
@@ -31,7 +31,7 @@ For arbitrary node/value types and one fixed `Q : D28.Quorums Node`:
 
 The checked proof chain is:
 
-| Result in `D28.Adversary` | What is proved |
+| Result in `Tenderlink.Adversary` | What is proved |
 |---|---|
 | `pv_subset`, `pc_subset` | Every actual semantic vote belongs to the completion; no statement that every completed vote was actually produced. |
 | `polka_lift`, `decision_lift` | Quorum monotonicity lifts actual evidence into completed evidence. |
