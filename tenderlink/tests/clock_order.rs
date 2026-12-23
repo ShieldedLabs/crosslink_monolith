@@ -1,8 +1,9 @@
 //! Runtime tick ordering through real recovery, host polling and durable storage.
+mod common;
+
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::{
     future::pending,
-    net::{Ipv6Addr, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -70,9 +71,7 @@ fn key(i: u8) -> SigningKey {
 fn config() -> RuntimeConfig {
     let identity =
         new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
-    let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    drop(socket);
+    let port = common::free_port();
     let transport =
         SharedTransport::new(vec![identity], port, None, (1_000_000, 512 * 1024, 8 << 20));
     // Local member 0 has quorum, but member 1 proposes at height 1 / round 0.

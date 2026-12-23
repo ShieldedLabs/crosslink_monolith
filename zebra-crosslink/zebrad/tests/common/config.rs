@@ -69,6 +69,10 @@ pub fn default_test_config(net: &Network) -> ZebradConfig {
 
     let mut state = zebra_state::Config::ephemeral();
     state.debug_validity_check_interval = Some(DATABASE_FORMAT_CHECK_INTERVAL);
+    (state.cache_dir, state.seed_file) = {
+        let (cache_dir, seed_file) = test_node_paths();
+        (cache_dir, Some(seed_file))
+    };
 
     ZebradConfig {
         network,
@@ -98,6 +102,27 @@ pub fn live_peers(network: &Network) -> IndexSet<String> {
         ..zebra_network::Config::default()
     }
     .initial_peer_hostnames()
+}
+
+/// A state cache directory and a seed file of a test node's own, unique to each call, the seed
+/// outside the cache. Without them `zebrad` takes the chain's cache and seed in the user's home,
+/// which a node running there uses and a test must never touch: it locks that node's seed, and
+/// checks an ephemeral node's fresh seed against that node's state. A config cloned for a
+/// restart keeps both; a test that sets its own cache directory still sets it.
+///
+/// Each seed has a directory of its own, as a node keeps its D28 signing image, its lock and its
+/// cold key's salt beside the seed. Both directories start empty: a later run whose process
+/// reuses this one's id must not find what this run's node left.
+fn test_node_paths() -> (PathBuf, PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = env::temp_dir().join("zebrad-test-nodes");
+    let name = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let (cache_dir, seed_dir) = (root.join("caches").join(&name), root.join("seeds").join(&name));
+    for dir in [&cache_dir, &seed_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    std::fs::create_dir_all(&seed_dir).expect("the test seed directory can be made");
+    (cache_dir, seed_dir.join("secret.seed"))
 }
 
 pub fn persistent_test_config(network: &Network) -> Result<ZebradConfig> {

@@ -1,5 +1,4 @@
-//! The BLAKE3 trace and reduction only. The embedding VM supplies its
-//! transcript, binding of memory claims, commitment and opening.
+//! BLAKE3 trace construction and reduction for the native prover.
 pub use super::circuit::{
     Bit, TRIPLES, Triple, compress_xof, for_each_wire_at, transpose_with_xof, wires,
 };
@@ -43,42 +42,9 @@ impl BlockRows {
     }
 }
 
-pub struct Trace {
-    rows: Vec<[u64; WORDS]>,
-    active: usize,
-}
-impl Trace {
-    pub fn new(calls: &[Call], call_log: usize) -> Result<Self> {
-        ensure!((10..=13).contains(&call_log), "invalid BLAKE3 trace size");
-        Ok(Self {
-            rows: build_rows(calls, call_log)?,
-            active: calls.len(),
-        })
-    }
-    pub fn words(&self) -> &[u64] {
-        self.rows.as_flattened()
-    }
-    pub fn reduce(&self, challenge: impl FnMut(&[F]) -> F) -> Result<(Reduction, Vec<F>)> {
-        let (r, _) = sumcheck::prove(challenge, &self.rows, self.active)?;
-        let folded = fold_rows(&self.rows[..self.active], &r.point);
-        r.finish(&folded)?;
-        Ok((r, folded))
-    }
-}
-
 /// The first 186 words hold all I/O and carry bits. Store three aligned
 /// 64-word strips per block. This leaves six unused words instead of 70.
 pub use super::circuit::{try_strips, try_witness};
-
-pub fn reduce_blocks(
-    strips: &[[u64; 64]],
-    active: usize,
-    block_log: usize,
-    challenge: impl FnMut(&[F]) -> F,
-) -> Result<(Reduction, Vec<Vec<F>>)> {
-    let (r, rows) = reduce_blocks_and_fold(strips, active, block_log, challenge)?;
-    Ok((r, rows.blocks))
-}
 
 /// Return the final row from the same sumcheck pass as the block evaluations.
 pub fn reduce_blocks_and_fold(

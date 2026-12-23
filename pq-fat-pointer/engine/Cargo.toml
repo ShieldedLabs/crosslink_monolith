@@ -7,8 +7,6 @@ publish = false
 [features]
 default = ["host-products"]
 host-products = ["verifier/host-clmul"]
-# Historical eight-seat guest experiment. The default CLI only has flat and merge.
-vm-prototype = []
 
 [dependencies]
 compact = { package = "crosslink-compact", path = "compact" }
@@ -25,8 +23,6 @@ lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
 primitives = { path = "upstream/crates/prover/primitives" }
 fiat_shamir_prover = { path = "upstream/crates/prover/fiat_shamir_prover" }
 verifier = { path = "upstream/crates/verifier" }
-isa = { path = "upstream/crates/isa" }
-zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 crosslink-metal = { path = "metal" }

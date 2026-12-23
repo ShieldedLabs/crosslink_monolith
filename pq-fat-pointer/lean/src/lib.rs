@@ -188,31 +188,7 @@ mod native;
 pub use native::native;
 mod batch;
 pub use batch::{
-    EngineAdvice, engine_advice, engine_public, finalizer_calls, join_batch, roster_key,
-    signature_calls, use_batch,
+    finalizer_calls, join_batch, roster_key, signature_calls, use_batch,
 };
 mod packed;
 pub use packed::use_packed;
-
-/// Constants and Merkle witnesses for the standalone flat opening guest.
-/// Use one fixed rate without compiling the CPU verifier for all rates.
-pub fn opening_constants_for(rate: usize) -> std::collections::BTreeMap<String, String> {
-    assert!(batch::active());
-    assert!((MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&rate));
-    placeholders::with_rates(18, rate..=rate)
-}
-
-pub fn opening_witness(
-    rate: usize,
-    mu: usize,
-    lanes: usize,
-    read: &verifier::Read,
-) -> Vec<(&'static str, Vec<F192>)> {
-    let (cfg, _, depths) = child::whir_levels(mu, rate).expect("checked WHIR shape");
-    child::merkle_hints(
-        cfg.queries,
-        &depths,
-        (1 << verifier::INITIAL_FOLDING_FACTOR) - lanes,
-        &read.openings,
-    )
-}

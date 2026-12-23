@@ -3518,9 +3518,13 @@ mod staking_pool_fuzz {
         let template: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
             .zcash_deserialize_into()
             .expect("the block vector deserializes");
-        let finalized_state = FinalizedState::new(
+        // The fuzz writes staking state into a database with no genesis block, which no node's
+        // could be, so the format checks the database runs at shutdown would refuse it.
+        let finalized_state = FinalizedState::new_with_debug(
             &Config::ephemeral(),
             &network,
+            true,
+            false,
         )
         .expect("opening an ephemeral database should succeed");
         let db = &finalized_state.db;

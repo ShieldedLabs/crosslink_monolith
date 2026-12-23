@@ -46,6 +46,7 @@ mod kat_tests;
 pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
+pub use tx_relay_state::STRIKE_BACKOFF_MIN as TX_RELAY_STRIKE_BACKOFF_MIN;
 pub mod fin;
 pub mod flyclient;
 mod proof_program;

@@ -131,7 +131,7 @@ target/release/crosslink-lean batch verify tests/vectors/packed-1024.public test
 
 ### Native throughput on the same signatures
 
-[Raw log](measurements/engine-1024.txt) and [commands](engine/README.md#throughput-across-1024-signatures).
+[Raw log](measurements/engine-1024.txt) and [commands](https://github.com/ShieldedLabs/crosslink_monolith/blob/8f72dc0710c45089d05ab34e42bde633ee6a7443/pq-fat-pointer/engine/README.md#throughput-across-1024-signatures).
 Each method made one sequential pass, direct first. Every eight signatures
 form a separate local roster with its own commitment, bitmap and quorum.
 The warm loop proves and immediately verifies all 128 groups. These are

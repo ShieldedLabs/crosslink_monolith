@@ -27,6 +27,21 @@ apply_once() {
     fi
 }
 
+# Each patch in this chain can change the context of its predecessors.
+# Find the newest stage we can reverse and apply the remaining stages.
+apply_chain() {
+    local -a patches=("$@")
+    local i
+    for ((i = ${#patches[@]} - 1; i >= 0; i--)); do
+        if patch_applied "${patches[i]}"; then
+            break
+        fi
+    done
+    for ((i += 1; i < ${#patches[@]}; i++)); do
+        apply_once "${patches[i]}"
+    done
+}
+
 # In each pair the second patch changes context in the first. Check
 # the second first so both fresh and previously patched trees work.
 if ! patch_applied host-clmul.patch && ! patch_applied blake3-whir.patch; then
@@ -95,25 +110,8 @@ if ! patch_applied tape-portable-hash.patch; then
 fi
 
 # Checked standalone v5 equation controller.
-if ! patch_applied checked-claims.patch; then
-    if ! patch_applied checked-vectors.patch; then
-        if ! patch_applied checked-domain.patch; then
-            if ! patch_applied checked-reads.patch; then
-                if ! patch_applied checked-final.patch; then
-                    if ! patch_applied checked-fold.patch; then
-                        apply_once checked-whir.patch
-                        apply_once checked-fold.patch
-                    fi
-                    apply_once checked-final.patch
-                fi
-                apply_once checked-reads.patch
-            fi
-            apply_once checked-domain.patch
-        fi
-        apply_once checked-vectors.patch
-    fi
-    apply_once checked-claims.patch
-fi
+apply_chain checked-whir.patch checked-fold.patch checked-final.patch \
+    checked-reads.patch checked-domain.patch checked-vectors.patch checked-claims.patch
 
 # Keep 48 full lanes and one extra lane for large tier-zero Intel parents.
 apply_once intel-parent-lanes.patch
