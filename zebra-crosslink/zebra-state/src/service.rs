@@ -676,6 +676,7 @@ impl ReadStateService {
         &self,
         block: &Arc<block::Block>,
     ) -> Result<(), ValidateContextError> {
+        check::fat_pointer_is_null_where_unbindable(block, &self.network)?;
         let parent_hash = block.header.previous_block_hash;
         // A chain keeps the tree as of each of its blocks.
         let history_tree = self.non_finalized_state_receiver.with_watch_data(|non_finalized_state| {

@@ -186,6 +186,35 @@ pub(super) fn pow_history(
     Ok(history)
 }
 
+/// Only the `hashBlockCommitments` of the Crosslink upgrade can bind a fat pointer, so a block
+/// with any other commitment must carry the null one: genesis, the blocks before the upgrade,
+/// and the Heartwood activation block, whose commitment is the reserved zero value.
+///
+/// Callers check this before they look up the pointer's history with [`pow_history`]. That
+/// lookup defers a pointer to a TFC the node does not hold, waiting for the TFC; a pointer
+/// that can never be bound must be refused instead. Before the upgrade no TFC exists, so it
+/// would wait forever, holding the place of the honest block, whose hash it shares.
+pub(crate) fn fat_pointer_is_null_where_unbindable(
+    block: &Block,
+    network: &Network,
+) -> Result<(), ValidateContextError> {
+    let commitment = block.commitment(network)?;
+    let height = block
+        .coinbase_height()
+        .expect("Block::commitment above refuses a block without a height");
+    let pointer_can_be_bound = network.crosslink_is_active(height)
+        && matches!(
+            commitment,
+            block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
+        );
+    if !pointer_can_be_bound && block.fat_pointer_to_tfc != block::FatPointerToTFC::null() {
+        return Err(ValidateContextError::InvalidBlockCommitment(
+            CommitmentError::FatPointerWithoutCommitment,
+        ));
+    }
+    Ok(())
+}
+
 /// Check that `block` is contextually valid for `network`, using
 /// the `history_tree` up to and including the previous block.
 #[tracing::instrument(skip(block, history_tree, pointer_history))]
@@ -195,26 +224,12 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
     history_tree: &HistoryTree,
     pointer_history: &block::fat_pointer_history::History,
 ) -> Result<(), ValidateContextError> {
+    fat_pointer_is_null_where_unbindable(&block, network)?;
     let commitment = block.commitment(network)?;
     let height = block
         .coinbase_height()
         .expect("Block::commitment above refuses a block without a height");
     let crosslink_is_active = network.crosslink_is_active(height);
-
-    // Only the `hashBlockCommitments` of the Crosslink upgrade can bind a fat pointer, so a block
-    // with any other commitment must carry none.
-    let pointer_cannot_be_bound = !crosslink_is_active
-        || !matches!(
-            commitment,
-            block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
-        );
-    if pointer_cannot_be_bound
-        && block.fat_pointer_to_tfc != block::FatPointerToTFC::null()
-    {
-        return Err(ValidateContextError::InvalidBlockCommitment(
-            CommitmentError::FatPointerWithoutCommitment,
-        ));
-    }
 
     match commitment {
         block::Commitment::PreSaplingReserved(_)

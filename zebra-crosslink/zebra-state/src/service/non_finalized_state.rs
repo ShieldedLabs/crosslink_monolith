@@ -751,6 +751,7 @@ impl NonFinalizedState {
             )?;
         }
 
+        check::fat_pointer_is_null_where_unbindable(&prepared.block, &self.network)?;
         {
             let chain;
             let source = match cached_leaf {
