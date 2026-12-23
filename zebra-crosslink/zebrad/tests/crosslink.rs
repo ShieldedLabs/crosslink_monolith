@@ -5886,19 +5886,19 @@ fn bft_rounds_scene_with(
     params: &zcash_primitives::bft::ZcashCrosslinkParameters,
     txs_at: &dyn Fn(u32, NetworkUpgrade, &[u16; 3]) -> Vec<Arc<Transaction>>,
 ) -> BftRoundsScene {
-    const STAKE: u64 = 100_000_000;
+    const STAKE: u64 = 10_000_000;
     let network = regtest_network(params);
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    // Each member's stake is its base stake plus RANK_STEP for each member below it in identity
+    // Each member's stake is its base stake plus the one of RANK_STAKES for its place in identity
     // order, so members of one base stake keep the roster order their identities give them as
     // rewards accrue: issuance pays a rounding remainder of a few zats to one member, which would
     // otherwise reorder members of equal stake, and a certificate's signers must be in roster
     // order.
-    const RANK_STEP: u64 = 1_000_000;
+    const RANK_STAKES: [u64; 4] = [0, 10_000, 100_000, 1_000_000];
     let node = node_finalizer().identity(&test_chain_id());
     // Within the indices the harness connects by itself.
     let n = SYNTHETIC_FINALIZERS_MAX_N;
@@ -5909,7 +5909,7 @@ fn bft_rounds_scene_with(
             .collect();
         let identities: Vec<[u8; 32]> = members.iter().map(|(identity, _)| *identity).collect();
         for (identity, stake) in &mut members {
-            *stake += RANK_STEP * identities.iter().filter(|other| *other < identity).count() as u64;
+            *stake += RANK_STAKES[identities.iter().filter(|other| *other < identity).count()];
         }
         members
     };
@@ -5928,15 +5928,20 @@ fn bft_rounds_scene_with(
     let addresses = std::iter::once(node_finalizer())
         .chain(finalizers.iter().map(|&k| fixture_finalizer(synthetic_finalizer_seed(k.into()).as_bytes())));
     let members = addresses.zip(member_pub_keys.iter().map(|&(_, stake)| stake));
+    // A bond is a power of 10, so a member has a bond for each unit of each digit of its stake. One
+    // coinbase funds them all, each bond spending the change of the one before it.
     let inputs = matured_coinbases(tf, &mut gen, &key, 4);
-    let bonds: Vec<Arc<Transaction>> = inputs
-        .into_iter()
-        .zip(members)
-        .enumerate()
-        .map(|(i, (input, (finalizer, stake)))| {
-            staking_tx_create_bond_funded(gen.next_upgrade(), format!("bft-rounds-bond-{i}").as_bytes(), finalizer, stake, &key, input)
-        })
-        .collect();
+    let mut bonds: Vec<Arc<Transaction>> = Vec::new();
+    for (mut input, (finalizer, stake)) in inputs.into_iter().zip(members) {
+        for amount in (1..=8).map(|exponent| 10u64.pow(exponent)) {
+            for _ in 0..stake / amount % 10 {
+                let seed = format!("bft-rounds-bond-{}", bonds.len());
+                let bond = staking_tx_create_bond_funded(gen.next_upgrade(), seed.as_bytes(), finalizer, amount, &key, input);
+                input = (zebra_chain::transparent::OutPoint::from_usize(bond.hash(), 0), bond.outputs()[0].clone());
+                bonds.push(bond);
+            }
+        }
+    }
     let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
     assert!(height(&gen) < 10, "the bonds land by the roster height");
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
@@ -6012,7 +6017,7 @@ impl BftRoundsScene {
     }
 }
 
-/// VR3–4. Four finalizers, of one base stake apart from the scene's rank steps, compete for two
+/// VR3–4. Four finalizers, of one base stake apart from the scene's rank stakes, compete for two
 /// seats. A newcomer's bonds on the same branch, more than any of them holds, must not change the
 /// installed voters in the middle of height 1. A tie at the cap is zebra-state's
 /// `a_tie_at_the_roster_cap_seats_the_larger_identity`.
@@ -7164,7 +7169,7 @@ fn crosslink_bft_node_locked_on_a_value_proposes_it_again() {
 fn bft_after_nil_precommit(late_quorum: bool) {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[false, false, true]);
-    // The four stakes differ only by the scene's rank steps, so any three members are a quorum and
+    // The four stakes differ only by the scene's rank stakes, so any three members are a quorum and
     // no two are.
     let stakes: Vec<u64> = scene.member_pub_keys.iter().map(|&(_, stake)| stake).collect();
     assert!(stakes.iter().all(|&left_out| 3 * (scene.total_stake - left_out) > 2 * scene.total_stake));
