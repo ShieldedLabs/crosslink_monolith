@@ -1,8 +1,8 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
 - **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `4de04079085d84f17ebc2dddd06114b334376c2e`, plus the merge of Zebra 8.0.1 and librustzcash 0.32 on top of it.
-- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 4de040790:<path>` the new one, and `git diff 21782f00f 4de040790 -- <path>` the change.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `17aab87931c30f1c0856b01270a54ec6fe111236`, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
+- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 17aab8793:<path>` the new one, and `git diff 21782f00f 17aab8793 -- <path>` the change.
 
 Conventions:
 
@@ -45,12 +45,14 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
-4. Delete `FeaturenetUpgrade1` to `FeaturenetUpgrade5` from `[network.testnet_parameters.activation_heights]`, and delete `minimum_difficulty_start_height` from `[network.testnet_parameters]`. Either one stops the node from starting.
-5. If the config sets `network_magic`, set the new value: `[67, 78, 105, 50]` (`CNi2`) or `[67, 108, 84, 50]` (`ClT2`). These are the magics of the default build.
+4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. With the line and the table left in, the node uses the table's rules, and it refuses to start or follows a chain of its own.
+5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one, and a list copied from a `main` node names nodes of the old network.
 6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
-7. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
-8. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
-9. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
+7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone.
+8. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
+9. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
+10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. One entry of 20% means step 4 is not done.
+11. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
 
 ### Finalizer operator
 
@@ -91,10 +93,10 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 1. Write `state.seed_file` and `state.bft_public_address`. Stop writing `[crosslink]`.
 2. Replace the magic, the chain directory name and any hard-coded data path.
 3. Replace log matches on `bft.*` event names. See [Log events](#log-events).
-4. Prometheus metric names are the same on both branches (150 names, compared by text search). Dashboards built on them need no change.
+4. Every Prometheus metric name of `main` exists on `dev`, by a text search of both, so dashboards built on them need no change. `dev` has more, such as `rpc.submitblock.outcomes.total`, `sync.restart.count` and `state.finalized.value_pool.fdldf`.
 5. Drop calls to `zebrad migrate-seed` and `zebrad fixup-db-stake`.
 6. For a faucet, run the wallet app with `[rpc] faucet = true` and send `requestfaucetdonation` to it.
-7. If you use Deploylink (`https://github.com/ShieldedLabs/deploylink`), update to its commit `b9d87fe` or later. It offers the magics `CNi2` and `ClT2`, defaults to `CNi2`, and gives each node its own `seed_file`. A config that sets `explicit_bft_key_seed` is left as it is by its `vps-file-templates/init.sh`; move that one by hand.
+7. If you use Deploylink (`https://github.com/ShieldedLabs/deploylink`), update to its commit `b9d87fe` or later. It offers the magics `CNi2` and `ClT2`, defaults to `CNi2`, and gives each node its own `seed_file`. At `b9d87fe` it still writes `network = "Testnet"` and a `[network.testnet_parameters]` table with one funding stream of 20%. The build has two streams, of 12% and 8%, so such a node follows a chain of its own. On every node it sets up, delete that line and that table from the node's config file and restart the node, as in step 4 of [Node operator](#node-operator). It writes the config when it creates a node, so updating Deploylink does not change the config of a node that exists. A config that sets `explicit_bft_key_seed` is left as it is by its `vps-file-templates/init.sh`; move that one by hand.
 
 ## Networks, chain identity and activation heights
 
@@ -113,11 +115,54 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
 
-Finalizers' hot keys on this network are Ed25519 with ML-DSA-44. That is the feature `expensive-signatures`, on by default in `zebrad`, `crosslink-wallet` and `crosslink-cold-signer`, so `cargo build -p zebrad --release` needs no feature arguments. `--no-default-features` turns it off along with the program's other default features, and hot keys are then BLINCS. Such a BLINCS build and a default build refuse each other's blocks, so the magics built into a BLINCS build have the top bit of the last byte set (50 becomes 178). A `network_magic` in the config replaces the built-in one, so a BLINCS network's configs must set 178 themselves. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
+Finalizers' hot keys on this network are Ed25519 with ML-DSA-44. That is the feature `expensive-signatures`, on by default in `zebrad`, `crosslink-wallet` and `crosslink-cold-signer`, so `cargo build -p zebrad --release` needs no feature arguments. `--no-default-features` turns it off along with the program's other default features, and hot keys are then BLINCS. To keep the others in `zebrad`, add `--features "release_max_level_debug,progress-bar,internal-miner"`. Such a BLINCS build and a default build refuse each other's blocks, so the magics built into a BLINCS build have the top bit of the last byte set (50 becomes 178). A `network_magic` in the config replaces the built-in one, so a BLINCS network's configs must set 178 themselves. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
 
 The wallet app and `crosslink-cold-signer` have no magic. The wallet reaches the network through the node or light wallet server in its config, and the cold signer works offline.
 
-A config with no `[network]` table gets the built-in magic. If a config has `network = "Testnet"`, set `network_magic` in `[network.testnet_parameters]`: without that line the node uses the public Zcash testnet's magic.
+What the config's `[network]` table does to the network the node joins (`load_with_env` in `zebra-crosslink/zebrad/src/config.rs`):
+
+| In the config | Network the node uses |
+|---|---|
+| No `network` key in `[network]` | The one built into the program. A `[network.testnet_parameters]` table is ignored. This is the right config for almost every node. |
+| `network = "Testnet"` and a `[network.testnet_parameters]` table | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
+| `network = "Testnet"` alone | The public Zcash testnet |
+
+Write the table only for a network with another magic, such as one of BLINCS builds. It has to state all of the following to have the same rules as the built-in network. Replace the last number of `network_magic` (178 for a BLINCS network on the Nightly magic), and list your network's nodes in `state.network_initial_peers`.
+
+```toml
+[network]
+network = "Testnet"
+initial_testnet_peers = []
+
+[network.testnet_parameters]
+network_magic = [67, 78, 105, 50]
+slow_start_interval = 0
+
+[[network.testnet_parameters.funding_streams]]
+
+[network.testnet_parameters.funding_streams.height_range]
+start = 1
+end = 99999999
+
+[[network.testnet_parameters.funding_streams.recipients]]
+receiver = "ECC"
+numerator = 12
+addresses = ["tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy"]
+
+[[network.testnet_parameters.funding_streams.recipients]]
+receiver = "MajorGrants"
+numerator = 8
+addresses = ["tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq"]
+```
+
+| Left out of the table's config | Result |
+|---|---|
+| `slow_start_interval = 0` | The node refuses to start: `InvalidSubsidySchedule`, whose message begins `scheduled issuance through the maximum supported height` |
+| `funding_streams` | The public testnet's streams, so a different chain |
+| `network_magic` | The node refuses to start: `incompatible testnet parameters require network_magic distinct from public Testnet` |
+| `initial_testnet_peers` in `[network]` | The node refuses to start: `cannot use default initial peers with incompatible testnet` |
+
+The built-in peers are in `crosslink_default` in the same file: `state.network_initial_peers` for the STP network and `network.initial_testnet_peers`. In the default build they are the Nightly nodes. A node with neither key in its config needs no peer list.
 
 ### Values that stay the same
 
@@ -163,12 +208,16 @@ What to do: read these from the file for the build you run. Do not hard-code one
 |---|---|---|---|---|
 | Deepest reorganization a node follows (`MAX_BLOCK_REORG_HEIGHT`) | 99 blocks | 1,000 blocks | `librustzcash/components/zcash_protocol/src/consensus.rs` | Be able to undo 1,000 blocks. |
 | Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
-| Largest relayed transaction (`MAX_TX_BYTES`) | equals `MAX_BLOCK_BYTES` | equals `MAX_BLOCK_BYTES` | `zebra-crosslink/zebra-state/src/new_network/tx_relay.rs` | Same as above. |
+| Largest transaction the mempool takes (`MAX_STANDARD_TX_SIZE`) | no limit below the block's | 320,000 bytes | `zebra-crosslink/zebra-consensus/src/transaction/check.rs` | Split a larger transaction. A block may still hold one. |
+| Largest transaction message between peers (`MAX_TX_BYTES`) | equals `MAX_BLOCK_BYTES` | equals `MAX_BLOCK_BYTES` | `zebra-crosslink/zebra-state/src/new_network/tx_relay.rs` | Raise a custom peer's buffers. |
 | Transaction message budget (`TX_MESSAGE_BUDGET`) | 1,048,576 bytes | `MAX_TX_BYTES + 3 + 4` | same file | Only a custom peer needs this. |
 | Largest TFC proposal (`PROPOSAL_MAX_SIZE`) | 1,048,576 bytes | 1,048,576 bytes | `tenderlink/src/lib.rs` | Nothing. |
 | Block time limit: at most 90 minutes past the median time of earlier blocks | from height 653,606 on every test network | from height 2 on configured test networks (Nightly and Featurenet); from 653,606 on the public testnet and Regtest | `is_max_block_time_enforced` in `zebra-crosslink/zebra-chain/src/parameters/network.rs` | A miner that sets block times itself must obey it. |
 | Minimum-difficulty blocks | allowed from `minimum_difficulty_start_height` | none | `zebra-crosslink/zebra-chain/src/parameters/` | Delete special handling of minimum-difficulty blocks. |
+| Blocks that the difficulty is averaged over | 17 | 102 at every height (`POST_NU7_POW_AVERAGING_WINDOW`). Blocks up to height 102 have the network's easiest difficulty. | `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs` | Change any code that computes the next difficulty. |
 | Quorum of a certificate | strict rule from `FeaturenetUpgrade2` | always `3 × signed stake > 2 × roster stake` | `zebra-crosslink/zebra-state/src/new_network/bft.rs` | Use the strict test at every height. |
+
+If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 150 to 219, or 300, on the default build), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
 
 ### End of support
 
@@ -177,12 +226,12 @@ A node warns, then stops, when the chain passes a height computed from its relea
 | Item | Old | New |
 |---|---|---|
 | `ESTIMATED_RELEASE_HEIGHT` | 269,800 | 0 |
-| `EOS_WARN_AFTER` | 14 days | 7 days |
-| `EOS_PANIC_AFTER` | 21 days | 14 days |
+| Days before it warns | 14 (`EOS_WARN_AFTER`) | 7 (`EOS_WARN_DAYS`) |
+| Days before it stops (`EOS_PANIC_AFTER`) | 21 | 14 |
 | First height at which it warns | above 318,184 | above 24,192 |
 | First height at which it stops | above 342,376 | above 48,384 |
 
-Where: `zebra-crosslink/zebrad/src/components/sync/end_of_support.rs`. What to do: alert on the log text `Your Zebra release is too old and it will stop running`. The stop message starts with `Zebra refuses to run`. A supervisor that restarts the node will loop until you install a newer release.
+Where: `zebra-crosslink/zebrad/src/components/sync/end_of_support.rs`. What to do: alert on the log text `Your Zebra release is too old and it will stop running`. The stop message starts with `Zebra refuses to run`. The RPC `getdeprecationinfo` gives the height at which the node stops. A supervisor that restarts the node will loop until you install a newer release.
 
 ## Node configuration
 
@@ -200,15 +249,19 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.public_address` | `state.bft_public_address` | Move the value. |
 | `crosslink.seed_file` | `state.seed_file` | Move the value. |
 | `crosslink.explicit_bft_key_seed` | deleted | Put the node's 32-byte secret in the file that `state.seed_file` names. The finalizer identity differs from the old one in every case. |
-| `crosslink.bft_peers` | deleted | List peers in `state.network_initial_peers`. |
+| `crosslink.bft_peers` | deleted | Delete it. For a network of your own, list peers in `state.network_initial_peers`. |
 | `crosslink.disable_the_headless_wallet` | deleted | Delete it. `zebrad` has no wallet. |
 | `crosslink.public_lightwallet_server` | `lightwalletd.public` | Move the value. |
 | `crosslink.lightwallet_server_listen_addr` | `lightwalletd.listen_addr` | Move the value. |
 | `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
 | `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Rename the table array to `[[state.slashforks]]`. |
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
-| `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. |
-| `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. |
+| `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. See [Which network a build joins](#which-network-a-build-joins). |
+| `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. The rows below that name it are for a network that needs the table. |
+| `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. |
+| `state.elasticsearch_url`, `state.elasticsearch_username`, `state.elasticsearch_password` | deleted, with the `elasticsearch` cargo feature | Delete all three. |
+| `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. The node refuses to start with one of them. |
+| `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. The node refuses to start with it. |
 | `network.testnet_parameters.crosslink.bootstrap_staking_height` | `bootstrap_activation_height` in the same table | Move the value. |
 | `network.testnet_parameters.crosslink.bootstrap_roster_height` | `bootstrap_roster_offset` | Write the height less the activation height. |
 | `network.testnet_parameters.crosslink.bootstrap_activation_height` | `bootstrap_finality_offset` | Write the height less the activation height. The old name is kept for the height staking opens at, so a value left in place is read as that. |
@@ -235,8 +288,14 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `stp.listen_addr` | Endpoint for wallet apps and visualizers (STP is the encrypted UDP transport) | P2P port + 10002 |
 | `stp.seed` | Text from which the endpoint's key is derived | random, kept in `crosslink_stp_seed.txt` in the state directory |
 | `stp.control_keys` | Clients allowed to control the node: STP address, base64 key or 64 hex characters | empty |
+| `rpc.rpc_user`, `rpc.rpc_password`, `rpc.rpc_password_file` | A fixed user name and password for the JSON-RPC server (HTTP Basic). Give the password or the file. | none |
+| `rpc.lightwalletd_listen_addr` | Zebra's own light wallet server, plaintext and experimental. It is separate from the `[lightwalletd]` table, which is the one Crosslink wallets use. Leave it unset. | off |
+| `network.compact_block_relay` | Zebra's compact block relay | `false` |
+| `mempool.reject_shielded_pools` | Shielded pools whose transactions the mempool refuses | empty |
+| `consensus.shielded_pool_freeze_heights` | Heights from which shielded pools are frozen. It changes consensus: leave it unset. | none |
+| `tracing.log_format` | `"text"` or `"json"` | `"text"` |
 
-Where: `zebra-crosslink/zebra-state/src/config.rs`, `zebra-crosslink/zebrad/src/lightwalletd.rs`, `zebra-crosslink/zebrad/src/crosslink/stp_service.rs`.
+Where: `zebra-crosslink/zebra-state/src/config.rs`, `zebra-crosslink/zebrad/src/lightwalletd.rs`, `zebra-crosslink/zebrad/src/crosslink/stp_service.rs`, `zebra-crosslink/zebra-rpc/src/config/rpc.rs`, `zebra-crosslink/zebra-network/src/config.rs`, `zebra-crosslink/zebrad/src/components/mempool/config.rs`, `zebra-crosslink/zebra-consensus/src/config.rs`, `zebra-crosslink/zebrad/src/components/tracing.rs`.
 
 ### Slash fork entries
 
@@ -262,6 +321,8 @@ Encoding of one slash fork, used in a TFC and in the vote namespace: `pow_activa
 | Wallet app JSON-RPC | `127.0.0.1:18237` | HTTP (new, served by the wallet app) |
 
 ### Minimal example
+
+This config joins the network the program was built for, with its built-in peers.
 
 ```toml
 [state]
@@ -292,9 +353,11 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 |---|---|---|---|
 | Format, major version | 32 | 37 (`37.2.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v37`) and names.
+
+Format 37.2.0 can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set. A build with format 37.0.0 or 37.1.0 reads such a block as corrupt, so that node cannot go back to one: to go back, delete the chain directory and sync again. Keep the seed and the signing image.
 
 ### Files beside the seed
 
@@ -355,11 +418,12 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `-32601` | Unknown method; also `requestfaucetdonation` with the faucet off |
 | `-32700` | The body is not JSON |
 
-### Added method
+### Added methods
 
 | Method | Parameters | Result |
 |---|---|---|
 | `export_bft_evidence` | none | Writes the double votes this node has seen since it started into `bft_evidence` under the state cache directory. Returns the path and the number of bundles. |
+| `z_converttex` | a transparent address (public key hash) | The same address in the TEX form of ZIP 320 |
 
 ### Changed methods
 
@@ -370,9 +434,15 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
 | `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
-| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count | Mining software that assembles blocks: see [Block format](#block-format). |
+| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
 | `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Leave `state.certificate_verifier` unset on the node you ask. The indexer's gRPC has the same limit. |
-| `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout | Submit the new layout. |
+| `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout. The reply is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout. Treat `inconclusive` as not decided yet. |
+| `getblocksubsidy` | one funding stream | `fundingstreams` has two entries, labelled `Electric Coin Company` and `Zcash Community Grants NU6`. The labels come from Zebra; both addresses belong to the test network. `miner` leaves out the staking half. | Read the list, and do not key on the labels. |
+| `getblockchaininfo`, `getblock` | `valuePools` has 6 entries | `valuePools` has 7: `transparent`, `sprout`, `sapling`, `orchard`, `lockbox`, `ironwood`, `fdldf`. New field `nsmValueBalance`, the balance of removed funds. Both leave out the staking pools, so `chainSupply` falls when people stake. | Look pools up by `id`. Do not read a fall in `chainSupply` as burned coins. |
+| `getblock`, `getrawtransaction`, verbose | | A version 7 transaction has `valuePoolDeltas`: a list of `{"bundleType", "bundleVariant", "value", "valueZat"}`, with types 0 transparent, 1 coinbase, 2 Sapling, 3 Orchard, 4 Ironwood, 5 fee, 6 voluntary removal, and 7 to 9 as in [Action bodies](#action-bodies). A version 7 coinbase has `coinbase`: `{"blockHeight", "blockSubsidy", "blockSubsidyZat", "lockboxDeposits", "coinbaseData"}`. Post-quantum transparent inputs and outputs are in `pqvin` and `pqvout`. | Staking amounts can be read from `valuePoolDeltas`. Decode the raw transaction for the bond key and the finalizer. |
+| `sendrawtransaction` | | Bytes after the end of the transaction are refused with code `-22` | Send the exact bytes. |
+| any method, with a missing or wrong cookie or password | an empty reply | HTTP status 401 with a JSON-RPC error | Read the status. |
+| `getaddresstxids`, `getaddressutxos` | | Refuse a request with more than 10,000 addresses or 100,000 results | Ask for fewer addresses or a shorter range. |
 | `getbondinfo` | `amount`, `status`, `last_action_height` | same | Nothing. `status`: 0 active, 1 unbonding, 2 withdrawn, 3 burned. |
 
 A roster member as JSON:
@@ -744,7 +814,14 @@ Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `libru
 
 ### Fees
 
-The fee is 1,000 zats × max(2, transparent actions + Ironwood actions + 1 for the staking action): 3,000 zats for an ordinary staking transaction, where `main` paid 15,000. The transaction states it (ZIP 2002). Relay and mining policy sets the fee; consensus does not check it. Where: `zebra-crosslink/zebra-chain/src/transaction/unmined/zip317.rs`, `crosslink-wallet/src/wallet/mod.rs`.
+Let `actions` = transparent actions + Ironwood actions + 1 for the staking action. An ordinary staking transaction has 3.
+
+| Item | Old | New | Where in the repo |
+|---|---|---|---|
+| Least fee that a node relays and mines | 5,000 zats × max(2, `actions`) | 400 zats × max(2, `actions`): 1,200 for an ordinary staking transaction | `MARGINAL_FEE` in `zebra-crosslink/zebra-chain/src/transaction/unmined/zip317.rs` |
+| Fee that the wallet app pays | 5,000 zats × max(2, `actions`): 15,000 | 1,000 zats × max(2, `actions`): 3,000 | `marginal_fee` in `librustzcash/zcash_primitives/src/transaction/fees/zip317.rs` |
+
+Pay what the wallet app pays. The transaction states its fee (ZIP 2002). The least fee is relay and mining policy; consensus does not check it.
 
 ### Rejections
 
@@ -914,9 +991,9 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 |---|---|
 | Block subsidy | 2.08333333 cTAZ, a third of the old one (ZIP 218) |
 | Funding streams | 12% to `tmNGjc7LeMadZawmuUJhCPfWb3k19EvpMBy` and 8% to `tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq`, as transparent coinbase outputs. `main` pays 20% to one address |
-| Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner |
+| Split of what is left | From h2, half to the miner and half to staking; 90% of the staking half goes to bonds and 10% to finalizers. Below h2 all of it goes to the miner. That is about 1.667 cTAZ to the miner below h2 and 0.833 cTAZ from h2 on, before fees |
 | Staking half in the coinbase | A version 7 coinbase states it as a lockbox deposit with identifier 2, which is provisional. No lockbox holds it: leave it out of lockbox balances |
-| Transaction fees | 60% is removed from circulation (ZIP 235). The rest goes to the miner |
+| Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |
 | Voluntary removal of funds | Bundle type 6 (ZIP 233) |
 | Burned bonds and burned finalizer rewards | Move from the staking pools to the balance of removed funds at the slash fork's activation height |
 | Sapling | Takes no new value, and no coinbase output (ZIP 219) |
@@ -924,14 +1001,15 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 
 ## Unknown or unverified
 
-Nothing in this file was tested by running a node. It was read from the source.
+This file was written from the source. Its instructions were not carried out step by step on a node, with one exception: a node built from `dev` with no peers in its config connects to the built-in peers and syncs.
 
 1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
 2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Staking in verbose JSON.** `getblock`, `getrawtransaction` and the value pool lists appear to leave out staking actions and staking pools on both branches. The search was not exhaustive. Decode the raw transaction.
+3. **Syncing by proof.** A sync with `state.certificate_verifier` set, and messages `0x4D` and `0x4E`, have not been run on a live network. Leave `state.certificate_prover` and `state.certificate_verifier` unset on a node you depend on.
 4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
 7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
-8. **Deploylink.** Its README and full config template were not read. Only its magics, `seed_file` handling and `init.sh` key placement were.
-9. **Docker files.** `zebra-crosslink/docker/` was not checked for changed defaults.
+8. **Deploylink.** Read at commit `b9d87fe`: its config template, `seed_file` handling and `init.sh`. A later commit may write another config; check for the `network = "Testnet"` line.
+9. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
+10. **The hand-written `[network.testnet_parameters]` table.** It was put together from `crosslink_default` and the config parser. No node was started with it.
