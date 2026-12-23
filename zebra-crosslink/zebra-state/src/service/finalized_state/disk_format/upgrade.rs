@@ -163,7 +163,11 @@ fn format_upgrades(
             "add column families of TFCs and certificates without signatures",
             Version::new(37, 1, 0),
         )),
-    ] as [Box<dyn DiskFormatUpgrade>; 17])
+        Box::new(no_migration::NoMigration::new(
+            "store PoW blocks taken on proofs without their certificate's signatures",
+            Version::new(37, 2, 0),
+        )),
+    ] as [Box<dyn DiskFormatUpgrade>; 18])
         .into_iter()
         .filter(move |upgrade| {
             upgrade.version().cmp_precedence(&min_version()) == Ordering::Greater

@@ -58,6 +58,14 @@ pub enum BlockReadError {
         height: block::Height,
     },
 
+    /// This node took the block on a proof of its certificate and does not have the finalizers'
+    /// signatures, which its raw bytes include.
+    #[error("block at height {height:?} is held without its finalizers' signatures")]
+    WithoutSignatures {
+        /// The height of the known block.
+        height: block::Height,
+    },
+
     /// The retained header or transaction-location index is inconsistent.
     #[error("corrupt block metadata at height {height:?}")]
     CorruptBlock {

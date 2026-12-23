@@ -27,7 +27,7 @@ use zebra_chain::{
     primitives::zcash_history::BlockCommitmentTreeRoots,
     primitives::byte_array::increment_big_endian,
     sapling,
-    serialization::{CompactSizeMessage, TrustedPreallocate, ZcashSerialize as _},
+    serialization::{CompactSizeMessage, TrustedPreallocate, ZcashDeserialize as _, ZcashSerialize as _},
     transaction::{self, SerializedTransaction, Transaction},
     transparent,
     value_balance::ValueBalance,
@@ -181,7 +181,13 @@ impl ZebraDb {
         raw: &RawBytes,
     ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
         let mut bytes = raw.raw_bytes().as_slice();
-        let (header, pointer) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
+        let (header, pointer) = match citation_without_signatures(bytes) {
+            Some(prefix) => {
+                bytes = &[];
+                prefix
+            }
+            None => Block::zcash_deserialize_prefix(&mut bytes).ok()?,
+        };
         let expected = id.hash_or_else(|height| self.hash(height))?;
         (bytes.is_empty() && header.hash() == expected).then_some((header, pointer))
     }
@@ -264,12 +270,15 @@ impl ZebraDb {
             .map(|raw_tx| Arc::<Transaction>::from_bytes(raw_tx.raw_bytes()))
             .collect();
 
-        let (_, size) = serialized_tx_count_and_block_size(&raw_header, &raw_txs);
-
         let block = Block {
             header,
             fat_pointer_to_tfc,
             transactions: txs,
+        };
+        let size = if block.holds_signatures() {
+            serialized_tx_count_and_block_size(&raw_header, &raw_txs).1
+        } else {
+            block.zcash_serialized_size()
         };
         Ok(Some((Arc::new(block), size)))
     }
@@ -278,8 +287,9 @@ impl ZebraDb {
     /// finalized chain, reassembled from the stored header and transaction bytes.
     ///
     /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
-    /// The stored bytes are not parsed, so a change to how blocks serialize needs a database
-    /// upgrade to keep them equal to the serialization.
+    /// Only the stored header is parsed, so a change to how blocks serialize needs a database
+    /// upgrade to keep the bytes equal to the serialization. A block stored without its signatures
+    /// is an error.
     pub fn serialized_block(
         &self,
         hash_or_height: HashOrHeight,
@@ -287,6 +297,13 @@ impl ZebraDb {
         let Some((raw_header, raw_txs)) = self.raw_block(hash_or_height)? else {
             return Ok(None);
         };
+        if citation_without_signatures(raw_header.raw_bytes()).is_some() {
+            return Err(BlockReadError::WithoutSignatures {
+                height: hash_or_height
+                    .height_or_else(|hash| self.height(hash))
+                    .expect("the block was read by its height"),
+            });
+        }
 
         let (tx_count, size) = serialized_tx_count_and_block_size(&raw_header, &raw_txs);
 
@@ -1028,8 +1045,14 @@ impl DiskWriteBatch {
         } = finalized;
 
         // Keep the existing on-disk prefix byte-for-byte. Only header-only APIs omit the citation.
+        // `citation_without_signatures` tells a prefix without signatures from one with them.
         let mut prefix = Vec::new();
-        block.zcash_serialize_prefix(&mut prefix).expect("a verified prefix serializes");
+        if block.holds_signatures() {
+            block.zcash_serialize_prefix(&mut prefix)
+        } else {
+            block.zcash_serialize_prefix_without_signatures(&mut prefix)
+        }
+        .expect("a verified prefix serializes");
         self.zs_insert(&block_header_by_height, height, &RawBytes::new_raw_bytes(prefix));
 
         // The root, frontier, block prefix and chain indexes move in a single batch.
@@ -1069,6 +1092,20 @@ impl DiskWriteBatch {
     pub(crate) fn insert_header_and_transactions(&mut self, zebra_db: &ZebraDb, finalized: &FinalizedBlock) {
         self.prepare_block_header_and_transaction_data_batch(&zebra_db.db, finalized);
     }
+}
+
+/// The header and citation of a stored prefix, if the citation is stored without its signatures.
+///
+/// The length of the citation tells: one with its signatures is 60 bytes where nobody signed and at
+/// least 125 where somebody did, and one without them is
+/// [`FAT_POINTER_DIGEST_LEN`](zcash_primitives::bft::FAT_POINTER_DIGEST_LEN), 92.
+fn citation_without_signatures(mut prefix: &[u8]) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
+    let header = block::Header::zcash_deserialize(&mut prefix).ok()?;
+    if header.logical_version() < 5 {
+        return None;
+    }
+    let pointer = block::FatPointerToTFC::from_bytes_without_signatures(prefix.try_into().ok()?)?;
+    Some((Arc::new(header), pointer))
 }
 
 /// Returns the CompactSize-encoded transaction count and the serialized size of a block made of

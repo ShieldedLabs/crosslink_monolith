@@ -18,8 +18,8 @@ use zcash_primitives::transaction::TxVersion;
 use crate::{
     block::{header::ZCASH_BLOCK_VERSION, merkle, Block, CountedHeader, Hash, Header},
     serialization::{
-        CompactSizeMessage, ReadZcashExt, SerializationError, TrustedPreallocate, ZcashDeserialize,
-        ZcashDeserializeInto, ZcashSerialize,
+        CompactSizeMessage, FakeWriter, ReadZcashExt, SerializationError, TrustedPreallocate,
+        ZcashDeserialize, ZcashDeserializeInto, ZcashSerialize,
     },
     transaction::{Transaction, MIN_TX_SIZE},
     work::{difficulty::CompactDifficulty, equihash},
@@ -34,6 +34,11 @@ use zcash_primitives::bft;
 /// block header and transaction count, the maximum size of a
 /// transaction in the chain is approximately 1.5 kB smaller.)
 pub const MAX_BLOCK_BYTES: u64 = 2_000_000;
+
+/// The most bytes [`Block::zcash_serialize_without_signatures`] makes of a valid block. Where nobody
+/// signed the citation, a digest stands in the place of nothing.
+pub const MAX_BLOCK_BYTES_WITHOUT_SIGNATURES: u64 =
+    MAX_BLOCK_BYTES + (bft::CERTIFICATE_DIGEST_LEN - bft::SIGNER_BITMAP_LEN) as u64;
 
 /// Checks if a block header version is valid.
 ///
@@ -181,6 +186,57 @@ impl Block {
         };
         Ok((header, pointer))
     }
+
+    /// Whether the citation has its signatures. A block without them has the hash and commitment it
+    /// has with them, and [`ZcashSerialize::zcash_serialize`] refuses it.
+    pub fn holds_signatures(&self) -> bool {
+        self.fat_pointer_to_tfc.certificate.holds_signatures()
+    }
+
+    /// [`Self::zcash_serialize_prefix`] with the digest of the citation's signatures in their place.
+    pub fn zcash_serialize_prefix_without_signatures<W: io::Write>(&self, mut writer: W) -> io::Result<()> {
+        if self.header.logical_version() < 5 {
+            return self.zcash_serialize_prefix(writer);
+        }
+        self.header.zcash_serialize(&mut writer)?;
+        writer.write_all(&self.fat_pointer_to_tfc.to_bytes_without_signatures())
+    }
+
+    /// The block with the digest of its citation's signatures in their place, whether or not it has
+    /// them.
+    pub fn zcash_serialize_without_signatures(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.zcash_serialize_prefix_without_signatures(&mut bytes)?;
+        self.transactions.zcash_serialize(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Reads exactly what [`Self::zcash_serialize_without_signatures`] wrote. A block that would be
+    /// larger than [`MAX_BLOCK_BYTES`] with its signatures is refused.
+    pub fn zcash_deserialize_without_signatures(bytes: &[u8]) -> Result<Self, SerializationError> {
+        let limited_reader = &mut io::Read::take(bytes, MAX_BLOCK_BYTES_WITHOUT_SIGNATURES);
+        let header = Arc::new(Header::zcash_deserialize(&mut *limited_reader)?);
+        let fat_pointer_to_tfc = if header.logical_version() >= 5 {
+            let mut pointer = [0; bft::FAT_POINTER_DIGEST_LEN];
+            io::Read::read_exact(limited_reader, &mut pointer)?;
+            bft::FatPointerToTFC::from_bytes_without_signatures(&pointer)
+                .ok_or(SerializationError::Parse("a digest of signatures nobody made"))?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
+        let block = Block {
+            header,
+            fat_pointer_to_tfc,
+            transactions: zcash_deserialize_block_transactions(limited_reader)?,
+        };
+        if !limited_reader.get_ref().is_empty() {
+            return Err(SerializationError::Parse("bytes after the block"));
+        }
+        if block.zcash_serialized_size() as u64 > MAX_BLOCK_BYTES {
+            return Err(SerializationError::Parse("block is too large with its signatures"));
+        }
+        Ok(block)
+    }
 }
 
 impl ZcashSerialize for Block {
@@ -191,6 +247,21 @@ impl ZcashSerialize for Block {
         self.zcash_serialize_prefix(&mut writer)?;
         self.transactions.zcash_serialize(&mut writer)?;
         Ok(())
+    }
+
+    /// The size with the signatures, whether or not the block has them.
+    fn zcash_serialized_size(&self) -> usize {
+        let mut writer = FakeWriter(0);
+        self.header
+            .zcash_serialize(&mut writer)
+            .and_then(|()| self.transactions.zcash_serialize(&mut writer))
+            .expect("writer should never fail");
+        let citation = if self.header.logical_version() >= 5 {
+            bft::BFT_INFO_SIZE + self.fat_pointer_to_tfc.certificate.serialized_size()
+        } else {
+            0
+        };
+        writer.0 + citation
     }
 }
 

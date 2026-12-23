@@ -111,8 +111,8 @@ fn pow_inspection(block: &Block) -> BlockInspection {
             staking_action: tx.staking_action().map(|action| action.to_string()),
         }).collect(),
         serialized_hex: {
-            let mut bytes = Vec::new();
-            let _ = block.zcash_serialize(&mut bytes);
+            // Empty if the block is held without its finalizers' signatures.
+            let bytes = block.zcash_serialize_to_vec().unwrap_or_default();
             bytes.iter().map(|b| format!("{b:02x}")).collect()
         },
     })

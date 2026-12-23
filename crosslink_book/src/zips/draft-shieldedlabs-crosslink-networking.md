@@ -219,6 +219,8 @@ ignores.
 | 0x4A | BFT decisions without signatures | bulk | Decided heights, each certificate with a digest of its signatures. |
 | 0x4B | Signatures request | control | Asks for the signatures of certificates, by digest. |
 | 0x4C | Signatures | bulk | Certificates with their signatures. |
+| 0x4D | Block request without signatures | control | Asks for a block without its certificate's signatures. |
+| 0x4E | Block chunk without signatures | bulk | Such a block, or the rest of one, its certificate with a digest of its signatures. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -236,14 +238,15 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. Bit 4: reads block requests without signatures. |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
 0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
-does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
-has not yet received a peer's hello treats the peer as having no capabilities.
+does not set bit 2, a certificate proof request to one whose hello does not set bit 3, or a block
+request without signatures to one whose hello does not set bit 4. A node that has not yet received a
+peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
 
@@ -565,8 +568,8 @@ follow such a chain, even a heavier one.
 
 TODO: The certificate proof request (type byte 0x47) and certificate proof (type byte 0x48), the two
 chains of certificates they number, what a receiver checks, the messages that carry decisions without
-signatures and signatures by digest (type bytes 0x49 to 0x4C), and when a proof stands for signatures:
-`proof_sync.rs`, `proof_threads.rs`, `bft_sync.rs` and `certificate_sync.rs` in
+signatures, signatures by digest and blocks without signatures (type bytes 0x49 to 0x4E), and when a
+proof stands for signatures: `new_network.rs` in `zebra-crosslink/zebra-state/src/`, `proof_sync.rs`, `proof_threads.rs`, `bft_sync.rs` and `certificate_sync.rs` in
 `zebra-crosslink/zebra-state/src/new_network/`, and `librustzcash/zcash_primitives/src/bft/proof_input.rs`.
 
 ## Peer identity and handshake

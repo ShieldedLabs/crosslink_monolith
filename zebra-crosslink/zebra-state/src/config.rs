@@ -220,8 +220,9 @@ pub struct Config {
     /// The same program, with which this node checks proofs of certificates it asks peers for
     /// while it syncs. It then fetches decided TFCs without signatures where their certificates can
     /// be proven, and takes a proof in place of the signatures. It fetches the signatures of a
-    /// certificate that no proof comes for. Unset: this node asks for no proof and fetches every
-    /// signature.
+    /// certificate that no proof comes for. PoW blocks buried 2000 deep it fetches without their
+    /// certificate's signatures too, and it cannot give such a block's raw bytes to `getblock` with
+    /// verbosity 0 or to the indexer. Unset: this node asks for no proof and fetches every signature.
     pub certificate_verifier: Option<PathBuf>,
 
     /// User-led slashfork rules, as supplied in the config file. These are merged with

@@ -1419,8 +1419,12 @@ impl Certificate {
         self.positions().all(|position| position < params.active_roster_max_n)
     }
 
-    /// The serialized size: the bitmap, then the signatures.
+    /// The size of what [`Self::write`] writes: the bitmap, then the signatures. A certificate
+    /// without its signatures counts them as BLINCS signatures, the only ones a proof covers.
     pub fn serialized_size(&self) -> usize {
+        if !self.holds_signatures() {
+            return SIGNER_BITMAP_LEN + self.len() * (1 + scheme::BLINCS_SIGNATURE_BYTES);
+        }
         SIGNER_BITMAP_LEN + self.signatures.iter().map(|signature| signature.as_bytes().len()).sum::<usize>()
     }
 

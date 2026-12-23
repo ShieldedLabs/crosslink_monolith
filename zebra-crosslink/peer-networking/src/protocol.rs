@@ -22,7 +22,10 @@ pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
 /// Reads requests for proofs of certificates (0x47), for decided TFCs without signatures (0x49)
 /// and for signatures by digest (0x4B), and answers those it can.
 pub const CAPABILITY_CERTIFICATE_PROOFS: u64 = 1 << 3;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT | CAPABILITY_CERTIFICATE_PROOFS;
+/// Answers requests for PoW blocks without their certificate's signatures (0x4D).
+pub const CAPABILITY_BLOCKS_WITHOUT_SIGNATURES: u64 = 1 << 4;
+const OUR_CAPABILITIES: u64 =
+    CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT | CAPABILITY_CERTIFICATE_PROOFS | CAPABILITY_BLOCKS_WITHOUT_SIGNATURES;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];

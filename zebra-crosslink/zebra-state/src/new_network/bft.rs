@@ -1358,6 +1358,29 @@ fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHei
     judge(pointer, parent_height, parent_voting)
 }
 
+/// What the certificate a PoW block carries is worth, where `pointer` names the TFC this node decided
+/// at `index`. One without its signatures is as good as the certificate that TFC was decided by if it
+/// is the same one.
+fn judge_pow_certificate(chain: &BftChain, pointer: &FatPointerToTFC, index: usize) -> Verdict {
+    let voting = chain.voting_rosters.get(index).expect("voting_rosters is indexed like blocks");
+    let verdict = judge(pointer, BftHeight64::from_index(index), voting);
+    if verdict == Verdict::Undetermined
+        && fat_pointer_to_block_at_height(chain, index as u64 + 1).is_some_and(|decided| decided.is_same(pointer))
+    {
+        return Verdict::Valid;
+    }
+    verdict
+}
+
+/// Whether a PoW block with this pointer waits for a proof of its certificate or for its signatures.
+pub(super) fn waits_for_a_proof(chain: &BftChain, pointer: &FatPointerToTFC) -> bool {
+    !pointer.certificate.holds_signatures()
+        && chain
+            .hash_to_height
+            .get(&pointer.points_at_block_hash())
+            .is_some_and(|height| judge_pow_certificate(chain, pointer, height.index()) == Verdict::Undetermined)
+}
+
 pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
     if *pointer == FatPointerToTFC::null() {
         "-".to_owned()
@@ -1541,8 +1564,7 @@ pub fn admit_fat_pointer(
     // chain, and the pointer by the block. Checked after every deferral above, so a deferred
     // block is not verified again on each retry.
     if let Some(h) = child_index {
-        let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-        match judge(child_fat_pointer, BftHeight64::from_index(h), voting) {
+        match judge_pow_certificate(chain, child_fat_pointer, h) {
             Verdict::Valid => {}
             Verdict::Undetermined => return None,
             Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
@@ -1567,6 +1589,7 @@ pub fn admit_fat_pointer(
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
 /// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
 /// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
+/// `None` if this node holds the parent without its certificate's signatures: a block needs them.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
     read_state: &ReadState,
@@ -1619,7 +1642,7 @@ pub fn fat_pointer_for_template(
             return Some(pointer);
         }
     }
-    Some(parent_pointer)
+    parent_pointer.certificate.holds_signatures().then_some(parent_pointer)
 }
 
 /// How an imported decision is answered: `Ok` once stored, or why it was not. Tenderlink's own

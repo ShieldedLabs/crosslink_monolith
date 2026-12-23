@@ -75,14 +75,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 37.1.0: finalizer addresses are 48-byte zfinv2 addresses, a
+- The state database format is 37.2.0: finalizer addresses are 48-byte zfinv2 addresses, a
   stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
   snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
   key, in roster order and whatever slash forks the node is configured with, and the key versions
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
   certificate history's roots by height and its frontier. A decided TFC or fat pointer whose
   certificate was taken on a proof is stored with a digest in place of the signatures, in
-  `bft_block_without_signatures_by_height` or `bft_fat_pointer_without_signatures_by_height`.
+  `bft_block_without_signatures_by_height` or `bft_fat_pointer_without_signatures_by_height`, and
+  so is the fat pointer in the row of a PoW block taken on a proof.
   A 36.x or older database is not opened or converted; the node starts a new one and resyncs.
 - A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
   A network must leave more than 1000 blocks between the height that picks the first roster and the
@@ -157,7 +158,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `certificate_prover` and `certificate_verifier` in `[state]`, each the path of the
   `crosslink-proofs` program: with the first a node proves the certificates of its chain and serves
   the proofs to peers, and with the second it asks peers for proofs while it syncs and checks them.
-  Both need BLINCS hot keys, and neither decides what a node accepts.
+  Both need BLINCS hot keys. A node with the second fetches decided TFCs, and PoW blocks buried
+  2000 deep, without signatures, and takes a proof in their place; with no proof it fetches the
+  signatures. It cannot give the raw bytes of a block it holds without signatures: `getblock` with
+  verbosity 0 and the indexer return an error for one.
 - `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier
   grind found for the node's seed on the chain. The node
   takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and

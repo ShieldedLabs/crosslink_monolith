@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
 };
 
+#[cfg(test)]
 use zebra_chain::block::Hash;
 
 struct Entry {
@@ -15,14 +16,14 @@ struct Entry {
 /// Second-chance eviction gives reused blocks one extra turn through the queue. New entries
 /// start cold, so a one-off historical scan does not immediately displace every reused block.
 /// The budget counts payload lengths only, not metadata, spare capacity, or response copies.
-pub(super) struct SerializedBlocks {
-    entries: HashMap<Hash, Entry>,
-    order: VecDeque<Hash>,
+pub(super) struct SerializedBlocks<K> {
+    entries: HashMap<K, Entry>,
+    order: VecDeque<K>,
     bytes: usize,
     budget: usize,
 }
 
-impl SerializedBlocks {
+impl<K: Copy + Eq + std::hash::Hash> SerializedBlocks<K> {
     pub(super) fn new(budget: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -33,7 +34,7 @@ impl SerializedBlocks {
     }
 
     /// Inspect the length for send admission without treating a deferred request as reuse.
-    pub(super) fn peek(&self, hash: &Hash) -> Option<&[u8]> {
+    pub(super) fn peek(&self, hash: &K) -> Option<&[u8]> {
         self.entries.get(hash).map(|entry| entry.bytes.as_slice())
     }
 
@@ -41,7 +42,7 @@ impl SerializedBlocks {
     /// caller can still serve the response without retaining it or evicting useful entries.
     pub(super) fn get_or_insert_with(
         &mut self,
-        hash: Hash,
+        hash: K,
         load: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Cow<'_, [u8]>> {
         if self.entries.contains_key(&hash) {

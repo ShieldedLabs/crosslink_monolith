@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use zcash_primitives::bft::{BftHeight64, Certificate};
+use zebra_chain::block::Hash;
 
 use super::bft_sync::{Reader, WireDecision, DECISIONS_MESSAGE_BUDGET};
 use super::{PACKET_TYPE_CERT_SIGNATURES, PACKET_TYPE_CERT_SIGNATURES_REQ};
@@ -204,6 +205,40 @@ impl Fallback {
         }
         waiting.asked_at = Some(now);
         Step::AskForSignatures
+    }
+}
+
+/// The same for PoW blocks, whose signatures are only fetched with their block.
+#[derive(Default)]
+pub struct BlockFallback {
+    waiting: Option<(Hash, Instant)>,
+    in_full_until: Option<Instant>,
+}
+
+impl BlockFallback {
+    /// Whether blocks are to be fetched with their signatures.
+    pub fn is_in_full(&self, now: Instant) -> bool {
+        self.in_full_until.is_some_and(|until| now < until)
+    }
+
+    /// `lacking`: the lowest block that could be committed but for a proof of its certificate.
+    /// Whether to drop the blocks that are without signatures, to be fetched whole.
+    pub fn step(&mut self, lacking: Option<Hash>, now: Instant) -> bool {
+        let Some(hash) = lacking else {
+            self.waiting = None;
+            return false;
+        };
+        let since = match self.waiting {
+            Some((waiting, since)) if waiting == hash => since,
+            _ => now,
+        };
+        self.waiting = Some((hash, since));
+        if !self.is_in_full(now) && now < since + PROOF_WAIT {
+            return false;
+        }
+        self.waiting = None;
+        self.in_full_until = Some(now + IN_FULL);
+        true
     }
 }
 

@@ -93,7 +93,7 @@ where
         .as_ref()
         .and_then(|chain| chain.as_ref().block(hash_or_height))
         .map(|contextual| {
-            let size = contextual.block.zcash_serialize_to_vec().unwrap().len();
+            let size = contextual.block.zcash_serialized_size();
             (contextual.block.clone(), size)
         })
         .map_or_else(
@@ -104,6 +104,8 @@ where
 
 /// Returns the serialized [`Block`] with [`block::Hash`] or
 /// [`Height`], if it exists in the non-finalized `chain` or finalized `db`.
+///
+/// Returns an error if the block is held without its finalizers' signatures.
 pub fn raw_block<C>(
     chain: Option<C>,
     db: &ZebraDb,
@@ -117,6 +119,9 @@ where
         .as_ref()
         .and_then(|chain| chain.as_ref().block(hash_or_height))
     {
+        if !contextual.block.holds_signatures() {
+            return Err(BlockReadError::WithoutSignatures { height: contextual.height });
+        }
         return Ok(Some(SerializedBlock::from(contextual.block.as_ref())));
     }
 

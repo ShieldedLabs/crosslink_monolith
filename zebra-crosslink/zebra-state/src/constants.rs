@@ -69,6 +69,9 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 37.2.0: A `block_header_by_height` row can hold a block's fat pointer without its signatures,
+///   the 92 bytes with a digest in their place, for a block this node took on a proof. The length
+///   tells the two apart. No migration. An older version reads such a block as corrupt.
 /// - 37.1.0: Adds the `bft_block_without_signatures_by_height` and
 ///   `bft_fat_pointer_without_signatures_by_height` column families: the decided TFCs and
 ///   certificates this node took on proofs, holding a digest where the signatures were. Created
@@ -147,7 +150,7 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 2;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

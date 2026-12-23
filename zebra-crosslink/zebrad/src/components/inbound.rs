@@ -537,6 +537,8 @@ impl Service<zn::Request> for Inbound {
                         // If there was a database error, return the error,
                         // and stop processing further chunks.
                         match response {
+                            // The message has to include the finalizers' signatures.
+                            zs::Response::Block(Some(block)) if !block.holds_signatures() => blocks.push(Missing(hash)),
                             zs::Response::Block(Some(block)) => {
                                 // If checking the serialized size of the block performs badly,
                                 // return the size from the state using a wrapper type.

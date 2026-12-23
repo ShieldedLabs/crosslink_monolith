@@ -358,6 +358,66 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(Config::with_cases(env::var("PROPTEST_CASES")
+                                          .ok()
+                                          .and_then(|v| v.parse().ok())
+                                          .unwrap_or(DEFAULT_BLOCK_ROUNDTRIP_PROPTEST_CASES)))]
+
+    /// A block written without its citation's signatures reads back wherever the whole block does,
+    /// with the same hash, citation, transactions and whole size, and never writes as a whole block.
+    /// A change to the citation's bytes is refused or read as what it says.
+    #[test]
+    fn block_without_signatures_roundtrip(
+        mut block in any::<Block>(),
+        pointer in any_fat_pointer(),
+        (changed, bit, trailing) in (0..zcash_primitives::bft::FAT_POINTER_DIGEST_LEN, 0..8, any::<u8>()),
+    ) {
+        use zcash_primitives::bft::{scheme::TaggedSignature, Certificate};
+
+        let _init_guard = zebra_test::init();
+
+        let signed = pointer.certificate.iter().map(|(position, signature)| {
+            let mut blincs = TaggedSignature::longest();
+            for (byte, random) in blincs.body_mut().iter_mut().zip(signature.as_bytes()[1..].iter().cycle()) {
+                *byte = *random;
+            }
+            (position, blincs)
+        });
+        block.fat_pointer_to_tfc = FatPointerToTFC {
+            certificate: Certificate::from_signers(signed).expect("the positions of a certificate"),
+            ..pointer.clone()
+        };
+        block.header = std::sync::Arc::new(Header { version: CROSSLINK_BLOCK_VERSION,..block.header.as_ref().clone() });
+
+        let whole = block.zcash_serialize_to_vec()?;
+        prop_assert_eq!(block.zcash_serialized_size(), whole.len());
+        let bytes = block.zcash_serialize_without_signatures()?;
+        let read = Block::zcash_deserialize_without_signatures(&bytes);
+        prop_assert_eq!(read.is_ok(), whole.zcash_deserialize_into::<Block>().is_ok());
+
+        if let Ok(read) = read {
+            prop_assert_eq!(read.hash(), block.hash());
+            prop_assert!(read.fat_pointer_to_tfc.is_same(&block.fat_pointer_to_tfc));
+            prop_assert_eq!(&read.transactions, &block.transactions);
+            prop_assert_eq!(read.zcash_serialized_size(), whole.len());
+            prop_assert_eq!(read.zcash_serialize_without_signatures()?, bytes.clone());
+            prop_assert_eq!(read.holds_signatures(), pointer.certificate.is_empty());
+            prop_assert_eq!(read.zcash_serialize_to_vec().is_ok(), pointer.certificate.is_empty());
+
+            let mut damaged = bytes.clone();
+            damaged[block.header.zcash_serialized_size() + changed] ^= 1 << bit;
+            if let Ok(read) = Block::zcash_deserialize_without_signatures(&damaged) {
+                prop_assert_eq!(read.zcash_serialize_without_signatures()?, damaged);
+            }
+            let mut longer = bytes.clone();
+            longer.push(trailing);
+            prop_assert!(Block::zcash_deserialize_without_signatures(&longer).is_err());
+            prop_assert!(Block::zcash_deserialize_without_signatures(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+}
+
 /// Test [`Block::coinbase_height`].
 ///
 /// Also makes sure our coinbase strategy correctly generates blocks with

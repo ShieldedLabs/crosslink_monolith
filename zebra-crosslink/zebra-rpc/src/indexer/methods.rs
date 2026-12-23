@@ -137,6 +137,17 @@ where
                     break;
                 };
 
+                // A node that syncs on proofs takes old blocks without their signatures, which the
+                // message has to include.
+                if !block.holds_signatures() {
+                    let _ = response_sender
+                        .send(Err(Status::unavailable(format!(
+                            "block {hash} is held without its finalizers' signatures"
+                        ))))
+                        .await;
+                    return;
+                }
+
                 let send = response_sender.send(Ok(BlockAndHash::new(hash, block)));
                 match tokio::time::timeout(SEND_TIMEOUT, send).await {
                     Ok(Ok(())) => {}
