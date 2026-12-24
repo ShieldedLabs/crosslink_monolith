@@ -77,7 +77,8 @@ pub enum QueueRefusal {
     /// acts on the same bond, or converts the same finalizer's reward bank.
     ///
     /// Checked only for full transactions ([`Gossip::Tx`]), before any proof is verified, so a
-    /// spender of one real note can't make us verify many conflicting transactions. Whether
+    /// spender of one real note can't make us verify many conflicting transactions. A legacy
+    /// peer's conflict with a mempool transaction is found after verification. Whether
     /// two transactions conflict depends on which one we saw first, so this is never grounds
     /// to penalise a peer.
     SpendConflict,

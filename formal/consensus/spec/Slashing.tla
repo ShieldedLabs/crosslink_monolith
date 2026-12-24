@@ -30,8 +30,9 @@ Exposed(p, activation, history) ==
            /\ \/ b.delegated /\ b.height + Window(p) >= activation
               \/ b.left /\ b.height + Window(p) > activation
 
+\* A burn removes the bond, so its status after is "-".
 BurnStatus(p, activation, history, before, after) ==
-    after = IF Exposed(p, activation, history) THEN "B" ELSE before
+    after = IF Exposed(p, activation, history) THEN "-" ELSE before
 
 \* BB4 and BB6. Only rules activating in this block can empty
 \* a finalizer's rewards.

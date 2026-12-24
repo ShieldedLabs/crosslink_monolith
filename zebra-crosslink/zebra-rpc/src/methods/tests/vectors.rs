@@ -5234,6 +5234,7 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
         .respond(zebra_state::ReadResponse::BondInfo(None));
     assert_eq!(bond_info.await.unwrap().unwrap(), None);
 
+    let last_conversion = zcash_primitives::transaction::TxId::from_bytes(std::array::from_fn(|i| 0x60 + i as u8));
     let balance = tokio::spawn({
         let rpc = rpc.clone();
         async move { rpc.get_finalizer_reward_balance(printed_finalizer).await }
@@ -5242,7 +5243,12 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
         .expect_request(zebra_state::ReadRequest::FinalizerRewardBalance(finalizer))
         .await
         .respond(zebra_state::ReadResponse::FinalizerRewardBalance(42));
-    assert_eq!(balance.await.unwrap().unwrap(), 42);
+    read_state
+        .expect_request(zebra_state::ReadRequest::LastRewardConversion(finalizer))
+        .await
+        .respond(zebra_state::ReadResponse::LastRewardConversion(last_conversion));
+    let balance = balance.await.unwrap().unwrap();
+    assert_eq!((balance.balance(), balance.last_conversion()), (42, last_conversion));
 
     // Malformed keys are invalid parameters, and reach no state: odd length, too short,
     // not hex, too long.
@@ -5312,16 +5318,20 @@ async fn rpc_getfinalizerrewardbalance_takes_a_checked_finalizer_address() {
                     .expect_request(zebra_state::ReadRequest::FinalizerRewardBalance(expected))
                     .await
                     .respond(zebra_state::ReadResponse::FinalizerRewardBalance(balance));
-                response.await.unwrap()
+                read_state
+                    .expect_request(zebra_state::ReadRequest::LastRewardConversion(expected))
+                    .await
+                    .respond(zebra_state::ReadResponse::LastRewardConversion(zcash_primitives::transaction::TxId::NULL));
+                response.await.unwrap().unwrap().balance()
             }
         }
     };
 
     // The address, and the reversed-hex identity, reach the state as the identity.
-    assert_eq!(balance_of(text.clone(), identity, 42).await.unwrap(), 42);
-    assert_eq!(balance_of(identity.to_string(), identity, 43).await.unwrap(), 43);
+    assert_eq!(balance_of(text.clone(), identity, 42).await, 42);
+    assert_eq!(balance_of(identity.to_string(), identity, 43).await, 43);
     // Bech32 allows the whole text in upper case; it is the same address.
-    assert_eq!(balance_of(text.to_ascii_uppercase(), identity, 44).await.unwrap(), 44);
+    assert_eq!(balance_of(text.to_ascii_uppercase(), identity, 44).await, 44);
 
     let mut typo = text.clone().into_bytes();
     typo[20] = if typo[20] == b'q' { b'p' } else { b'q' };

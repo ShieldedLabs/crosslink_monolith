@@ -36,11 +36,10 @@ pub struct Bond {
     /// The location where this bond was created
     pub created_at: TransactionLocation,
 
-    /// The txid, in internal byte order, of the last action that spent this bond, or `None`
-    /// when no action has, and the bond's txid is that of the transaction at `created_at`,
-    /// which created the bond. See [`zcash_primitives::transaction::StakingAction::spends`].
-    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<Option<[u8; 32]>>().prop_map(|bond_txid| bond_txid.map(TxId::from_bytes))"))]
-    pub bond_txid: Option<TxId>,
+    /// The txid the next action on the bond must spend: that of the last action that spent it, or
+    /// of the transaction that created it. See [`zcash_primitives::transaction::StakingAction::spends`].
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<[u8; 32]>().prop_map(TxId::from_bytes)"))]
+    pub bond_txid: TxId,
 }
 
 impl Bond {
@@ -49,19 +48,14 @@ impl Bond {
         amount: Amount<NonNegative>,
         target_finalizer: PubKeyID,
         created_at: TransactionLocation,
+        bond_txid: TxId,
     ) -> Self {
         Self {
             amount,
             target_finalizer,
             created_at,
-            bond_txid: None,
+            bond_txid,
         }
-    }
-
-    /// The bond txid the next action on the bond must spend. `creation_txid` gives the txid of
-    /// the transaction at a location, and is only called when no action has spent the bond.
-    pub fn current_bond_txid(&self, creation_txid: impl FnOnce(TransactionLocation) -> TxId) -> TxId {
-        self.bond_txid.unwrap_or_else(|| creation_txid(self.created_at))
     }
 
     /// Returns the amount of this bond
@@ -80,7 +74,7 @@ impl Bond {
     }
 }
 
-/// Status of a bond
+/// Status of a live bond. The state keeps no record of a withdrawn or burned one.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     any(test, feature = "proptest-impl"),
@@ -95,24 +89,15 @@ pub enum BondStatus {
         /// The transaction location where unbonding began
         unbonded_at: TransactionLocation,
     },
-    /// Bond has been withdrawn (Withdraw called)
-    Withdrawn {
-        /// The transaction location where withdrawal occurred
-        withdrawn_at: TransactionLocation,
-    },
-    /// Bond was burned by a social slashing fork
-    Burned,
 }
 
 impl BondStatus {
     /// The status as the number the RPC, the lightwalletd protocol and the test format carry it
-    /// as: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
+    /// as: 0 = Active, 1 = Unbonding.
     pub fn code(&self) -> u8 {
         match self {
             BondStatus::Active => 0,
             BondStatus::Unbonding { .. } => 1,
-            BondStatus::Withdrawn { .. } => 2,
-            BondStatus::Burned => 3,
         }
     }
 
@@ -124,16 +109,6 @@ impl BondStatus {
     /// Returns true if this bond is unbonding
     pub fn is_unbonding(&self) -> bool {
         matches!(self, BondStatus::Unbonding { .. })
-    }
-
-    /// Returns true if this bond is withdrawn
-    pub fn is_withdrawn(&self) -> bool {
-        matches!(self, BondStatus::Withdrawn { .. })
-    }
-
-    /// Returns true if this bond is burned
-    pub fn is_burned(&self) -> bool {
-        matches!(self, BondStatus::Burned)
     }
 }
 
@@ -151,14 +126,12 @@ const AMOUNT_DISK_BYTES: usize = 8;
 /// TransactionLocation is stored as 5 bytes on disk (from block.rs)
 const TRANSACTION_LOCATION_DISK_BYTES: usize = 5;
 
-/// Bond disk size: 8 (amount) + 32 (target_finalizer) + 5 (created_at)
-const BOND_DISK_BYTES: usize =
-    AMOUNT_DISK_BYTES + TARGET_FINALIZER_DISK_BYTES + TRANSACTION_LOCATION_DISK_BYTES;
-
-/// A spent bond's txid is 32 bytes after the rest of the bond, and absent while no action has
-/// spent it. Every record written before bond txids existed is the txid-less form, so it reads
-/// back unchanged without a database upgrade.
+/// A bond's txid is stored as 32 bytes on disk
 const BOND_TXID_DISK_BYTES: usize = 32;
+
+/// Bond disk size: 8 (amount) + 32 (target_finalizer) + 5 (created_at) + 32 (bond_txid)
+const BOND_DISK_BYTES: usize =
+    AMOUNT_DISK_BYTES + TARGET_FINALIZER_DISK_BYTES + TRANSACTION_LOCATION_DISK_BYTES + BOND_TXID_DISK_BYTES;
 
 impl IntoDisk for BondKey {
     type Bytes = [u8; BOND_KEY_DISK_BYTES];
@@ -214,9 +187,8 @@ impl IntoDisk for Bond {
         // Serialize created_at location (5 bytes via IntoDisk)
         bytes.extend_from_slice(self.created_at.as_bytes().as_ref());
 
-        if let Some(bond_txid) = &self.bond_txid {
-            bytes.extend_from_slice(bond_txid.as_ref());
-        }
+        // Serialize bond_txid (32 bytes)
+        bytes.extend_from_slice(self.bond_txid.as_ref());
 
         bytes
     }
@@ -226,8 +198,8 @@ impl FromDisk for Bond {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
         let bytes = bytes.as_ref();
         assert!(
-            bytes.len() >= BOND_DISK_BYTES,
-            "Bond requires at least {} bytes, got {}",
+            bytes.len() == BOND_DISK_BYTES,
+            "Bond requires {} bytes, got {}",
             BOND_DISK_BYTES,
             bytes.len()
         );
@@ -255,11 +227,8 @@ impl FromDisk for Bond {
         let created_at = TransactionLocation::from_bytes(&bytes[offset..offset + TRANSACTION_LOCATION_DISK_BYTES]);
         offset += TRANSACTION_LOCATION_DISK_BYTES;
 
-        let bond_txid = match bytes.len() - offset {
-            0 => None,
-            BOND_TXID_DISK_BYTES => Some(TxId::from_bytes(bytes[offset..].try_into().expect("length was checked above"))),
-            n => panic!("Bond bond txid must be absent or {BOND_TXID_DISK_BYTES} bytes, got {n}"),
-        };
+        // Deserialize bond_txid (32 bytes)
+        let bond_txid = <TxId as FromDisk>::from_bytes(&bytes[offset..]);
 
         Self {
             amount,
@@ -286,16 +255,6 @@ impl IntoDisk for BondStatus {
                 bytes.push(1);
                 // Serialize transaction location (5 bytes)
                 bytes.extend_from_slice(unbonded_at.as_bytes().as_ref());
-            }
-            BondStatus::Withdrawn { withdrawn_at } => {
-                // Tag: 2
-                bytes.push(2);
-                // Serialize transaction location (5 bytes)
-                bytes.extend_from_slice(withdrawn_at.as_bytes().as_ref());
-            }
-            BondStatus::Burned => {
-                // Tag: 3
-                bytes.push(3);
             }
         }
 
@@ -464,6 +423,20 @@ impl FromDisk for PublishedHotKey {
     }
 }
 
+impl IntoDisk for TxId {
+    type Bytes = [u8; 32];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        *self.as_ref()
+    }
+}
+
+impl FromDisk for TxId {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        TxId::from_bytes(bytes.as_ref().try_into().expect("a txid is 32 bytes"))
+    }
+}
+
 /// An identity and one of its hot-key versions: the key of a stored certificate. On disk, the
 /// identity then the version (u64 big-endian), so an identity's certificates sort by version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
@@ -522,17 +495,6 @@ impl FromDisk for BondStatus {
                 let unbonded_at = TransactionLocation::from_bytes(&bytes[1..1 + TRANSACTION_LOCATION_DISK_BYTES]);
                 BondStatus::Unbonding { unbonded_at }
             }
-            2 => {
-                assert!(
-                    bytes.len() >= 1 + TRANSACTION_LOCATION_DISK_BYTES,
-                    "BondStatus::Withdrawn requires {} bytes, got {}",
-                    1 + TRANSACTION_LOCATION_DISK_BYTES,
-                    bytes.len()
-                );
-                let withdrawn_at = TransactionLocation::from_bytes(&bytes[1..1 + TRANSACTION_LOCATION_DISK_BYTES]);
-                BondStatus::Withdrawn { withdrawn_at }
-            }
-            3 => BondStatus::Burned,
             _ => panic!("Invalid BondStatus tag: {}", tag),
         }
     }

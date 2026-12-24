@@ -8,7 +8,6 @@ use zerocopy::*;
 use zerocopy_derive::*;
 
 use zcash_primitives::bft::*;
-use zcash_primitives::transaction::TxId;
 /// The step an `EXPECT_BFT_STEP` names.
 pub use tenderlink::engine::Step as BftStep;
 /// For writers of expectations that turn on the quorum.
@@ -96,8 +95,6 @@ pub const TEST_STAKE_IGNORED: u64 = u64::MAX;
 /// Bond status codes for EXPECT_BOND, as the state reports them, plus one for "no such bond".
 pub const TF_BOND_ACTIVE: u64 = 0;
 pub const TF_BOND_UNBONDING: u64 = 1;
-pub const TF_BOND_WITHDRAWN: u64 = 2;
-pub const TF_BOND_BURNED: u64 = 3;
 pub const TF_BOND_ABSENT: u64 = 255;
 
 /// BFT_RECV_VOTE bits, above the finalizer index in `val[0]`.
@@ -3142,22 +3139,19 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     let mut differences = Vec::new();
     for (key, (bond, status)) in &replay.bonds {
         let replayed_status = zebra_state::BondStatus::from(*status).code();
-        let replayed_bond_txid = bond.current_bond_txid(|created_at| {
-            TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
-        });
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::BondInfo(*key))).await;
         match answer {
             Ok(Ok(StateResponse::BondInfo(Some(info)))) => {
                 if info.amount != bond.amount
                     || info.status.code() != replayed_status
                     || info.target_finalizer != bond.target_finalizer
-                    || info.bond_txid != replayed_bond_txid
+                    || info.bond_txid != bond.bond_txid
                 {
                     differences.push(format!(
                         "bond {}: replay has amount {} status {replayed_status} bond txid {}, node has amount {} status {} bond txid {}",
                         key,
                         u64::from(bond.amount),
-                        replayed_bond_txid,
+                        bond.bond_txid,
                         u64::from(info.amount),
                         info.status.code(),
                         info.bond_txid
@@ -3195,6 +3189,13 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
+    for (finalizer, replayed) in &replay.last_conversions {
+        let node = internal_handle.call.read_state_service.last_reward_conversion(finalizer);
+        if node != *replayed {
+            differences.push(format!("last conversion of {finalizer}: replay has {replayed}, node has {node}"));
+        }
+    }
+
     // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
     // no bond or bank backs was minted from nothing.
     let (mut bonded, mut unbonded) = (0u64, 0u64);
@@ -3202,7 +3203,6 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         match status {
             BondStatusInChain::Active => bonded += u64::from(bond.amount),
             BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
-            BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
         }
     }
     let banked: u64 = replayed_banks.values().sum();

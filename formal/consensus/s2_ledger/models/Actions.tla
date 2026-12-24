@@ -3,7 +3,7 @@ EXTENDS Slashing
 VARIABLES n, state, age, amount, current, fromTarget, bank, clear
 vars == <<n, state, age, amount, current, fromTarget, bank, clear>>
 Init == /\ n \in 9..12
-        /\ state \in {"Missing", "Active", "Unbonding", "Withdrawn", "Burned"}
+        /\ state \in {"Missing", "Active", "Unbonding"}
         /\ age \in {0, 2, 3, 4} /\ amount \in {0, 1, 2, 3, 10}
         /\ current \in BOOLEAN /\ fromTarget \in BOOLEAN
         /\ bank \in {0, 2} /\ clear \in BOOLEAN

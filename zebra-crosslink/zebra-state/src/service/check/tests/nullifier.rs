@@ -1197,7 +1197,6 @@ proptest! {
             Err(DuplicateTransaction {
                 transaction_hash: expected_duplicate_transaction,
                 prior_height: Height(1),
-                in_finalized_state: false,
             })
         );
     }

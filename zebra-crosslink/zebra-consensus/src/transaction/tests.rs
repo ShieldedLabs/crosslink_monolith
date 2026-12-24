@@ -1025,7 +1025,11 @@ async fn mempool_rejects_oversized_staking_amount() {
         transaction::StakingAction,
     };
 
-    let network = Network::new_regtest(Default::default());
+    let network = Network::new_regtest(ConfiguredActivationHeights {
+        nu8: Some(1),
+        crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+        ..Default::default()
+    }.into());
     let (_, intent_secret) = grind_intent_secret(&[1; 32], &network.genesis_hash().0, &[1; 32]);
     let state = service_fn(|request: zebra_state::Request| async move {
         match request {
@@ -7040,7 +7044,11 @@ mod staking_signature {
     /// `check_block_context_rules`, so a coinbase outside the staking window gets this error too.
     #[test]
     fn coinbase_with_a_staking_action_is_rejected() {
-        let network = zebra_chain::parameters::Network::new_regtest(Default::default());
+        let network = zebra_chain::parameters::Network::new_regtest(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+            nu8: Some(1),
+            crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+            ..Default::default()
+        }.into());
         let block_context = crate::transaction::BlockContext {
             height: block::Height(1),
             time: chrono::Utc::now(),
@@ -7090,8 +7098,6 @@ mod staking_signature {
         let at_last_action = TransactionLocation::from_index(Height(LAST_ACTION), 0);
         let active = BondStatus::Active;
         let unbonding = BondStatus::Unbonding { unbonded_at: at_last_action };
-        let withdrawn = BondStatus::Withdrawn { withdrawn_at: at_last_action };
-        let burned = BondStatus::Burned;
         let bond = |status| {
             Some(BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
@@ -7124,7 +7130,7 @@ mod staking_signature {
         assert!(check(Withdraw, 500, bond(unbonding), early).is_err());
         assert!(check(Withdraw, 499, bond(unbonding), ready).is_err());
         assert!(check(Withdraw, 500, bond(active), ready).is_err());
-        assert!(check(Withdraw, 500, bond(withdrawn), ready).is_err());
+        assert!(check(Withdraw, 500, None, ready).is_err());
 
         // Under a withdrawal finality rule a withdrawal also needs the chain to have finalized
         // the height the rule requires, and is held while it finalizes nothing.
@@ -7144,7 +7150,7 @@ mod staking_signature {
         assert!(redelegate(Some(TARGET), bond(active), early).is_ok());
         assert!(redelegate(Some(OTHER), bond(active), ready).is_err());
         assert!(redelegate(None, bond(active), ready).is_err());
-        assert!(redelegate(Some(TARGET), bond(burned), ready).is_err());
+        assert!(redelegate(Some(TARGET), None, ready).is_err());
 
         // A conversion must be covered by the finalizer's reward bank, and create a fresh bond.
         assert!(convert(500, 500, None).is_ok());

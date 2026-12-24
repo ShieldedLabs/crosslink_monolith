@@ -24,6 +24,7 @@ use crate::{
 proptest! {
     /// NU8 leaves the expired public Testnet funding streams empty.
     #[test]
+    #[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
     fn public_testnet_funding_stays_expired_across_nu8(height in expired_testnet_height()) {
         let _test_guard = zebra_test::init();
         let network = Network::new_default_testnet();

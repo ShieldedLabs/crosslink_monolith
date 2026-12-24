@@ -10,7 +10,7 @@ use zcash_primitives::transaction::{StakeTxId, TxId};
 use zebra_chain::amount::Amount;
 use zebra_state::crosslink::TFLBlockFinality;
 
-use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusResponse, TFLRosterMember, TFLStakerZec};
+use crate::methods::{types::zec::Zec, GetBondInfoResponse, GetFinalizerRewardBalanceResponse, TFLRecencyStatusResponse, TFLRosterMember, TFLStakerZec};
 
 /// A mainnet finalizer address's text form (`zcash_primitives::bft::address`'s known answer). JSON
 /// carries the text the RPC wrote; it does not decode it.
@@ -26,15 +26,22 @@ fn kat_fat_pointer() -> FatPointerToTFC {
     FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::from_signers(signed).unwrap())
 }
 
-/// `getbondinfo` for each status code the state sends: 0 active, 1 unbonding, 2 withdrawn,
-/// 3 burned. Callers branch on the number.
+/// `getbondinfo` for each status code the state sends: 0 active, 1 unbonding. Callers branch on
+/// the number.
 #[test]
 fn kat_json_get_bond_info() {
     let json = |status| serde_json::to_string(&GetBondInfoResponse::new(1_000_000_000, status, 1234)).unwrap();
     assert_eq!(json(0), r#"{"amount":1000000000,"status":0,"last_action_height":1234}"#);
     assert_eq!(json(1), r#"{"amount":1000000000,"status":1,"last_action_height":1234}"#);
-    assert_eq!(json(2), r#"{"amount":1000000000,"status":2,"last_action_height":1234}"#);
-    assert_eq!(json(3), r#"{"amount":1000000000,"status":3,"last_action_height":1234}"#);
+}
+
+/// `getfinalizerrewardbalance`, after a conversion and before the first. The txid is reversed hex,
+/// as every RPC shows one, and a finalizer with no conversion has zeros.
+#[test]
+fn kat_json_get_finalizer_reward_balance() {
+    let json = |last_conversion| serde_json::to_string(&GetFinalizerRewardBalanceResponse::new(123_456_789, last_conversion)).unwrap();
+    assert_eq!(json(TxId::from_bytes(std::array::from_fn(|i| i as u8))), r#"{"balance":123456789,"last_conversion":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"}"#);
+    assert_eq!(json(TxId::NULL), r#"{"balance":123456789,"last_conversion":"0000000000000000000000000000000000000000000000000000000000000000"}"#);
 }
 
 /// `get_tfl_roster_zec`: a two-element array of the key in reversed hex, as every RPC shows a key,

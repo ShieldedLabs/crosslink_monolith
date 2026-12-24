@@ -56,7 +56,6 @@ pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
 // pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_PLAIN_TEXT;
 
 use std::{collections::{HashMap, HashSet}, net::Ipv6Addr, sync::{Arc, Mutex}};
-use ed25519_zebra::SigningKey;
 use zcash_primitives::bft::{ BftHeight64, FatPointerToTFC, TMSig, PubKeyID, VoteNamespace };
 
 #[derive(Clone, Debug)]
@@ -191,11 +190,9 @@ pub use crate::stp::STPAddress;
 pub use crate::stp::fmt_byte_str;
 pub use crate::stp::ConnectionKey;
 pub use crate::stp::IdentityKeyPair;
-pub use crate::stp::fmt_byte_str_rev;
 pub use crate::stp::fmt_prefixed_byte_str;
-pub use crate::stp::fmt_prefixed_byte_str_rev;
 pub use crate::stp::CONNECT_MAGIC1_PLAIN_TEXT;
-pub use crate::stp::{total_packet_payload_overhead_from_connect_magic1_inside_udp_payload, max_single_datagram_message_size};
+pub use crate::stp::max_single_datagram_message_size;
 pub use crate::stp::new_keypair_from_connect_magic1_with_seed;
 pub use crate::stp::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
 
@@ -240,20 +237,6 @@ impl SliceRead  for TMSig    { fn read_from(buf: &mut &[u8]) -> Option<Self> { S
 impl SliceRead  for PubKeyID { fn read_from(buf: &mut &[u8]) -> Option<Self> { Some(Self(SliceRead::read_from(buf)?)) } }
 impl SliceWrite for BftHeight64 { fn write_to(&self, buf: &mut [u8]) -> usize { self.0.write_to(buf) } }
 impl SliceRead  for BftHeight64 { fn read_from(buf: &mut &[u8]) -> Option<Self> { Some(Self(u64::read_from(buf)?)) } }
-
-/// Sign `data` for vote namespacing: the 32-byte `namespace` (a cumulative hash of the
-/// slashforks in effect at this height) is appended before signing. A nil namespace
-/// (`[0; 32]`) appends nothing. Mirrored by [`TMSig::verify_with_namespace`].
-fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &VoteNamespace) -> [u8; 64] {
-    if *namespace == VoteNamespace::NIL {
-        key.sign(data).to_bytes()
-    } else {
-        let mut buf = Vec::with_capacity(data.len() + 32);
-        buf.extend_from_slice(data);
-        buf.extend_from_slice(&namespace.0);
-        key.sign(&buf).to_bytes()
-    }
-}
 
 // Stopgap budget counted in distinct STP endpoints, shared across all identities.
 pub const DEFAULT_MAX_BFT_ADDRESSES: usize = 4096;
@@ -308,11 +291,7 @@ impl BftAddressMap {
         self.by_addr.insert(addr.clone(), *key);
     }
 
-    pub fn get_key(&self, addr: &STPAddress) -> Option<&PubKeyID> { self.by_addr.get(addr) }
-
     pub fn contains_key(&self, key: &PubKeyID) -> bool { self.by_key.contains_key(key) }
-
-    pub fn all_addrs(&self) -> impl Iterator<Item = (&STPAddress, &PubKeyID)> { self.by_addr.iter() }
 }
 
 /// A finalizer played by a test. What it sends the node arrives as from a connected peer, after

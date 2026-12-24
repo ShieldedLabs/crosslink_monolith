@@ -132,6 +132,7 @@ fn funding_stream_overlaps_are_rejected() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn funding_stream_inherited_nu7_overlap_is_rejected() -> Result<(), Report> {
     use crate::parameters::{
         network::error::ParametersBuilderError,
@@ -511,13 +512,12 @@ fn check_nsm_block_subsidy_fraction_follows_halving_interval() -> Result<(), Rep
         1375
     );
 
-    // Regtest's short halving interval reissues the balance much faster. NU7 is active from its
-    // first block, which triples the interval.
+    // Regtest's short halving interval reissues the balance much faster.
     let regtest = Network::new_regtest(Default::default());
     assert_eq!(regtest.post_blossom_halving_interval(), 288);
     assert_eq!(
         block_subsidy_fraction_numerator(Height(1), &regtest),
-        LN2_SCALED / (288 * 3),
+        LN2_SCALED / 288,
     );
 
     // The numerator is non-zero for any halving interval up to `Height::MAX`.

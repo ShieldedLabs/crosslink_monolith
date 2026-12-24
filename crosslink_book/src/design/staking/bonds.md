@@ -11,15 +11,14 @@ graph TD
   Finalizer_Rewards["Finalizer rewards"] -->|"Convert finalizer reward"| Active
   Active -->|"Redelegate"| Active
   Active -->|"Unbond"| Unbonding
-  Unbonding -->|"Withdraw, once the unbond is final"| Withdrawn
-  Withdrawn -.->|"value paid out"| Shielded_Funds
+  Unbonding -->|"Withdraw, once the unbond is final"| Shielded_Funds
   Active -->|"Slash fork"| Burned
   Unbonding -->|"Slash fork"| Burned
 ```
 
-A bond is active, unbonding, withdrawn or burned. An active bond is delegated to its target finalizer, counts in that finalizer's stake and earns rewards. An unbonding bond is delegated to nobody and earns nothing while it waits to be withdrawn. Withdrawn and burned are final: a slash fork burns the bonds delegated to the finalizers it terminates, and no action acts on a withdrawn or burned bond.
+A bond is active or unbonding. An active bond is delegated to its target finalizer, counts in that finalizer's stake and earns rewards. An unbonding bond is delegated to nobody and earns nothing while it waits to be withdrawn. A bond ends when it is withdrawn, or when a slash fork burns it along with the other bonds delegated to the finalizers it terminates.
 
-Bonds are atomic. They are never split or merged, and redelegate, unbond and withdraw act on the whole bond. The chain keeps a record of every bond for its whole life, in every state.
+Bonds are atomic. They are never split or merged, and redelegate, unbond and withdraw act on the whole bond. The chain keeps a record of a bond until it ends, and its key can then name another bond.
 
 A transaction carries at most one staking action, and a coinbase transaction carries none. Staking transactions take and pay value only in the Ironwood pool, so that they share one anonymity set and the value a staking action moves is the only link to the rest of the holder's funds.
 
@@ -39,7 +38,7 @@ A finalizer that wants to turn its commission into stake converts its finalizer 
 
 ## Redelegating
 
-A holder can redelegate a bond to another finalizer at any time. A redelegate moves no value into or out of the staking pools, and stake must be able to leave a finalizer whenever its holder loses faith in it, so it has no calendar condition and does not reset the delay below. The action names both the finalizer the bond leaves and the finalizer it joins, which lets anyone recover the target of every bond at any earlier block by playing redelegates backwards. Slash forks rely on this to find the bonds they burn.
+A holder can redelegate a bond to another finalizer at any time. A redelegate moves no value into or out of the staking pools, and stake must be able to leave a finalizer whenever its holder loses faith in it, so it has no calendar condition and does not reset the delay below. The action names both the finalizer the bond leaves and the finalizer it joins, which lets anyone recover the target of a bond at any earlier block by playing redelegates backwards. Slash forks rely on this to find the bonds they burn.
 
 Every action on an existing bond names the bond's current transaction, the one that created it or last acted on it, in the manner of a spent output. Without this, a redelegate from one finalizer to another and back would make the first redelegate valid again.
 

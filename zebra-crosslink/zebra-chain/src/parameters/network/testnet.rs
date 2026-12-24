@@ -471,28 +471,7 @@ pub struct ConfiguredActivationHeights {
 impl ConfiguredActivationHeights {
     /// Converts a [`ConfiguredActivationHeights`] to one that uses the default values for Regtest where
     /// no activation heights are specified.
-    ///
-    /// Regtest that specifies no height of a Zcash upgrade follows the Crosslink testnet: every
-    /// upgrade through NU8 activates at height 1, and Crosslink at its own height if specified, else
-    /// at `crosslink_height`. A Regtest that specifies some of Zcash's heights has Crosslink only if
-    /// it specifies Crosslink's too.
-    fn for_regtest(self, crosslink_height: u32) -> Self {
-        let crosslink = self.crosslink;
-        let zcash = Self { crosslink: None, ..self };
-        if zcash == Self::default() {
-            return Self {
-                nu8: Some(1),
-                crosslink: crosslink.or(Some(crosslink_height)),
-                ..zcash
-            }
-            .fill_regtest();
-        }
-        Self { crosslink, ..zcash }.fill_regtest()
-    }
-
-    /// Gives each upgrade through Canopy without a height that of the upgrade before it. A later
-    /// upgrade without one activates with the next upgrade that has one.
-    fn fill_regtest(self) -> Self {
+    fn for_regtest(self) -> Self {
         let Self {
             before_overwinter,
             overwinter,
@@ -1403,8 +1382,6 @@ impl Parameters {
         }: RegtestParameters,
     ) -> Result<Self, ParametersBuilderError> {
         let crosslink = crosslink.unwrap_or(PROTOTYPE_PARAMETERS);
-        // Height 0 is genesis's alone, so a bootstrap that starts there activates at the next block.
-        let crosslink_height = crosslink.bootstrap.activation_height().unwrap_or(1).max(1);
         let mut parameters = Self::build()
             .with_genesis_hash(REGTEST_GENESIS_HASH)?
             // This value is chosen to match zcashd, see: <https://github.com/zcash/zcash/blob/master/src/chainparams.cpp#L654>
@@ -1419,7 +1396,7 @@ impl Parameters {
             .disable_temporary_orchard_disabling_soft_fork()
             // Removes default Testnet activation heights if not configured,
             // most network upgrades are disabled by default for Regtest in zcashd
-            .with_activation_heights(activation_heights.for_regtest(crosslink_height))?
+            .with_activation_heights(activation_heights.for_regtest())?
             .with_halving_interval(PRE_BLOSSOM_REGTEST_HALVING_INTERVAL)?
             .with_funding_streams(funding_streams.unwrap_or_default())
             .with_lockbox_disbursements(lockbox_disbursements.unwrap_or_default())

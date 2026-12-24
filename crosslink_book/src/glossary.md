@@ -31,7 +31,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Bond salt.** A random value in the terms of a bond's creation that keeps two otherwise identical bonds from deriving the same bond key. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology).
 
-**Bond state.** Where a bond is in its life: active, unbonding, withdrawn or burned. Defined in [Staking § Bond states](zips/draft-shieldedlabs-crosslink-staking.md#bond-states). Code: `BondStatus`.
+**Bond state.** Where a bond is in its life: active or unbonding. Defined in [Staking § Bond states](zips/draft-shieldedlabs-crosslink-staking.md#bond-states). Code: `BondStatus`.
 
 **Burn set.** The bonds that a slash fork rule burns. Defined in [Slash Forks § Burning bonds](zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
 
@@ -70,6 +70,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 **Finalizer hello.** The BFT-family message by which a node shows a peer that it holds a voting key. Defined in [Network Protocol § Terminology](zips/draft-shieldedlabs-crosslink-networking.md#terminology).
 
 **Finalizer rewards.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer rewards](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-rewards). Code: bank.
+
+**Finalizer's last conversion.** The transaction that last converted the finalizer's rewards into a bond. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology). Code: `last_conversion`.
 
 **Hello.** The base-family message a node sends once on each connection to tell its protocol version and capabilities. Defined in [Network Protocol § Hello](zips/draft-shieldedlabs-crosslink-networking.md#hello).
 

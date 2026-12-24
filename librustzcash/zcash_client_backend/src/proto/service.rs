@@ -213,7 +213,7 @@ pub struct BondInfoResponse {
     /// Bond amount in zatoshis
     #[prost(uint64, tag = "1")]
     pub amount: u64,
-    /// 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned
+    /// 0 = Active, 1 = Unbonding
     #[prost(uint32, tag = "2")]
     pub status: u32,
     /// Block height of last staking action on this bond
@@ -1098,7 +1098,7 @@ pub mod compact_tx_streamer_client {
                 );
             self.inner.server_streaming(req, path, codec).await
         }
-        /// Return information about a bond
+        /// Return information about a live bond: NOT_FOUND for one that is withdrawn or burned
         pub async fn get_bond_info(
             &mut self,
             request: impl tonic::IntoRequest<super::BondInfoRequest>,

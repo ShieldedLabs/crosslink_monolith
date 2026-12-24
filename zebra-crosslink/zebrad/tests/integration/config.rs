@@ -929,6 +929,7 @@ fn config_load_from_file() {
     let test_config = r#"
 [network]
 network = "Testnet"
+testnet_parameters = { checkpoints = true }
 
 [rpc]
 listen_addr = "127.0.0.1:8232"
@@ -961,7 +962,8 @@ fn config_nonexistent_file_errors() {
 }
 
 /// A config that copies one of Crosslink's own networks runs the network built into the program, and
-/// a network with a magic of its own, Regtest and the public Testnet are what the config says.
+/// a network with a magic of its own, Regtest and the public Testnet are what the config says. A config
+/// that asks for Testnet and has no table is refused.
 #[test]
 fn config_old_network_table_is_ignored() {
     let env = EnvGuard::new();
@@ -1013,14 +1015,24 @@ recipients = [{{ receiver = "MajorGrants", numerator = 20, addresses = ["t27tjLa
     assert_eq!(custom.magic().0, [0; 4]);
     assert_ne!(custom, built_in);
 
-    // Regtest with parameters, as the dilated regtest has it, and the public Testnet.
+    // Regtest with parameters, as the dilated regtest has it, and the public Testnet with a table.
     let regtest = load("[network]\nnetwork = \"Regtest\"\n[network.testnet_parameters.crosslink]\nstaking_action_delay = 75\n");
     assert!(regtest.network.is_regtest());
-    assert!(load("[network]\nnetwork = \"Testnet\"\n").network.is_default_testnet());
+    assert!(load(&format!("{testnet}[network.testnet_parameters]\ncheckpoints = true\n")).network.is_default_testnet());
 
     // The environment names the network and the file holds the table.
     env.set_var("ZEBRA_NETWORK__NETWORK", "Testnet");
     assert_eq!(load(&format!("{head}{}", table(*b"CNi2"))).network, built_in);
+
+    // Testnet without a table, from the environment and then from the file.
+    let assert_refused = |text: &str| {
+        fs::write(&config_path, text).expect("write test config");
+        let error = ZebradConfig::load(Some(config_path.clone())).expect_err("bare Testnet is refused").to_string();
+        assert!(error.contains("network = \"Testnet\"") && error.contains("ZEBRA_NETWORK__NETWORK"), "{error}");
+    };
+    assert_refused(head);
+    env::remove_var("ZEBRA_NETWORK__NETWORK");
+    assert_refused(&testnet);
 }
 
 // --- Environment variable precedence ---
@@ -1030,6 +1042,7 @@ fn config_env_override_defaults() {
     let env = EnvGuard::new();
 
     env.set_var("ZEBRA_NETWORK__NETWORK", "Testnet");
+    env.set_var("ZEBRA_NETWORK__TESTNET_PARAMETERS__CHECKPOINTS", "true");
     env.set_var("ZEBRA_RPC__LISTEN_ADDR", "127.0.0.1:8232");
 
     let config = ZebradConfig::load(None).expect("load config with env vars");
@@ -1059,6 +1072,7 @@ listen_addr = "127.0.0.1:8233"
     fs::write(&config_path, test_config).expect("write test config");
 
     env.set_var("ZEBRA_NETWORK__NETWORK", "Testnet");
+    env.set_var("ZEBRA_NETWORK__TESTNET_PARAMETERS__CHECKPOINTS", "true");
     env.set_var("ZEBRA_RPC__LISTEN_ADDR", "127.0.0.1:8232");
 
     let config = ZebradConfig::load(Some(config_path)).expect("load config");
@@ -1136,6 +1150,7 @@ fn config_zebra_network_network_env() {
     let env = EnvGuard::new();
 
     env.set_var("ZEBRA_NETWORK__NETWORK", "Testnet");
+    env.set_var("ZEBRA_NETWORK__TESTNET_PARAMETERS__CHECKPOINTS", "true");
 
     let config = ZebradConfig::load(None).expect("load config with ZEBRA_NETWORK__NETWORK");
     assert_eq!(config.network.network.to_string(), "Testnet");
@@ -1214,6 +1229,7 @@ fn config_zebra_mining_miner_address_from_toml() {
     let toml_string = format!(
         r#"[network]
         network = "Testnet"
+        testnet_parameters = {{ checkpoints = true }}
 
         [mining]
         miner_address = "{miner_address}""#,

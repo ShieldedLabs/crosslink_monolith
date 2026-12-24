@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use zcash_primitives::{
     bft::PubKeyID,
-    transaction::{zip248::LockboxId, StakingAction},
+    transaction::{zip248::LockboxId, StakingAction, StakingActionKind, TxId},
 };
 use zebra_chain::{
     amount::{Amount, NonNegative, MAX_MONEY},
@@ -51,12 +51,14 @@ use crate::{
 // No `Default`: a defaulted `slash_analysis_window` of 0 would silently empty every slash window.
 #[derive(Clone, Debug)]
 pub struct StakingReplay {
-    /// Every bond ever created, with its current amount and status.
+    /// Every live bond, with its current amount and status.
     pub bonds: HashMap<BondKey, (Bond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
     /// Each identity's hot key in force: what its newest published certificate names.
     pub hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
+    /// The txid of each finalizer's last conversion.
+    pub last_conversions: HashMap<PubKeyID, TxId>,
     /// `(activation, terminated finalizers)` for every slashfork rule that slashes.
     slash_rules: Vec<(Height, BTreeSet<PubKeyID>)>,
     /// The network's slash analysis window, in blocks.
@@ -70,8 +72,8 @@ pub struct StakingReplay {
 pub struct SlashBurns {
     /// The finalizers the slashfork terminated.
     pub finalizers: BTreeSet<PubKeyID>,
-    /// The bonds burned for delegating to one of them inside the slash window.
-    pub burned: BTreeSet<BondKey>,
+    /// The bonds burned for delegating to one of them inside the slash window, as they were.
+    pub burned: Vec<(BondKey, (Bond, BondStatusInChain))>,
     /// Their reward banks the slash emptied, with the balance each held.
     pub banks: Vec<(PubKeyID, u64)>,
 }
@@ -90,7 +92,7 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), last_conversions: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -145,8 +147,6 @@ impl StakingReplay {
         // enough balance that the debit cannot fail and abort the replay.
         let mut pools: ValueBalance<NonNegative> = ValueBalance::zero();
         pools.set_staking_delegated_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
-        // Redelegates are recorded only so a reorg can revert them, and a replay never reverts.
-        let mut redelegates = vec![HashMap::new()];
 
         // As the commit paths do: a certificate takes effect only above the version in force.
         if let Some(certificate) = staking_action.hot_key_certificate() {
@@ -156,10 +156,13 @@ impl StakingReplay {
             }
         }
 
+        if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
+            self.last_conversions.insert(staking_action.target_finalizer(&self.chain_id), TxId::from(*transaction_hash));
+        }
+
         update_chain_tip_with_bond(
             &mut pools,
             &mut self.bonds,
-            &mut redelegates,
             &mut self.finalizer_rewards,
             &self.chain_id,
             staking_action,
@@ -215,8 +218,8 @@ impl StakingReplay {
         if finalizers.is_empty() {
             return None;
         }
-        let burned = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
-        burn_bonds(&mut self.bonds, &burned);
+        let burn_set = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
+        let burned = burn_bonds(&mut self.bonds, &burn_set);
         let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
         Some(SlashBurns { finalizers, burned, banks })
     }

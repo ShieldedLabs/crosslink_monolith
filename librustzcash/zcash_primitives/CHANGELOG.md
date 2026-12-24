@@ -55,7 +55,9 @@ workspace.
   block hash and the finalizer and returns a `bft::scheme::TaggedSignature`;
   `bft::verify_finalizer_reward_conversion` takes the hot key as a `bft::scheme::PublicKey`,
   the chain and the finalizer; `bft::finalizer_reward_conversion_msg` is the chain, the
-  finalizer, the bond key and the amount, signed under `bft::FINALIZER_REWARD_CONVERSION_CONTEXT`.
+  finalizer, the bond key, the amount and the txid of the finalizer's last conversion, signed
+  under `bft::FINALIZER_REWARD_CONVERSION_CONTEXT`. All three take that txid, and
+  `transaction::StakingAction::ConvertFinalizerReward` carries it as `last_conversion`.
   `transaction::StakingAction::ConvertFinalizerReward::finalizer_signature` is a
   `bft::scheme::TaggedSignature`, encoded as its tag and its scheme's bytes.
   `bft::FINALIZER_REWARD_CONVERSION_MSG` and `bft::verify_finalizer_reward_conversion_at` are

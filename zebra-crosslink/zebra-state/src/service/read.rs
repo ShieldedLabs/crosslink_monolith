@@ -57,7 +57,7 @@ pub use tree::{
 };
 #[allow(unused_imports)] // public re-exports; callers use the finalized-state methods directly
 pub use bond::{
-    bond_exists, bond, is_bond_active, is_bond_unbonding, is_bond_withdrawn,
+    bond_exists, bond, is_bond_active, is_bond_unbonding,
 };
 
 #[cfg(test)]

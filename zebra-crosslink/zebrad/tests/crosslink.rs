@@ -397,6 +397,16 @@ fn regtest_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> 
     test_network(params, "")
 }
 
+/// The harness network's upgrade heights: every Zcash upgrade through NU8 at height 1, and Crosslink
+/// where `params` starts it, or at height 1 when BFT is supplied.
+fn harness_heights(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+    zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+        nu8: Some(1),
+        crosslink: Some(params.bootstrap.activation_height().unwrap_or(1).max(1)),
+        ..Default::default()
+    }
+}
+
 /// The network a test file's node runs: regtest with the file's Crosslink parameters, and the
 /// file's `[network]` parameters (activation heights, funding streams, lockbox payouts,
 /// checkpoints, unshielded coinbase spends) when its node config sets any. test_start and
@@ -406,6 +416,7 @@ fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_c
 
     let default = || {
         Network::new_regtest(RegtestParameters {
+            activation_heights: harness_heights(params),
             crosslink: Some(*params),
             ..Default::default()
         })
@@ -478,8 +489,8 @@ fn test_format_node_config_round_trips_the_network() {
     use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
     let plain = test_network(&HARNESS_PARAMETERS, "");
-    let defaulted = node_config_with_activation_heights(ConfiguredActivationHeights::default());
-    assert_eq!(test_network(&HARNESS_PARAMETERS, &defaulted), plain);
+    let same = node_config_with_activation_heights(harness_heights(&HARNESS_PARAMETERS));
+    assert_eq!(test_network(&HARNESS_PARAMETERS, &same), plain);
 
     let heights = ConfiguredActivationHeights { nu6: Some(1), nu6_3: Some(10), ..Default::default() };
     let later_upgrade = Network::new_regtest(RegtestParameters {
@@ -2654,7 +2665,7 @@ impl BlockGen {
     #[allow(dead_code)]
     pub fn init_regtest_at_tip(tip: Arc<Block>) -> Self {
         let mut gen = BlockGen {
-            network: Network::new_regtest(Default::default()),
+            network: regtest_network(&zcash_primitives::bft::PROTOTYPE_PARAMETERS),
             sapling_root: sapling::tree::NoteCommitmentTree::default().root(),
             orchard_root: orchard::tree::NoteCommitmentTree::default().root(),
             ironwood: IronwoodCoins::default(),
@@ -5225,7 +5236,6 @@ fn withdrawal_parameters() -> zcash_primitives::bft::ZcashCrosslinkParameters {
 fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block() {
     set_test_name(function_name!());
     const AMOUNT: u64 = 10_000_000;
-    const REFUSAL: &str = "already unbonded or withdrawn earlier in this block";
 
     let params = withdrawal_parameters();
     let staking = params.staking;
@@ -5297,7 +5307,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     // Bond C unbonds, then redelegates in the same block. Each is valid on its own here.
     let unbond_c = staking_tx_unbond(upgrade, b"bond-c", &create_c);
     let redelegate_unbonded = staking_tx_redelegate(upgrade, b"bond-c", target, other, &unbond_c);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, redelegate_unbonded]), REFUSAL);
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, redelegate_unbonded]), "cannot redelegate unbonding bond");
     tf.push_instr_expect_pow_chain_length(unbonded_at as usize + 1, 0);
     load(&mut tf, gen.next_block_with_txs(&miner, &[staking_tx_redelegate(upgrade, b"bond-c", target, other, &create_c)]));
 
@@ -5319,7 +5329,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     // Bond A withdrawn twice in one block.
     let withdraw_a = staking_tx_withdraw(upgrade, b"bond-a", holds(b"bond-a"), 0, &unbond_a);
     let again = staking_tx_withdraw(upgrade, b"bond-a", holds(b"bond-a"), 0, &withdraw_a);
-    tf.push_instr_load_pow_rejected(&citing(&mut gen.clone(), &[withdraw_a.clone(), again]), REFUSAL);
+    tf.push_instr_load_pow_rejected(&citing(&mut gen.clone(), &[withdraw_a.clone(), again]), "of a bond that does not exist");
     tf.push_instr_expect_pow_chain_length(withdrawn_at as usize + 1, 0);
     tf.push_instr_load_pow(&citing(&mut gen, &[withdraw_a]), 0);
     tf.push_instr_expect_pow_chain_length(withdrawn_at as usize + 2, 0);
@@ -5524,17 +5534,21 @@ fn withdrawal_finality_scene(case: WithdrawalCase) -> Vec<u8> {
     tf.write_to_bytes()
 }
 
-fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats: u64) -> Arc<Transaction> {
+/// A conversion of `amount_zats` of finalizer `bank`'s rewards into the bond `bond`, after `last`, the
+/// finalizer's last conversion.
+fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats: u64, last: Option<&Arc<Transaction>>) -> Arc<Transaction> {
     use zcash_primitives::{bft::{sign_finalizer_reward_conversion, BondSalt}, transaction::StakingAction};
     let this_finalizer = fixture_finalizer(bank).identity(&test_chain_id());
     let key = fixture_hot_secret(bank, 0);
+    let last_conversion = last.map_or(TxId::NULL, |last| TxId::from(last.hash()));
     signed_staking_tx(upgrade, bond, 0, |unique_pubkey, signature| StakingAction::ConvertFinalizerReward {
         unique_pubkey,
         signature,
         bond_salt: BondSalt([0; 32]),
         this_finalizer,
         amount_zats,
-        finalizer_signature: sign_finalizer_reward_conversion(&key, &test_chain_id(), this_finalizer, &unique_pubkey, amount_zats)
+        last_conversion,
+        finalizer_signature: sign_finalizer_reward_conversion(&key, &test_chain_id(), this_finalizer, &unique_pubkey, amount_zats, last_conversion)
             .expect("a hot key signs"),
     })
 }
@@ -5573,14 +5587,15 @@ fn crosslink_staking_actions_follow_their_branch() {
     tf.push_instr_expect_finalizer_bank(b.identity(&test_chain_id()).0, bank, 0);
 
     let mut left = right.clone();
-    let draw = |name: &[u8], amount| convert_reward(upgrade, b"B", name, amount);
-    let one = draw(b"first", 7);
-    let two = draw(b"second", bank - 7);
+    let draw = |name: &[u8], amount, last| convert_reward(upgrade, b"B", name, amount, last);
+    let one = draw(b"first", 7, None);
+    let two = draw(b"second", bank - 7, Some(&one));
     let reject = |tf: &mut TF, g: &BlockGen, txs: &[Arc<Transaction>], why: &str| {
         tf.push_instr_load_pow_rejected(&g.clone().next_block_with_txs(&miner, txs), why);
     };
-    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6)], "cannot cover conversion");
-    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8)], "duplicate bond");
+    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 7, None)], "the finalizer's last conversion");
+    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6, Some(&one))], "cannot cover conversion");
+    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8, Some(&one))], "duplicate bond");
     let second = redelegate(b, c, &first);
     tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[second.clone(), one, two]), 0);
 
@@ -5595,7 +5610,7 @@ fn crosslink_staking_actions_follow_their_branch() {
     while height(&left) % staking.period < staking.day_window {
         tf.push_instr_load_pow(&left.next_block(&miner), 0);
     }
-    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[convert_reward(upgrade, b"C", b"outside-day", 1)]), 0);
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[convert_reward(upgrade, b"C", b"outside-day", 1, None)]), 0);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[sibling.clone()]), 0);
     tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
     tf.push_instr_expect_staking_replay_matches(0);
@@ -5662,18 +5677,18 @@ fn crosslink_staking_burns_precede_actions() {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[staking_tx_unbond(upgrade, b"unbond", &unbond)]), 0);
     until(&mut tf, &mut gen, activation);
     tf.push_instr_expect_finalizer_bank(bad.identity(&test_chain_id()).0, 0, SHOULD_FAIL);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active", &active)]), "burned");
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active", &active)]), "of a bond that does not exist");
     // The old balance burned before the first transaction. A new bond's
     // commission arrives after every transaction in the activation block.
     let new = staking_tx_create_bond_funded(&gen, b"new", bad, 100_000_000, &last);
-    let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
+    let draw = convert_reward(upgrade, b"terminated", b"draw", 1, None);
     tf.push_instr_load_pow_rejected(
         &gen.clone().next_block_with_txs(&miner, &[new.clone(), draw.clone()]),
         "reward bank 0 cannot cover conversion",
     );
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[new]), 0);
     for seed in seeds {
-        let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_BURNED };
+        let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_ABSENT };
         tf.push_instr_expect_bond(test_finalizer_key(seed).1.0, status, TEST_STAKE_IGNORED, 0);
     }
     tf.push_instr_expect_bond(test_finalizer_key(b"new").1.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
@@ -8858,12 +8873,14 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             this_finalizer: finalizer.identity(&test_chain_id()),
             amount_zats: AMOUNT,
+            last_conversion: TxId::NULL,
             finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
                 signer,
                 &chain_id,
                 finalizer.identity(&test_chain_id()),
                 &unique_pubkey,
                 AMOUNT,
+                TxId::NULL,
             )
             .expect("a hot key signs"),
         };

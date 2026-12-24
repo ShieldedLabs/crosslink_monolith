@@ -152,6 +152,20 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
             Ok(serde_json::to_value(reply).expect("WalletStakingActionReply serializes"))
         }
 
+        // The bond key an offline signer signs a conversion for (crosslink-cold-signer convert), and
+        // the salt that gives it back to wallet_staking_action's ConvertFinalizerRewardSigned.
+        "wallet_prepare_conversion" => {
+            let finalizer: String = param(&params, 0, "finalizer")?;
+            let amount_zats: u64 = param(&params, 1, "amount_zats")?;
+            let fail = |e: String| err(VERIFY_ERROR, format!("Preparing the conversion failed: {e}"));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if ctx.rpc.stage_prepare_conversion(finalizer, amount_zats, tx).is_err() {
+                return Err(fail("Another conversion is being prepared, please try again soon".into()));
+            }
+            let (bond_key, bond_salt) = wait_reply(rx).await.map_err(fail)?;
+            Ok(json!({ "bond_key": bond_key, "bond_salt": bond_salt }))
+        }
+
         "wallet_staking_positions" => {
             let (active, withdrawable) = ctx.rpc.staking_positions.lock().unwrap().clone();
             // Present each (bond, latest value) pair as one flat JSON object, as zebrad did.
@@ -165,7 +179,7 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                 .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
                 .collect();
             // zebrad read these from its state; the wallet knows the current roster's.
-            let (roster, chain) = { let ws = ctx.wallet_state.lock().unwrap(); (ws.roster.clone(), ws.chain) };
+            let (roster, chain, burned) = { let ws = ctx.wallet_state.lock().unwrap(); (ws.roster.clone(), ws.chain, ws.stake_positions_burned.clone()) };
             let finalizer_addresses: serde_json::Map<String, Value> = active
                 .keys()
                 .map(|finalizer| {
@@ -182,6 +196,8 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                 "active": active_json,
                 "finalizer_addresses": finalizer_addresses,
                 "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
+                // A bond whose create the wallet has not seen has no value to show.
+                "burned": burned.iter().filter(|(bond, latest_zats)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX).map(position).collect::<Vec<_>>(),
             }))
         }
 

@@ -27,6 +27,10 @@ max_connections_per_ip = 1
 network = "Regtest"
 peerset_initial_target_size = 25
 
+# Regtest starts no upgrade after Canopy unless one is named here. NU8 brings NU5 through NU7 with it.
+[network.testnet_parameters.activation_heights]
+NU8 = 1
+
 # The same short staking calendar as run.sh's node0.toml.in.
 [network.testnet_parameters.crosslink]
 bootstrap_activation_height = 150

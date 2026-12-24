@@ -598,7 +598,9 @@ impl Mempool {
     /// A full transaction that conflicts with a mempool transaction is refused before it is
     /// verified. Otherwise anyone who can spend one real note could make us verify any number
     /// of valid but conflicting transactions, only to refuse each at insertion. Transaction IDs
-    /// can't be checked until they are downloaded, so they are only checked at insertion.
+    /// can't be checked until they are downloaded, so they are only checked at insertion. So is
+    /// a legacy peer's transaction: only verifying it tells whether to score the peer, and
+    /// `MAX_INBOUND_CONCURRENCY_PER_PEER` bounds that cost.
     fn queue_candidate(
         storage: &mut Storage,
         tx_downloads: &mut Pin<Box<InboundTxDownloads>>,
@@ -608,7 +610,11 @@ impl Mempool {
         storage.should_download_or_verify(candidate.id())?;
 
         if let Gossip::Tx(tx) = &candidate {
-            if let Some(conflict) = storage.conflict(tx).or_else(|| tx_downloads.unsourced_conflict(tx)) {
+            let conflict = match source {
+                Some(PeerSource::Legacy(_)) => None,
+                Some(PeerSource::Stp(_)) | None => storage.conflict(tx),
+            };
+            if let Some(conflict) = conflict.or_else(|| tx_downloads.unsourced_conflict(tx)) {
                 trace!(txid = ?tx.id, ?conflict, "refused a conflicting candidate before verifying it");
                 metrics::counter!("mempool.refused.conflict.total").increment(1);
                 return Err(QueueRefusal::SpendConflict);

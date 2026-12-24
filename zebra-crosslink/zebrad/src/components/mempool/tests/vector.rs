@@ -3729,24 +3729,20 @@ async fn verified_candidate_refused_by_storage_is_dropped() -> Result<(), Report
 }
 
 /// A full transaction that spends an outpoint a mempool transaction already spends is refused
-/// as a spend conflict before it is verified, whether it comes from a peer or not. A
-/// transaction ID can't be checked until it is downloaded, so it is still queued.
+/// as a spend conflict before it is verified, whether it comes from an STP peer or this node. A
+/// transaction ID can't be checked until it is downloaded, so it is still queued. A legacy
+/// peer's transaction is verified first, and the peer is scored only if it is invalid.
 #[tokio::test(flavor = "multi_thread")]
 async fn conflicting_pushed_transaction_is_refused_before_verification() -> Result<(), Report> {
     use zebra_chain::transaction::UnminedTx;
 
     let network = Network::Mainnet;
-    let (
-        mut mempool,
-        _peer_set,
-        _state_service,
-        _chain_tip_change,
-        mut tx_verifier,
-        mut recent_syncs,
-        _mempool_transaction_receiver,
-        _block_writer,
-    ) = setup(&network, u64::MAX, true).await;
-    mempool.enable(&mut recent_syncs).await;
+    let config = mempool::Config {
+        tx_cost_limit: u64::MAX,
+        ..Default::default()
+    };
+    let (mut mempool, mut tx_verifier, mut misbehavior_rx, _block_writer) =
+        enabled_mempool_with_mock_verifier(&network, config).await;
 
     let in_mempool = network
         .unmined_transactions_in_blocks(..)
@@ -3764,18 +3760,16 @@ async fn conflicting_pushed_transaction_is_refused_before_verification() -> Resu
         .insert(in_mempool.clone(), Vec::new(), None)
         .expect("the first spender is inserted");
 
-    // The same inputs, but a different output value, so a different transaction.
-    let mut conflicting = (*in_mempool.transaction.transaction).clone();
-    let new_value: i64 = if i64::from(conflicting.outputs()[0].value) == 1 {
-        2
-    } else {
-        1
+    // The same inputs, but a lower output value, so a different transaction.
+    let conflicting_paying_less = |difference: i64| {
+        let mut conflicting = (*in_mempool.transaction.transaction).clone();
+        let mut outputs = conflicting.outputs();
+        outputs[0].value = Amount::try_from(i64::from(outputs[0].value) - difference)
+            .expect("the output pays more than the difference");
+        conflicting.set_outputs(outputs);
+        UnminedTx::from(Arc::new(conflicting))
     };
-    let mut outputs = conflicting.outputs();
-    outputs[0].value = Amount::try_from(new_value)?;
-    conflicting.set_outputs(outputs);
-    let conflicting = UnminedTx::from(Arc::new(conflicting));
-    assert_ne!(conflicting.id, in_mempool.transaction.id);
+    let conflicting = conflicting_paying_less(1);
 
     for source in [Some(PeerSource::Stp([5; 32])), None] {
         let results =
@@ -3796,6 +3790,46 @@ async fn conflicting_pushed_transaction_is_refused_before_verification() -> Resu
     assert!(
         results[0].is_ok(),
         "a transaction ID is queued, and checked for conflicts on insertion"
+    );
+
+    let legacy_addr: std::net::SocketAddr = "203.0.113.12:8233".parse()?;
+    let legacy = Some(PeerSource::Legacy(legacy_addr));
+
+    let mut valid = in_mempool.clone();
+    valid.transaction = conflicting_paying_less(2);
+    let mut results =
+        queue_candidates(&mut mempool, vec![valid.transaction.clone().into()], legacy).await;
+    let verdict = results.remove(0).expect("queued");
+    respond_to_verification(&mut tx_verifier, Ok(valid)).await;
+    assert!(matches!(
+        verdict_after_polling(&mut mempool, verdict).await,
+        Verdict::Dropped { .. }
+    ));
+    assert!(
+        misbehavior_rx.try_recv().is_err(),
+        "a valid conflicting transaction doesn't score the peer"
+    );
+
+    let invalid = conflicting_paying_less(3);
+    let mut results = queue_candidates(&mut mempool, vec![invalid.into()], legacy).await;
+    let verdict = results.remove(0).expect("queued");
+    respond_to_verification(
+        &mut tx_verifier,
+        Err(TransactionError::Groth16("bad".into())),
+    )
+    .await;
+    assert!(matches!(
+        verdict_after_polling(&mut mempool, verdict).await,
+        Verdict::Invalid { .. }
+    ));
+    mempool.dummy_call().await;
+    let report = timeout(Duration::from_secs(5), misbehavior_rx.recv())
+        .await?
+        .expect("the misbehavior channel is open");
+    assert_eq!(
+        (report.addr, report.score),
+        (zn::PeerSocketAddr::from(legacy_addr), 100),
+        "an invalid conflicting transaction scores the peer"
     );
 
     Ok(())

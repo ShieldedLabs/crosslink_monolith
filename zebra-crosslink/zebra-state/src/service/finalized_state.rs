@@ -142,6 +142,7 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "bond_status_by_key",
     "aggregated_stakes_by_hash",
     "finalizer_reward_by_key",
+    "finalizer_last_conversion_by_key",
     "finalizer_address_by_key",
     "finalizer_hot_key_by_id",
     "finalizer_hot_key_certificate_by_id_version",

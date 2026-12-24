@@ -12,9 +12,8 @@
 //! messages. A connection is shared: it stays open while either consumer wants it, and
 //! either consumer killing it closes it for both (see [`ConsumerHandle::service`]).
 //!
-//! The push/pull shape of the 0.x API is kept, so the two sync loops did not have to be
-//! restructured: each tick hands over the connections to start, the connections to keep and
-//! the messages to send, and gets back the live connections and the messages received.
+//! Each tick hands over the connections to start, the connections to keep and the messages
+//! to send, and gets back the live connections and the messages received.
 //!
 //! Every queue is bounded:
 //! - the three STP rings (send, control, receive) by [`TransportLimits::rings`];
@@ -491,27 +490,9 @@ impl Drop for NetworkThreadHandle {
     }
 }
 
-/// Bind `port` and start the network thread. Same arguments as the 0.x function, with the
-/// message and queue bounds from [`TransportLimits::default`].
-pub fn new_network_thread(
-    keypairs: Vec<IdentityKeyPair>,
-    port: u16,
-    max_pps: Option<u64>,
-    send_buffer_params: (u32, u32, u32),
-) -> NetworkThreadHandle {
-    NetworkThreadHandle::new(
-        keypairs,
-        port,
-        max_pps,
-        send_buffer_params,
-        TransportLimits::default(),
-    )
-}
-
-/// One exchange with the network thread, the 0.x call shape. `None` means the network
-/// thread has stopped (its socket failed or it panicked), as the 0.x `None` meant a dead or
-/// wedged thread, or that this consumer was replaced; callers keep their previous connection
-/// list rather than an empty one.
+/// One exchange with the network thread. `None` means the network thread has stopped (its
+/// socket failed or it panicked) or that this consumer was replaced; callers keep their
+/// previous connection list rather than an empty one.
 pub fn service_connections(
     handle: &mut ConsumerHandle,
     push: NetworkThreadPush,

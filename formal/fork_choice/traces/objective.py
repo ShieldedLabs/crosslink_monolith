@@ -20,7 +20,7 @@ CHANNELS = ("BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BFT_SNAPSHOT_TRACE", "STA
 
 def balances(state):
     # Compare exact amounts by equality. Decimal strings avoid TLC's integer limit.
-    bonds = [(key, str(b.value), b.target, b.status, b.spent, b.created, b.index)
+    bonds = [(key, str(b.value), b.target, b.status, b.tx, b.created, b.index)
              for key, b in sorted(state.bonds.items())]
     banks = [(key, str(amount)) for key, amount in sorted(state.banks.items())]
     return (bonds, banks, list(map(str, state.pools)))

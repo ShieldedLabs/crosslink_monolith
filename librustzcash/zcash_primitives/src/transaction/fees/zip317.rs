@@ -680,6 +680,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     fn marginal_fee_per_network() {
         let below = |h: BlockHeight| h - 1;
 

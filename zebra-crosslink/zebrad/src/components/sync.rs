@@ -46,6 +46,7 @@ mod downloads;
 pub mod end_of_support;
 mod gossip;
 mod hedge;
+mod new_network;
 pub(crate) mod progress;
 mod recent_sync_lengths;
 mod status;
@@ -698,6 +699,24 @@ where
                 );
             }
             sleep(restart_delay).await;
+        }
+    }
+
+    /// Reports the sync lengths of `zebra_state::new_network`, on networks where it downloads the
+    /// blocks and [`ChainSync::sync`] does not run.
+    #[instrument(skip(self))]
+    pub async fn follow_new_network(mut self) -> Result<(), Report> {
+        let mut lengths = new_network::SyncLengths::default();
+
+        loop {
+            let signal = *zs::new_network::SYNC_SIGNAL
+                .lock()
+                .expect("the sync loop does not panic while it holds the signal");
+            if let Some(length) = lengths.next(signal) {
+                self.recent_syncs.push_obtain_tips_length(length);
+            }
+
+            sleep(self.restart_delay.unwrap_or(SYNC_RESTART_DELAY)).await;
         }
     }
 

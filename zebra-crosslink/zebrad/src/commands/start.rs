@@ -1235,7 +1235,7 @@ impl StartCmd {
         let syncer_task_handle = if is_regtest || is_crosslink_testnet {
             // Genesis is committed by new_network at startup: it owns the block writer, so no
             // one else can. See the genesis handling in `new_network::sync`.
-            tokio::spawn(std::future::pending().in_current_span())
+            tokio::spawn(syncer.follow_new_network().in_current_span())
         } else {
             tokio::spawn(syncer.sync().in_current_span())
         };

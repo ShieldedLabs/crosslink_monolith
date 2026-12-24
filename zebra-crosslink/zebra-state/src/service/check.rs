@@ -42,7 +42,7 @@ pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
-pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
+pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, last_reward_conversion, published_hot_key};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]
@@ -440,39 +440,18 @@ pub(crate) fn difficulty_threshold_and_time_are_valid(
 
 /// Rejects a block that carries a transaction already in the chain it extends.
 ///
-/// Zcash makes a repeated transaction invalid through its spends: the second copy reuses a
-/// nullifier or an outpoint. A transaction with no spends escapes that, such as a version 7
-/// transaction carrying only a staking action, whose signature does not pin it to a height. A
-/// redelegate from A to B, mined again after its bond is moved back to A, passes every staking
-/// rule. `Chain::push` asserts that no repeat reaches it, so this check has to come first.
-///
-/// The search of the finalized state is a consensus rule of the Crosslink upgrade, so it starts at
-/// that upgrade's activation height.
+/// Every transaction uses up something that exists once, so a repeat is also invalid by the rules
+/// of what it uses up: a nullifier, an outpoint, a bond's txid, a finalizer's last conversion or a
+/// hot key's version. `Chain::push` asserts that no repeat reaches it, so this check comes first.
 pub(crate) fn transactions_are_new_to_chain(
     semantically_verified: &SemanticallyVerifiedBlock,
     chain: &Chain,
-    finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     for &transaction_hash in semantically_verified.transaction_hashes.iter() {
         if let Some(prior) = chain.tx_loc_by_hash.get(&transaction_hash) {
             return Err(ValidateContextError::DuplicateTransaction {
                 transaction_hash,
                 prior_height: prior.height,
-                in_finalized_state: false,
-            });
-        }
-    }
-
-    if !finalized_state.network().crosslink_is_active(semantically_verified.height) {
-        return Ok(());
-    }
-
-    for &transaction_hash in semantically_verified.transaction_hashes.iter() {
-        if let Some(prior) = finalized_state.transaction_location(transaction_hash) {
-            return Err(ValidateContextError::DuplicateTransaction {
-                transaction_hash,
-                prior_height: prior.height,
-                in_finalized_state: true,
             });
         }
     }

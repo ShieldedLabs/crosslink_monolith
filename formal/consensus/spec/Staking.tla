@@ -58,5 +58,6 @@ ValidAction(p, n, bond, bank, a, pastUnbond) ==
                 /\ pastUnbond
 
 \* G7 follows from the states above: an unbonding bond can only be
-\* withdrawn after the positive delay. A withdrawn key is never fresh.
+\* withdrawn after the positive delay. A withdrawn bond is "Missing", so
+\* its key can name another bond.
 =============================================================================

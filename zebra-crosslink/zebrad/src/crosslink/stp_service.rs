@@ -823,7 +823,11 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
                         published.key_version
                     ));
                 }
-                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats);
+                let last_conversion = match shared.handle.call.clone().read_state(zebra_state::ReadRequest::LastRewardConversion(identity)).await {
+                    Ok(zebra_state::ReadResponse::LastRewardConversion(last_conversion)) => last_conversion,
+                    other => return ControlResult::Failed(format!("could not read the finalizer's last conversion: {other:?}")),
+                };
+                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats, last_conversion);
                 let hot_keys = key.keys.hot_keys.clone();
                 if !queues.connected() {
                     return ControlResult::Failed("peer disconnected".into());
@@ -831,6 +835,7 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
                 match tokio::task::spawn_blocking(move || hot_keys.sign(published.key_version, bft::FINALIZER_REWARD_CONVERSION_CONTEXT, &msg)).await {
                     Ok(Ok(signature)) => queues.while_connected(|| ControlResult::FinalizerRewardConversionSignature {
                         finalizer: identity,
+                        last_conversion: last_conversion.into(),
                         signature: signature.as_bytes().to_vec(),
                     }),
                     Ok(Err(error)) => ControlResult::Failed(format!("the hot key did not sign: {error:?}")),

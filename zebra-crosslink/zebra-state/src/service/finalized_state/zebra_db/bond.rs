@@ -2,13 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::{StakingAction, TxId}};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
     request::FinalizedBlock,
     service::finalized_state::{
-        disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
+        disk_db::{DiskWriteBatch, WriteDisk},
         disk_format::{AggregatedStakes, BondKey, BondStatus, Bond, HotKeyVersion, SnapshotHotKey, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
@@ -40,6 +40,14 @@ pub type AggregatedStakesByHashCf<'cf> = TypedColumnFamily<'cf, block::Hash, Agg
 
 /// The type for reading finalizer reward banks from the database.
 pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<NonNegative>>;
+
+/// The name of the last conversion column family: finalizer -> the txid of the last conversion of
+/// its rewards, which its next conversion must name. Only finalizers that have converted have a
+/// row, and a row is never deleted: it outlives an emptied bank.
+pub const FINALIZER_LAST_CONVERSION_BY_KEY: &str = "finalizer_last_conversion_by_key";
+
+/// The type for reading finalizers' last conversions from the database.
+pub type FinalizerLastConversionByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, TxId>;
 
 /// The name of the finalizer address column family: identity -> the first [`FinalizerAddress`]
 /// a committed staking action named it by.
@@ -106,6 +114,15 @@ impl ZebraDb {
     pub(crate) fn finalizer_reward_by_key_cf(&self) -> FinalizerRewardByKeyCf<'_> {
         FinalizerRewardByKeyCf::new(&self.db, FINALIZER_REWARD_BY_KEY)
             .expect("column family was created when database was created")
+    }
+
+    /// The txid of the last conversion of a finalizer's rewards in the finalized state, or
+    /// [`TxId::NULL`] if it has none.
+    pub fn finalizer_last_conversion(&self, finalizer: &PubKeyID) -> TxId {
+        FinalizerLastConversionByKeyCf::new(&self.db, FINALIZER_LAST_CONVERSION_BY_KEY)
+            .expect("column family was created when database was created")
+            .zs_get(finalizer)
+            .unwrap_or(TxId::NULL)
     }
 
     /// Returns a typed handle to the finalizer address by key column family.
@@ -312,7 +329,7 @@ pub(crate) fn snapshot_hot_keys(
     hot_keys
 }
 
-/// The last value a block's batch writes per bond key, per bond column family.
+/// What a block's batch leaves in each row it writes.
 ///
 /// [`DiskWriteBatch::prepare_aggregated_stakes_batch`] lays these over the database's
 /// bond set to see the post-block bond state before the batch is written. The snapshot
@@ -320,12 +337,22 @@ pub(crate) fn snapshot_hot_keys(
 /// between the two writes leaves a committed block with no stakes row, permanently.
 #[derive(Default)]
 pub struct BondBatchOverlay {
-    bonds: HashMap<BondKey, Bond>,
-    statuses: HashMap<BondKey, BondStatus>,
+    /// Each bond this block touched as it is after it, or `None` once withdrawn or burned.
+    bonds: HashMap<BondKey, Option<(Bond, BondStatus)>>,
     /// Post-block bank balance of every finalizer this block touched.
     banks: HashMap<PubKeyID, u64>,
     /// The hot key each identity this block published a certificate for has after it.
     hot_keys: HashMap<PubKeyID, PublishedHotKey>,
+}
+
+impl BondBatchOverlay {
+    /// The live bond `bond_key` names after the block's writes so far.
+    fn bond(&self, db: &ZebraDb, bond_key: &BondKey) -> Option<(Bond, BondStatus)> {
+        match self.bonds.get(bond_key) {
+            Some(bond) => *bond,
+            None => db.bond_with_status(bond_key),
+        }
+    }
 }
 
 impl DiskWriteBatch {
@@ -377,10 +404,13 @@ impl DiskWriteBatch {
         // Process transactions to update bond state
         use zcash_primitives::transaction::StakingActionKind;
 
-        // Also serves the in-block role of `bonds_created_in_block`: rewards and
-        // redelegates must see bonds created or modified earlier in this same block,
-        // which aren't in the DB yet.
-        let mut overlay = BondBatchOverlay::default();
+        // Each action, and then the rewards, must see the bonds that earlier ones in this same
+        // block changed, which aren't in the DB yet. The slash burns come first, as in the
+        // non-finalized state, so an action may create a bond under a burned bond's key.
+        let mut overlay = BondBatchOverlay {
+            bonds: finalized.bond_burns.iter().map(|bond_key| (*bond_key, None)).collect(),
+            ..Default::default()
+        };
         // Finalizer banks this block changes (ConvertFinalizerReward debits, commission credits),
         // read once from the db and written once at the end.
         // A slash empties its finalizers' banks before the block's staking actions and
@@ -400,6 +430,7 @@ impl DiskWriteBatch {
                 let bond_key = staking_action.bond_key();
                 let transaction_location =
                     TransactionLocation::from_usize(*height, transaction_index);
+                let transaction_id = TxId::from(transaction.hash());
 
                 match staking_action.kind() {
                     StakingActionKind::Create => {
@@ -408,29 +439,27 @@ impl DiskWriteBatch {
                         let target_finalizer = staking_action.target_finalizer(&chain_id);
 
                         let bond =
-                            Bond::new(amount, target_finalizer, transaction_location);
+                            Bond::new(amount, target_finalizer, transaction_location, transaction_id);
 
-                        // Insert new bond
-                        self.prepare_new_bond(&db.db, bond_key, bond, &mut overlay);
+                        overlay.bonds.insert(bond_key, Some((bond, BondStatus::Active)));
                     }
-                    StakingActionKind::Unbond => {
-                        // Mark bond as unbonding
-                        self.prepare_unbonding_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
-                    }
-                    StakingActionKind::Withdraw => {
-                        // Mark bond as withdrawn
-                        self.prepare_withdrawn_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
-                    }
-                    StakingActionKind::Redelegate => {
-                        // Update the bond's target_finalizer
-                        let new_target = staking_action.target_finalizer(&chain_id);
-                        self.prepare_redelegated_bond(
-                            &db.db,
-                            db,
-                            bond_key,
-                            new_target,
-                            &mut overlay,
-                        )?;
+                    StakingActionKind::Unbond | StakingActionKind::Withdraw | StakingActionKind::Redelegate => {
+                        let (mut bond, status) = overlay.bond(db, &bond_key)
+                            .ok_or_else(|| format!("bond {} not found", bond_key))?;
+                        bond.bond_txid = transaction_id;
+
+                        let after = match staking_action.kind() {
+                            StakingActionKind::Unbond if status.is_active() => {
+                                Some((bond, BondStatus::Unbonding { unbonded_at: transaction_location }))
+                            }
+                            StakingActionKind::Withdraw if status.is_unbonding() => None,
+                            StakingActionKind::Redelegate if status.is_active() => {
+                                bond.target_finalizer = staking_action.target_finalizer(&chain_id);
+                                Some((bond, status))
+                            }
+                            kind => return Err(format!("{kind:?} of bond {} in status {status:?}", bond_key).into()),
+                        };
+                        overlay.bonds.insert(bond_key, after);
                     }
                     StakingActionKind::ConvertFinalizerReward => {
                         let finalizer = staking_action.target_finalizer(&chain_id);
@@ -440,24 +469,16 @@ impl DiskWriteBatch {
                             format!("finalizer {} bank cannot cover conversion of {amount_zats}", finalizer)
                         })?;
 
-                        let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
-                        self.prepare_new_bond(&db.db, bond_key, bond, &mut overlay);
+                        let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location, transaction_id);
+                        overlay.bonds.insert(bond_key, Some((bond, BondStatus::Active)));
+                        let last_conversion_cf = db.db.cf_handle(FINALIZER_LAST_CONVERSION_BY_KEY).unwrap();
+                        self.zs_insert(&last_conversion_cf, finalizer, transaction_id);
                     }
                     StakingActionKind::PublishHotKey => {
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
                         self.prepare_hot_key_certificate_batch(db, certificate, &mut overlay);
                     }
                     StakingActionKind::Null => {}
-                }
-
-                if staking_action.spends().is_some() {
-                    let mut bond = overlay.bonds.get(&bond_key).cloned()
-                        .or_else(|| db.bond(&bond_key))
-                        .ok_or_else(|| format!("bond {} not found for a spent bond txid", bond_key))?;
-                    bond.bond_txid = Some(zcash_primitives::transaction::TxId::from(transaction.hash()));
-                    overlay.bonds.insert(bond_key, bond);
-                    let bond_by_key_cf = db.db.cf_handle(BOND_BY_KEY).unwrap();
-                    self.zs_insert(&bond_by_key_cf, bond_key, bond);
                 }
             }
         }
@@ -474,29 +495,27 @@ impl DiskWriteBatch {
         overlay.banks = banks;
 
         // Apply bond rewards accumulated in the non-finalized state
-        let bond_by_key_cf = db.db.cf_handle(BOND_BY_KEY).unwrap();
         for (bond_key, reward_amount) in &finalized.bond_rewards {
-            // Get current bond from bonds modified in this block first, then fall back to DB.
-            // This ensures we use the updated bond if it was redelegated/created in this block.
-            let bond_opt = overlay.bonds.get(bond_key).cloned()
-                .or_else(|| db.bond(bond_key));
-
-            if let Some(mut bond) = bond_opt {
-                // Add reward to bond amount
+            if let Some((mut bond, status)) = overlay.bond(db, bond_key) {
                 bond.amount = (bond.amount + Amount::try_from(*reward_amount as i64)?)?;
-                // Write updated bond back
-                overlay.bonds.insert(*bond_key, bond.clone());
-                self.zs_insert(&bond_by_key_cf, *bond_key, bond);
+                overlay.bonds.insert(*bond_key, Some((bond, status)));
             }
         }
 
-        // Persist slash burns applied to this block in the non-finalized state. The
-        // burns land before the block's staking actions and reward, but no action or
-        // reward above touches a burned bond, so writing them last is equivalent.
+        // Write every bond this block touched, and delete the withdrawn and burned ones.
+        let bond_by_key_cf = db.db.cf_handle(BOND_BY_KEY).unwrap();
         let bond_status_by_key_cf = db.db.cf_handle(BOND_STATUS_BY_KEY).unwrap();
-        for bond_key in &finalized.bond_burns {
-            overlay.statuses.insert(*bond_key, BondStatus::Burned);
-            self.zs_insert(&bond_status_by_key_cf, *bond_key, BondStatus::Burned);
+        for (bond_key, bond) in &overlay.bonds {
+            match bond {
+                Some((bond, status)) => {
+                    self.zs_insert(&bond_by_key_cf, *bond_key, *bond);
+                    self.zs_insert(&bond_status_by_key_cf, *bond_key, *status);
+                }
+                None => {
+                    self.zs_delete(&bond_by_key_cf, *bond_key);
+                    self.zs_delete(&bond_status_by_key_cf, *bond_key);
+                }
+            }
         }
 
         Ok(overlay)
@@ -545,47 +564,14 @@ impl DiskWriteBatch {
         let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
         let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
 
-        let mut unseen: HashSet<BondKey> = overlay
-            .bonds
-            .keys()
-            .chain(overlay.statuses.keys())
-            .copied()
-            .collect();
-
-        for (key, bond, status) in db.all_bonds() {
-            unseen.remove(&key);
-            let status = overlay.statuses.get(&key).unwrap_or(&status);
+        let untouched = db
+            .all_bonds()
+            .filter(|(key, _bond, _status)| !overlay.bonds.contains_key(key))
+            .map(|(_key, bond, status)| (bond, status));
+        for (bond, status) in untouched.chain(overlay.bonds.values().copied().flatten()) {
             if status.is_active() {
-                let bond = overlay.bonds.get(&key).unwrap_or(&bond);
-                let amount: u64 = bond.amount.into();
-                active_bonds.push((bond.target_finalizer, amount));
+                active_bonds.push((bond.target_finalizer, bond.amount.into()));
             }
-        }
-
-        // Keys this batch touches that `all_bonds` didn't yield, in particular bonds
-        // created in this block.
-        for key in unseen {
-            let Some(status) = overlay
-                .statuses
-                .get(&key)
-                .cloned()
-                .or_else(|| db.bond_status(&key))
-            else {
-                continue;
-            };
-            if !status.is_active() {
-                continue;
-            }
-            let Some(bond) = overlay
-                .bonds
-                .get(&key)
-                .cloned()
-                .or_else(|| db.bond(&key))
-            else {
-                continue;
-            };
-            let amount: u64 = bond.amount.into();
-            active_bonds.push((bond.target_finalizer, amount));
         }
 
         for (finalizer, bank) in db.all_finalizer_rewards() {
@@ -608,139 +594,6 @@ impl DiskWriteBatch {
         );
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
-    }
-
-    /// Insert a new bond into the database batch.
-    ///
-    /// Inserts into:
-    /// - `bond_by_key`: stores the bond data
-    /// - `bond_status_by_key`: stores Active status
-    fn prepare_new_bond(
-        &mut self,
-        db: &DiskDb,
-        bond_key: BondKey,
-        bond: Bond,
-        overlay: &mut BondBatchOverlay,
-    ) {
-        let bond_by_key_cf = db.cf_handle(BOND_BY_KEY).unwrap();
-        let bond_status_by_key_cf = db.cf_handle(BOND_STATUS_BY_KEY).unwrap();
-
-        // Insert bond data
-        overlay.bonds.insert(bond_key, bond.clone());
-        self.zs_insert(&bond_by_key_cf, bond_key, bond);
-
-        // Insert active status
-        overlay.statuses.insert(bond_key, BondStatus::Active);
-        self.zs_insert(&bond_status_by_key_cf, bond_key, BondStatus::Active);
-    }
-
-    /// Mark a bond as unbonding in the database batch.
-    ///
-    /// Updates `bond_status_by_key` to Unbonding status.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the bond doesn't exist or is not active.
-    fn prepare_unbonding_bond(
-        &mut self,
-        disk_db: &DiskDb,
-        zebra_db: &ZebraDb,
-        bond_key: BondKey,
-        transaction_location: TransactionLocation,
-        overlay: &mut BondBatchOverlay,
-    ) -> Result<(), BoxError> {
-        let bond_status_by_key_cf = disk_db.cf_handle(BOND_STATUS_BY_KEY).unwrap();
-
-        // Verify bond exists and is active
-        let current_status = zebra_db
-            .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {} not found", bond_key))?;
-
-        if !current_status.is_active() {
-            return Err(format!("bond {} is not active", bond_key).into());
-        }
-
-        // Update status to unbonding
-        let status = BondStatus::Unbonding {
-            unbonded_at: transaction_location,
-        };
-        overlay.statuses.insert(bond_key, status.clone());
-        self.zs_insert(&bond_status_by_key_cf, bond_key, status);
-
-        Ok(())
-    }
-
-    /// Mark a bond as withdrawn in the database batch.
-    ///
-    /// Updates `bond_status_by_key` to Withdrawn status.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the bond doesn't exist or is not unbonding.
-    fn prepare_withdrawn_bond(
-        &mut self,
-        disk_db: &DiskDb,
-        zebra_db: &ZebraDb,
-        bond_key: BondKey,
-        transaction_location: TransactionLocation,
-        overlay: &mut BondBatchOverlay,
-    ) -> Result<(), BoxError> {
-        let bond_status_by_key_cf = disk_db.cf_handle(BOND_STATUS_BY_KEY).unwrap();
-
-        // Verify bond exists and is unbonding
-        let current_status = zebra_db
-            .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {} not found", bond_key))?;
-
-        if !current_status.is_unbonding() {
-            return Err(format!("bond {} is not unbonding", bond_key).into());
-        }
-
-        // Update status to withdrawn
-        let status = BondStatus::Withdrawn {
-            withdrawn_at: transaction_location,
-        };
-        overlay.statuses.insert(bond_key, status.clone());
-        self.zs_insert(&bond_status_by_key_cf, bond_key, status);
-
-        Ok(())
-    }
-
-    /// Redelegate a bond to a new finalizer in the database batch.
-    ///
-    /// Updates only the bond's `target_finalizer` field (not `created_at` or `amount`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the bond doesn't exist.
-    fn prepare_redelegated_bond(
-        &mut self,
-        disk_db: &DiskDb,
-        zebra_db: &ZebraDb,
-        bond_key: BondKey,
-        new_target: PubKeyID,
-        overlay: &mut BondBatchOverlay,
-    ) -> Result<(), BoxError> {
-        let bond_by_key_cf = disk_db.cf_handle(BOND_BY_KEY).unwrap();
-
-        // Get current bond from bonds modified in this block first, then fall back to DB.
-        // This ensures we use the updated bond if it was modified earlier in this block.
-        let bond_opt = overlay.bonds.get(&bond_key).cloned()
-            .or_else(|| zebra_db.bond(&bond_key));
-
-        let mut bond = bond_opt.ok_or_else(|| format!("bond {} not found for redelegate", bond_key))?;
-
-        // Update only target_finalizer (not created_at or amount)
-        bond.target_finalizer = new_target;
-
-        // Always update the overlay so subsequent operations in this block
-        // (e.g., rewards application) see the updated bond instead of the stale DB value
-        overlay.bonds.insert(bond_key, bond.clone());
-
-        // Write updated bond
-        self.zs_insert(&bond_by_key_cf, bond_key, bond);
-
-        Ok(())
     }
 }
 
@@ -961,6 +814,7 @@ mod finalizer_address_tests {
                 StakingAction::ConvertFinalizerReward {
                     this_finalizer: PubKeyID([5; 32]),
                     amount_zats: 1,
+                    last_conversion: zcash_primitives::transaction::TxId::NULL,
                     unique_pubkey: BondKey([3; 32]),
                     bond_salt: BondSalt([4; 32]),
                     finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),

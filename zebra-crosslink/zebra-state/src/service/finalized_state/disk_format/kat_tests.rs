@@ -132,27 +132,23 @@ fn kat_bond_key() {
     assert_disk_kat(key, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
 }
 
-/// A bond: amount u64 BE, target finalizer, creation location; then its txid only once an
-/// action has spent it, so records from before bond txids existed read back unchanged.
+/// A bond: amount u64 BE, target finalizer, creation location, then its txid.
 #[test]
 fn kat_bond() {
     let bond = Bond {
         amount: Amount::try_from(0x0102_0304_0506u64).unwrap(),
         target_finalizer: PubKeyID([0x11; 32]),
         created_at: kat_location(),
-        bond_txid: None,
+        bond_txid: TxId::from_bytes([6; 32]),
     };
-    assert_disk_kat(bond, "000001020304050611111111111111111111111111111111111111111111111111111111111111110102030405");
-    assert_disk_kat(Bond { bond_txid: Some(TxId::from_bytes([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
+    assert_disk_kat(bond, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
 }
 
-/// Each bond status: tags 0 to 3, and the location for unbonding and withdrawn.
+/// Each bond status: tags 0 and 1, and the location for unbonding.
 #[test]
 fn kat_bond_status() {
     assert_disk_kat(BondStatus::Active, "00");
     assert_disk_kat(BondStatus::Unbonding { unbonded_at: kat_location() }, "010102030405");
-    assert_disk_kat(BondStatus::Withdrawn { withdrawn_at: kat_location() }, "020102030405");
-    assert_disk_kat(BondStatus::Burned, "03");
 }
 
 /// Aggregated stakes: a u32 BE count, then key and u64 BE stake per entry. The writer fills it

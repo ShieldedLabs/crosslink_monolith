@@ -5,9 +5,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use zcash_primitives::bft::cold_sign::{ColdSignRequest, ColdSignResponse, ColdSigned, ColdSigner, SeedColdSigner};
-use zcash_primitives::bft::hot_key::{node_cold_seed, UnsignedHotKeyCertificate, NODE_HOT_KEY_SCHEME};
-use zcash_primitives::bft::scheme::SecretKey;
-use zcash_primitives::bft::FinalizerAddress;
+use zcash_primitives::bft::hot_key::{node_cold_seed, node_hot_key_seed, UnsignedHotKeyCertificate, NODE_HOT_KEY_SCHEME};
+use zcash_primitives::bft::scheme::{SecretKey, TaggedSignature};
+use zcash_primitives::bft::{verify_finalizer_reward_conversion, BondKey, FinalizerAddress};
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::NetworkType;
 
 const CHAIN: [u8; 32] = [0x21; 32];
@@ -124,6 +125,35 @@ fn the_tool_signs_only_once_the_person_agrees() {
         assert_eq!(output.status.success(), signs, "{answer:?}: {}", text(&output.stderr));
         assert_eq!(response_path.exists(), signs, "{answer:?}");
     }
+}
+
+/// Its signature is the one consensus checks, with the bond key and last conversion given as the
+/// RPCs print them, and it covers each of them and the amount.
+#[test]
+fn a_conversion_signed_offline_verifies_under_the_published_hot_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, signature_path) = (dir.path().join("node.secret"), dir.path().join("signature"));
+    std::fs::write(&secret, hex::encode(NODE_SECRET)).unwrap();
+    // Ascending bytes, so a reversal anywhere shows.
+    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
+    let last_conversion = TxId::from_bytes(std::array::from_fn(|i| 0x40 + i as u8));
+    let signed = tool(&[
+        "convert", "--node-secret", secret.to_str().unwrap(), "--key-version", "3", "--chain", &hex::encode(CHAIN),
+        "--bond-key", &bond_key.to_string(), "--amount-zats", "1000", "--last-conversion", &last_conversion.to_string(),
+        "--signature", signature_path.to_str().unwrap(), "--yes",
+    ]);
+    assert!(signed.status.success(), "{}", text(&signed.stderr));
+
+    let bytes = hex::decode(std::fs::read(&signature_path).unwrap()).unwrap();
+    let signature = TaggedSignature::from_bytes(&bytes).expect("a tagged signature");
+    let hot_key = SecretKey::derive(NODE_HOT_KEY_SCHEME, &node_hot_key_seed(&NODE_SECRET), 3).unwrap().public_key();
+    let signer = SeedColdSigner::new(node_cold_seed(&NODE_SECRET), dir.path().join("unused.salt"));
+    let finalizer = FinalizerAddress::of(&signer.identity_on(&CHAIN)).identity(&CHAIN);
+    let verifies = |bond_key: &BondKey, amount, last| verify_finalizer_reward_conversion(&hot_key, &CHAIN, finalizer, bond_key, amount, last, &signature);
+    assert!(verifies(&bond_key, 1000, last_conversion));
+    assert!(!verifies(&BondKey([0; 32]), 1000, last_conversion));
+    assert!(!verifies(&bond_key, 1001, last_conversion));
+    assert!(!verifies(&bond_key, 1000, TxId::NULL));
 }
 
 #[test]

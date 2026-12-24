@@ -45,7 +45,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
-4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written.
+4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written. The line without a table stops the node from starting.
 5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one, and a list copied from a `main` node names nodes of the old network.
 6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
 7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone.
@@ -126,8 +126,8 @@ What the config's `[network]` table does to the network the node joins (`load_wi
 | No `network` key in `[network]` | The one built into the program. A `[network.testnet_parameters]` table is not used, but a key in it that `dev` does not know still stops the node. This is the right config for almost every node. |
 | `network = "Testnet"` and a `[network.testnet_parameters]` table whose `network_magic` is `CNi` or `ClT` and any last byte | The one built into the program. The line and the whole table are ignored, with the warning `ignored these config keys`. The same holds for a `[network.network]` table, which is how `zebrad generate` writes them. |
 | `network = "Testnet"` and a `[network.testnet_parameters]` table with another magic | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
-| `network = "Testnet"` alone | The public Zcash testnet |
-| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters |
+| `network = "Testnet"` alone, or `ZEBRA_NETWORK__NETWORK=Testnet` with no table | None: the node refuses to start, and the error names the line to delete and the network the program was built for. |
+| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 150` under `[network.testnet_parameters.activation_heights]`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
 
 Write the table only for a private network of your own. It has to state all of the following to have the same rules as the built-in network. Replace `network_magic` with four numbers of your own that do not begin with 67, 78, 105 or 67, 108, 84, and list your network's nodes in `state.network_initial_peers`.
 
@@ -258,7 +258,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
 | `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Rename the table array to `[[state.slashforks]]`. |
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
-| `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored only when an old table is beside it; alone it selects the public Zcash testnet. See [Which network a build joins](#which-network-a-build-joins). |
+| `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored when an old table is beside it; alone it stops the node from starting. See [Which network a build joins](#which-network-a-build-joins). |
 | `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. One with a Crosslink magic is ignored with a warning. The rows below that name it are for a network that needs the table. |
 | `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. |
 | `state.elasticsearch_url`, `state.elasticsearch_username`, `state.elasticsearch_password` | deleted, with the `elasticsearch` cargo feature | Delete all three. |
@@ -353,13 +353,13 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 37 (`37.2.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 39 (`39.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v37`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v39`) and names.
 
-Format 37.2.0 can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set. A build with format 37.0.0 or 37.1.0 reads such a block as corrupt, so that node cannot go back to one: to go back, delete the chain directory and sync again. Keep the seed and the signing image.
+The database can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
 
 ### Files beside the seed
 
@@ -431,7 +431,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 
 | Method | Old | New | What to do |
 |---|---|---|---|
-| `getfinalizerrewardbalance` | parameter: `zfinv1…` address or key | parameter: a `zfin…` address of this network, or the identity as 64 characters of byte-reversed hex | Send the new forms. A bad address gives `invalid finalizer address for {param}: {error}`. |
+| `getfinalizerrewardbalance` | parameter: `zfinv1…` address or key | parameter: a `zfin…` address of this network, or the identity as 64 characters of byte-reversed hex | Send the new forms. A bad address gives `invalid finalizer address for {param}: {error}`. The result was the balance alone, a number. Read `balance` from the object `{"balance", "last_conversion"}`. |
 | `get_tfl_roster_zats`, `get_tfl_roster_with_addresses` | `finalizer_address` is `zfinv1…` or `null`; `pub_key` is an Ed25519 key | `finalizer_address` is `zfin…` text or `null`; `pub_key` is the finalizer identity | Treat `pub_key` as an opaque ID. It cannot verify a signature. |
 | `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
@@ -445,7 +445,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `sendrawtransaction` | | Bytes after the end of the transaction are refused with code `-22` | Send the exact bytes. |
 | any method, with a missing or wrong cookie or password | an empty reply | HTTP status 401 with a JSON-RPC error | Read the status. |
 | `getaddresstxids`, `getaddressutxos` | | Refuse a request with more than 10,000 addresses or 100,000 results | Ask for fewer addresses or a shorter range. |
-| `getbondinfo` | `amount`, `status`, `last_action_height` | same | Nothing. `status`: 0 active, 1 unbonding, 2 withdrawn, 3 burned. |
+| `getbondinfo` | `amount`, `status`, `last_action_height` | same, or `null` once the bond is withdrawn or burned | `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
 
 A roster member as JSON:
 
@@ -483,6 +483,7 @@ A fat pointer as JSON. A node that took the certificate on a proof has no signat
 | `{"BeginDelegationUnbonding": {"bond_key"}}` | `{"Unbond": {"bond_key"}}` |
 | `{"WithdrawDelegationBond": {"bond_key"}}` | `{"Withdraw": {"bond_key"}}` |
 | `{"ConvertFinalizerRewardToDelegationBond": {"amount_zats", "finalizer_key_seed"}}` | `{"ConvertFinalizerReward": {"amount_zats"}}` |
+| | `{"ConvertFinalizerRewardSigned": {"amount_zats", "finalizer", "bond_salt", "last_conversion", "finalizer_signature"}}` |
 | | `{"PublishHotKey": {"key_version"}}` |
 | | `{"PublishHotKeyCertificate": {"certificate"}}` (hex) |
 
@@ -499,7 +500,14 @@ The reply is `{"txid", "kind", "bond_key"}` on both branches.
 
 `ConvertFinalizerReward` and `PublishHotKey` need the finalizer node to sign, so the wallet must be connected to it over STP and listed in its `[stp] control_keys`.
 
-`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
+To convert rewards with a signature made offline:
+
+1. `getfinalizerrewardbalance` on a node gives `balance` and `last_conversion`.
+2. `wallet_prepare_conversion` with `[finalizer address, amount_zats]` on the wallet gives `bond_key` and `bond_salt`.
+3. `crosslink-cold-signer convert` signs, with the hot key version the finalizer last published.
+4. `wallet_staking_action` with `ConvertFinalizerRewardSigned` sends it: the same finalizer address and amount, the `bond_salt` of step 2, the `last_conversion` of step 1, and the signature file's content.
+
+`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. `dev` adds `burned`, the bonds a slash burned, in the form of `withdrawable`, with the last value the wallet saw. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
 
 ## gRPC (light wallet server)
 
@@ -724,6 +732,7 @@ To keep the cold key off the node, use the program `crosslink-cold-signer` (`zeb
 ```text
 crosslink-cold-signer show    REQUEST
 crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE --request FILE --response FILE [--yes]
+crosslink-cold-signer convert --node-secret FILE --key-version N --chain HEX --bond-key HEX --amount-zats N --last-conversion HEX --signature FILE [--yes]
 crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX --network mainnet|testnet|regtest
 ```
 
@@ -781,12 +790,13 @@ The bundle's effecting data is one tag byte, then the body. Fields in order:
 | Unbond | bond key 32 ‖ spends 32 | none | none |
 | Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
 | Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
-| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
 | PublishHotKey | the hot-key certificate | new | none |
 
 The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
 
 - `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
+- `last conversion` = the ID of the transaction that last converted this finalizer's rewards, or 32 zero bytes for its first conversion.
 - A Create amount is a power of 10, in zats.
 - A PublishHotKey has no bond key, no bond signature and no amount. Do not index it as a bond event.
 - An address in an action is K ‖ r. Compute the identity from it to link the bond to a finalizer. In JSON it is 96 hex characters.
@@ -965,7 +975,7 @@ Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transa
 
 | Item | Old | New |
 |---|---|---|
-| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE (104 bytes) |
+| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE ‖ last conversion 32 (136 bytes) |
 | Key | the finalizer's Ed25519 key | the hot key the finalizer last published |
 | Verification | plain Ed25519 | list A, context `Crosslink/reward-conversion/v1` |
 

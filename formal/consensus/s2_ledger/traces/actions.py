@@ -14,20 +14,10 @@ def matches(observed, bonds, banks, pools):
             and observed.pools == tuple(pools))
 
 
-def current_tx(ledger, path, b, bond):
-    if not bond:
-        return "-"
-    if bond.spent != "-":
-        return bond.spent
-    created = b if bond.created == b.height else ledger.blocks[path[bond.created]]
-    tx, = [a.tx for a in created.actions if a.index == bond.index and a.kind in ("Create", "ConvertFinalizerReward")]
-    return tx
-
-
 def observation(ledger, b, a, bond, bank):
     p = ledger.rules
     path = ledger.paths[b.parent]
-    state = {"A": "Active", "U": "Unbonding", "W": "Withdrawn", "B": "Burned"}
+    state = {"A": "Active", "U": "Unbonding"}
     # TLC uses small integers. Only comparisons survive here. Do all value
     # transfers before this projection, with arbitrary-precision integers.
     value = bond.value if bond else 0
@@ -37,7 +27,7 @@ def observation(ledger, b, a, bond, bank):
         rules=rules, height=b.height, bank=rank(bank),
         path=path if a.kind == "Withdraw" else [], cited=ledger.cited[b.parent], sigma=ledger.sigma,
         bond=dict(state=state[bond.status[0]] if bond else "Missing", value=rank(value),
-                  tx=current_tx(ledger, path, b, bond), target=bond.target if bond else "-",
+                  tx=bond.tx if bond else "-", target=bond.target if bond else "-",
                   created=bond.created if bond else 0,
                   unbonded=int(bond.status[1:]) if bond and bond.status.startswith("U") else 0),
         action=dict(kind=a.kind, amount=rank(a.amount), source=a.source, spends=a.spends,
@@ -53,47 +43,49 @@ def apply(a, bonds, banks, pools):
     if a.kind == "PublishHotKey":
         return
     if a.kind in ("Create", "ConvertFinalizerReward"):
-        bonds[a.key] = Bond(a.amount, a.target, a.height, a.index, "-", "A")
+        bonds[a.key] = Bond(a.amount, a.target, a.height, a.index, a.tx, "A")
         pools[0] += a.amount
         if a.kind == "ConvertFinalizerReward":
             banks[a.target] -= a.amount
             pools[2] -= a.amount
         return
     bond = bonds[a.key]
-    if a.spends != "-":
-        bond = replace(bond, spent=a.tx)
+    if a.kind == "Withdraw":
+        pools[1] -= bond.value
+        del bonds[a.key]
+        return
+    bond = replace(bond, tx=a.tx)
     if a.kind == "Redelegate":
         bond = replace(bond, target=a.target)
     elif a.kind == "Unbond":
         bond = replace(bond, status=f"U{a.height}")
         pools[0] -= bond.value
         pools[1] += bond.value
-    elif a.kind == "Withdraw":
-        bond = replace(bond, status=f"W{a.height}")
-        pools[1] -= bond.value
     bonds[a.key] = bond
 
 
 def burn_row(ledger, b, parent, targets):
     """A direct history of exposure, independent of Zebra's reverse calculation."""
     p = ledger.rules
-    if set(parent.bonds) != set(b.before.bonds):
-        raise ValueError("burn added or removed bond records")
+    if not set(b.before.bonds) <= set(parent.bonds):
+        raise ValueError("burn added bond records")
     bonds, banks = [], []
     ancestors = [ledger.blocks[h] for h in ledger.paths[b.parent][1:]]
     for key, bond in parent.bonds.items():
-        after = b.before.bonds[key]
-        if replace(after, status=bond.status) != bond:
-            raise ValueError("burn changed bond value or metadata")
+        after = b.before.bonds.get(key)
+        if after not in (None, bond):
+            raise ValueError("burn changed a bond it left")
         history = []
         for ancestor in ancestors:
             old = ancestor.paid.bonds.get(key)
-            delegated = old is not None and old.status == "A" and old.target in targets
+            # The key can have named another bond before this one was created.
+            delegated = (old is not None and (old.created, old.index) == (bond.created, bond.index)
+                         and old.status == "A" and old.target in targets)
             left = any(a.kind == "Redelegate" and a.key == key and a.source in targets
-                       for a in ancestor.actions)
+                       and (a.height, a.index) > (bond.created, bond.index) for a in ancestor.actions)
             if delegated or left:
                 history.append(dict(height=ancestor.height, delegated=delegated, left=left))
-        bonds.append(dict(history=history, before=bond.status, after=after.status))
+        bonds.append(dict(history=history, before=bond.status, after=after.status if after else "-"))
     for key in sorted(parent.banks.keys() | b.before.banks.keys() | targets):
         x, y = parent.banks.get(key, 0), b.before.banks.get(key, 0)
         rank = sorted({0, x, y}).index
@@ -106,16 +98,14 @@ def burn_row(ledger, b, parent, targets):
 
 def after_burn_pools(parent, b, targets):
     """The activation probe precedes the committed, post-reward NSM transfer."""
-    if b.paid is None or b.before.pools != parent.pools or set(b.before.bonds) != set(parent.bonds):
+    if b.paid is None or b.before.pools != parent.pools or not set(b.before.bonds) <= set(parent.bonds):
         raise ValueError(f"{b.hash}: incomplete or changed pre-burn ledger")
     burned = [0, 0, 0]
     for key, bond in parent.bonds.items():
-        after = b.before.bonds[key]
-        if replace(after, status=bond.status) != bond:
-            raise ValueError(f"{b.hash}: burn changed bond metadata")
-        if after.status != bond.status:
-            if after.status != "B" or not (bond.status == "A" or bond.status.startswith("U")):
-                raise ValueError(f"{b.hash}: invalid burn transition")
+        after = b.before.bonds.get(key)
+        if after not in (None, bond):
+            raise ValueError(f"{b.hash}: burn changed a bond it left")
+        if after is None:
             burned[0 if bond.status == "A" else 1] += bond.value
     for key in parent.banks.keys() | b.before.banks.keys():
         old, new = parent.banks.get(key, 0), b.before.banks.get(key, 0)

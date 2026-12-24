@@ -12,7 +12,7 @@ Crosslink has no internal web of trust. Which provider or organisation runs a fi
 
 ## Stake and voting power
 
-A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus its finalizer rewards (see [Rewards](./rewards.md)). Unbonding, withdrawn and burned bonds do not count. Its voting power at a BFT height is its stake at the snapshot that selects the roster for that height. Every percentage of finalizers in the protocol is a percentage of stake, never a head count, so a threshold is always a fraction of the stake the roster holds.
+A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus its finalizer rewards (see [Rewards](./rewards.md)). Unbonding bonds do not count. Its voting power at a BFT height is its stake at the snapshot that selects the roster for that height. Every percentage of finalizers in the protocol is a percentage of stake, never a head count, so a threshold is always a fraction of the stake the roster holds.
 
 ## Two rosters
 

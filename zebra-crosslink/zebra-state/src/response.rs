@@ -221,6 +221,9 @@ pub enum Response {
     /// Response to [`Request::PublishedHotKey`]: `None` when the identity has none.
     PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 
+    /// Response to [`Request::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
+
     /// Response to [`Request::IdentityStakedForBlock`].
     IdentityStaked(bool),
 }
@@ -813,7 +816,7 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::BondInfo`] and [`ReadRequest::BondInfoForBlock`] with bond
     /// value and status.
     ///
-    /// Returns `None` if the bond does not exist.
+    /// Returns `None` if no live bond has the key.
     BondInfo(Option<BondInfoResponse>),
 
     /// Response to [`ReadRequest::FinalizerRewardBalance`]: unconverted commission, in zatoshis.
@@ -824,6 +827,9 @@ pub enum ReadResponse {
 
     /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
     PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
+
+    /// Response to [`ReadRequest::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
 
     /// Response to [`ReadRequest::IdentityStakedForBlock`].
     IdentityStaked(bool),
@@ -874,7 +880,7 @@ pub struct BondInfoResponse {
     /// last action that spent the bond, or of the transaction that created it if none has.
     pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
-    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for a bond in any other status.
+    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for an active bond.
     pub chain_finalized_height: Option<block::Height>,
 }
 
@@ -1030,6 +1036,7 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::FinalizerRewardBalance(balance) => Ok(Response::FinalizerRewardBalance(balance)),
             ReadResponse::FinalizerRewardBalances(banks) => Ok(Response::FinalizerRewardBalances(banks)),
             ReadResponse::PublishedHotKey(published) => Ok(Response::PublishedHotKey(published)),
+            ReadResponse::LastRewardConversion(txid) => Ok(Response::LastRewardConversion(txid)),
             ReadResponse::IdentityStaked(staked) => Ok(Response::IdentityStaked(staked)),
         }
     }

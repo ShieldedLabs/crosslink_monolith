@@ -23,6 +23,7 @@ SEEDS = ("This is node one.", "This is node two.")
 KEYS = ("t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg", "kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g")
 BASE = 28000
 BOND = 10_000_000
+CROSSLINK = 150   # Nightly's activation height. Regtest has no Crosslink unless its config names one.
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # Only Windows has it.
 
@@ -129,6 +130,7 @@ def config(root, n, started):
                   "network_local_port": port(n, 2), "network_connect_only": True,
                   "network_initial_peers": [f"[::ffff:127.0.0.1]:{port(other, 2)}:-fCmrBqp:{KEYS[other]}"]},
         "mining": {"internal_miner": False},
+        "network.testnet_parameters.activation_heights": {"Crosslink": CROSSLINK},
     }.items():
         for key, value in fields.items():
             text = set_key(text, section, key, value)
@@ -195,7 +197,7 @@ def prep(wallet_exe):
 
 
 def run(root, zebrad, wallet_exe):
-    staking, roster, finality = 150, 300, 401   # Nightly's own, which a config without the table gets.
+    staking, roster, finality = CROSSLINK, 300, 401   # Nightly's own, which a config without the table gets.
     started = int(time.time())
     for n in NODES:
         home = root / f"node{n}"

@@ -1238,9 +1238,9 @@ where
 // - State and syncer checks
 
 /// Returns an error if Zebra is not synced to the consensus chain tip.
-/// Returns early with `Ok(())` on every test network. Its miners start the chain at the genesis block
-/// and restart it after a stall, and at both times no node counts as synchronized.
+/// Returns early with `Ok(())` if Proof-of-Work is disabled on the provided `network`.
 /// Mainnet also requires a recent tip; this check can fail if the local clock is skewed.
+/// PoW test networks still require synchronization, but may restart mining after a long stall.
 pub fn check_synced_to_tip<Tip, SyncStatus>(
     network: &Network,
     latest_chain_tip: Tip,
@@ -1250,7 +1250,7 @@ where
     Tip: ChainTip + Clone + Send + Sync + 'static,
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
 {
-    if network.is_a_test_network() {
+    if network.disable_pow() {
         return Ok(());
     }
 

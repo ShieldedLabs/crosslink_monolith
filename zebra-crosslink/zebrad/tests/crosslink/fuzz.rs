@@ -138,7 +138,6 @@ pub(crate) enum FuzzBondState {
     Absent,
     Active,
     Unbonding,
-    Withdrawn,
 }
 
 /// A bond and what the generator believes the node holds for it: `state`, entered at `at`
@@ -965,7 +964,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         2 => (
             fuzz_withdraw(g, &bond.seed, 10u64.pow(1 + c.below(8) as u32), spends),
             false,
-            FuzzBondState::Withdrawn,
+            FuzzBondState::Absent,
             bond.target,
         ),
         _ => {
@@ -1010,7 +1009,6 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
             FuzzBondState::Absent => TF_BOND_ABSENT,
             FuzzBondState::Active => TF_BOND_ACTIVE,
             FuzzBondState::Unbonding => TF_BOND_UNBONDING,
-            FuzzBondState::Withdrawn => TF_BOND_WITHDRAWN,
         };
         let key = bond.key;
         g.tf.push_instr_expect_bond(key.0, status, TEST_STAKE_IGNORED, 0);
@@ -1042,7 +1040,6 @@ fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u3
         match status {
             zebra_state::BondStatusInChain::Active => bonded += u64::from(bond.amount),
             zebra_state::BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
-            _ => {}
         }
     }
     let banks: std::collections::BTreeMap<[u8; 32], u64> =
@@ -3824,7 +3821,7 @@ fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
         tf.push_instr_load_pow(&gen.tip, 0);
         for i in now {
             let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].seed).1 .0;
-            tf.push_instr_expect_bond(key, TF_BOND_WITHDRAWN, TEST_STAKE_IGNORED, 0);
+            tf.push_instr_expect_bond(key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
         }
     }
     push_staking_totals(&mut tf, &network, staking.slash_analysis_window(), &chain);
@@ -3994,7 +3991,7 @@ fn crosslink_fuzz_directed_nodes_holding_different_tfcs_judge_withdrawals_alike(
             tf.push_instr_load_pow(block, 0);
             if let Some((bond, true)) = plan.offers[step] {
                 let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[bond].seed).1 .0;
-                tf.push_instr_expect_bond(key, TF_BOND_WITHDRAWN, TEST_STAKE_IGNORED, 0);
+                tf.push_instr_expect_bond(key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
             }
         }
         tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);

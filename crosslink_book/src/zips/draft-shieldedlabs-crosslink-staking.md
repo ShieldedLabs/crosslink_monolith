@@ -67,10 +67,13 @@ Bond salt
   deriving the same bond key.
 
 Bond state
-: Where a bond is in its life: active, unbonding, withdrawn or burned.
+: Where a bond is in its life: active or unbonding.
 
 Bond's current transaction
 : The transaction that created the bond, or the last transaction that acted on it.
+
+Finalizer's last conversion
+: The transaction that last converted the finalizer's rewards into a bond.
 
 Staking action
 : The part of a transaction that creates, redelegates, unbonds or withdraws a bond, or converts
@@ -237,10 +240,9 @@ one when neither holds. A finalizer with no stake is nowhere in a roster.
 
 A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus
 its finalizer rewards, in the chain state at the end of that block, after the block's staking
-actions and after the block's rewards. Unbonding, withdrawn and burned bonds do not count. A
-finalizer's voting power at a BFT height is its stake at the snapshot that selects the roster for
-that height. Percentages of finalizers are stake-weighted: every threshold in the protocol is a
-fraction of stake.
+actions and after the block's rewards. Unbonding bonds do not count. A finalizer's voting power at a
+BFT height is its stake at the snapshot that selects the roster for that height. Percentages of
+finalizers are stake-weighted: every threshold in the protocol is a fraction of stake.
 
 No finalizer is rewarded or penalized for individual votes. Every roster finalizer is paid by stake
 on every block (see [Finalizer commission](#finalizer-commission)); the protocol does not read vote
@@ -346,18 +348,18 @@ A bond's value starts as the amount it was created with and grows with the rewar
 [Distribution to bonds](#distribution-to-bonds)). The value of every bond is a function of the chain
 alone: no transaction states it, except that a withdrawal repeats the value that the unbond fixed.
 
-A bond's record is kept for the life of the chain, in every state, and a bond key is never reused.
-The record holds:
+A bond has a record while it is active or unbonding. A withdrawal or a burn removes the record, and
+the bond key can then name another bond. A create takes its amount from Ironwood notes, which are
+spent once, so the same create cannot be included again after its bond is gone. The record holds:
 
 | Field | Meaning |
 |---|---|
 | bond key | The identity of the bond; the record's index. |
-| state | Active, unbonding, withdrawn or burned. |
+| state | Active or unbonding. |
 | target finalizer | The finalizer the bond is delegated to; the last one it named. |
 | value | In zatoshi. Fixed when the bond leaves the active state. |
 | creation height | The height of the block that created the bond. |
 | unbond height | The height of the block that unbonded it, once it has. |
-| withdrawal height | The height of the block that withdrew it, once it has. |
 | current transaction | The identifier of the transaction that created the bond or last acted on it. |
 
 Effects of each event on a bond and on the staking pools.
@@ -368,9 +370,9 @@ Effects of each event on a bond and on the staking pools.
 | Convert finalizer reward | none to active | plus the amount | | minus the amount |
 | Redelegate | stays active | | | |
 | Unbond | active to unbonding | minus the value | plus the value | |
-| Withdraw | unbonding to withdrawn | | minus the value | |
+| Withdraw | unbonding to none | | minus the value | |
 | Reward | stays active | plus the share | | plus the commission |
-| Burn | active or unbonding to burned | minus the value, if active | minus the value, if unbonding | |
+| Burn | active or unbonding to none | minus the value, if active | minus the value, if unbonding | |
 
 A burned bond's value moves to the NSM Value Balance [^zip-0237]. The value of a withdrawn bond is
 paid out through the withdrawing transaction's balance. A create takes its amount from the
@@ -378,17 +380,15 @@ transaction's balance; a conversion takes it from the finalizer rewards pool.
 
 ### Bond states
 
-A bond is in one of four states.
+A bond is in one of two states.
 
 - Active: delegated to its target finalizer and earning rewards. A bond is active when created.
 - Unbonding: not delegated and not earning. Its value is fixed at what it had when the unbond
   landed.
-- Withdrawn: its value has been paid out. No action acts on it.
-- Burned: a slash fork has destroyed it. No action acts on it.
 
-An unbond moves a bond from active to unbonding, and a withdrawal moves it from unbonding to
-withdrawn. A slash fork moves an active or unbonding bond to burned. A redelegate leaves an active
-bond active.
+An unbond moves a bond from active to unbonding. A redelegate leaves an active bond active. A bond
+ends when a withdrawal pays out its value, once it is unbonding, or when a slash fork burns it, in
+either state.
 
 An active bond's value is in the delegated pool. An unbonding bond's value is in the undelegated
 pool. A withdrawn bond's value has left the staking pools into a shielded pool, and a burned bond's
@@ -430,10 +430,11 @@ it.
 A staking action $a$ in the transaction $T$ of the block at height $n$ is judged in the state
 $\Sigma$ after the transactions of that block before $T$, in block order. In $\Sigma$:
 $\mathsf{bond}(k)$ is the record of bond key $k$, or $\bot$ if none;
-$\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}, \mathsf{Withdrawn}, \mathsf{Burned}\}$;
+$\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}\}$;
 $.\mathsf{target}$, $.\mathsf{value}$, $.\mathsf{created}$, $.\mathsf{unbonded}$ and $.\mathsf{tx}$
 are its target finalizer, value, creation height, unbond height and current transaction; $\ell(f)$
-is the finalizer rewards of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
+is the finalizer rewards of finalizer $f$; $\mathsf{last}(f)$ is the identifier of the last
+conversion of $f$, or 32 zero bytes if $f$ has none. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
 $\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff the bond
 signature of $a$ verifies over the signature hash of $T$ (see [Transaction
 digests](#transaction-digests)) under the bond key $k$ of $a$. $\mathsf{MAX\_MONEY}$ is the maximum
@@ -451,7 +452,7 @@ General rules, for every staking action $a$ with bond key $k$:
   named once, so no action is included twice, and a redelegate from one finalizer to another and
   back cannot replay the first.
 - **G6.** The amount in $a$, if any, is at most $\mathsf{MAX\_MONEY}$.
-- **G7.** If an earlier transaction of the block unbonded or withdrew $k$, $a$ does not act on $k$.
+- **G7.** If an earlier transaction of the block unbonded $k$, $a$ does not act on $k$.
 - **G8.** $T$ is exempt from the rule of the Zcash Protocol Specification [^protocol-txnconsensus]
   that a transaction has at least one input and at least one output: an action can stand alone.
 - **G9.** $T$ takes value only from the Ironwood pool and pays value only to it, besides the fee, as
@@ -503,9 +504,9 @@ targeted before: RD3 is the only rule on it. The bond earns from the bond pool i
 adds to the stake of that finalizer, and the finalizer enters the voting roster at the first BFT
 height whose snapshot shows it among the top $\mathsf{ROSTER\_SIZE}$.
 
-The action names both finalizers so that the target of every bond at any earlier block can be
-recovered by playing redelegates backwards, with no other record. Slash forks rely on this (see the
-burning of bonds [^crosslink-slash-forks-burning-bonds]).
+The action names both finalizers so that the target, at any earlier block, of every bond that has a
+record can be recovered by playing redelegates backwards, with no other record. Slash forks rely on
+this (see the burning of bonds [^crosslink-slash-forks-burning-bonds]).
 
 A create or redelegate to a finalizer that a slash fork has terminated is valid under these rules;
 the finalizer stays out of the voting roster while terminated (see the exclusion of terminated
@@ -545,23 +546,27 @@ Because the delay is longer than a staking day, WD2 and WD3 put the withdrawal o
 day than the unbond.
 
 Effects: the value leaves the undelegated pool and enters the transaction's balance, which the
-transaction's own outputs and fee then account for, as for any transaction. The bond becomes
-withdrawn and no action acts on it again.
+transaction's own outputs and fee then account for, as for any transaction. The bond's record is
+removed.
 
 ### Convert finalizer reward
 
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
-- **CV1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
-  under the hot key that $f$ last published, as the chain the block extends holds it after the
+- **CV1.** The finalizer signature verifies over the conversion message for
+  $(f, k, \text{amount}, \text{last conversion})$ under the hot key that $f$ last published, as the chain the block extends holds it after the
   hot-key certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
 - **CV2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
-- **CV3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
-  replayed into a second bond.
+- **CV3.** $\mathsf{bond}(k) = \bot$.
 - **CV4.** There is no staking day condition.
+- **CV5.** The last conversion named in the action is $\mathsf{last}(f)$; afterwards
+  $\mathsf{last}(f) = T$. A transaction is named once, so an authorization funds at most one bond,
+  and at most one of the authorizations that $f$ has signed naming one last conversion can be used.
 
-The finalizer signs offline, so the authorization needs no knowledge of the transaction.
+The finalizer signs without the transaction that will carry the conversion, but has to know its own
+last conversion. That is kept for the life of the chain: neither spending all of the finalizer's
+rewards nor a burn clears it.
 
 Effects: the amount leaves the finalizer's rewards and the finalizer rewards pool, and becomes a new
 active bond targeting that finalizer, with the amount as its value, which need not be a power of
@@ -620,8 +625,6 @@ into the transaction, and a delta of zero has no entry.
 | Convert finalizer reward | $-v$ | | $+v$ |
 | Unbond, redelegate, publish hot key | | | |
 
-TODO: Whether an unbond, which moves a bond's value from the delegated to the undelegated pool, states that movement in the value pool deltas (`StakingAction::value_pool_deltas`).
-
 The effecting data of a staking bundle is one kind byte and the body of that kind, with nothing after
 it. All integers are little-endian. The kinds are 1: create, 5: convert finalizer reward, 6: unbond,
 7: withdraw, 8: redelegate and 9: publish hot key. A bundle whose kind byte is any other, or belongs
@@ -655,11 +658,12 @@ Convert finalizer reward (kind 5):
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
 | 32 | finalizer | byte[32] | The identity of the finalizer whose rewards are converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
+| 32 | last conversion | byte[32] | The identifier of the finalizer's last conversion, or zeros if it has none. |
 | 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
 The conversion message is the 32-byte hash of the network's genesis block, the 32-byte finalizer
-identity, the 32-byte bond key and the 8-byte amount, signed under the context string
-`Crosslink/reward-conversion/v1`.
+identity, the 32-byte bond key, the 8-byte amount and the 32-byte last conversion, signed under the
+context string `Crosslink/reward-conversion/v1`.
 
 TODO: The scheme tags and the signature length each gives (`librustzcash/zcash_primitives/src/bft/scheme.rs`).
 
@@ -795,8 +799,9 @@ Applied in block order:
 | redelegate | redelegate | yes, if the second moves from the first's target and names the first's transaction |
 | redelegate | unbond | yes, if the delay is met |
 | unbond | any | no |
-| withdraw | any | no |
-| conversion | conversion of the same finalizer's rewards | yes, up to the balance left by the earlier ones |
+| withdraw | redelegate, unbond or withdraw | no |
+| withdraw | create or conversion with the same key | yes |
+| conversion | conversion of the same finalizer's rewards | yes, if it names the earlier one, up to the balance that one leaves |
 
 The rewards of the block, paid after all its staking actions, go to a bond created in the block, and
 not to one unbonded or withdrawn in it.
@@ -932,8 +937,8 @@ a bond's value or a finalizer's rewards rising by $g_i$.
 in addition, to the participant of greatest weight. Ties go to a bond over finalizer rewards, then
 to the smaller key (the bond key or the finalizer key).
 
-**Rule D6 (who earns).** A bond earns whether or not its finalizer is in a roster. An unbonding,
-withdrawn or burned bond earns nothing. A bond created or converted in the block takes part at its
+**Rule D6 (who earns).** A bond earns whether or not its finalizer is in a roster. An unbonding
+bond earns nothing. A bond created or converted in the block takes part at its
 creation value, so a bond earns from the block that creates it; a bond unbonded in the block does
 not take part, and keeps the value it had before the block's shares. The rewards of a finalizer
 outside the rewards roster earn nothing from the bond pool.
@@ -1105,7 +1110,7 @@ A wallet SHOULD proceed as follows.
 
 - To create a bond, choose a power-of-ten amount, a target finalizer address, and a fresh random
   salt, derive the bond key, and build a create in a transaction that funds the amount, to be mined
-  in a staking day. If the bond key is already in use, pick a new salt.
+  in a staking day. If a bond already has that key, pick a new salt.
 - To redelegate, name the finalizer the bond currently targets, read from the chain, as the one to
   move from, and the finalizer to move to.
 - To unbond, wait until the bond is at least $\mathsf{STAKING\_ACTION\_DELAY}$ blocks old and a
@@ -1114,13 +1119,14 @@ A wallet SHOULD proceed as follows.
   that names exactly that value, and send it once the delay since the unbond has passed and the
   chain has a BFT-final block above the unbond (see [Withdrawal finality](#withdrawal-finality)).
 - To convert finalizer rewards, the finalizer's current hot key signs the conversion message for the
-  network, the finalizer, a bond key and an amount, and a wallet sends it with the bond key's own
-  signature.
+  network, the finalizer, a bond key, an amount and the finalizer's last conversion, and a wallet
+  sends it with the bond key's own signature.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
   each action it sends. A second action on the bond in the same block names the first action's
   transaction, as the sequences under [Boundaries and sequences](#boundaries-and-sequences) allow.
 - A wallet restored from its seed finds its bonds by testing the bond key of each create and
-  conversion on the chain against its own derivation, and then reads each bond's record.
+  conversion on the chain against its own derivation, and then reads each bond's record. A bond
+  without a record was withdrawn, if a withdrawal of it is on the chain, and burned otherwise.
 - Show a bond's value as the chain's value, which grows each block. A withdrawal names the value
   that the unbond fixed.
 
@@ -1129,11 +1135,11 @@ longer valid; it SHOULD read the bond's record from the chain again before it se
 
 ### What a node tells a wallet
 
-A node that serves wallets SHOULD return, for a bond key, the bond's record (state, target
-finalizer, value, creation height, unbond height, withdrawal height and current transaction), for a
-finalizer, its finalizer rewards, and for a block, the voting roster and the rewards roster with
-their stakes. A wallet needs nothing else of the staking state, since every other quantity follows
-from the rules above.
+A node that serves wallets SHOULD return, for a bond key, the record of the bond that has it, if one
+does (state, target finalizer, value, creation height, unbond height and current transaction), for a
+finalizer, its finalizer rewards and its last conversion, and for a block, the voting roster and the
+rewards roster with their stakes. A wallet needs nothing else of the staking state, since every
+other quantity follows from the rules above.
 
 TODO: Names and encodings of the node methods that return a bond's record, a finalizer's rewards and the rosters.
 
@@ -1176,8 +1182,15 @@ and can be unbonded, but holds no seat, as no cold key hashes to that $K$.
 A bond names its current transaction in every action on it, in the manner of a spent output. A
 transaction that spends no input has nothing in the chain to mark it as used, so without this a
 redelegate from one finalizer to another and back would make the first redelegate valid again. A
-sequence number in the bond's record would close it too, but naming the transaction needs no field
-in the record.
+sequence number in the bond's record would leave a gap: a bond key can name another bond once its
+bond is gone, and an action on the first bond would fit the second when their numbers met.
+
+## Rationale for naming the last conversion
+
+A conversion spends part of a balance, and a balance has no identifier that a transaction could name
+as spent. The finalizer's last conversion serves as one: the conversions of a finalizer form a
+chain, each usable once and only after the one before it. A finalizer therefore has one usable
+authorization at a time, and signs its conversions one after another.
 
 ## Rationale for the rosters
 

@@ -22,6 +22,8 @@ pub(crate) async fn total_issuance_from_key(
     // advances it. `None` until the first block of the range, whose parent is outside it.
     // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
     let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
+    // The amount each bond that ended held, and whether a slash burned it, by bond key and creation height.
+    let mut ended = HashMap::<(zebra_state::BondKey, u32), (u64, bool)>::new();
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
 
     let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
@@ -83,6 +85,9 @@ pub(crate) async fn total_issuance_from_key(
             }
             if let Some(slash) = timed(&PROF.replay_ns, || staking.apply_slash_burns(ZebBlockHeight(height), window_blocks)) {
                 tracing::debug!(height, burned_bonds = slash.burned.len(), terminated_finalizers = slash.finalizers.len(), "replayed slashfork burns during issuance scan");
+                for (key, (bond, _)) in &slash.burned {
+                    ended.insert((*key, bond.created_at.height.0), (u64::from(bond.amount), true));
+                }
             }
         }
 
@@ -131,13 +136,17 @@ pub(crate) async fn total_issuance_from_key(
 
             if let (Some(staking_action), Some((_, txid_lrz))) = (staking_action, &parsed) {
                 debug_assert_eq!(*txid_lrz, tx.hash().0, "txids from zebra/librustzcash disagree");
-                // Note(Sam): It seems weird that the bonds never get deleted. I don't know what I was
-                // thinking when I did that. But it makes this code easy.
+                if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::Withdraw {
+                    let key = staking_action.bond_key();
+                    if let Some((bond, _)) = staking.bonds.get(&key) {
+                        ended.insert((key, bond.created_at.height.0), (u64::from(bond.amount), false));
+                    }
+                }
                 let location = zebra_state::TransactionLocation {
                     height: ZebBlockHeight(height),
                     index: zebra_state::TransactionIndex::from_index(tx_i.try_into().unwrap()),
                 };
-                let replayed = timed(&PROF.replay_ns, || staking.apply_staking_action(staking_action, &zebra_chain::transaction::Hash(*txid_lrz), location));
+                let replayed = timed(&PROF.replay_ns, || staking.apply_staking_action(&staking_action, &zebra_chain::transaction::Hash(*txid_lrz), location));
                 if let Err(err) = replayed {
                     return Err(format!("failed to replay the staking action of tx {tx_i} at height {height}: {err}"));
                 }
@@ -166,13 +175,15 @@ pub(crate) async fn total_issuance_from_key(
         let mut bonds_value = 0;
         let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
         for bond in std::mem::take(&mut scan_info.bonds) {
-            let Some((bond_state, status)) = staking.bonds.get(&bond.pk) else {
+            let live = staking.bonds.get(&bond.pk).filter(|(state, _)| state.created_at.height.0 == bond.create_height);
+            let Some((final_val, burned)) = live
+                .map(|(state, _)| (u64::from(state.amount), false))
+                .or_else(|| ended.get(&(bond.pk, bond.create_height)).copied())
+            else {
                 return Err(format!("couldn't find bond {:?}", bond));
             };
             let initial_val: u64 = bond.initial_val;
-            let final_val = u64::from(bond_state.amount);
             let issuance_gained = final_val - initial_val;
-            let burned = *status == zebra_state::BondStatusInChain::Burned;
             if burned {
                 scan_info.burned_bonds_initial_value += initial_val;
                 scan_info.burned_bonds_value += issuance_gained;

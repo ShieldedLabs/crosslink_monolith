@@ -10,8 +10,8 @@ preserves the chain's BFT block and fat-pointer contracts. The finite core,
 codec, durability and runtime tests are not a formal refinement proof, a
 whole-node memory audit, or a termination proof for arbitrary STP loss.
 
-The reference specification is
-`/home/sam/dev/tendermint_reduced_proof/designs/D28-weightedpacketjump/design.md`
+The reference specification is the weighted packet jump design's `design.md`, in the
+separate `tendermint_reduced_proof` repository,
 and its companion `proof.md` (source line references below were checked on
 2026-11-20). The original termination argument assumes every correct-to-correct
 application SEND after stabilization is delivered and processed within `D_m`;

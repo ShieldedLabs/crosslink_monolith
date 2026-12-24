@@ -79,10 +79,8 @@ fn balances(chain: &Chain) -> String {
         let status = match state {
             BondStatusInChain::Active => "A".to_owned(),
             BondStatusInChain::Unbonding { unbonded_at } => format!("U{}", unbonded_at.height.0),
-            BondStatusInChain::Withdrawn { withdrawn_at, .. } => format!("W{}", withdrawn_at.height.0),
-            BondStatusInChain::Burned => "B".to_owned(),
         };
-        let tx = bond.bond_txid.map_or_else(|| "-".into(), |id| id.to_string());
+        let tx = bond.bond_txid;
         format!("{}:{}:{}:{}:{}:{tx}:{status}", blake3::hash(&key.0), u64::from(bond.amount),
                 blake3::hash(&bond.target_finalizer.0), bond.created_at.height.0, bond.created_at.index.as_usize())
     }));

@@ -121,6 +121,7 @@ fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, 
 type StakingReplyTx = tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>;
 type SendReplyTx = tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>;
 type MergeReplyTx = tokio::sync::oneshot::Sender<Result<String, String>>;
+type PrepareConversionReplyTx = tokio::sync::oneshot::Sender<Result<(BondKey, BondSalt), String>>;
 
 /// What the wallet's JSON-RPC server and the wallet engine share: one slot per explicit action
 /// (taken by the engine when it is free to build it, answered on the oneshot), and snapshots
@@ -130,6 +131,8 @@ pub struct WalletRpcState {
     pub staking: Mutex<Option<(StakingActionRequest, StakingReplyTx)>>,
     pub basic_send: Mutex<Option<(u64, String, SendReplyTx)>>,
     pub merge_notes: Mutex<Option<MergeReplyTx>>,
+    /// The address of the finalizer whose rewards are to be converted, and the amount.
+    pub prepare_conversion: Mutex<Option<(String, u64, PrepareConversionReplyTx)>>,
     pub staking_positions: Mutex<zcash_primitives::bft::WalletStakingPositions>,
     pub spendable_funds: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>>,
     pub ufvk: Mutex<Option<String>>,
@@ -157,6 +160,9 @@ impl WalletRpcState {
     pub fn stage_merge_notes(&self, reply: MergeReplyTx) -> Result<(), MergeReplyTx> {
         Self::stage(&self.merge_notes, reply, |tx| tx.is_closed())
     }
+    pub fn stage_prepare_conversion(&self, finalizer: String, amount_zats: u64, reply: PrepareConversionReplyTx) -> Result<(), (String, u64, PrepareConversionReplyTx)> {
+        Self::stage(&self.prepare_conversion, (finalizer, amount_zats, reply), |(_, _, tx)| tx.is_closed())
+    }
 
     fn take_staking(&self) -> Option<(StakingActionRequest, StakingReplyTx)> {
         self.staking.lock().unwrap().take().filter(|(_, tx)| !tx.is_closed())
@@ -166,6 +172,9 @@ impl WalletRpcState {
     }
     fn take_merge_notes(&self) -> Option<MergeReplyTx> {
         self.merge_notes.lock().unwrap().take().filter(|tx| !tx.is_closed())
+    }
+    fn take_prepare_conversion(&self) -> Option<(String, u64, PrepareConversionReplyTx)> {
+        self.prepare_conversion.lock().unwrap().take().filter(|(_, _, tx)| !tx.is_closed())
     }
     fn publish_staking_positions(&self, positions: zcash_primitives::bft::WalletStakingPositions) {
         *self.staking_positions.lock().unwrap() = positions;
@@ -183,9 +192,10 @@ impl WalletRpcState {
 pub trait FinalizerSigner: Send + Sync {
     /// The finalizer whose reward is converted.
     fn finalizer(&self) -> Result<bft::PubKeyID, String>;
-    /// The signature over (chain, finalizer, bond key, amount) by the hot key the finalizer last
-    /// published, as `bft::sign_finalizer_reward_conversion`.
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String>;
+    /// The finalizer's last conversion, and the signature over (chain, finalizer, bond key,
+    /// amount, last conversion) by the hot key the finalizer last published, as
+    /// `bft::sign_finalizer_reward_conversion`.
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String>;
     /// The certificate the finalizer's cold key signs for its hot key of `key_version`, which
     /// its node co-signs with once the certificate is mined (PoC shortcut S5: the cold key lives
     /// on the node).
@@ -196,7 +206,7 @@ impl FinalizerSigner for SigningKey {
     fn finalizer(&self) -> Result<bft::PubKeyID, String> {
         Ok(bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(self))))
     }
-    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
+    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String> {
         Err("A bare finalizer key holds no hot keys: its node signs reward conversions.".to_string())
     }
     fn sign_hot_key_certificate(&self, _key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
@@ -428,6 +438,22 @@ impl ManualWallet {
     /// it has scanned, so this trails the network tip while it catches up.
     pub fn confirmations_tip(&self) -> BlockHeight {
         self.chain_tip_h.min(self.sync_h)
+    }
+
+    /// Notes that the node has no record of `bond_key`, a bond of ours that no withdrawal the
+    /// wallet has scanned ends. The bond was burned, unless its withdrawal is in a block the
+    /// wallet has yet to scan. So it counts as burned from the second answer on, once the wallet
+    /// has scanned to the tip, which is past every block the first answer could have seen.
+    fn bond_record_missing(&mut self, bond_key: BondKey) {
+        let scanned = self.sync_h >= self.chain_tip_h;
+        match self.missing_bonds.get_mut(&bond_key) {
+            Some(burned) => *burned |= scanned,
+            None => { self.missing_bonds.insert(bond_key, false); }
+        }
+    }
+
+    fn is_burned(&self, bond_key: &BondKey) -> bool {
+        self.missing_bonds.get(bond_key) == Some(&true)
     }
 
     fn ironwood_values(&self) -> Vec<u64> {
@@ -1395,6 +1421,8 @@ pub struct WalletState {
 
     pub stake_positions_bonded: Vec<(ScanBond, PubKeyID /* target finalizer */, u64 /* latest zats */)>,
     pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // withdrawable; no longer finalizer-targeted
+    /// Bonds a slash burned, each with the last value the wallet saw. In neither list above.
+    pub stake_positions_burned: Vec<(ScanBond, u64)>,
 
     pub filters: FinalizerFilters,
 }
@@ -1646,6 +1674,13 @@ pub(crate) fn os_random_bytes() -> [u8; 32] {
 
 fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
     usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
+}
+
+/// The key of the bond that converts `amount_zats` of `finalizer`'s rewards under `bond_salt`.
+fn conversion_bond_key(usk: &UnifiedSpendingKey, finalizer: PubKeyID, amount_zats: u64, bond_salt: &BondSalt) -> Result<(SigningKey, BondKey), String> {
+    let signing_key = bond_key_of(usk)?.derive_signing_key(&finalizer.0, amount_zats, bond_salt);
+    let bond_key = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+    Ok((signing_key, bond_key))
 }
 
 fn transparent_keys_from_usk(usk: &UnifiedSpendingKey, index: u32) -> Option<(secp256k1::PublicKey, secp256k1::SecretKey)> {
@@ -1957,6 +1992,9 @@ pub struct ManualWallet {
     /// when another wallet holding the bond's key acted on it.
     pub seen_bond_txids: HashMap<BondKey, TxId>,
     pub care_about_bonds: Vec<BondKey>,
+    /// Our bonds that the node last said it has no record of, each true once it counts as burned
+    /// ([ManualWallet::bond_record_missing]).
+    pub missing_bonds: HashMap<BondKey, bool>,
     pub sent_txs: HashMap<TxId, SentTx>,
     /// Includes preparations not yet proved; refreshed from live proposals every wallet round.
     pub reserved_orchard_nfs: Vec<orchard::note::Nullifier>,
@@ -2645,24 +2683,32 @@ impl ManualWallet {
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
-    /// targeting that same finalizer. The finalizer's node signs: the conversion carries
-    /// the finalizer's authorization over (bond key, amount), by its current hot key. The bond key is derived exactly like a Create's so
-    /// `bond_signing_key` recovers it later from the mined action.
+    /// targeting that same finalizer, whose node signs the authorization.
     pub fn convert_finalizer_reward_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer_key: &dyn FinalizerSigner,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
         let finalizer = finalizer_key.finalizer()?;
+        self.convert_authorized_finalizer_reward_using_ironwood(network, tx, client, src_usk, orchard_tree, amount_zats, finalizer,
+            BondSalt(os_random_bytes()), |bond_key| finalizer_key.sign_reward_conversion(bond_key, amount_zats))
+    }
 
-        let bond_salt = BondSalt(os_random_bytes());
-        let signing_key = bond_key_of(src_usk)?.derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
-        let unique_pubkey = BondKey(<[u8; 32]>::from(
-            zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
-        // Consensus checks the signature against the finalizer's current hot key, which only the
-        // chain knows.
-        let finalizer_signature = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
+    /// Moves `amount_zats` of `finalizer`'s earned commission into a new bond we own, targeting
+    /// that same finalizer. `authorize` gives the finalizer's last conversion and its hot key's
+    /// signature for the bond key it is passed. The bond key is derived exactly like a Create's so
+    /// `bond_signing_key` recovers it later from the mined action.
+    pub fn convert_authorized_finalizer_reward_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer: bft::PubKeyID,
+        bond_salt: BondSalt, authorize: impl FnOnce(&BondKey) -> Result<(TxId, bft::scheme::TaggedSignature), String>,
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
+        let (signing_key, unique_pubkey) = conversion_bond_key(src_usk, finalizer, amount_zats, &bond_salt)?;
+        // Consensus checks the signature against the finalizer's current hot key and last
+        // conversion, which only the chain knows.
+        let (last_conversion, finalizer_signature) = authorize(&unique_pubkey)?;
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
@@ -2672,6 +2718,7 @@ impl ManualWallet {
                 bond_salt,
                 this_finalizer: finalizer,
                 amount_zats,
+                last_conversion,
                 finalizer_signature,
             }),
             staking_signing_key: Some(signing_key),
@@ -4114,6 +4161,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             seen_bond_values: HashMap::new(),
             seen_bond_txids: HashMap::new(),
             care_about_bonds: Vec::new(),
+            missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
 
@@ -5513,6 +5561,16 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let miner_txs = miner_wallet.txs.clone();
 
             let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs, &genesis_hash);
+            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
+            let ManualWallet { missing_bonds, care_about_bonds, .. } = &mut user_wallet;
+            missing_bonds.retain(|bond_key, _| care_about_bonds.contains(bond_key));
+            let stake_positions_burned: Vec<(ScanBond, u64)> = stake_positions_bonded.iter().map(|(bond, _, zats)| (bond, zats))
+                .chain(stake_positions_unbonded.iter().map(|(bond, zats, _)| (bond, zats)))
+                .filter(|(bond, _)| user_wallet.is_burned(&bond.pk))
+                .map(|(bond, zats)| (bond.clone(), user_wallet.seen_bond_values.get(&bond.pk).copied().unwrap_or(*zats)))
+                .collect();
+            stake_positions_bonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
+            stake_positions_unbonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
             let mut user_staked_funds = 0;
             let mut user_withdrawable_funds = 0;
             for (bond, _finalizer, latest_zats) in &mut stake_positions_bonded {
@@ -5531,7 +5589,6 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     user_withdrawable_funds += *latest_zats;
                 }
             }
-            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
 
             // Publish the latest positions snapshot for the wallet_staking_positions RPC:
             // active bonds grouped by target finalizer, withdrawable bonds as a flat list.
@@ -5626,6 +5683,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             lock.stake_positions_bonded = stake_positions_bonded;
             lock.stake_positions_unbonded = stake_positions_unbonded;
+            lock.stake_positions_burned = stake_positions_burned;
 
             lock.wallets_sync_h = wallets_sync_h.0.into();
             lock.wallets_tip_h = network_tip_h.0.into();
@@ -5683,13 +5741,21 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             faucet_shield_cooldown_instant = Instant::now();
 
             // also inspect bonds
-            for bond_key in &user_wallet.care_about_bonds {
+            for bond_key in &user_wallet.care_about_bonds.clone() {
                 match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
                     Ok(response) => {
                         let info = response.into_inner();
+                        user_wallet.missing_bonds.remove(bond_key);
                         user_wallet.seen_bond_values.insert(*bond_key, info.amount);
                         if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
                             user_wallet.seen_bond_txids.insert(*bond_key, TxId::from_bytes(bond_txid));
+                        }
+                    }
+                    Err(e) if e.code() == tonic::Code::NotFound => {
+                        let was_burned = user_wallet.is_burned(bond_key);
+                        user_wallet.bond_record_missing(*bond_key);
+                        if !was_burned && user_wallet.is_burned(bond_key) {
+                            tracing::warn!(name: "wallet.bond_burned", %bond_key, "a slash burned this bond");
                         }
                     }
                     Err(e) => {
@@ -5725,6 +5791,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
         }
 
+        if let Some((finalizer, amount_zats, sender)) = rpc_state.take_prepare_conversion() {
+            let bond_salt = BondSalt(os_random_bytes());
+            let _ = sender.send(decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer|
+                conversion_bond_key(&user_usk, finalizer.identity(&node_chain.id), amount_zats, &bond_salt)).map(|(_, bond_key)| (bond_key, bond_salt)));
+        }
+
         if rpc_stake.is_none() && !proposed_user_shield.is_in_progress() {
             let staged_action = rpc_state.take_staking();
             if let Some((request, sender)) = staged_action {
@@ -5746,6 +5818,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             None => Err(NO_FINALIZER_SIGNER.to_string()),
                         }
                     }
+                    StakingActionRequest::ConvertFinalizerRewardSigned{ amount_zats, finalizer, bond_salt, last_conversion, finalizer_signature } =>
+                        decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer| {
+                            let signature = hex::decode(finalizer_signature.trim()).ok()
+                                .and_then(|bytes| bft::scheme::TaggedSignature::from_bytes(&bytes))
+                                .ok_or_else(|| "finalizer_signature is no tagged signature in hex.".to_string())?;
+                            user_wallet.convert_authorized_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats,
+                                finalizer.identity(&node_chain.id), bond_salt, |_| Ok((last_conversion, signature)))
+                        }),
                     StakingActionRequest::PublishHotKey{ key_version } => {
                         match &finalizer_signer {
                             Some(signer) => user_wallet.publish_hot_key_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, key_version, signer.as_ref()),
@@ -6543,7 +6623,7 @@ mod tests {
         let wallet = ManualWallet {
             name: "note-position-test", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         (wallet, keys, note, recipient)
@@ -7460,7 +7540,7 @@ mod tests {
         let mut victim = ManualWallet {
             name: "victim", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(FUNDED_TIP), sync_h: BlockHeight(FUNDED_TIP), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();

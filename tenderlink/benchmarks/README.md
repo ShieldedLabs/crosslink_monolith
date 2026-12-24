@@ -701,7 +701,7 @@ cargo build --offline --locked --release --features bench \
   --manifest-path tenderlink/Cargo.toml --bin tenderlink_bench
 python3 -B tenderlink/benchmarks/fly.py local \
   --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
-  --out /var/tmp/d28-outline-new --nodes 7 \
+  --out /var/tmp/outline-new --nodes 7 \
   --body-bytes 131072,1048576,10485760 --max-body 10485760 \
   --payload-modes inline,outlined --profiles economy --timing-profile wan \
   --repetitions 1 --heights 7 --warmup 1 --timeout-secs 600 \
@@ -911,7 +911,7 @@ cargo build --offline --locked --release --features bench \
 unset TENDERLINK_LEAF_TRACE
 python3 -B tenderlink/benchmarks/fly.py local \
   --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
-  --out /var/tmp/d28-merkle-new --nodes 7 \
+  --out /var/tmp/merkle-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes outlined,merkle \
   --payload-leaf-bytes 32768,102400,262144,1048576 \
@@ -1046,7 +1046,7 @@ cargo build --offline --locked --release --features bench \
 unset TENDERLINK_LEAF_TRACE
 python3 -B tenderlink/benchmarks/fly.py local \
   --binary "$PWD/tenderlink/target/release/tenderlink_bench" \
-  --out /var/tmp/d28-unordered-new --nodes 7 \
+  --out /var/tmp/unordered-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes outlined,merkle \
   --payload-leaf-bytes 32768,102400,262144,1048576 \
@@ -1299,7 +1299,7 @@ Artifacts are under `/var/tmp/d28-sparse-20261127/`:
 ```sh
 python3 -B tenderlink/benchmarks/fly.py local \
   --binary /var/tmp/d28-sparse-20261127/tenderlink_bench-b1792811c \
-  --out /var/tmp/d28-sparse-new --nodes 7 \
+  --out /var/tmp/sparse-new --nodes 7 \
   --body-bytes 10485760 --max-body 10485760 \
   --payload-modes merkle --payload-leaf-bytes 102400 \
   --profiles balanced --timing-profile wan --repetitions 2 \
@@ -1768,7 +1768,7 @@ Existing monolithic v1/v2 storage loads without a write. Its first required
 split commit establishes all three body rows, even when a v2 encoder cache says
 only metadata changed. Snapshot reads reject missing, mixed, orphaned, oversized,
 wrong-identity and corrupt state; value lengths are checked before application
-copies, and presence checks do not copy body bytes. The `D28KEY02` envelope makes
+copies, and presence checks do not copy body bytes. The identity envelope makes
 older executables fail closed, rather than recover stale state or bootstrap
 fresh. **This private storage migration is not downgrade-compatible.**
 

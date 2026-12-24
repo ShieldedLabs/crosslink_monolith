@@ -634,8 +634,7 @@ impl NonFinalizedState {
     ) -> Result<Arc<Chain>, ValidateContextError> {
         let height = prepared.height;
 
-        // Reads from disk
-        check::transactions_are_new_to_chain(&prepared, &new_chain, finalized_state)?;
+        check::transactions_are_new_to_chain(&prepared, &new_chain)?;
 
         // Reads from disk
         //

@@ -1959,6 +1959,7 @@ pub fn ui_left_pane(ui: &mut Context,
     let mut finalizer_addresses: HashMap<PubKeyID, wallet::bft::FinalizerAddress> = HashMap::new();
     let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, u64 /* unbonded height */, u64 /* current estimated */)>;
     let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
+    let staked_roster_burned: Vec<(wallet::bft::BondKey, u64 /* last seen */)>;
     let mut bonded_finalizers = Vec::<WalletRosterMember>::new();
     let (mut total_bonded, mut total_unbonded) = (0, 0);
     {
@@ -1979,6 +1980,7 @@ pub fn ui_left_pane(ui: &mut Context,
             }
             staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats, unbonded_h)| (bond.pk, *unbonded_h as u64, *latest_zats)).collect();
             staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk, *finalizer, *latest_zats)).collect();
+            staked_roster_burned = lock.stake_positions_burned.iter().map(|(bond, latest_zats)| (bond.pk, *latest_zats)).collect();
         }
         for member in &viz.bc_tip_roster {
             if let Some(address) = member.finalizer_address { address_candidates.push((member.pub_key, address)); }
@@ -2877,7 +2879,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 ..Decl
                             }) {
                                 ui.text(ICON_EYE_OFF, TextDecl { font: Icons, colour: WHITE.mul(0.6), h: ui.scale(ICON_EMPTY), align: AlignX::Center, ..TextDecl });
-                                ui.text("You have not staked to any finalizers yet.", TextDecl { colour: WHITE.mul(0.6), h, align: AlignX::Center, ..TextDecl });
+                                ui.text(if staked_roster_burned.is_empty() { "You have not staked to any finalizers yet." } else { "You have no bonds left: a slash burned them." }, TextDecl { colour: WHITE.mul(0.6), h, align: AlignX::Center, ..TextDecl });
                             }
                         } else {
                             if staked_roster_unbonded.len() > 0 {
@@ -3702,8 +3704,15 @@ pub fn ui_left_pane(ui: &mut Context,
 
                             icon_colour = icon_colour.mul(deemph_mul);
 
+                            // The bond this transaction made, if a slash burned it: its last value.
+                            let burned_zats = tx.staking_action.as_ref()
+                                .filter(|_| tx_is_in_block && matches!(tx.kind(), WalletTxKind::Stake | WalletTxKind::ConvertReward))
+                                .and_then(|action| staked_roster_burned.iter().find(|(bond_key, _)| *bond_key == action.bond_key()))
+                                .map(|&(_, zats)| zats);
+
                             // @todo colors
                             let amount_colour = match tx.kind() {
+                                _ if burned_zats.is_some() => crate::gui::style::RED,
                                 WalletTxKind::Send    => (0xec, 0x27, 0x3f, 0xff),
                                 WalletTxKind::Stake | WalletTxKind::ConvertReward => (0xff, 0xaf, 0x0e, 0xff),
                                 WalletTxKind::Receive | WalletTxKind::ClaimUnstake | WalletTxKind::Mine => (0x5a, 0xb5, 0x52, 0xff),
@@ -3757,6 +3766,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                     animated_loading_icon(ui)
                                 } else {
                                     match tx.kind() {
+                                        _ if burned_zats.is_some() => ICON_CANCEL,
                                         WalletTxKind::Send         => ICON_UP_SMALL,
                                         WalletTxKind::SelfSend     => ICON_DOWN_SMALL,
                                         WalletTxKind::Receive      => ICON_DOWN_SMALL,
@@ -3816,6 +3826,10 @@ pub fn ui_left_pane(ui: &mut Context,
                                             // there is no bond to compare the nil identity with.
                                             let target_pk = chain.map_or(PubKeyID([0; 32]), |chain| staking_action.target_finalizer(&chain.id));
                                             let target_name = shown_finalizer(&finalizer_addresses, &target_pk, staking_action.target_finalizer_address(), network);
+
+                                            if let Some(zats) = burned_zats {
+                                                break 'get_label frame_strf!(data, "Burned by a slash, was {} cTAZ, {} @ {} to {}", str_from_ctaz(zats), label.to_lowercase(), tx_h.0, target_name);
+                                            }
 
                                             if sent_stake {
                                                 for bond in &staked_roster_bonded {
