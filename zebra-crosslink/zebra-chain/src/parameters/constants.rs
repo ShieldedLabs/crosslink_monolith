@@ -44,8 +44,8 @@ pub mod magics {
     pub const REGTEST: Magic = Magic([0xaa, 0xe8, 0x3f, 0x5f]);
     /// The Crosslink featurenet ("ClT2"), a configured testnet (zebrad's default config).
     pub const CROSSLINK_FEATURENET: Magic = crosslink(*b"ClT2");
-    /// The Crosslink nightly network ("CNi2"), a configured testnet (zebrad's default config on nightly builds).
-    pub const CROSSLINK_NIGHTLYNET: Magic = crosslink(*b"CNi2");
+    /// The Crosslink nightly network ("CNi3"), a configured testnet (zebrad's default config on nightly builds).
+    pub const CROSSLINK_NIGHTLYNET: Magic = crosslink(*b"CNi3");
 
     /// The magic `name`, with its top bit set in a build whose hot keys are BLINCS (without
     /// zcash_primitives's `expensive-signatures`, a default feature of zebrad): such a build and a

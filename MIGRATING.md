@@ -106,11 +106,11 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old (`main`, Featurenet active) | New (`dev`, Nightly active) | Commented Featurenet line on `dev` | Where in the repo |
 |---|---|---|---|---|
-| Network magic in the default build | `ClT1` | `CNi2` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Nightly magic | `CNi1` | `CNi2` | | same file, `CROSSLINK_NIGHTLYNET` |
+| Network magic in the default build | `ClT1` | `CNi3` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Nightly magic | `CNi1` | `CNi3` | | same file, `CROSSLINK_NIGHTLYNET` |
 | Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261223` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
-| Chain directory name in the wallet app | | `crosslink_nightly_20261223` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261224` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | `crosslink_nightly_20261224` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
