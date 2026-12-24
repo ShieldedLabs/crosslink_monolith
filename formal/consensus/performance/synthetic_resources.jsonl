@@ -1,0 +1,14 @@
+{"type":"start","t_ns":0,"synthetic":true,"source":"hand-authored class and cache accounting example"}
+{"type":"resource","t_ns":0,"node":"toy-v1","cpu_ns":10,"rx_bytes":100,"tx_bytes":200,"rss_bytes":500}
+{"type":"resource","t_ns":0,"node":"toy-v2","cpu_ns":20,"rx_bytes":50,"tx_bytes":50,"rss_bytes":1000}
+{"type":"traffic","t_ns":1000000000,"node":"toy-v1","direction":"tx","class":"vote","outcome":"sent","retry":false,"wire_bytes":100,"payload_bytes":80}
+{"type":"traffic","t_ns":2000000000,"node":"toy-v1","direction":"tx","class":"vote","outcome":"sent","retry":true,"wire_bytes":100,"payload_bytes":80}
+{"type":"traffic","t_ns":3000000000,"node":"toy-v2","direction":"rx","class":"vote","outcome":"accepted","retry":false,"wire_bytes":100,"payload_bytes":80}
+{"type":"traffic","t_ns":4000000000,"node":"toy-v2","direction":"rx","class":"vote","outcome":"duplicate","retry":true,"wire_bytes":100,"payload_bytes":80}
+{"type":"traffic","t_ns":5000000000,"node":"toy-v2","direction":"rx","class":"proposal","outcome":"rejected","retry":false,"wire_bytes":40,"payload_bytes":30}
+{"type":"operation","t_ns":5000000000,"node":"toy-v2","name":"decode","outcome":"accepted","cache":"miss","count":1,"cpu_ns":30}
+{"type":"operation","t_ns":6000000000,"node":"toy-v2","name":"decode","outcome":"duplicate","cache":"hit","count":1,"cpu_ns":2}
+{"type":"operation","t_ns":7000000000,"node":"toy-v2","name":"verify","outcome":"rejected","cache":"bypass","count":2,"cpu_ns":7}
+{"type":"resource","t_ns":9000000000,"node":"toy-v1","cpu_ns":110,"rx_bytes":110,"tx_bytes":410,"rss_bytes":900}
+{"type":"resource","t_ns":9000000000,"node":"toy-v2","cpu_ns":120,"rx_bytes":290,"tx_bytes":50,"rss_bytes":1100}
+{"type":"end","t_ns":10000000000}

@@ -66,6 +66,42 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(summarize(rows)["recovery"]["safe_voting_outstanding_age_ns"], 4)
         self.assertEqual(summarize(rows)["recovery"]["convergence_outstanding_age_ns"], 4)
 
+    def test_checked_in_resource_fixture_keeps_wire_and_cpu_scopes_separate(self):
+        with (HERE / "synthetic_resources.jsonl").open(encoding="utf-8") as stream:
+            report = summarize(stream)
+        self.assertTrue(report["synthetic"])
+        self.assertEqual(report["traffic_totals"]["tx"], {"messages": 2, "wire_bytes": 200})
+        self.assertEqual(report["traffic_totals"]["rx"], {"messages": 3, "wire_bytes": 240})
+        self.assertEqual(len(report["traffic"]), 5)
+        self.assertEqual(report["events"]["traffic"], 5)
+        self.assertEqual(report["events"]["operation"], 3)
+        self.assertEqual(report["events"]["resource"], 4)
+        self.assertEqual(report["traffic_by_node"]["toy-v1"]["tx"]["wire_bytes"], 200)
+        self.assertEqual(report["traffic_by_class"]["vote"]["rx"]["wire_bytes"], 200)
+        self.assertEqual(report["traffic_by_class"]["proposal"]["rx"]["wire_bytes"], 40)
+        self.assertEqual(sum(row["wire_bytes"] for row in report["traffic"]
+                             if row["outcome"] == "duplicate"), 100)
+        self.assertEqual(sum(row["wire_bytes"] for row in report["traffic"]
+                             if row["retry"]), 200)
+        self.assertEqual(sum(row["count"] for row in report["operations"]), 4)
+        self.assertEqual(sum(row["cpu_ns"] for row in report["operations"]), 39)
+        node = report["resources"]["toy-v2"]
+        self.assertEqual(node["rx_bytes_delta"], 240)
+        self.assertEqual(node["cpu_ns_delta"], 100)
+        self.assertEqual(node["sample_span_ns"], 9_000_000_000)
+        self.assertEqual(node["window_coverage_fraction"], 0.9)
+        self.assertAlmostEqual(node["rx_bytes_per_s_sample_span"], 240 / 9)
+        self.assertEqual(node["rss_bytes_peak"], 1100)
+
+    def test_resource_single_sample_has_no_rate(self):
+        rows = [record("start", 0, synthetic=True, source="test"),
+                record("resource", 1, node="v", cpu_ns=5, rx_bytes=4,
+                       tx_bytes=3, rss_bytes=9), record("end", 5)]
+        report = summarize(rows)["resources"]["v"]
+        self.assertEqual(report["cpu_ns_delta"], 0)
+        self.assertIsNone(report["cpu_ns_per_s_sample_span"])
+        self.assertEqual(report["window_coverage_fraction"], 0)
+
     def test_checked_in_stage_fixture_is_synthetic_and_censored(self):
         with (HERE / "synthetic_stages.jsonl").open(encoding="utf-8") as stream:
             report = summarize(stream)
@@ -159,6 +195,19 @@ class MeasurementTests(unittest.TestCase):
             ([start, record("converged", 1), record("end", 2)], "before reconnected"),
             ([start, record("submitted", 1, id="a"), record("submitted", 2, id="a"),
               record("end", 3)], "duplicate work"),
+            ([start, record("traffic", 1, node="v", direction="tx", outcome="accepted",
+                            retry=False, wire_bytes=1, payload_bytes=1, **{"class": "vote"}),
+              record("end", 2)], "direction/outcome"),
+            ([start, record("traffic", 1, node="v", direction="rx", outcome="rejected",
+                            retry=1, wire_bytes=1, payload_bytes=1, **{"class": "vote"}),
+              record("end", 2)], "retry must be boolean"),
+            ([start, record("traffic", 1, node="v", direction="rx", outcome="duplicate",
+                            retry=False, wire_bytes=1, payload_bytes=2, **{"class": "vote"}),
+              record("end", 2)], "payload exceeds wire"),
+            ([start, record("operation", 1, node="v", name="decode", outcome="accepted",
+                            cache="miss", count=0, cpu_ns=0), record("end", 2)], "count must be positive"),
+            ([start, record("operation", 1, node="v", name="decode", outcome="accepted",
+                            cache="unknown", count=1, cpu_ns=0), record("end", 2)], "unknown cache"),
             ([start, record("resource", 1, node="v", cpu_ns=2, rx_bytes=2,
                             tx_bytes=2, rss_bytes=2),
               record("resource", 2, node="v", cpu_ns=1, rx_bytes=2,

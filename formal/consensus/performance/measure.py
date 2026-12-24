@@ -66,6 +66,7 @@ def paired(items, begin, finish, end, terminated=()):
 
 def summarize(lines):
     work, attempts, blocks, resources, milestones, gaps = {}, [], {}, {}, {}, {}
+    traffic, operations = {}, {}
     counts = Counter()
     backlog = {"awaiting_inclusion": 0, "awaiting_finality": 0,
                "blocks_awaiting_decision": 0, "blocks_awaiting_fin": 0}
@@ -175,6 +176,7 @@ def summarize(lines):
             elif kind == "tip_gap":
                 node = label(row, "node")
                 gaps.setdefault(node, []).append((t, integer(row, "gap_blocks")))
+                counts[kind] += 1
             elif kind in ("reconnected", "safe_voting", "converged"):
                 if kind in milestones:
                     raise ValueError("duplicate recovery milestone")
@@ -184,6 +186,7 @@ def summarize(lines):
                 if prerequisite and prerequisite not in milestones:
                     raise ValueError(f"{kind} before {prerequisite}")
                 milestones[kind] = t
+                counts[kind] += 1
             elif kind == "resource":
                 node = label(row, "node")
                 sample = {key: integer(row, key) for key in COUNTERS + GAUGES}
@@ -191,6 +194,44 @@ def summarize(lines):
                 if history and any(sample[key] < history[-1][1][key] for key in COUNTERS):
                     raise ValueError("resource counter decreased")
                 history.append((t, sample))
+                counts[kind] += 1
+            elif kind == "traffic":
+                node = label(row, "node")
+                direction = label(row, "direction")
+                outcome = label(row, "outcome")
+                if direction not in ("rx", "tx") or (direction == "tx") != (outcome == "sent"):
+                    raise ValueError("traffic direction/outcome must be tx/sent or rx/accepted|rejected|duplicate")
+                if direction == "rx" and outcome not in ("accepted", "rejected", "duplicate"):
+                    raise ValueError("unknown traffic outcome")
+                retry = row.get("retry")
+                if type(retry) is not bool:
+                    raise ValueError("retry must be boolean")
+                wire, payload = integer(row, "wire_bytes"), integer(row, "payload_bytes")
+                if payload > wire:
+                    raise ValueError("payload exceeds wire bytes")
+                key = (node, direction, label(row, "class"), outcome, retry)
+                entry = traffic.setdefault(key, {"messages": 0, "wire_bytes": 0,
+                                                 "payload_bytes": 0})
+                entry["messages"] += 1
+                entry["wire_bytes"] += wire
+                entry["payload_bytes"] += payload
+                counts[kind] += 1
+            elif kind == "operation":
+                node, name = label(row, "node"), label(row, "name")
+                outcome, cache = label(row, "outcome"), label(row, "cache")
+                if outcome not in ("accepted", "rejected", "duplicate"):
+                    raise ValueError("unknown operation outcome")
+                if cache not in ("hit", "miss", "bypass"):
+                    raise ValueError("unknown cache outcome")
+                count = integer(row, "count")
+                if count == 0:
+                    raise ValueError("operation count must be positive")
+                cpu = integer(row, "cpu_ns")
+                key = (node, name, outcome, cache)
+                entry = operations.setdefault(key, {"count": 0, "cpu_ns": 0})
+                entry["count"] += count
+                entry["cpu_ns"] += cpu
+                counts[kind] += 1
             else:
                 raise ValueError(f"unknown event type {kind}")
             previous = t
@@ -232,11 +273,37 @@ def summarize(lines):
     for node, history in sorted(resources.items()):
         start_t, start = history[0]
         end_t, end = history[-1]
+        span = end_t - start_t
         resource_summary[node] = {
-            "samples": len(history), "sample_span_ns": end_t - start_t,
+            "samples": len(history), "sample_span_ns": span,
+            "window_coverage_fraction": span / duration,
             **{f"{key}_delta": end[key] - start[key] for key in COUNTERS},
+            **{f"{key}_per_s_sample_span": (end[key] - start[key]) * 1_000_000_000 / span
+               if span else None for key in COUNTERS},
             "rss_bytes_peak": max(sample["rss_bytes"] for _, sample in history),
         }
+    traffic_summary = [dict(node=node, direction=direction, message_class=message_class,
+                            outcome=outcome, retry=retry, **totals)
+                       for (node, direction, message_class, outcome, retry), totals
+                       in sorted(traffic.items())]
+    operations_summary = [dict(node=node, name=name, outcome=outcome, cache=cache,
+                               **totals)
+                          for (node, name, outcome, cache), totals
+                          in sorted(operations.items())]
+    def traffic_sums(rows):
+        return {direction: {"messages": sum(row["messages"] for row in rows
+                                             if row["direction"] == direction),
+                            "wire_bytes": sum(row["wire_bytes"] for row in rows
+                                              if row["direction"] == direction)}
+                for direction in ("rx", "tx")}
+
+    traffic_totals = traffic_sums(traffic_summary)
+    traffic_by_node = {node: traffic_sums([row for row in traffic_summary
+                                          if row["node"] == node])
+                       for node in sorted({row["node"] for row in traffic_summary})}
+    traffic_by_class = {message_class: traffic_sums([row for row in traffic_summary
+                                                     if row["message_class"] == message_class])
+                        for message_class in sorted({row["message_class"] for row in traffic_summary})}
     recovery = {key: milestones.get(key) for key in
                 ("reconnected", "safe_voting", "converged")}
     recovery["reconnect_to_safe_voting_ns"] = (
@@ -258,7 +325,10 @@ def summarize(lines):
                                  for key in STAGES + BLOCK_STAGES},
             "stages": stages, "block_stages": block_stages,
             "backlog_at_end": backlog, "tip_gap": gap_summary,
-            "halted_at_ns": halt, "recovery": recovery, "resources": resource_summary}
+            "halted_at_ns": halt, "recovery": recovery, "resources": resource_summary,
+            "traffic": traffic_summary, "traffic_totals": traffic_totals,
+            "traffic_by_node": traffic_by_node, "traffic_by_class": traffic_by_class,
+            "operations": operations_summary}
 
 
 def main():
