@@ -418,6 +418,8 @@ options = ["Keep it.", "Change it."]
             files = list((self.root / 'reviews/human').glob('*/*.toml'))
             self.assertEqual(len(files), 1)
             original = files[0].read_bytes()
+            with self.assertRaisesRegex(ValueError, 'Interrupted checkpoint'):
+                review.main(['answer', session_id, '--verdict', 'agree'])
             retry = review.main(['checkpoint', session_id, '--confirm'])
             self.assertEqual(retry['recorded'], 1)
             self.assertEqual(len(list((self.root / 'reviews/human').glob('*/*.toml'))), 1)
@@ -518,6 +520,47 @@ options = ["Keep it.", "Change it."]
             with self.assertRaisesRegex(ValueError, 'No review units'):
                 review.main(['start', '--reviewer', 'alice', '--aspect', 'zip', '--topic', 'OTHER'])
             self.assertEqual(before, sorted(folder.iterdir()))
+
+    def test_two_intent_answers_leave_three_other_aspects(self):
+        entries = review.load_catalogue(self.root)
+        entries['THIRD'] = dict(entries['OTHER'], id='THIRD')
+        remaining = review.select_units(entries, 'scatter', 3, aspects=['mixed'], root=self.root,
+                                        exclude={('OTHER', 'intent', ''), ('THIRD', 'intent', '')})
+        self.assertEqual([u['aspect'] for u in remaining], ['zip', 'specification', 'correspondence'])
+
+    def test_correspondence_checks_spec_inputs_even_for_manual_claims(self):
+        del self.entry['correspondence']['writer']['model']
+        refs = review.input_paths(self.root, [review.review_units(self.entry)[-1]], {'TEST': self.entry})
+        self.assertIn('formal/spec/Main.tla', refs)
+        self.assertIn('formal/spec/Helper.tla', refs)
+
+    def test_latest_review_uses_absolute_time(self):
+        self.write(self.session(completed='2026-12-23T04:00:00+02:00'))
+        self.write(self.session(completed='2026-12-23T03:00:00+00:00', verdict='unsure'), 'later')
+        self.assertEqual(review.review_summary(root=self.root)['TEST']['aspects']['intent']['unsure'], 1)
+
+    def test_present_preserves_scenario_and_blocks_changed_next_unit(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            sid = self.batch_draft()
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                review.main(['answer', sid, '--verdict', 'agree', '--answer', 'A'])
+            args = ['present', sid, '--prompt', 'Which path?', '--option', 'Left', '--option', 'Right']
+            shown = review.main(args)['question']
+            with self.assertRaisesRegex(ValueError, 'already pinned'):
+                review.main(args)
+            self.assertEqual(review.main(['resume', sid])['question'], shown)
+            (self.root / 'zip.md').write_text('Rule F1. Different requirement.')
+            progress = review.main(['answer', sid, '--verdict', 'agree', '--answer', 'Left'])
+            self.assertIn('blocked', progress)
+            self.assertNotIn('content', review.main(['resume', sid]))
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                review.main(['answer', sid, '--verdict', 'agree'])
+            result = review.main(['checkpoint', sid, '--confirm'])
+            self.assertEqual(len(result['review']), 1)
+            self.assertEqual(result['review'][0]['question_options'], shown['options'])
+            self.assertEqual(result['review'][0]['question_prompt'], 'Which path?')
 
     def test_replan_preserves_answers_checkpoints_and_pinned_revision(self):
         folder = self.root / 'drafts'

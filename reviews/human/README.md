@@ -46,6 +46,15 @@ checkpoint with no new answers creates no duplicate file. After a file is writte
 a retry can recover the same batch if the draft save was interrupted. A partial or
 conflicting existing file is preserved and reported for investigation.
 
+For a generic question, the agent uses `present SESSION --prompt TEXT --option ONE
+--option TWO` before asking it. The saved scenario and option order survive a restart.
+A bare letter cannot identify a choice when the original scenario is missing. The
+browser flags these older answers and retains the recorded verdict and note.
+
+A mixed replan gives priority to aspects missing from the completed answers. If the
+next unit changes during a session, the CLI reports it as blocked before displaying
+the changed content. Completed answers remain available for checkpointing.
+
 Drafts resume from `~/.cache/crosslink-review/`, independently of Git. Finalized
 records are append-only. Re-review in a new session and retain the old record.
 Agents must never invent human confirmation or infer general approval from a

@@ -143,6 +143,7 @@ def fingerprint(entry, aspect, target='', root=ROOT):
     if (aspect, target) not in valid:
         raise ValueError(f"Unknown review unit {entry['id']} / {aspect} / {target}")
     files, uncertain = {}, []
+    supporting_files = set()
     payload = dict(version=1, aspect=aspect, target=target, intent=intent(entry))
     # A derived contract is conditional on the meaning of its named prerequisites.
     catalogue = load_catalogue(root)
@@ -209,8 +210,9 @@ def fingerprint(entry, aspect, target='', root=ROOT):
             spec = fingerprint(entry, 'specification', statement, root)
             payload.setdefault('statements', {})[statement] = spec['digest']
             uncertain.extend(spec['uncertain'])
+            supporting_files.update(spec['files'])
     payload['files'] = files
-    return dict(digest=digest(payload), files=sorted(files), uncertain=sorted(set(uncertain)))
+    return dict(digest=digest(payload), files=sorted(set(files) | supporting_files), uncertain=sorted(set(uncertain)))
 
 
 def valid_reviewer(name):
@@ -310,7 +312,8 @@ def review_summary(entries=None, root=ROOT):
             key = (session['reviewer'].lower(), row['property'], row['aspect'], row.get('target', ''))
             item = dict(row, reviewer=session['reviewer'], revision=session['revision'],
                         completed=session['completed'], origin=session['origin'], file=session['file'])
-            if key not in latest or latest[key]['completed'] < item['completed']:
+            if (key not in latest or datetime.fromisoformat(latest[key]['completed'])
+                    < datetime.fromisoformat(item['completed'])):
                 latest[key] = item
     for row in latest.values():
         key = row['property']
@@ -339,13 +342,15 @@ def expand_aspects(aspects):
     return [aspect for aspect in ASPECTS if aspect in aspects]
 
 
-def balance_aspects(units, requested):
-    groups = {aspect: [unit for unit in units if unit['aspect'] == aspect] for aspect in requested}
+def balance_aspects(units, requested, answered):
+    # During a repair, fill gaps in the whole session before repeating an aspect.
+    counts = {a: sum(key[1] == a for key in answered) for a in requested}
+    groups = {a: [u for u in reversed(units) if u['aspect'] == a] for a in requested}
     balanced = []
     while any(groups.values()):
-        for aspect in requested:
-            if groups[aspect]:
-                balanced.append(groups[aspect].pop(0))
+        aspect = min((a for a in requested if groups[a]), key=counts.get)
+        balanced.append(groups[aspect].pop())
+        counts[aspect] += 1
     return balanced
 
 
@@ -413,7 +418,7 @@ def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=No
                 used.add(category)
         units = ordered + [u for u in units if u not in ordered]
     if aspects and len(requested) > 1:
-        units = balance_aspects(units, requested)
+        units = balance_aspects(units, requested, excluded)
     return units[:count]
 
 
@@ -470,7 +475,15 @@ def next_question(session, entries, root):
         return dict(session=session['session'], complete=True, answered=len(answered), total=len(session['units']), **progress)
     if 'question' not in unit:
         raise ValueError('This draft predates pinned question snapshots. Start a new session.')
-    entry = entries[unit['property']]
+    try:
+        entry = entries[unit['property']]
+        current = fingerprint(entry, unit['aspect'], unit['target'], root)
+        if current['digest'] != unit['fingerprint']:
+            raise ValueError('The reviewed inputs changed.')
+    except (KeyError, ValueError, FileNotFoundError) as exc:
+        return dict(session=session['session'], complete=False, answered=len(answered),
+                    total=len(session['units']), blocked=f'{exc} Preserve completed answers and replan.',
+                    **progress)
     content = dict(requirement=entry['requirement'], assumptions=entry.get('assumptions', []))
     if unit['aspect'] == 'specification':
         content.update(spec=entry['human_review']['spec'], statement=unit['target'])
@@ -502,6 +515,14 @@ def render_toml(session):
     return '\n'.join(output) + '\n'
 
 
+def pending_files(root, session):
+    # A crash may leave a completed file whose boundary never reached the draft.
+    folder = root / 'reviews/human' / valid_reviewer(session['reviewer'])
+    name = datetime.fromisoformat(session['started']).strftime('%Y%m%dT%H%M%SZ')
+    prefix = f"{name}-{session['revision'][:12]}-{session['session']}-{session.get('published_count', 0):06d}-"
+    return list(folder.glob(prefix + '*.toml'))
+
+
 def publish_batch(root, session, entries):
     """Write only confirmed, unrecorded answers and recover safely after an interrupted save."""
     start = session.get('published_count', 0)
@@ -519,6 +540,8 @@ def publish_batch(root, session, entries):
     # The same pending answers always address the same file, including after a crash.
     filename = f"{name}-{session['revision'][:12]}-{session['session']}-{start:06d}-{end:06d}-{digest(pending)[:12]}.toml"
     path = folder / filename
+    if any(other != path for other in pending_files(root, session)):
+        raise ValueError('Overlapping checkpoint found. Preserve both files and inspect the draft.')
     if path.exists():
         previous = validate_session(tomllib.loads(path.read_text()), entries)
         fields = ('version', 'reviewer', 'started', 'revision', 'book_tree', 'mode', 'origin', 'seed', 'session', 'review')
@@ -572,9 +595,12 @@ def main(argv=None):
         p.add_argument('--topic', default='')
         p.add_argument('--seed', type=int, help='Reproduce a selection using an explicit seed')
         p.add_argument('--aspect', choices=(*ASPECTS, 'mixed'), action='append', required=name == 'start')
-    for name in ('next', 'resume', 'answer', 'checkpoint', 'finalize'):
+    for name in ('next', 'resume', 'present', 'answer', 'checkpoint', 'finalize'):
         p = commands.add_parser(name)
         p.add_argument('session', nargs='?' if name == 'resume' else None)
+        if name == 'present':
+            p.add_argument('--prompt', required=True)
+            p.add_argument('--option', action='append', required=True)
         if name == 'answer':
             p.add_argument('--verdict', choices=VERDICTS, required=True)
             p.add_argument('--note', default='')
@@ -621,8 +647,10 @@ def main(argv=None):
                                        if k in ('reviewer', 'started', 'mode', 'published', 'published_count', 'checkpoint_files')})
                 for p in sorted(draft_dir(root).glob('*.json'))]
     session = json.loads(draft_path(root, args.session).read_text())
-    if session.get('published') and args.command in ('answer', 'checkpoint', 'finalize', 'replan'):
+    if session.get('published') and args.command in ('present', 'answer', 'checkpoint', 'finalize', 'replan'):
         raise ValueError('This session was finalized. Start a new session for another judgement.')
+    if args.command in ('answer', 'present', 'replan') and pending_files(root, session):
+        raise ValueError('Interrupted checkpoint. Retry the confirmed checkpoint before continuing.')
     if args.command == 'replan':
         answered = {unit_key(row) for row in session['review']}
         topic = session.get('topic', '') if args.topic is None else args.topic
@@ -646,15 +674,28 @@ def main(argv=None):
         session['topic'] = topic
         session['requested_aspects'] = requested
         save_draft(root, session)
-    elif args.command == 'answer':
+    elif args.command in ('present', 'answer'):
         current = next_question(session, entries, root)
+        if 'blocked' in current:
+            raise ValueError(current['blocked'])
         if current['complete']:
             raise ValueError('Session is complete')
         unit = current['unit']
-        expected = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)
-        if expected['digest'] != unit['fingerprint']:
-            raise ValueError('This review unit changed during the session. Start a new session on the new revision.')
         question = unit['question']
+        if args.command == 'present':
+            if question.get('id'):
+                raise ValueError('This question is already pinned. Use next to read it.')
+            choices = [s.strip() for s in args.option]
+            extras = ['Other — enter an answer', "I'm unsure", 'Skip']
+            if (not args.prompt.strip() or len(choices) < 2 or not all(choices)
+                    or len(set(choices)) != len(choices) or set(choices).intersection(extras)):
+                raise ValueError('Provide a prompt and distinct substantive choices only.')
+            question.update(id='scenario-' + digest([args.prompt, choices])[:16],
+                            prompt=args.prompt, options=choices + extras)
+            save_draft(root, session)
+            return current
+        if not question.get('id') and re.fullmatch(r'[A-Za-z][.)]?', args.answer.strip()):
+            raise ValueError('A letter alone is ambiguous for a generic prompt. Record the answer text.')
         question_id = question.get('id', '')
         if args.question_id and args.question_id != question_id:
             raise ValueError('Question ID differs from the question pinned at session start')
