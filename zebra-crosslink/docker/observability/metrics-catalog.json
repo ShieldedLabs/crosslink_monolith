@@ -501,6 +501,19 @@
       }
     },
     {
+      "name": "mempool.full_queue.all_stp.total",
+      "kind": "counter",
+      "unit": "count",
+      "description": "Transactions ignored because STP peers together already had too many queued.",
+      "labels": [],
+      "prometheus": {
+        "type": "counter",
+        "series": [
+          "mempool_full_queue_all_stp_total"
+        ]
+      }
+    },
+    {
       "name": "mempool.full_queue.per_peer.total",
       "kind": "counter",
       "unit": "count",
@@ -551,6 +564,19 @@
         "type": "counter",
         "series": [
           "mempool_queued_transactions_total"
+        ]
+      }
+    },
+    {
+      "name": "mempool.refused.conflict.total",
+      "kind": "counter",
+      "unit": "count",
+      "description": "Transactions refused before verification because they spend what a mempool transaction spends.",
+      "labels": [],
+      "prometheus": {
+        "type": "counter",
+        "series": [
+          "mempool_refused_conflict_total"
         ]
       }
     },
@@ -1284,6 +1310,71 @@
         "type": "gauge",
         "series": [
           "state_checkpoint_sent_block_height"
+        ]
+      }
+    },
+    {
+      "name": "state.crosslink.bft_conflicting_quorums",
+      "kind": "counter",
+      "unit": "count",
+      "description": "Conflicting BFT quorum certificates seen at one height.",
+      "labels": [],
+      "prometheus": {
+        "type": "counter",
+        "series": [
+          "state_crosslink_bft_conflicting_quorums"
+        ]
+      }
+    },
+    {
+      "name": "state.crosslink.bft_decided_missing_pow_blocks",
+      "kind": "gauge",
+      "unit": "count",
+      "description": "PoW blocks that decided BFT blocks cite and this node does not hold yet.",
+      "labels": [],
+      "prometheus": {
+        "type": "gauge",
+        "series": [
+          "state_crosslink_bft_decided_missing_pow_blocks"
+        ]
+      }
+    },
+    {
+      "name": "state.crosslink.bft_decision_writes_failed",
+      "kind": "counter",
+      "unit": "count",
+      "description": "BFT decisions this node failed to write to its database.",
+      "labels": [],
+      "prometheus": {
+        "type": "counter",
+        "series": [
+          "state_crosslink_bft_decision_writes_failed"
+        ]
+      }
+    },
+    {
+      "name": "state.crosslink.bft_dropped",
+      "kind": "gauge",
+      "unit": "count",
+      "description": "1 when this node has dropped BFT because a decision conflicts with a committed block, otherwise 0.",
+      "labels": [],
+      "prometheus": {
+        "type": "gauge",
+        "series": [
+          "state_crosslink_bft_dropped"
+        ]
+      }
+    },
+    {
+      "name": "state.crosslink.bft_own_decisions_refused",
+      "kind": "counter",
+      "unit": "count",
+      "description": "Decisions of this node's tenderlink that its block rules later refused.",
+      "labels": [],
+      "prometheus": {
+        "type": "counter",
+        "series": [
+          "state_crosslink_bft_own_decisions_refused"
         ]
       }
     },

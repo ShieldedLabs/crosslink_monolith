@@ -357,4 +357,31 @@ pub fn describe() {
         Unit::Count,
         "RocksDB files at each level."
     );
+
+    // Crosslink BFT
+    describe_gauge!(
+        "state.crosslink.bft_decided_missing_pow_blocks",
+        Unit::Count,
+        "PoW blocks that decided BFT blocks cite and this node does not hold yet."
+    );
+    describe_gauge!(
+        "state.crosslink.bft_dropped",
+        Unit::Count,
+        "1 when this node has dropped BFT because a decision conflicts with a committed block, otherwise 0."
+    );
+    describe_counter!(
+        "state.crosslink.bft_conflicting_quorums",
+        Unit::Count,
+        "Conflicting BFT quorum certificates seen at one height."
+    );
+    describe_counter!(
+        "state.crosslink.bft_own_decisions_refused",
+        Unit::Count,
+        "Decisions of this node's tenderlink that its block rules later refused."
+    );
+    describe_counter!(
+        "state.crosslink.bft_decision_writes_failed",
+        Unit::Count,
+        "BFT decisions this node failed to write to its database."
+    );
 }

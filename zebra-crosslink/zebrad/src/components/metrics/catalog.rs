@@ -347,6 +347,16 @@ fn describe_mempool() {
         "Transactions ignored because their peer already had too many queued."
     );
     describe_counter!(
+        "mempool.full_queue.all_stp.total",
+        Unit::Count,
+        "Transactions ignored because STP peers together already had too many queued."
+    );
+    describe_counter!(
+        "mempool.refused.conflict.total",
+        Unit::Count,
+        "Transactions refused before verification because they spend what a mempool transaction spends."
+    );
+    describe_counter!(
         "mempool.downloaded.transactions.total",
         Unit::Count,
         "Transactions downloaded for the mempool, by transaction version."
