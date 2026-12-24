@@ -3336,6 +3336,19 @@ mod staking_pool_fuzz {
         Arc::new(block)
     }
 
+    /// The coins of `coins` that `block` spends.
+    fn spent_coins(
+        block: &Block,
+        coins: &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
+    ) -> HashMap<transparent::OutPoint, transparent::OrderedUtxo> {
+        block
+            .transactions
+            .iter()
+            .flat_map(|transaction| transaction.spent_outpoints())
+            .map(|outpoint| (outpoint, coins[&outpoint].clone()))
+            .collect()
+    }
+
     /// The bonded, unbonded and finalizer reward totals the chain's bonds and banks account
     /// for. A burned bond's value is in no staking pool.
     fn backed_pools(chain: &Chain) -> (u64, u64, u64) {
@@ -3591,6 +3604,8 @@ mod staking_pool_fuzz {
             pools.set_staking_delegated_amount(zats(bonded));
             pools.set_staking_undelegated_amount(zats(unbonded));
             pools.set_finalizer_rewards_amount(zats(banks.iter().map(|(_, bank)| bank).sum()));
+            // The coins that the run's new bonds are paid from.
+            pools.set_transparent_value_balance(ValueBalance::from_transparent_amount(zats(10u64.pow(15))));
 
             // Past Heartwood a chain extends its finalized tip's history tree, so the tip gets one.
             let trees = NoteCommitmentTrees::default();
@@ -3610,6 +3625,7 @@ mod staking_pool_fuzz {
             let mut finalized_pools = pools;
             let mut created_in_run: HashSet<BondKey> = HashSet::new();
             let mut unique = 0u32;
+            let mut coins: HashMap<transparent::OutPoint, transparent::OrderedUtxo> = HashMap::new();
 
             for _ in 0..steps {
                 let len = chain.blocks.len();
@@ -3629,10 +3645,11 @@ mod staking_pool_fuzz {
                         burned_value,
                         unbonding_amounts,
                     );
+                    let spent = spent_coins(&finalized.block, &coins).into_iter().map(|(outpoint, coin)| (outpoint, coin.utxo)).collect();
                     let mut batch = DiskWriteBatch::new();
                     batch.insert_header_and_transactions(db, &finalized);
                     batch
-                        .prepare_chain_value_pools_batch(db, &finalized, HashMap::new(), finalized_pools)
+                        .prepare_chain_value_pools_batch(db, &finalized, spent, finalized_pools)
                         .unwrap_or_else(|error| panic!("{context}: the finalized state refused the pools of {height:?}: {error:?}"));
                     db.write_batch(batch).expect("writing to an ephemeral database should succeed");
                     finalized_pools = db.finalized_value_pool();
@@ -3711,9 +3728,22 @@ mod staking_pool_fuzz {
                     for i in 0..rng.random_range(0..=6) {
                         let action = candidate(&mut rng, &block_context, &in_block_txids);
                         unique += 1;
+                        let mut inputs = Vec::new();
+                        if let StakingAction::Create { amount_zats, .. } = &action {
+                            let mut hash = [0u8; 32];
+                            hash[..4].copy_from_slice(&unique.to_le_bytes());
+                            let outpoint = transparent::OutPoint { hash: transaction::Hash(hash), index: 0 };
+                            let coin = transparent::Output::new(zats(*amount_zats), transparent::Script::new(&[]));
+                            coins.insert(outpoint, transparent::OrderedUtxo::new(coin, Height(1), 1));
+                            inputs.push(transparent::Input::PrevOut {
+                                outpoint,
+                                unlock_script: transparent::Script::new(&[]),
+                                sequence: u32::MAX,
+                            });
+                        }
                         let transaction = Arc::new(Transaction::test_v7_with_staking(
                             NetworkUpgrade::Crosslink,
-                            Vec::new(),
+                            inputs,
                             Vec::new(),
                             LockTime::unlocked(),
                             Height(unique),
@@ -3761,7 +3791,16 @@ mod staking_pool_fuzz {
                         accepted.push(transaction);
                     }
 
-                    let block = block_at(&template, height, tip_hash, accepted).prepare().test_with_zero_spent_utxos();
+                    let block = block_at(&template, height, tip_hash, accepted);
+                    let spent = spent_coins(&block, &coins);
+                    let block = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+                        block.prepare(),
+                        spent,
+                        DeferredPoolBalanceChange::zero(),
+                        &network,
+                        parent_pools,
+                    )
+                    .unwrap_or_else(|error| panic!("{context}: the pools of {height:?} have no change: {error:?}"));
                     tip_hash = block.hash;
                     chain = chain
                         .push(block)

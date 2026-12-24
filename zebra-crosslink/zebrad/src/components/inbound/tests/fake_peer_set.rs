@@ -2063,9 +2063,6 @@ async fn compact_reconstruction_screening_and_authentication() -> Result<(), Box
             genesis.clone().into(),
         ))
         .await?;
-    let ReadResponse::ChainInfo(info) = read.clone().oneshot(ReadRequest::ChainInfo).await? else {
-        panic!("chain-info request must return chain info");
-    };
     let coinbase = |height| {
         Arc::new(Transaction::test_v5(
             NetworkUpgrade::Nu5,
@@ -2084,15 +2081,35 @@ async fn compact_reconstruction_screening_and_authentication() -> Result<(), Box
     };
     let mut block =
         zebra_test::vectors::BLOCK_MAINNET_1687107_BYTES.zcash_deserialize_into::<Block>()?;
+
+    // The first block commits to no authorizing data, because Heartwood activates at its height.
+    let mut first = block.clone();
+    first.transactions = vec![coinbase(Height(1))];
+    let header = Arc::make_mut(&mut first.header);
+    header.previous_block_hash = genesis.hash();
+    header.time = genesis.header.time + chrono::Duration::seconds(1);
+    header.merkle_root = first.transactions.iter().map(|tx| tx.hash()).collect();
+    header.commitment_bytes = block::CHAIN_HISTORY_ACTIVATION_RESERVED.into();
+    let first = Arc::new(first);
+    state
+        .clone()
+        .oneshot(zebra_state::Request::CommitCheckpointVerifiedBlock(
+            first.clone().into(),
+        ))
+        .await?;
+    let ReadResponse::ChainInfo(info) = read.clone().oneshot(ReadRequest::ChainInfo).await? else {
+        panic!("chain-info request must return chain info");
+    };
+
     let transaction = block
         .transactions
         .iter()
         .find(|tx| tx.version() == 5 && tx.has_shielded_data())
         .unwrap()
         .clone();
-    block.transactions = vec![coinbase(Height(1)), transaction.clone()];
+    block.transactions = vec![coinbase(Height(2)), transaction.clone()];
     let header = Arc::make_mut(&mut block.header);
-    header.previous_block_hash = genesis.hash();
+    header.previous_block_hash = first.hash();
     header.difficulty_threshold = info.expected_difficulty;
     header.time = info.cur_time.into();
     header.merkle_root = block.transactions.iter().map(|tx| tx.hash()).collect();
@@ -2102,9 +2119,7 @@ async fn compact_reconstruction_screening_and_authentication() -> Result<(), Box
                 .chain_history_root
                 .unwrap_or(block::CHAIN_HISTORY_ACTIVATION_RESERVED.into()),
             &block.auth_data_root(),
-            &zebra_chain::block::fat_pointer_history::crosslink(
-                &zebra_chain::block::fat_pointer_history::History::new(zebra_chain::block::fat_pointer_history::Layer::Pow).root(),
-            ),
+            &[0; 32],
         ))
         .into();
     let block = Arc::new(block);
@@ -2126,7 +2141,7 @@ async fn compact_reconstruction_screening_and_authentication() -> Result<(), Box
     let mut malformed = (*compact).clone();
     malformed.prefilled.clear();
     let mut wrong_height = (*compact).clone();
-    wrong_height.prefilled[0].1 = coinbase(Height(2));
+    wrong_height.prefilled[0].1 = coinbase(Height(3));
     let mut wrong_parent = (*compact).clone();
     Arc::make_mut(&mut wrong_parent.header).previous_block_hash = block::Hash([0; 32]);
     let mut wrong_time = (*compact).clone();
