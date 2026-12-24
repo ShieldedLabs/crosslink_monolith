@@ -8,7 +8,12 @@ or skip. Skipping does not replace an earlier judgement. Counts show distinct
 humans with current substantive judgements. Disagreement counts as coverage.
 Uncertainty and skipped questions do not confer coverage.
 
-From `dev`, start an agent-guided session with committed review inputs.
+The agent begins by asking for review style, breadth or topic, aspects and a question
+count or time budget. It offers to resume saved drafts. It waits for those choices
+before starting questions. The Human reviews page provides a prompt you can copy into
+your coding agent.
+
+From `dev`, start the chosen agent-guided session with committed review inputs.
 
 ```sh
 python3 -B formal/tools/human_review.py start --reviewer YOUR_GITHUB_USERNAME --mode overview --count 5

@@ -13,11 +13,22 @@ Fetch `origin/dev`, inspect local changes and incorporate remote updates without
 any work. Keep the exact reviewed commit in the session. Use `dev` throughout the review.
 Preserve all unrelated edits and stage only the review files when publishing.
 
-Translate the human's request into a short session. `overview` covers high-level outcomes
+Begin every invocation by asking the human to choose the session before creating a draft
+or presenting a property question. Offer a short set of multiple-choice questions with
+custom answers. Ask whether they want a broad overview, a deep dive into a property or
+topic, a random sample, or a focus on gaps, stale reviews or disagreements. Ask which
+aspects they want to examine (intent, ZIP, specification, correspondence, or a mixture),
+and how many questions or how much time they have. For a deep dive, ask for the topic.
+If they give a time budget, propose a question count and explain that they can stop early.
+Use preferences already supplied in the invocation, and ask only for the missing choices.
+Offer "suggest a session" when they want guidance. Wait for their answer before starting.
+When drafts exist, also offer to resume one or start a new session. Preserve saved answers.
+
+Translate the human's choices into a short session. `overview` covers high-level outcomes
 across categories. `deep` follows a property or topic into its assumptions, prerequisites,
 formal statements and evidence. `scatter` selects a reproducible random sample. `gaps`,
 `stale` and `disagreements` target the corresponding review needs. Offer a modest default
-of five questions when the human gives no time or scope preference. The reviewer can stop
+of five questions as an option in the opening choices. The reviewer can stop
 at any point. There are no mandatory review counts or approval thresholds.
 
 For example, start with
