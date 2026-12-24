@@ -16,6 +16,7 @@ test ! -e "$flat/formal/.lake/leap"
 (cd "$root" && sha256sum --quiet -c "$here/inputs.sha256")
 python3 -B "$here/project_quorum.py" "$root" "$work/quorum-projection" | tee "$work/quorum-projection.log"
 python3 -B "$here/project_reader.py" "$root" "$work/reader-projection" | tee "$work/reader-projection.log"
+python3 -B "$here/project_keyed.py" "$root" "$work/keyed-projection" | tee "$work/keyed-projection.log"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
 export ELAN_TOOLCHAIN LEAN_NUM_THREADS=4 LAKE_ARTIFACT_CACHE=false
 ELAN_TOOLCHAIN=$(<"$flat/formal/lean-toolchain")
@@ -26,15 +27,17 @@ LEAN_PATH="$work/formal:$(cd "$flat/formal" && "$bin/lake" env printenv LEAN_PAT
 [[ $LEAN_PATH != *'/.lake/leap/'* ]]
 ulimit -c 0
 mkdir "$work/formal"
-cp -r "$here/Quorum" "$here/Reader" "$work/formal/"
-cp "$here"/{FullBound,FullQuorum,FullSwitch,FullNeighbours,QuorumBorrow,QuorumAdd,QuorumRows,QuorumEntry,FullTranscript,FullUpperBinding,ReaderSlots,ReaderFrame,ReaderSqueeze,ReaderBytes,FullChildAudit}.lean \
+cp -r "$here/Quorum" "$here/Reader" "$here/Keyed" "$work/formal/"
+cp "$here"/{FullBound,FullQuorum,FullSwitch,FullNeighbours,QuorumBorrow,QuorumAdd,QuorumRows,QuorumEntry,FullTranscript,FullUpperBinding,ReaderSlots,ReaderFrame,ReaderSqueeze,ReaderBytes,KeyedIo,KeyedLoop,KeyedSchedule,KeyedEncoding,KeyedCorrespondence,FullChildAudit}.lean \
     "$work/formal/"
 cd "$work/formal"
 find . -name '*.lean' -type f -print0 | sort -z | xargs -0 sha256sum > "$work/model.sha256"
 modules=(Quorum/TypesExternal Quorum/Types Quorum/FunsExternal Quorum/Funs
     FullQuorum QuorumBorrow QuorumAdd QuorumRows QuorumEntry FullBound FullSwitch FullNeighbours
     FullTranscript FullUpperBinding Reader/TypesExternal Reader/Types Reader/FunsExternal
-    Reader/Funs ReaderSlots ReaderFrame ReaderSqueeze ReaderBytes)
+    Reader/Funs ReaderSlots ReaderFrame ReaderSqueeze ReaderBytes
+    Keyed/TypesExternal Keyed/Types Keyed/FunsExternal Keyed/Funs KeyedIo KeyedLoop
+    KeyedSchedule KeyedEncoding KeyedCorrespondence)
 "$bin/lean" --version
 for m in "${modules[@]}"; do
     echo "Building $m"

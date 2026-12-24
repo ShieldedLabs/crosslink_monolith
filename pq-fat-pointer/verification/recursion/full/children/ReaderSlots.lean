@@ -9,7 +9,8 @@ open RustFullQuorum (found)
 set_option maxHeartbeats 1800000
 set_option maxRecDepth 2500
 
-abbrev Slots := core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Slot)
+abbrev Enumerated (α : Type) := core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter α)
+abbrev Slots := Enumerated Slot
 abbrev iterSlots := core.iter.traits.iterator.IteratorSliceIter Slot
 
 def block (b : Blocks) (i : Fin 3) : Block :=
@@ -61,33 +62,33 @@ theorem setSlot_exact (b : Blocks) (j start stop : Usize) (slot : Slot)
     rfl
 
 /-- Every successful iteration uses the next original pending slot. -/
-theorem nextSlot (it : Slots) (inRange : it.iter.i < it.iter.slice.val.length)
+theorem nextElem {α : Type} (it : Enumerated α) (inRange : it.iter.i < it.iter.slice.val.length)
     (count : it.count.val = it.iter.i) :
     ∃ next,
-      core.iter.adapters.enumerate.IteratorEnumerate.next iterSlots it =
+      core.iter.adapters.enumerate.IteratorEnumerate.next (core.iter.traits.iterator.IteratorSliceIter α) it =
         ok (some (it.count,it.iter.slice.val[it.iter.i]),next) ∧
       next.iter.slice = it.iter.slice ∧ next.iter.i = it.iter.i+1 ∧
       next.count.val = it.count.val+1 := by
   let more := { it.iter with i := it.iter.i+1 }
   have pos : it.iter.i < it.iter.slice.len := by simpa using inRange
-  have rd : iterSlots.next it.iter ⦃ (r : Option Slot × core.slice.iter.Iter Slot) =>
+  have rd : (core.iter.traits.iterator.IteratorSliceIter α).next it.iter ⦃ (r : Option α × core.slice.iter.Iter α) =>
       r.1 = some it.iter.slice.val[it.iter.i] ∧ r.2 = more ⦄ := by
     change core.slice.iter.IteratorSliceIter.next it.iter ⦃ r => _ ⦄
     rw [core.slice.iter.IteratorSliceIter.next,dite_eq_left pos,spec_ok]
     exact ⟨rfl,rfl⟩
   obtain ⟨⟨o,next⟩,run,result,rest,index⟩ := found
-    (core.iter.adapters.enumerate.IteratorEnumerate.next_some_spec iterSlots it _ more rd (by scalar_tac))
+    (core.iter.adapters.enumerate.IteratorEnumerate.next_some_spec (core.iter.traits.iterator.IteratorSliceIter α) it _ more rd (by scalar_tac))
   exact ⟨next,result ▸ run,by rw [rest],by rw [rest],index⟩
 
-theorem noSlot (it : Slots) (done : it.iter.slice.val.length ≤ it.iter.i) :
-    ∃ next, core.iter.adapters.enumerate.IteratorEnumerate.next iterSlots it = ok (none,next) := by
+theorem noElem {α : Type} (it : Enumerated α) (done : it.iter.slice.val.length ≤ it.iter.i) :
+    ∃ next, core.iter.adapters.enumerate.IteratorEnumerate.next (core.iter.traits.iterator.IteratorSliceIter α) it = ok (none,next) := by
   have stop : ¬it.iter.i < it.iter.slice.len := by scalar_tac
-  have rd : iterSlots.next it.iter ⦃ r => r.1 = none ∧ r.2 = it.iter ⦄ := by
+  have rd : (core.iter.traits.iterator.IteratorSliceIter α).next it.iter ⦃ r => r.1 = none ∧ r.2 = it.iter ⦄ := by
     change core.slice.iter.IteratorSliceIter.next it.iter ⦃ r => _ ⦄
     rw [core.slice.iter.IteratorSliceIter.next,dite_eq_right stop,spec_ok]
     exact ⟨rfl,rfl⟩
   obtain ⟨⟨o,next⟩,run,result⟩ := found
-    (core.iter.adapters.enumerate.IteratorEnumerate.next_none_spec iterSlots it it.iter rd)
+    (core.iter.adapters.enumerate.IteratorEnumerate.next_none_spec (core.iter.traits.iterator.IteratorSliceIter α) it it.iter rd)
   exact ⟨next,result.1 ▸ run⟩
 
 
@@ -103,7 +104,7 @@ theorem loopStep (it : Slots) (b : Blocks)
       (stop : Usize).val = start.val+4 ∧
       setSlot b j start stop it.iter.slice.val[it.iter.i] = ok out ∧
       Reader.squeeze_loop it b = Reader.squeeze_loop next out := by
-  obtain ⟨next,read,src,pos,cnt⟩ := nextSlot it index count
+  obtain ⟨next,read,src,pos,cnt⟩ := nextElem it index count
   obtain ⟨one,add,oneVal⟩ := found
     (Usize.add_spec (x := it.count) (y := 1#usize) (by scalar_tac))
   have oneEq : one.val = it.iter.i+1 := by scalar_tac
@@ -138,7 +139,7 @@ theorem loopStep (it : Slots) (b : Blocks)
 
 theorem loopDone (it : Slots) (b : Blocks) (done : it.iter.slice.val.length ≤ it.iter.i) :
     Reader.squeeze_loop it b = ok b := by
-  obtain ⟨next,get⟩ := noSlot it done
+  obtain ⟨next,get⟩ := noElem it done
   rw [Reader.squeeze_loop,get,bind_ok]
   rfl
 

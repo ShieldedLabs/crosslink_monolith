@@ -4,6 +4,7 @@ import FullNeighbours
 import QuorumEntry
 import ReaderBytes
 import FullUpperBinding
+import KeyedCorrespondence
 
 #print axioms NamedRoster.Recursion.Capacity.bound
 #print axioms NamedRoster.Recursion.Capacity.tape_budget
@@ -36,3 +37,14 @@ import FullUpperBinding
 #print axioms Compact.Full.Upper.no_alias
 #print axioms Compact.Full.Upper.child_bands
 #print axioms Compact.Full.Upper.bind_upper
+
+#print axioms RustFullKeyed.call_exact
+#print axioms RustFullKeyed.control64
+#print axioms RustFullKeyed.flags_exact
+#print axioms RustFullKeyed.keyed_loop_exact
+#print axioms RustFullKeyed.keyed_exact
+#print axioms RustFullKeyed.hashBlocks_chunk
+#print axioms RustFullKeyed.key_words_bytes
+#print axioms RustFullKeyed.write_load_key
+#print axioms RustFullKeyed.keyed_agrees
+#print axioms RustFullKeyed.child_squeeze

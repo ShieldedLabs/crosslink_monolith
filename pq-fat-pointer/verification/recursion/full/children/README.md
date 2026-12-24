@@ -7,9 +7,9 @@ the target acceptance decision for each child.
 | Requirement | Evidence |
 | --- | --- |
 | REC-01 · Strict quorum for the child's own bitmap | [Extracted quorum correspondence](QuorumEntry.lean) covers all rosters of up to 1,024 seats, with full 64-bit stake weights, including zero stake and exactly two thirds. [Arithmetic](FullQuorum.lean) proves the 74-bit accumulators, their capacity and the terminal 75-bit borrow. |
-| REC-09 · Child transcript squeeze | [Extracted squeeze](ReaderSqueeze.lean) proves initialization, every slot write, exact block count and order, the step key, both output halves and a cleared pending queue. [Byte correspondence](ReaderBytes.lean) matches the independent transcript frame, given the keyed gate's output contract. [Transcript model](FullTranscript.lean) also checks rollover, digest observations, the submitted nonce gate and first-query reuse. |
-| REC-11 · BLAKE3 output binding | [Upper output model](FullUpperBinding.lean) proves disjoint four-word allocations and the projection and accumulation identity, with repeated indices included. |
+| REC-09 · Child transcript squeeze | [Extracted squeeze](ReaderSqueeze.lean) proves initialization, every slot write, exact block count and order, the step key, both output halves and a cleared pending queue. [Byte correspondence](ReaderBytes.lean) matches the independent transcript frame, given the keyed gate's output contract. [Keyed hash correspondence](KeyedCorrespondence.lean) connects that contract to the extracted hash scheduler and exact 14-word gate input, and passes the remaining functional premise to the emitted full-output compression gate. [Transcript model](FullTranscript.lean) also checks rollover, digest observations, the submitted nonce gate and first-query reuse. |
 | REC-10 · Preserve repeated queries and row order | [Switches](FullSwitch.lean) prove that a Boolean switch permutes its two wires, keeps one output per occurrence and restores order when the switches run backwards. [Adjacent queries](FullNeighbours.lean) prove that an equal parent address requires equal ordered hash inputs, and an equal full address requires equal leaf words. |
+| REC-11 · BLAKE3 output binding | [Upper output model](FullUpperBinding.lean) proves disjoint four-word allocations and the projection and accumulation identity, with repeated indices included. |
 | REC-13 · Standalone child size | [Byte accounting](FullBound.lean) bounds the modeled named-roster child by 569,980 bytes for every supported shape, even charging each occurrence a full authentication path. This covers the 88-byte roster rows, 80-byte hints, front reads and Merkle paths. The figure is a child budget. |
 
 The quorum model uses the exact source-projected roster loops. The
@@ -29,6 +29,14 @@ not model inclusive slice end indices. The keyed operation is an
 explicit interface. The byte theorem checks the exact frame, even when
 padding crosses a block boundary, and derives the expected output
 halves when the interface satisfies the independent BLAKE3 result.
+The keyed hash projection keeps the input words, call order, and
+original flag calculation. It uses equivalent inequalities for the
+inclusive length test and the narrow value of each wire. The checked
+call layout is four chaining words, eight message words, one counter,
+then byte count and flags. The proof covers every supported nonempty
+frame, both output halves, and the BLAKE3 result conditional on the
+underlying compression gate's functional correspondence. That final
+gate premise still needs a link to the emitted constraints.
 The observation, nonce and cache models still need their own Rust
 correspondence. The upper output identity still needs a link to actual
 allocated offsets in the emitted circuit.
@@ -49,7 +57,7 @@ with `--reduction`.
 bash check.sh /absolute/stock-flat-reduction /absolute/new-child-audit
 ```
 
-This regenerates the quorum and squeeze projections with pinned Charon and Aeneas,
+This regenerates the quorum, squeeze and keyed hash projections with pinned Charon and Aeneas,
 rebuilds the local Lean modules, and freshly replays the entire audit
 closure in the official kernel. The production source pins, projected
 modules, source digests and audit log identify what was checked.
