@@ -119,6 +119,12 @@ def actions():
         replay("Actions", [dict(r, accepted=not r["accepted"])], label, fault=True)
 
     fault("Fresh bond unbonds", "Unbond", lambda r: r["height"] == r["bond"]["created"])
+    unsigned = deepcopy(next(r for r in rows
+                             if r["action"]["kind"] == "ConvertFinalizerReward" and r["accepted"]))
+    unsigned["action"]["conversionSigned"] = False
+    replay("Actions", [unsigned], "Ignore conversion signature", fault=True)
+    fault("Ignore conversion predecessor", "ConvertFinalizerReward",
+          lambda r: r["action"]["conversionNames"] != r["action"]["conversionExpected"])
     fault("Conversion overdraw", "ConvertFinalizerReward", lambda r: r["action"]["amount"] > r["bank"])
     fault("Ignore previous redelegate", "Redelegate", lambda r: r["action"]["spends"] != r["bond"]["tx"])
     fault("Ignore source", "Redelegate", lambda r: r["action"]["source"] != r["bond"]["target"]

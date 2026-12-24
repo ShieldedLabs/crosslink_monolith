@@ -32,6 +32,22 @@ pub fn validate_bonds(
     let mut in_block = InBlockBonds::default();
     for (index, (transaction, transaction_hash)) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()).enumerate() {
         if let Some(staking_action) = transaction.staking_action() {
+            if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
+                this_finalizer, amount_zats, last_conversion, finalizer_signature, ..
+            } = &staking_action {
+                network_trace::staking::record(|| {
+                    let expected = in_block.last_conversions.get(this_finalizer).copied()
+                        .unwrap_or_else(|| last_reward_conversion(this_finalizer, Some(non_finalized_chain), finalized_state));
+                    let published = in_block.published_hot_key(this_finalizer, non_finalized_chain, finalized_state);
+                    let signed = published.as_ref().is_some_and(|key|
+                        zcash_primitives::bft::verify_finalizer_reward_conversion(
+                            &key.hot_key, &non_finalized_chain.network().genesis_hash().0, *this_finalizer,
+                            &staking_action.bond_key(), *amount_zats, *last_conversion,
+                            finalizer_signature));
+                    format!("Conversion {} {} {last_conversion} {expected} {signed}",
+                        semantically_verified.hash, TxId::from(*transaction_hash))
+                });
+            }
             let result = in_block.apply(&staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state);
             network_trace::staking::record(|| {
                 let block = semantically_verified;

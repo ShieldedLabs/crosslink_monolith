@@ -31,7 +31,10 @@ def observation(ledger, b, a, bond, bank):
                   created=bond.created if bond else 0,
                   unbonded=int(bond.status[1:]) if bond and bond.status.startswith("U") else 0),
         action=dict(kind=a.kind, amount=rank(a.amount), source=a.source, spends=a.spends,
-                    powerOfTen=a.amount in {10**i for i in range(20)}),
+                    powerOfTen=a.amount in {10**i for i in range(20)},
+                    conversionNames=a.conversion[0] if a.conversion else "-",
+                    conversionExpected=a.conversion[1] if a.conversion else "-",
+                    conversionSigned=a.conversion[2] if a.conversion else False),
         accepted=a.accepted,
     )
 
@@ -125,6 +128,7 @@ def ledger_rows(ledger):
     rows = []
     burns = []
     committed_pools = {}
+    conversions = {}
     empty = Balance({}, {}, (0, 0, 0))
     for b in ledger.blocks.values():
         parent = empty if b.height == 1 else ledger.blocks[b.parent].paid
@@ -138,11 +142,18 @@ def ledger_rows(ledger):
         elif not matches(b.before, parent.bonds, parent.banks, parent.pools):
             raise ValueError(f"{b.hash}: input ledger differs from its parent")
         bonds, banks, pools = b.before.bonds.copy(), b.before.banks.copy(), list(b.before.pools)
+        latest = conversions.get(b.parent, {}).copy()
         for a in b.actions:
+            if a.kind == "ConvertFinalizerReward":
+                if a.conversion is None or a.conversion[1] != latest.get(a.target, "0" * 64):
+                    raise ValueError("conversion predecessor differs from branch history")
             if a.kind != "PublishHotKey":
                 rows.append(observation(ledger, b, a, bonds.get(a.key), banks.get(a.target, 0)))
             if a.accepted:
                 apply(a, bonds, banks, pools)
+                if a.kind == "ConvertFinalizerReward":
+                    latest[a.target] = a.tx
+        conversions[b.hash] = latest
         if b.after is not None and not matches(b.after, bonds, banks, pools):
             raise ValueError(f"{b.hash}: wrong post-action balances, bond metadata or pools")
         if b.paid is not None:

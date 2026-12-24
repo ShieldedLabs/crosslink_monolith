@@ -1623,7 +1623,7 @@ actions on its own branch. A withdrawal uses the parent chain’s finality candi
 Changing the node’s local fin must never change any of these results."""
 assumptions = [
     "The paired nodes use the same network parameters. A hash identifies the entire TFC or block and its ancestry.",
-    "The captures start at genesis. The harness supplies authorized staking actions and valid transaction amounts.",
+    "The captures start at genesis. Conversion signature validity uses the production cryptographic verifier; the checker independently reconstructs each branch’s preceding conversions.",
 ]
 proof = """
 Compare two local markers for the same consensus input. Replay one paired roster
@@ -1632,8 +1632,10 @@ Check the four clauses separately against the roster and ledger specifications t
 detect cases where both nodes agree on a wrong result."""
 limitation = """
 Output equality cannot detect an unused read of fin. The pairs cover successful
-admissions. Separate scenarios cover rejections, slash burns and stalls. The v2
-node has no hot-key rotation. Legacy payouts have conservation checks only."""
+admissions. Separate scenarios cover rejections, slash burns and stalls. Conversion
+authorization records the predecessor and signature verdict before applying the action.
+The replay does not independently implement signature verification or hot-key selection.
+Legacy payouts have conservation checks only."""
 [property.rule]
 id = "S2"
 kind = "invariant"

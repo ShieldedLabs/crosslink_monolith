@@ -1217,3 +1217,13 @@ change, and reset it on database deletion. After opening the gate, show
 established and newly verified finality during stalls, disconnection and
 catch-up with sync and freshness indicators. The current draft and TLA+ model
 use the timestamp of fin. The exact PoW freshness threshold remains open."""
+
+[FC-S019]
+explanation = """
+Two nodes checking the same block must agree even if their local finalized markers differ.
+Use the block's own branch for staking balances and the predecessor of each reward
+conversion. A conversion needs enough rewards, a fresh bond key and authorization by
+the current hot key naming that branch's preceding conversion. The replay reconstructs
+predecessors independently from accepted transactions, including earlier transactions
+in the same block. Signature validity comes from the production verifier; the model
+checks the surrounding authorization and balance conditions."""

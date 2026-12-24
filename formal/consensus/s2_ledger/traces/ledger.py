@@ -1,6 +1,6 @@
 """Join contextual staking results to the writer's tree, including losing branches."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 import sys
@@ -100,6 +100,7 @@ class Action:
     spends: str
     candidate: str
     accepted: bool
+    conversion: tuple | None = None
 
     @classmethod
     def parse(cls, fields):
@@ -149,9 +150,18 @@ class Block:
     def observe(self, rows):
         for index, tx in self.order:
             tag, *fields = next(rows).split()
+            authorization = None
+            if tag == "Conversion":
+                block, conversion_tx, names, expected, signed = fields
+                if (identity(block), identity(conversion_tx)) != (self.hash, tx):
+                    raise ValueError("conversion authorization identity mismatch")
+                authorization = (identity(names), identity(expected), boolean(signed))
+                tag, *fields = next(rows).split()
             if tag != "Action":
                 raise ValueError("missing contextual check")
-            a = Action.parse(fields)
+            a = replace(Action.parse(fields), conversion=authorization)
+            if (a.kind == "ConvertFinalizerReward") != (authorization is not None):
+                raise ValueError("missing or misplaced conversion authorization")
             if (a.block, a.parent, a.height, a.index, a.tx) != (self.hash, self.parent, self.height, index, tx):
                 raise ValueError("action does not match the submitted block")
             self.actions.append(a)
@@ -190,7 +200,7 @@ class Ledger:
                 self.cited[child] = cited
                 self.commits[child] = event
 
-        if not staking.startswith("Staking 1\n") or not staking.endswith("\n"):
+        if not staking.startswith("Staking 2\n") or not staking.endswith("\n"):
             raise ValueError("invalid or truncated staking trace")
         self.blocks = {}
         rows = iter(staking.splitlines()[1:])
