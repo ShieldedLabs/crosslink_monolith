@@ -7,7 +7,10 @@ python3 -B -m unittest discover -s . -p 'test_*.py' -v
 python3 -B measure.py synthetic.jsonl
 ```
 
-Input is UTF-8 JSON Lines. The first record is `start` with integer `t_ns`,
+Input is UTF-8 JSON Lines. All numeric input fields are unsigned 64-bit
+integers (booleans do not count as integers); per-second rates and
+across-run means are approximate floating-point summaries, never bounds.
+The first record is `start` with integer `t_ns`,
 boolean `synthetic`, and nonempty `source`; the last is `end` with a later
 `t_ns`. Timestamps are nondecreasing nanoseconds on **one monotonic clock**.
 Equal timestamps retain file order. The explicit start and end bound every

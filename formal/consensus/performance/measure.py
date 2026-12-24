@@ -17,6 +17,7 @@ BLOCK_PAIRS = (("block_seen", "block_decided"), ("block_seen", "block_fin"),
                ("block_decided", "block_fin"))
 COUNTERS = ("cpu_ns", "rx_bytes", "tx_bytes")
 GAUGES = ("rss_bytes",)
+MAX_U64 = (1 << 64) - 1
 WORKLOAD_FIELDS = ("roster_size", "arrival_milli_per_s", "outage_ns",
                    "bandwidth_bytes_per_s", "competing_milli_per_s",
                    "starting_gap_blocks")
@@ -52,8 +53,8 @@ def nonfinite(_value):
 
 def integer(row, key):
     value = row.get(key)
-    if type(value) is not int or value < 0:
-        raise ValueError(f"{key} must be a nonnegative integer")
+    if type(value) is not int or not 0 <= value <= MAX_U64:
+        raise ValueError(f"{key} must be an unsigned 64-bit integer")
     return value
 
 
