@@ -115,6 +115,7 @@ pub mod keys {
     pub const KEY_RIGHTSHIFT: u32 = 54;
     pub const KEY_LEFTALT: u32   = 56;
     pub const KEY_SPACE: u32     = 57;
+    pub const KEY_F10: u32       = 68;
     pub const KEY_F3: u32        = 61;
     pub const KEY_F4: u32        = 62;
     pub const KEY_F5: u32        = 63;
@@ -133,6 +134,7 @@ pub mod keys {
     pub const KEY_DELETE: u32    = 111;
     pub const KEY_LEFTMETA: u32  = 125;
     pub const KEY_RIGHTMETA: u32 = 126;
+    pub const KEY_MENU: u32      = 127;
 }
 
 /// The shape the pointer should take over a widget. softer_gui can hide the

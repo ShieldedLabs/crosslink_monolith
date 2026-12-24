@@ -355,6 +355,9 @@ impl TextEdit {
         self.open = kind != StepKind::Other;
     }
 
+    pub fn can_undo(&self) -> bool { self.done > 0 }
+    pub fn can_redo(&self) -> bool { self.done < self.steps.len() }
+
     pub fn undo(&mut self) {
         self.open = false;
         if self.done == 0 { return; }

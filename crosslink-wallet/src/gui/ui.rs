@@ -11,6 +11,7 @@ use std::net::Shutdown;
 use std::thread::current;
 use std::{hash::Hash};
 use crate::gui::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon};
+use crate::gui::native;
 use crate::gui::text_edit::{key_action, Action, Motion, TextEdit, TextInput, PLATFORM};
 use clay_layout as clay;
 use clay::{Clay, Declaration};
@@ -1044,6 +1045,42 @@ impl Context {
                 field.goal_x = None;
             }
 
+            // A right click outside the selection puts the caret there first; in it, or from the
+            // keyboard, the selection stays. A script has no window for a menu to belong to.
+            let right_click = self.hovered(id);
+            if right_click && input.mouse_pressed(BTN_RIGHT) {
+                self.nav_id = id.id;
+                self.nav_enable = true;
+                let (x, y) = (mouse.0 as f32, mouse.1 as f32);
+                let (lo, hi) = field.edit.range();
+                let on = field.offset_at(draw, x, y, true);
+                if on < lo || on >= hi {
+                    let at = field.offset_at(draw, x, y, false);
+                    field.edit.select(at, at);
+                    field.goal_x = None;
+                }
+            }
+            if self.real_window && self.nav_id == id.id {
+                let by_key = input.key_released(KEY_MENU) || input.mods().shift && input.key_pressed(KEY_F10);
+                if by_key || right_click && input.mouse_released(BTN_RIGHT) {
+                    let at = if by_key { field.caret_at(draw) } else { mouse };
+                    let selection = field.edit.anchor != field.edit.caret;
+                    let copies = field.edit.selected().is_some();
+                    let action = native::text_menu(at, &[
+                        ("Undo\tCtrl+Z", field.edit.can_undo(), Action::Undo),
+                        ("Redo\tCtrl+Y", field.edit.can_redo(), Action::Redo),
+                        native::SEPARATOR,
+                        ("Cut\tCtrl+X", copies, Action::Cut),
+                        ("Copy\tCtrl+C", copies, Action::Copy),
+                        ("Paste\tCtrl+V", native::clipboard_has_text(), Action::Paste),
+                        ("Delete\tDel", selection, Action::Delete(Motion::CharRight)),
+                        native::SEPARATOR,
+                        ("Select all\tCtrl+A", !field.edit.text.is_empty(), Action::SelectAll),
+                    ]);
+                    if let Some(action) = action { field.act(action, input, draw, accepts); }
+                }
+            }
+
             if self.nav_id == id.id {
                 for typed in &input.typed { field.take(*typed, input, draw, accepts); }
                 let caret = (id.id, field.edit.caret, field.edit.text.len());
@@ -1412,6 +1449,13 @@ impl TextboxState {
         let width = |stop: usize| draw.measure_text_line(self.font, self.h, &self.edit.text[start..stop]);
         let right = stops[1..].partition_point(|stop| width(*stop) <= x) + 1;
         if on || right == stops.len() || 2.0 * x < width(stops[right - 1]) + width(stops[right]) { stops[right - 1] } else { stops[right] }
+    }
+
+    /// The foot of the caret on screen, for a menu to open at.
+    fn caret_at(&self, draw: &DrawCtx) -> (isize, isize) {
+        let Some(row) = self.rows.get(self.row()) else { return self.clicked_pos };
+        let before = self.edit.text.get(row.start..self.edit.caret).unwrap_or("");
+        ((row.x + draw.measure_text_line(self.font, self.h, before)) as isize, (row.y + self.h) as isize)
     }
 
     /// The line the caret is on.
