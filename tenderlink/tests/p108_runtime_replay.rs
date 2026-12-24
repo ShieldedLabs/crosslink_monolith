@@ -252,10 +252,8 @@ async fn script() -> (Vec<Observation>, Vec<&'static str>, Vec<Vec<u8>>) {
     let mut observations = vec![];
     // Pass 1: boot, schedule first acquisition, poll it pending, checkpoint
     // and expose a persisted public snapshot. No timers or packets fire.
-    observations.push(match view_rx.recv_timeout(DEADLINE) {
-        Ok(view) => view,
-        Err(error) => panic!("boot snapshot {error}; runtime: {:?}", task.await),
-    });
+    // The runtime is long-lived: awaiting it after a timeout could hang the test.
+    observations.push(view_rx.recv_timeout(DEADLINE).expect("boot snapshot"));
     assert_eq!(
         (
             observations[0].height,
