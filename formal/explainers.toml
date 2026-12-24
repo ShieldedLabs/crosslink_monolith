@@ -883,8 +883,12 @@ timers keep advancing. But a useful packet cannot be served if it is dropped
 before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
 plausible status first, filling the queue before another peer's status arrives.
 The TLA model confirms an infinite starvation schedule despite fair processing;
-its successful case explicitly assumes a reserved admission opportunity. This
-does not establish starvation under the node's default limits or prove a remedy.
+its successful case explicitly assumes a reserved admission opportunity. At
+default limits, one busy peer cannot fill the entire queue, but eight separate
+unauthenticated sessions can. A regression first demonstrated that pressure;
+the transport and runtime inboxes now admit one status from an authenticated finalizer
+by reclaiming an unauthenticated control tail when the finalizer has no queued message. This
+is a selected recovery opportunity, not a general service bound.
 Churn, intermittent eligibility and end-to-end wait bounds remain open."""
 
 [P-106]
@@ -927,7 +931,10 @@ Malformed packets can consume a queue reservation before the decoder gets a
 turn. A regression showed that fake status records and an unknown tag could
 occupy a tiny control queue ahead of a valid status. Ingress now rejects
 impossible tags and wrong lengths or versions for fixed-size controls before queueing.
-Variable-size records still need a fuller admission and fairness argument.
+An authenticated finalizer status can now reclaim one unauthenticated control
+at both transport and runtime inboxes under the bounded queues' default limits.
+Variable-size records and competition
+among authenticated peers still need a fuller admission and fairness argument.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup

@@ -4418,13 +4418,18 @@ A Rust test covers round-robin peer/class service with a saturated fixed peer se
 processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
 that fair service cannot save an honest status repeatedly dropped at admission when busy
 same-class records arrive first. The positive TLA case assumes an honest admission
-opportunity; that policy is not yet implemented or proved for production limits.
+opportunity. Default-budget Rust regressions now check one such opportunity at both
+transport and runtime inboxes: an authenticated finalizer with no queued message can
+reclaim one control tail from an unauthenticated session for a status. A stale session
+or malformed status does not get transport priority. The two-authenticated-peer tiny-budget
+counterexample remains. This does not prove general admission fairness.
 General bounded fairness under churn, cache completions, intermittent eligibility,
 admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [candidate.artifacts]
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
+"Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
 "Admission model check" = "formal/consensus/admission/check.py"
 
@@ -4482,10 +4487,11 @@ with enough headroom to avoid repeated stop and resume cycles. Before resuming
 consensus-critical work, verify the applicable durable signing history, locks, consensus
 state and finality state. Recovery must honor permanent protocol stops."""
 limitation = """
-An ingress regression now rejects unknown tags and malformed fixed-size control records
-before they occupy the runtime's bounded control queue. Existing saturation tests cover
-selected fixed peers and classes. Identity-wide budgets, end-to-end deadlines, variable-size
-record admission, overload recovery and general service bounds remain open."""
+Ingress rejects unknown tags and malformed fixed-size controls before runtime queueing.
+Regressions check that one authenticated finalizer status can displace one queued
+unauthenticated control at transport and runtime when its peer queue is empty. Existing saturation
+tests cover selected fixed peers and classes. Identity-wide budgets, end-to-end deadlines,
+variable-size admission, overload recovery and general service bounds remain open."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
