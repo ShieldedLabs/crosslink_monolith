@@ -425,11 +425,12 @@ A higher target on a sibling branch fails both checks. C1 compares TFC identitie
 when two TFCs have the same snapshot. C4 compares snapshots, excluding the confirmation
 headers above them.
 
-The [node scenario](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2325) validates two
+The [node scenario](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2209) validates two
 siblings, decides one and attempts to cite the other. Zebra resolves pointers against
 one append-only chain. Rank orders its members, but tells us nothing about an unknown
-sibling. The gate defers that citation. [Synthetic histories](traces/test_ancestry.py)
-exercise both branches as known targets and reject a switch between them.
+sibling. The commitment check holds that citation pending before the gate.
+[Synthetic histories](traces/test_ancestry.py) exercise both branches as known targets
+and reject a switch between them.
 
 Set `ANCESTRY_TRACE` to a nonexistent file in a writable directory. Capture one fresh
 node lifetime from genesis with all validations and publications, without a restart.
@@ -446,8 +447,15 @@ Decide tfc parentTFC snapshot
 
 A dash denotes absence. A question mark denotes an unavailable parent header at a deferred
 gate. The harness checks `Accept`, `Reject` and `Defer` against the submitted instructions.
-TLC checks successful validations and publications. An absent rejection cannot establish
-that the node saw an invalid candidate.
+The commitment check precedes the ancestry gate: in this scenario the two invalid
+pointer histories are rejected there, and the unresolved sibling is held pending
+there, so none produces a `Gate` row. The contract requires ordered, hash-matched
+commitment rejection messages for both invalid blocks and a passing, completed
+harness instruction for the pending block; it still matches every positive gate,
+TFC check and publication. The pending outcome is **not** a gate observation, and
+this capture cannot show how that sibling would be judged at the later gate.
+TLC checks successful validations and publications. An absent rejection without
+independent pre-gate evidence cannot establish that the node saw an invalid candidate.
 
 ```sh
 python3 -B formal/fork_choice/traces/replay.py "$ANCESTRY_TRACE" --rule C1
