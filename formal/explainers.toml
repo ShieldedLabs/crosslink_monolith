@@ -919,6 +919,12 @@ After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
 A memory bound alone leaves this question open.
 
+Malformed packets can consume a queue reservation before the decoder gets a
+turn. A regression showed that fake status records and an unknown tag could
+occupy a tiny control queue ahead of a valid status. Ingress now rejects
+impossible tags and wrong lengths or versions for fixed-size controls before queueing.
+Variable-size records still need a fuller admission and fairness argument.
+
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup
 finishes. A timeout leaves the evidence undetermined. Keep voting deadlines

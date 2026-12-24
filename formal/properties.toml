@@ -4476,10 +4476,16 @@ with enough headroom to avoid repeated stop and resume cycles. Before resuming
 consensus-critical work, verify the applicable durable signing history, locks, consensus
 state and finality state. Recovery must honor permanent protocol stops."""
 limitation = """
-Agreed requirements pending modelling, implementation and verification. Class shares and
-resource limits remain open."""
+An ingress regression now rejects unknown tags and malformed fixed-size control records
+before they occupy the runtime's bounded control queue. Existing saturation tests cover
+selected fixed peers and classes. Identity-wide budgets, end-to-end deadlines, variable-size
+record admission, overload recovery and general service bounds remain open."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
+
+[candidate.artifacts]
+"Runtime ingress admission" = "tenderlink/src/engine/runtime.rs"
+"Transport resource bounds" = "tenderlink/src/transport.rs"
 
 [[candidate]]
 id = "NET-R002"

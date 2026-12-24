@@ -1142,6 +1142,30 @@ struct ReceiveQueue {
     messages: VecDeque<Vec<u8>>,
     usage: ReceiveUsage,
 }
+/// Reject impossible tags and fixed-size controls before they can borrow the
+/// bounded control queue. Variable-size records still receive full decoding
+/// only on their scheduled processing turn.
+fn plausible_received(bytes: &[u8]) -> bool {
+    let Some(&tag) = bytes.first() else {
+        return false;
+    };
+    match tag {
+        wire::STATUS_TAG => {
+            bytes.len() == wire::STATUS_BYTES && bytes.get(1) == Some(&wire::VERSION)
+        }
+        wire::BODY_REQUEST_TAG | wire::BODY_ACK_TAG => {
+            bytes.len() == wire::BODY_CONTROL_BYTES && bytes.get(1) == Some(&wire::VERSION)
+        }
+        wire::HELLO_TAG
+        | wire::FRAME_TAG
+        | wire::OUTLINED_TAG
+        | wire::BODY_RESPONSE_TAG
+        | payload::merkle_wire::HAVE
+        | payload::merkle_wire::WANT
+        | payload::merkle_wire::LEAF => true,
+        _ => false,
+    }
+}
 impl ReceiveQueue {
     fn push(&mut self, bytes: Vec<u8>) {
         self.usage.add(bytes.len());
@@ -1653,6 +1677,12 @@ impl Network {
                 }
                 continue;
             };
+            if !plausible_received(&bytes) {
+                if let Some(metrics) = &config.metrics {
+                    metrics.rejected.record(bytes.len());
+                }
+                continue;
+            }
             self.retain_received(index, bytes, config);
         }
         let completed = self.complete_cached_payloads(engine, config, events)?;
@@ -3378,6 +3408,53 @@ mod tests {
     }
 
     #[test]
+    fn malformed_fixed_controls_cannot_fill_the_control_queue_ahead_of_valid_status() {
+        let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.max_receive_per_tick = 1;
+        network.rx_limit = ReceiveUsage { messages: 2, bytes: 300 };
+        network.rx_peer_limit = network.rx_limit;
+        network.peers[0].member = Some(1);
+        let connection = network.peers[0].address.connection_key();
+        let mut bad_version = vec![0; wire::STATUS_BYTES];
+        bad_version[0] = wire::STATUS_TAG;
+        for bytes in [
+            vec![wire::STATUS_TAG; 120],
+            vec![0; 120],
+            vec![wire::STATUS_TAG; 120],
+            bad_version,
+        ] {
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((connection, bytes));
+        }
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 1,
+            request: None,
+            snapshot: engine.status().unwrap(),
+        })
+        .unwrap();
+        network
+            .pull
+            .received_unreliable_messages
+            .push_back((connection, status));
+        network
+            .receive(
+                &mut engine,
+                &config,
+                &mut events,
+                config.initial_roster[0].pub_key,
+                0,
+            )
+            .unwrap();
+        assert_eq!(network.peers[0].last_sequence, Some(1));
+        assert_eq!(assert_receive_bounds(&network).messages, 0);
+        let metrics = config.metrics.as_ref().unwrap().snapshot();
+        assert_eq!(metrics.rejected.messages, 4);
+        assert_eq!(metrics.scheduler_budget_discarded.messages, 0);
+    }
+
+    #[test]
     fn receive_carry_count_and_byte_caps_reclaim_both_classes_without_copying_fifo_heads() {
         for byte_bound in [false, true] {
             for peer_bound in [false, true] {
@@ -3656,12 +3733,18 @@ mod tests {
         assert_eq!(
             snapshot.rejected,
             MessageCounts {
-                messages: 1,
+                messages: 2,
                 bytes: 0
             }
         );
         assert_eq!(snapshot.scheduler_budget_discarded, MessageCounts::default());
-        assert_eq!(network.rx_usage[0].plus(network.rx_usage[1]), ReceiveUsage { messages: 2, bytes: 200 });
+        assert_eq!(
+            network.rx_usage[0].plus(network.rx_usage[1]),
+            ReceiveUsage {
+                messages: 1,
+                bytes: 200
+            }
+        );
         assert!(network.pull.received_unreliable_messages.is_empty());
         assert_eq!(network.incoming.in_use(), 0);
         for tick in 1..=2 {
