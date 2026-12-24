@@ -1,9 +1,9 @@
 import FirstPassAudit
-import NamedWorkerHandoff
+import NamedWorkerCoverage
 
 open Lean in
 #eval show CoreM Unit from do
-  for decl in [``NamedRoster.Signer.reference_plan, ``NamedRoster.Signer.constructed_schedule,
+  for decl in [``NamedRoster.Signer.dispatch_agrees, ``SignerDispatch.ordered,``NamedRoster.Signer.reference_plan, ``NamedRoster.Signer.constructed_schedule,
       ``NamedRoster.Signer.fold_matches, ``NamedRoster.Signer.batch_corresponds,
       ``NamedRoster.Signer.constructed_batch,
       ``NamedRoster.Signer.checked_coefficients,
@@ -23,3 +23,4 @@ open Lean in
 #print axioms NamedRoster.Signer.link_events
 #print axioms NamedRoster.Signer.link_checked
 #print axioms NamedRoster.Signer.read_links
+#print axioms NamedRoster.Signer.dispatch_agrees

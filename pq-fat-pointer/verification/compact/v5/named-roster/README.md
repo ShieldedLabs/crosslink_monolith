@@ -47,9 +47,10 @@ and callable basis. The [signer certificate](signer/README.md)
 proves the extracted worker against the independent named schedule. The
 joined audit connects the release constructor, per-signer evaluation,
 checked equality-table windows, and the projected link-round reader. It
-uses a sequential model of batch evaluation. The release parallel
-controller and composition of this stage into the complete native
-reduction remain open, including the transport through the compression,
+also proves that the modeled parallel dispatch yields exactly the
+sequential result for every partition, join, permutation and cancellation
+in the reduction contract. Binding that contract to the release Rayon
+entry and composing this stage into the complete native reduction remain open, including the transport through the compression,
 packing, and ring stages and the final opening state.
 
 ## Replay
