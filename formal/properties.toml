@@ -4588,8 +4588,10 @@ from chain freshness so a genuine stall does not keep recovery in an aggressive 
 limitation = """
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
-Configured-peer eviction protection does not imply reserved seed capacity. Capacity,
-rotation, class floors and independent discovery recovery remain conditional models.
+Shared local seed reservations rotate in configured order after each grant. The bounded
+comparison covers two keys with both consumers. Grant timing and fresh packet dispatch
+remain assumptions. Seed capacity reservations, class floors and independent discovery
+recovery remain policy models.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 No fixed deadline follows from eventual independent supply alone.
 Analyze deterministic progress under
@@ -4602,6 +4604,7 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
 "Conditional window risk" = "formal/consensus/admission/RecoveryRisk.lean"
 "Conditional rotation proof" = "formal/consensus/admission/Rotation.lean"

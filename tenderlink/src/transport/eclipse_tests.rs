@@ -566,3 +566,100 @@ fn inbox_status_priority_matches_retention_relation() {
     assert_eq!(outcomes.iter().sum::<usize>(), 10_368);
     assert!(outcomes.iter().all(|&n| n > 0));
 }
+
+#[test]
+fn rotation_preserves_ordinary_positions_and_skips_missing_seeds() {
+    let mut rng = ChaCha20Rng::seed_from_u64(346);
+    let peers = [0, 1, 2, 3, 4].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    let mut rotation: seed_rotation::ConfiguredPeers =
+        [keys[2], keys[0], keys[2], keys[1]].into_iter().collect();
+    let check = |rotation: &seed_rotation::ConfiguredPeers, input: &[usize], expected: &[usize]| {
+        let requests = input.iter().map(|&i| peers[i].clone()).collect();
+        assert!(
+            rotation
+                .order(requests)
+                .iter()
+                .eq(expected.iter().map(|&i| &peers[i]))
+        );
+    };
+    check(&rotation, &[3, 0, 4, 1, 2], &[3, 2, 4, 0, 1]);
+    rotation.granted(&keys[2]);
+    check(&rotation, &[2, 3, 1, 4, 0], &[0, 3, 1, 4, 2]);
+    check(&rotation, &[2, 3, 1], &[1, 3, 2]);
+    rotation.granted(&keys[4]);
+    check(&rotation, &[2, 3, 0, 4, 0, 1], &[0, 3, 0, 4, 1, 2]);
+    rotation.granted(&keys[0]);
+    check(&rotation, &[0, 1, 2], &[1, 2, 0]);
+    rotation.granted(&keys[1]);
+    check(&rotation, &[0, 1, 2], &[2, 0, 1]);
+}
+
+#[test]
+fn only_a_new_seed_reservation_advances_rotation() {
+    let (mut h, _pump) = node(2, 1);
+    let mut rng = ChaCha20Rng::seed_from_u64(347);
+    let peers = [0, 1, 2].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    h.configured = keys.into_iter().collect();
+    let now = Instant::now();
+    let next = |h: &NetworkThreadHandle| h.configured.order(peers.to_vec())[0].connection_key();
+    h.initiate(peers[0].clone(), now);
+    assert_eq!(next(&h), keys[1]);
+    h.initiate(peers[0].clone(), now);
+    h.initiate(peers[1].clone(), now);
+    assert_eq!(next(&h), keys[1]);
+    assert_eq!(h.connecting.len(), 1);
+    h.handle_event(
+        Event::ConnectFailed {
+            address: peers[0].clone(),
+            reason: shielded_transport_pigeon::pump::ConnectFailure::TimedOut,
+        },
+        &mut SessionMessages::new(),
+        now,
+    );
+    assert_eq!(next(&h), keys[1]);
+    assert!(h.connecting.is_empty() && h.pending_connects.is_empty());
+    h.service(NetworkThreadPush {
+        initiate_connections: peers.to_vec(),
+        ..Default::default()
+    });
+    assert_eq!(next(&h), keys[2]);
+    assert_eq!(h.connecting.keys().copied().collect::<Vec<_>>(), [keys[1]]);
+}
+
+#[test]
+fn configured_order_matches_cyclic_scan_for_short_request_lists() {
+    let mut rng = ChaCha20Rng::seed_from_u64(348);
+    let peers = [0, 1, 2, 3, 4].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    let mut checked = 0;
+    // Keys 0..4 form the configured ring. Key 4 is ordinary.
+    for cursor in 0..4 {
+        let mut rotation: seed_rotation::ConfiguredPeers = keys[..4].iter().copied().collect();
+        rotation.granted(&keys[(cursor + 3) % 4]);
+        for len in 0..=5 {
+            for mut word in 0..5usize.pow(len) {
+                let requests: Vec<_> = (0..len).map(|_| {
+                    let key = word % 5;
+                    word /= 5;
+                    key
+                }).collect();
+                let input = requests.iter().map(|&i| peers[i].clone()).collect();
+                let output = rotation.order(input);
+                let mut expected = (0..4).flat_map(|offset| {
+                    let key = (cursor + offset) % 4;
+                    requests.iter().copied().filter(move |&i| i == key)
+                });
+                assert_eq!(output.len(), requests.len());
+                for (&original, actual) in requests.iter().zip(output) {
+                    let id = if original == 4 { 4 } else { expected.next().unwrap() };
+                    assert_eq!(actual, peers[id]);
+                }
+                assert!(expected.next().is_none());
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 15_624);
+}

@@ -91,6 +91,14 @@ def distance {n : Nat} (cursor target : Fin n) : Nat :=
 def successor {n : Nat} (i : Fin n) : Fin n :=
   ⟨if i.val + 1 < n then i.val + 1 else 0, by split <;> omega⟩
 
+private theorem closer {n : Nat} (atPos pick target : Fin n)
+    (miss : pick ≠ target) (best : distance atPos pick ≤ distance atPos target) :
+    distance (successor pick) target < distance atPos target := by
+  have distinct : pick.val ≠ target.val := fun h => miss (Fin.ext h)
+  simp only [distance, successor] at best ⊢
+  repeat' first | split at best | split
+  all_goals omega
+
 theorem scan {n : Nat} (eligible : Eligible (Fin n))
     (cursor chosen : Nat → Fin n)
     (nearest : ∀ g i, eligible i g →
@@ -101,15 +109,75 @@ theorem scan {n : Nat} (eligible : Eligible (Fin n))
   apply recurring (rank := fun k g => distance (cursor g) k) (eligible := eligible)
   · intro k g active missed
     have best := nearest g k active
-    have distinct : (chosen g).val ≠ k.val := fun h => missed (Fin.ext h)
-    change distance (cursor (g + 1)) k < distance (cursor g) k
-    rw [advance]
-    simp only [distance, successor] at best ⊢
-    repeat' first | split at best | split
-    all_goals omega
+    simpa only [advance] using closer (cursor g) (chosen g) k missed best
   · intro g
     unfold distance
     split <;> omega
   · exact continuous
+
+-- Each batch of c actual grants completes within one additional period.
+-- The first period includes any previous reservation, expiry, queueing and
+-- the wait for a service pass. Availability of these grants is a premise.
+theorem batchTime (time : Nat → Nat) (origin period c : Nat)
+    (first : ∀ g, g < c → time g ≤ origin + period)
+    (stride : ∀ g, time (g + c) ≤ time g + period) :
+    ∀ b g, g < b * c → time g ≤ origin + b * period := by
+  intro b
+  induction b with
+  | zero => simp
+  | succ b ih =>
+    intro g within
+    rw [Nat.succ_mul] at within ⊢
+    by_cases early : g < c
+    · have := first g early
+      omega
+    · have prior := ih (g - c) (by omega)
+      have next := stride (g - c)
+      rw [Nat.sub_add_cancel (by omega : c ≤ g)] at next
+      omega
+
+-- The first n grants suffice only if the target stays eligible until
+-- selected. No claim is made that command acceptance implies a fresh send.
+theorem deadline {n : Nat} (target : Fin n)
+    (eligible : Eligible (Fin n)) (cursor chosen : Nat → Fin n)
+    (nearest : ∀ g i, eligible i g →
+        distance (cursor g) (chosen g) ≤ distance (cursor g) i)
+    (advance : ∀ g, cursor (g + 1) = successor (chosen g))
+    (waiting : ∀ g, g < n → (∀ j, j < g → chosen j ≠ target) → eligible target g)
+    (time : Nat → Nat) (fresh : Nat → Prop)
+    (origin period capacity batches dispatch budget : Nat)
+    (after : ∀ g, origin ≤ time g)
+    (first : ∀ g, g < capacity → time g ≤ origin + period)
+    (stride : ∀ g, time (g + capacity) ≤ time g + period)
+    (enough : n ≤ batches * capacity)
+    (transport : ∀ g, g < n → chosen g = target →
+        ∃ t, time g ≤ t ∧ t ≤ time g + dispatch ∧ fresh t)
+    (fits : batches * period + dispatch ≤ budget) :
+    ∃ t, origin ≤ t ∧ t ≤ origin + budget ∧ fresh t := by
+  have hit : ∃ g, g < n ∧ chosen g = target := by
+    by_cases existsGrant : ∃ g, g < n ∧ chosen g = target
+    · exact existsGrant
+    exfalso
+    have bounded : distance (cursor 0) target < n := by
+      unfold distance
+      split <;> omega
+    obtain ⟨g, _, hg, chosenTarget⟩ := countdown (rank := fun k g => distance (cursor g) k)
+      (selected := chosen) (k := target) n 0 bounded (by
+        intro g _ limit missed
+        have active := waiting g (by omega) (by
+          intro j hj matchKey
+          exact existsGrant ⟨j, by omega, matchKey⟩)
+        have best := nearest g target active
+        simpa only [advance] using closer (cursor g) (chosen g) target missed best)
+    exact existsGrant ⟨g, by omega, chosenTarget⟩
+  obtain ⟨g, hg, chosenTarget⟩ := hit
+  have bound := batchTime time origin period capacity first stride batches g (by omega)
+  obtain ⟨t, ht, hu, packet⟩ := transport g hg chosenTarget
+  have := after g
+  exact ⟨t, by omega, by omega, packet⟩
+
+-- Two successive 60-unit reservations in a single place are already too
+-- slow for a 90-unit deadline, even with zero dispatch delay.
+example : ¬ (2 * 60 + 0 ≤ 90) := by decide
 
 end Rotation

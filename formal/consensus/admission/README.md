@@ -325,15 +325,38 @@ The test varies pending and outbound limits from one to three, consumer
 order, seed order, earlier ordinary requests, terminal failures, blocked
 handoff and service at 59 versus 60 seconds. Across 576 seven-call schedules,
 80 have just one effective place, no earlier ordinary request and no injected
-failure. In those cases local timeout permits repeated reservations for the
-first key even though both are requested. This is a finite fixed-order
-witness. The simulation cannot observe packets or remote authentication.
+failure. Prior to rotation, all 80 repeatedly reserved the first key. With
+[shared rotation](../../../tenderlink/src/transport/seed_rotation.rs) they
+alternate. The simulation cannot observe packets or remote authentication.
 
-[Rotation.lean](Rotation.lean) proves a different, desired policy. Given a
+The shared handle permutes configured positions after both hub filters.
+First occurrence fixes a key's ring position. Only a new local reservation
+advances the cursor, including one awaiting command acceptance. A duplicate,
+a refusal or a terminal failure does not move it. Configuration replacement
+or process restart resets the cursor. Ordinary requests keep their positions.
+A separate check compares all 15,624 request lists of length zero to five
+over four configured keys and one ordinary key across all four cursors.
+No extra capacity is reserved and no existing connection is displaced.
+
+[Rotation.lean](Rotation.lean) proves the abstract scan rule. Given a
 stable ring of n distinct keys and actual grants, choosing the nearest
 eligible position and advancing past it serves each continuously eligible
 target within n grants. The proof includes fixed-priority and intermittent
-eligibility countermodels. No bound on the interval between grants follows.
+eligibility countermodels. Eligibility includes being requested and passing
+the local filters and capacity checks at the grant. No time bound follows
+from rotation alone.
+
+The separate `deadline` theorem uses b batches of c grants covering n keys
+(b × c ≥ n). The first c grants must arrive within one period of loss or a
+fresh packet. Each subsequent grant must arrive within one period of the
+grant c places earlier. The target must remain eligible until selected.
+With an independent bound on fresh packet dispatch after selection, the
+sufficient deadline is b × period + dispatch. Include any old reservation
+and wait for a pass in the first period. Count only grants where the scan
+premises apply. With one place and two 60-second turns, 120 seconds already
+exceeds 90 seconds. A local timeout is neither a grant guarantee nor a wire
+observation. The Rust checks are bounded comparisons, not a refinement proof.
+
 Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Rotation.lean`
 from the repository root.
 

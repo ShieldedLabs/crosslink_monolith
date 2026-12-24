@@ -164,10 +164,13 @@ fn configured_requests_through_shared_admission() {
         peer
     });
     let ids = |addresses: Vec<STPAddress>| -> Vec<usize> {
-        addresses.iter().map(|a| peers.iter().position(|p| p == a).unwrap()).collect()
+        addresses
+            .iter()
+            .map(|a| peers.iter().position(|p| p == a).unwrap())
+            .collect()
     };
     let mut observations = 0;
-    let mut repeated_first = 0;
+    let mut alternating = 0;
     let mut failed = 0;
     let mut delayed = 0;
     for pending in 1..=3 {
@@ -185,12 +188,15 @@ fn configured_requests_through_shared_admission() {
                     let probe = TraceProbe::new(&peers[0]);
                     let mut sim = SeedSimulation::new(peers[0].clone(), probe.observer());
                     sim.configure_dials(seeds.to_vec(), pending, outbound);
-                    let mut model = dials::Dials::default();
+                    let mut model = dials::Dials::configured(&order);
                     let mut history = Vec::new();
                     // Both consumers at t=0. Cross the 60s expiry with and
                     // without a just-prior service. A fresh reservation made
                     // at t=59 must survive the original attempt's deadline.
-                    for (turn, now) in [0, 0, 1, if early { 59 } else { 60 }, 60, 61, 121].into_iter().enumerate() {
+                    for (turn, now) in [0, 0, 1, if early { 59 } else { 60 }, 60, 61, 121]
+                        .into_iter()
+                        .enumerate()
+                    {
                         sim.advance_to(now);
                         if turn == 3 && terminal && history.contains(&0) {
                             sim.fail();
@@ -224,22 +230,36 @@ fn configured_requests_through_shared_admission() {
                         let commands = ids(sim.take_commands());
                         assert_eq!(commands, expected, "turn {turn}, flags {flags}, {model:?}");
                         assert_eq!(ids(sim.queued()), model.waiting());
-                        assert_eq!(sim.reservations(), model.reserved().iter()
-                            .map(|&i| peers[i].connection_key()).collect());
-                        if full && !sim.queued().is_empty() { delayed += 1; }
+                        assert_eq!(
+                            sim.reservations(),
+                            model
+                                .reserved()
+                                .iter()
+                                .map(|&i| peers[i].connection_key())
+                                .collect()
+                        );
+                        if full && !sim.queued().is_empty() {
+                            delayed += 1;
+                        }
                         history.extend(commands);
                         observations += 1;
                     }
                     assert!(!history.is_empty());
                     if slots == 1 && !ordinary && !terminal {
-                        assert!(history.len() >= 3 && history.iter().all(|&i| i == order[0]));
-                        repeated_first += 1;
+                        assert!(
+                            history.len() >= 3
+                                && history
+                                    .iter()
+                                    .zip(order.into_iter().cycle())
+                                    .all(|(&i, k)| i == k)
+                        );
+                        alternating += 1;
                     }
                 }
             }
         }
     }
     assert_eq!(observations, 4032);
-    assert_eq!(repeated_first, 80);
+    assert_eq!(alternating, 80);
     assert!(failed > 0 && delayed > 0);
 }

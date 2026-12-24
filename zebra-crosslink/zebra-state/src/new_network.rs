@@ -2491,7 +2491,7 @@ pub fn sync(
         shared_transport.set_seed_trace(capture.observer());
     }
 
-    shared_transport.set_configured_peers(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
+    shared_transport.set_configured_seed_order(initial_peer_addresses.iter().map(|address| address.connection_key()));
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());

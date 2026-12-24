@@ -372,7 +372,14 @@ grep SendFresh "$SEED_TRACE"
 python3 peer-networking/formal/seed_networking/traces/check_trace.py "$SEED_TRACE"
 ```
 
-The test establishes a real session, replaces the seed with a silent UDP receiver and requests
+The separate two-seed test sets pending and outbound limits to one. A silent
+loopback socket must receive the initial handshake. After the place reopens,
+the second seed must establish a real session and deliver a decodable base
+HELLO to the client. This checks application delivery on loopback only.
+It makes no claim about public group limits, BFT evidence or deadlines in
+other schedules.
+
+The single-seed packet test establishes a real session, replaces the seed with a silent UDP receiver and requests
 a local drop. It records each dial request and distinguishes the first two client hellos by
 their bytes. STP 7 retransmits a saved hello verbatim. If the test times out waiting for a
 fresh hello, it writes an `End` row before failing so TLC can check the period of silence.
@@ -458,7 +465,8 @@ Another 64 snapshots compare expiry and reconstruction. Recent entries
 survive exactly ten minutes, then expire. Alleged entries lack that timer.
 Reconstruction retains supplied seeds only. On 24 seed order/live-set
 combinations two successive calls append the same disconnected subsequence,
-including any duplicates supplied to the manager. No rotation happens here.
+including any duplicates supplied to the manager. The [shared transport](../../../../formal/consensus/admission/README.md#configured-requests-and-grants)
+rotates configured requests later, at local reservation time.
 
 [Zebra's loop](../../../zebra-state/src/new_network.rs) requests seed
 reconnects every pass, checks selection every 6 seconds and gossip every
