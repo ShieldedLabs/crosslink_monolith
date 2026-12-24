@@ -117,6 +117,12 @@ HISTORY_SCENES = (
     "pointer_histories_genesis_proposal_and_skip",
     "pointer_histories_repeat_the_parents_certificate",
 )
+CITATION_SCENES = (
+    "pointer_histories_across_reorg_and_restart",
+    "wallet_views_across_reorg",
+    "withdrawal_uses_its_own_parent",
+    "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back",
+)
 PYTHON = [sys.executable, "-B"]
 # Match other builds' Cargo profile to reuse their artifacts.
 PROFILE = os.environ.get("FORMAL_CARGO_PROFILE")
@@ -633,9 +639,11 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
             if tier in (level, "all"):
                 script = ROOT / prop["directory"] / (
                     "history_verify.py" if property_id == "FC-S021" else "check.py")
-                if property_id == "FC-S021" and flag == "--node-only":
-                    for scene in HISTORY_SCENES:
-                        run(level.capitalize(), "Node history · " + scene,
+                if property_id in ("FC-S020", "FC-S021") and flag == "--node-only":
+                    scenes = HISTORY_SCENES if property_id == "FC-S021" else CITATION_SCENES
+                    label_prefix = "Node history · " if property_id == "FC-S021" else "Node citations · "
+                    for scene in scenes:
+                        run(level.capitalize(), label_prefix + scene,
                             PYTHON + [script, flag, "--scene", scene])
                 else:
                     run(level.capitalize(), label, PYTHON + [script, *select, flag])

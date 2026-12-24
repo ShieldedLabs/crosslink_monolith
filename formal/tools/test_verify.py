@@ -221,3 +221,30 @@ class HistorySchedulingTests(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["Fast", "Medium", "Medium", "Medium", "Extensive"])
         self.assertEqual(len(self.schedule("fast")), 1)
         self.assertEqual(len(self.schedule("extensive")), 1)
+
+
+class CitationSchedulingTests(unittest.TestCase):
+    def schedule(self, tier):
+        calls = []
+        def record(group, label, command, **kwargs):
+            calls.append((group, label, command))
+            return False
+        verify.run_checks(dict(id="FC-S020", directory="formal/consensus/citations"),
+                          tier, record, Path("formal-plan"), [], {}, planning=True)
+        return calls
+
+    def test_all_declared_citation_scenes_get_independent_checks(self):
+        import ast
+        tree = ast.parse((verify.ROOT / "formal/consensus/citations/check.py").read_text())
+        scenes = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "SCENES" for t in n.targets))
+        calls = self.schedule("medium")
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([c[2][c[2].index("--scene") + 1] for c in calls], list(scenes))
+        self.assertTrue(all(c[0] == "Medium" and "--node-only" in c[2] for c in calls))
+
+    def test_other_tiers_and_default_scenario_coverage_are_retained(self):
+        self.assertEqual([c[0] for c in self.schedule("all")],
+                         ["Fast", "Medium", "Medium", "Medium", "Medium", "Extensive"])
+        self.assertEqual(len(self.schedule("fast")), 1)
+        self.assertEqual(len(self.schedule("extensive")), 1)
