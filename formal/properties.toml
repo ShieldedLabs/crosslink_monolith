@@ -4586,6 +4586,8 @@ Public-prefix slot decisions have a bounded differential check against Tenderlin
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Configured-peer eviction protection does not imply reserved seed capacity. Capacity,
 rotation, class floors and independent discovery recovery remain conditional models.
+Lean proves stage composition assuming a common clock and service for the same attempt.
+No fixed deadline follows from eventual independent supply alone.
 Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
@@ -4596,6 +4598,7 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Conditional stage composition" = "formal/consensus/admission/Recovery.lean"
 "Slot relation" = "formal/consensus/admission/slots.rs"
 "Slot comparisons" = "tenderlink/src/transport/eclipse_tests.rs"
 "Class floors during recall" = "formal/consensus/admission/SeedRecallService.tla"

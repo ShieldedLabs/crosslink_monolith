@@ -268,3 +268,31 @@ failure, and retention of another connected key. Rotation is separate from
 reachability: selecting every key cannot establish successful connection.
 
 Run `python3 -B formal/consensus/admission/check_policy.py` with `tlc` on PATH.
+
+## Conditional recovery proof
+
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Recovery.lean`
+from the repository root. The proof uses Lean Std. It is independent of TLC
+and supplies no Rust refinement.
+
+In [Recovery.lean](Recovery.lean), each stage must supply an event for the
+same candidate and attempt within its own gap, on a common clock after
+stabilization. Bind authenticated and later events to the resulting session.
+Use an honest configured seed at bootstrap or an eventual independent honest
+offer after loss. The offer must actually occur. The local policy still owes
+a request, capacity, ingress and scheduling. Transport acceptance, successful
+authentication, completed work and verification are separate premises.
+
+* `useful` proves the sum of eight gaps from such an offer to verified work.
+  Converting turns to time requires a bound on gaps between turns.
+* `afterRetries` adds at most n times the per-round cost when a finite
+  sequence of n bounded waits leads to an eligible offer. Include failure
+  detection, cleanup and cooldown in that cost. The lemma assumes the chain.
+* `eventual` requires no deadline on the offer. Countermodels cover empty
+  ingress, a different session, and arbitrarily late independent supply.
+
+These are general implications. A link can fail before service, queues can
+stay full and discovery can be unavailable. The 90-second fresh-handshake
+rule supplies none of the downstream premises. The six-decision schedule
+and 18-tick example cannot be substituted without matching clocks, workload
+and identities. Useful pairwise delivery remains stronger than one recovery.

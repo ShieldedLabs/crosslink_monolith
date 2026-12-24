@@ -526,3 +526,19 @@ expiry, capacity, source retention or clock retention. Admission is an input.
 Full stores decline new observations in this experiment. Replacement and
 the policy for selecting sources remain open. These durable records are a
 policy experiment separate from Zebra's in-memory ten-minute table.
+
+### Diagnostic cooldown
+
+The separate `Monitor` experiment observes fresh independently verified
+responses each interval. After a quiet threshold it requests extra discovery
+at most once per spacing interval while quiet. Ordinary discovery continues.
+It leaves elevated mode after consecutive confirmations even if the chain
+tip has not moved. A quiet signal changes neither voting nor peer penalties.
+The checker compares 3,072 eight-interval histories against suffix conditions,
+including continuous outages and a control that bypasses cooldown. No Rust
+detector, numeric policy or authentication guarantee follows from this model.
+
+For the general [conditional composition proof](../../../../formal/consensus/admission/Recovery.lean),
+an available source alone supplies no admission, accepted dial or verified
+message. The monitor consumes evidence after verification. It cannot
+establish its own input premise.

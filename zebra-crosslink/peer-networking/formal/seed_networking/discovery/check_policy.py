@@ -7,7 +7,7 @@ bounded progress claim is conditional on explicit bounded service assumptions.
 from dataclasses import replace
 from itertools import combinations, permutations, product
 
-from policy_model import Peer, Records, State, record_step, select, step
+from policy_model import Monitor, observe, Peer, Records, State, record_step, select, step
 
 
 def check_composition():
@@ -114,9 +114,42 @@ def check_records():
     return cases
 
 
+def check_monitor():
+    checked = 0
+    for threshold, spacing, required in product((1, 2, 3), (2, 3), (1, 2)):
+        params = dict(threshold=threshold, spacing=spacing, required=required)
+        for history in product((False, True), repeat=8):
+            state = Monitor()
+            probes = []
+            elevated = False
+            for i, verified in enumerate(history, 1):
+                state, probe = observe(state, verified=verified, **params)
+                if i >= threshold and not any(history[i-threshold:i]):
+                    elevated = True
+                if i >= required and all(history[i-required:i]):
+                    elevated = False
+                assert state.elevated == elevated
+                if probe:
+                    assert elevated and not verified
+                    assert not probes or i - probes[-1] >= spacing
+                    probes.append(i)
+                if elevated and not verified:
+                    assert probes and i - probes[-1] < spacing
+            if not any(history):
+                assert probes == list(range(threshold, 9, spacing))
+            checked += 1
+        state = Monitor()
+        for _ in range(threshold + 1):
+            state, probe = observe(state, verified=False, bypass=True, **params)
+        assert probe  # Forbidden adjacent opportunity when cooldown is bypassed.
+    assert checked == 3072
+    return checked
+
+
 def check():
     if not __debug__:
         raise RuntimeError("Policy checks require Python assertions")
+    histories = check_monitor()
     check_composition()
     check_reputation()
     record_cases = check_records()
@@ -182,7 +215,7 @@ def check():
     assert not base.independent
     assert (checks, recovered) == (632, 99)
     print(f"PASS: {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
-          f"{record_cases} record histories; 4 record negative controls")
+          f"{record_cases} record histories; 4 record negative controls; {histories} monitor histories")
 
 
 if __name__ == "__main__":

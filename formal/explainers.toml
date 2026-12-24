@@ -1042,8 +1042,11 @@ what the relay or author could and should have checked.
 When isolation is suspected, increase discovery and dialing within bounded
 steps and cooldowns. Preserve useful connections and consensus checks. A
 genuine chain stall can leave the tip old even after connectivity recovers.
-These are design decisions. Conditional recovery and the likelihood of
-eclipse still need separate verification.
+If every stage meets its time bound for the same attempt, those bounds
+add from the honest offer to verified delivery. An independent source may
+appear arbitrarily late. No uniform deadline starts at the original loss
+without a separate bound on that wait. Eclipse probabilities also require
+a model of correlated failures and ownership.
 
 The existing node protects connections to prospective finalizers. Its roster
 depends on both the best PoW tip and the prospective BFT height: a slashfork can

@@ -88,3 +88,27 @@ def record_step(state, peer=None, *, ttl=2, capacity=2, advance=False,
         if not bound or len(previous) < capacity:
             observations = previous | {(peer.identity, source, now + ttl)}
     return Records(now, frozenset(observations))
+
+
+@dataclass(frozen=True)
+class Monitor:
+    quiet: int = 0
+    cooldown: int = 0
+    confirmations: int = 0
+    elevated: bool = False
+
+
+def observe(state, *, verified, threshold, spacing, required, bypass=False):
+    """Diagnostic policy only. The output is one extra discovery opportunity.
+
+    Ordinary discovery continues outside the monitor. A positive observation
+    denotes an independently verified response in this interval, regardless
+    of whether the chain tip moved. Repeated observation of stale evidence
+    is excluded by the input contract.
+    """
+    quiet = 0 if verified else min(threshold, state.quiet + 1)
+    confirmations = min(required, state.confirmations + 1) if verified else 0
+    elevated = (state.elevated or quiet == threshold) and confirmations < required
+    probe = elevated and not verified and (bypass or state.cooldown == 0)
+    cooldown = spacing - 1 if probe else max(0, state.cooldown - 1)
+    return Monitor(quiet, cooldown, confirmations, elevated), probe
