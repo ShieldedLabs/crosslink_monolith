@@ -14,8 +14,9 @@ TLA+ rules remain authoritative. No general refinement, agreement or liveness pr
 | `check_signer_trace.py` | Replay independently counted completed signatures against `SignOnce` |
 | `test_signer_trace.py` | Reject incomplete or malformed controlled-signer evidence |
 
-The specifications contain no tests or engine dependencies. Tests live under
-`tenderlink/src/engine/tests/refinement_pilot*.rs`. The small Boolean compatibility adapter
+The specifications contain no tests or engine dependencies. Component tests live under
+`tenderlink/src/engine/tests/refinement_pilot*.rs`; the runtime pass script lives in
+`tenderlink/tests/p108_runtime_replay.rs`. The small Boolean compatibility adapter
 calls `spec.rs`; it does not contain another copy of the voting rules.
 
 ## Fidelity review
@@ -66,6 +67,41 @@ it must not become a protocol requirement merely because the current engine emit
   an actual sent vote. Missing decision, signed-vote and publication probes are negative controls.
   Explicit counts and order checks reject missing snapshots and effects. The cache representation
   is excluded. This is one fixture, not a production-runtime replay facility.
+- `tenderlink/tests/p108_runtime_replay.rs` drives **production `runtime::run`** for
+  three bounded passes with a single synthetic roster member and no peers or seeds.
+  A test driver waits for the end of each real pass before waking the next; the
+  scripted trusted tip moves from height 0 to 1, retiring a pending host proposal
+  and installing height 2. A second host proposal then completes with `None`.
+  The independently reopened backend must match each public access snapshot;
+  old-scope access must precede retirement, and retirement must precede the
+  new proposal. Exact callback order, zero transport receives and unchanged
+  image after the `None` reply are checked. Two independent invocations compare
+  public snapshots, callback events and every installed image byte. Synthetic
+  test signing keys remain in memory and are never captured as inputs.
+
+### Runtime replay boundary
+
+The integration test exercises the **real** private `HostWork::schedule/poll`
+inside the production runtime loop; it does not replace that order with calls
+on `Engine`. It is a fixed, quiescent-host *pass script*, not a deterministic
+replay of arbitrary production traffic. It uses the real `SharedTransport`
+(local socket, no dials, peers, injections or live remote networking). Its
+`AccessEngine` callback blocks only in this test to place a barrier at the
+end of a pass. No vote validation, decision callback, outgoing peer frame,
+transport admission, retransmission, or crash cut is in this script. Host tip
+changes and a `None` proposal are the only controlled asynchronous replies.
+The runtime uses `zebra_debug_time::std_instant_now()` and its private `Network`
+owns `NetworkThreadPull`, receives, service and exchange; neither the clock
+reads nor the ordered transport pulls/replies are supplied by public APIs.
+`HostWork` and its schedule/poll methods are private to `runtime.rs`. To replay
+recorded, nonempty traffic and host replies at exact pass boundaries **without
+using live sockets**, a reviewed test-only seam in `runtime.rs` is required:
+accept an injected clock and transport pull/service backend while executing
+its existing timer → checkpoint → receive → HostWork schedule → poll → schedule
+→ publication → access → exchange order, and expose ordered public effect
+observations. A test cannot install that seam from the permitted test-only
+files. No production seam or behavioral change is assumed here; the runtime
+fixture's repeated equality is not independent rule correspondence for voting.
 
 The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
 why every failed vote-signing callback must deactivate the engine before another vote can be
@@ -86,6 +122,7 @@ Cargo dependencies must already be available for an offline run.
 ```sh
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib refinement_pilot -- --nocapture
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery
+cargo test --offline --manifest-path tenderlink/Cargo.toml --test p108_runtime_replay
 python3 -B formal/consensus/p108_pilot/check_models.py
 python3 -B formal/consensus/p108_pilot/check_replay.py
 python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'
