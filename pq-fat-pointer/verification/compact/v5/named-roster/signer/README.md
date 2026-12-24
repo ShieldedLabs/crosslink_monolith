@@ -37,3 +37,9 @@ bash check.sh HISTORICAL_CHECKOUT HISTORICAL_FULL_STOCK_OUTPUT NEW_ABSOLUTE_DIRE
 
 The checker compares regenerated Lean models, audits the final declarations'
 axioms and requests a fresh stock Lean replay of the dependency closure.
+
+[The reference theorem](NamedWorkerReference.lean) starts from the
+fixed-size Rust arrays and an empty assignment tape. It proves that
+exactly row zero is replaced by the named message block. Later assignments
+are preserved in order. The proof checks both the leaf and upper-tree
+traversals and includes the prescribed final root comparisons.
