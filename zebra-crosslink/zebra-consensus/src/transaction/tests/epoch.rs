@@ -10,6 +10,7 @@ use proptest::prelude::*;
 use zebra_chain::{
     block::Height,
     parameters::{
+        test_networks,
         testnet::{ConfiguredActivationHeights, Parameters},
         Network, NetworkUpgrade, ShieldedPoolFreezes,
     },
@@ -19,14 +20,15 @@ use zebra_chain::{
 use crate::transaction::VerificationRulesEpoch;
 
 /// Returns the networks of the epoch tests, with the shielded pool freezes that they apply: Mainnet,
-/// the default Testnet, a Regtest that activates several network upgrades at one height, a Testnet
-/// that activates the soft fork that temporarily disables Orchard actions at another height inside
-/// NU6.1, and the default Testnet with its pools frozen inside NU6.1, two of them at one height.
+/// the default Testnet, Zcash's Testnet, a Regtest that activates several network upgrades at one
+/// height, a Testnet that activates the soft fork that temporarily disables Orchard actions at
+/// another height inside NU6.1, and Zcash's Testnet with its pools frozen inside NU6.1, two of them
+/// at one height.
 fn networks() -> Vec<(Network, ShieldedPoolFreezes)> {
-    let testnet = Network::new_default_testnet();
+    let testnet = test_networks::zcash_testnet();
     let nu6_1 = NetworkUpgrade::Nu6_1
         .activation_height(&testnet)
-        .expect("the default Testnet activates NU6.1");
+        .expect("Zcash Testnet activates NU6.1");
     let soft_fork = Height(nu6_1.0 + 10);
     assert_eq!(
         NetworkUpgrade::current(&testnet, soft_fork),
@@ -38,6 +40,8 @@ fn networks() -> Vec<(Network, ShieldedPoolFreezes)> {
         Some(soft_fork)
     );
     let configured = Parameters::build()
+        .with_activation_heights(test_networks::zcash_testnet_heights())
+        .expect("Zcash Testnet's activation heights are in order")
         .with_temporary_orchard_disabling_soft_fork_height(soft_fork)
         .to_network()
         .expect("the configured Testnet is valid");
@@ -56,7 +60,7 @@ fn networks() -> Vec<(Network, ShieldedPoolFreezes)> {
         .into(),
     );
 
-    [Network::Mainnet, testnet.clone(), regtest, configured]
+    [Network::Mainnet, Network::new_default_testnet(), testnet.clone(), regtest, configured]
         .into_iter()
         .map(|network| {
             let freezes = ShieldedPoolFreezes::builtin(&network);

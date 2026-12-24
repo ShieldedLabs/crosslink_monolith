@@ -4160,7 +4160,7 @@ fn orchard_disabling_soft_fork_activation_boundary() {
     let soft_fork_height = Height(2_000_000);
 
     // A Testnet with the soft fork configured to activate at `soft_fork_height`.
-    let network = Parameters::build()
+    let network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(soft_fork_height)
         .to_network()
         .expect("failed to build configured network");
@@ -4179,7 +4179,7 @@ fn orchard_disabling_soft_fork_activation_boundary() {
     );
 
     // A Testnet with the soft fork disabled is never active.
-    let disabled = Parameters::build()
+    let disabled = zcash_testnet_parameters()
         .disable_temporary_orchard_disabling_soft_fork()
         .to_network()
         .expect("failed to build configured network");
@@ -4200,33 +4200,18 @@ fn orchard_disabling_soft_fork_activation_boundary() {
     );
 }
 
-/// The temporary Orchard-disabling soft fork must reject transactions that
-/// contain Orchard actions once it is active, in both block and mempool
-/// verification contexts.
 /// Zcash Testnet's activation schedule, which the Testnet block vectors were mined under. The
 /// Crosslink Testnet activates every upgrade through NU6.3 at height 1, where a vector's NU5
 /// transaction has the wrong consensus branch id.
 fn zcash_testnet_parameters() -> zebra_chain::parameters::testnet::ParametersBuilder {
-    use zebra_chain::parameters::constants::activation_heights::testnet as zcash;
-
     Parameters::build()
-        .with_activation_heights(ConfiguredActivationHeights {
-            before_overwinter: Some(zcash::BEFORE_OVERWINTER.0),
-            overwinter: Some(zcash::OVERWINTER.0),
-            sapling: Some(zcash::SAPLING.0),
-            blossom: Some(zcash::BLOSSOM.0),
-            heartwood: Some(zcash::HEARTWOOD.0),
-            canopy: Some(zcash::CANOPY.0),
-            nu5: Some(zcash::NU5.0),
-            nu6: Some(zcash::NU6.0),
-            nu6_1: Some(zcash::NU6_1.0),
-            nu6_2: Some(zcash::NU6_2.0),
-            nu6_3: Some(zcash::NU6_3.0),
-            ..Default::default()
-        })
+        .with_activation_heights(test_networks::zcash_testnet_heights())
         .expect("Zcash Testnet's activation heights are in order")
 }
 
+/// The temporary Orchard-disabling soft fork must reject transactions that
+/// contain Orchard actions once it is active, in both block and mempool
+/// verification contexts.
 #[tokio::test]
 async fn orchard_disabling_soft_fork_rejects_orchard_actions_in_blocks_and_mempool() {
     let _init_guard = zebra_test::init();
@@ -4316,7 +4301,7 @@ async fn orchard_disabling_soft_fork_accepts_non_orchard_transactions() {
     let _init_guard = zebra_test::init();
 
     // A Testnet with the Orchard-disabling soft fork active from height 1.
-    let network = Parameters::build()
+    let network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(Height(1))
         .to_network()
         .expect("failed to build configured network");
@@ -4727,7 +4712,7 @@ async fn shielded_pool_freeze_accepts_transactions_without_shielded_components()
 
     let _init_guard = zebra_test::init();
 
-    let network = Network::new_default_testnet();
+    let network = test_networks::zcash_testnet();
     let mut state: MockService<_, _, _, _> = MockService::build().for_prop_tests();
 
     let canopy_activation_height = NetworkUpgrade::Canopy
@@ -4813,7 +4798,7 @@ async fn shielded_pool_freeze_accepts_pool_components_below_the_freeze_height() 
 
     // An unmodified Orchard-only V5 transaction from the test vectors, so that its proofs are
     // valid.
-    let network = Network::new_default_testnet();
+    let network = test_networks::zcash_testnet();
     let tx = v5_transactions(network.block_iter())
         .rev()
         .find(|transaction| {
@@ -5077,7 +5062,7 @@ fn v4_transactions_are_rejected_from_nu7_onward() {
 async fn v4_transaction_is_rejected_at_nu7_activation() {
     let _init_guard = zebra_test::init();
 
-    let network = Network::new_default_testnet();
+    let network = test_networks::zcash_testnet();
     let nu7_height = NetworkUpgrade::Nu7
         .activation_height(&network)
         .expect("NU7 activation height is scheduled on Testnet");

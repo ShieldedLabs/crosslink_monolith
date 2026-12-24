@@ -1337,6 +1337,7 @@ async fn commit_failure_requeues_children_of_invalid_block() -> Result<(), Repor
 /// Returns a configured testnet that doesn't check proof of work, so tests can make blocks.
 fn network_without_pow() -> Network {
     zebra_chain::parameters::testnet::Parameters::build()
+        .with_slow_start_interval(block::Height::MIN)
         .with_disable_pow(true)
         .to_network()
         .expect("the parameters are valid")

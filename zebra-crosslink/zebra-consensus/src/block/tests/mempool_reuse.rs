@@ -1414,9 +1414,15 @@ impl Reuse {
     /// Verifies `variant` the way the mempool does, then decides whether the block verifier
     /// reuses that verification in [`Self::block`], with the block verifier's own check.
     async fn verify_for_reuse(&self, variant: &Variant) -> Result<VerifiedUnminedTx, NotReused> {
+        // A coinbase output of the mempool's own tip is immature, however few blocks maturity takes.
+        let created = if variant.spent_from_coinbase {
+            self.mempool_height.previous().expect("the tests' heights are above genesis")
+        } else {
+            Height(1)
+        };
         let utxo = transparent::Utxo::new(
             variant.spent.clone(),
-            Height(1),
+            created,
             variant.spent_from_coinbase,
         );
         let next_median_time_past =

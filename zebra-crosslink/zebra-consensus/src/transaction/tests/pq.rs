@@ -58,6 +58,9 @@ pub(crate) const NU8: Height = Height(10);
 /// The opcode that checks one PQ signature and pushes whether it is valid.
 const OP_CHECKPQSIG: u8 = pq::OP_CHECKPQSIG;
 
+/// The confirmations that a coinbase coin needs before it can be spent.
+const MATURITY: u32 = transparent::MIN_TRANSPARENT_COINBASE_MATURITY;
+
 /// The opcode that checks one PQ signature and fails the script if it is invalid.
 const OP_CHECKPQSIGVERIFY: u8 = pq::OP_CHECKPQSIGVERIFY;
 
@@ -1910,8 +1913,8 @@ async fn v7_transparent_value_sums_reject_overflow_wrapping_and_off_by_one_delta
     }
 }
 
-/// A coinbase coin of either kind can be spent only once it has 100 confirmations. On Mainnet, a
-/// transaction that spends one can't have legacy or PQ outputs.
+/// A coinbase coin of either kind can be spent only once it has [`MATURITY`] confirmations. On
+/// Mainnet, a transaction that spends one can't have legacy or PQ outputs.
 #[test]
 fn coinbase_coins_of_both_kinds_obey_maturity_and_shielding() {
     let _init_guard = zebra_test::init();
@@ -1958,7 +1961,7 @@ fn coinbase_coins_of_both_kinds_obey_maturity_and_shielding() {
                         .sum::<i64>();
                 let transaction = parts.build();
 
-                for age in [99, 100] {
+                for age in [MATURITY - 1, MATURITY] {
                     let result = check::tx_transparent_coinbase_spends_maturity(
                         &Network::Mainnet,
                         &transaction,
@@ -1968,7 +1971,7 @@ fn coinbase_coins_of_both_kinds_obey_maturity_and_shielding() {
                     );
                     let Err(TransactionError::ValidateContextError(error)) = &result else {
                         assert!(
-                            !keep_legacy_output && !keep_pq_output && age == 100,
+                            !keep_legacy_output && !keep_pq_output && age == MATURITY,
                             "{result:?}"
                         );
                         continue;
@@ -1986,7 +1989,7 @@ fn coinbase_coins_of_both_kinds_obey_maturity_and_shielding() {
                             "{error:?}"
                         );
                     } else {
-                        assert_eq!(age, 99);
+                        assert_eq!(age, MATURITY - 1);
                         assert!(
                             matches!(
                                 **error,
@@ -2004,10 +2007,10 @@ fn coinbase_coins_of_both_kinds_obey_maturity_and_shielding() {
     }
 }
 
-/// The mempool rejects a spend of a PQ coinbase coin with 99 confirmations, and accepts it with
-/// 100. Regtest allows coinbase coins to be spent into transparent outputs.
+/// The mempool rejects a spend of a PQ coinbase coin one confirmation short of maturity, and
+/// accepts it at maturity. Regtest allows coinbase coins to be spent into transparent outputs.
 #[tokio::test]
-async fn the_mempool_enforces_the_maturity_of_a_pq_coinbase_coin_at_99_and_100() {
+async fn the_mempool_enforces_the_maturity_of_a_pq_coinbase_coin() {
     let _init_guard = zebra_test::init();
 
     let spend = standard_pq_spend();
@@ -2019,7 +2022,7 @@ async fn the_mempool_enforces_the_maturity_of_a_pq_coinbase_coin_at_99_and_100()
         &network(),
         &transaction,
         state(coins.clone()),
-        Height(created.0 + 99),
+        Height(created.0 + MATURITY - 1),
     )
     .await;
     assert!(
@@ -2040,8 +2043,8 @@ async fn the_mempool_enforces_the_maturity_of_a_pq_coinbase_coin_at_99_and_100()
         &network(),
         &transaction,
         state(coins),
-        Height(created.0 + 100),
+        Height(created.0 + MATURITY),
     )
     .await
-    .expect("a PQ coinbase coin with 100 confirmations can be spent");
+    .expect("a mature PQ coinbase coin can be spent");
 }
