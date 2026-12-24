@@ -32,7 +32,15 @@ expect(tlc(module, HERE / "RecoveryProgress.cfg"), "fixed target and checked han
 expect(tlc(HERE / "LaterRecovery.tla", HERE / "LaterRecovery.cfg", module),
        "post-retirement independent receiver")
 expect(tlc(module, HERE / "FixedEqual.cfg"), "fixed target at equal arrival rate")
-expect(tlc(module, HERE / "Diverged.cfg"), "diverged restart safety")
+interrupted = HERE / "InterruptedImport.tla"
+
+def interrupted_tlc(config):
+    return tlc(interrupted, HERE / config, module)
+
+expect(interrupted_tlc("Diverged.cfg"), "diverged import freezes verification/voting",
+       states=1312)
+expect(interrupted_tlc("MatchingRestart.cfg"), "matching import resumes safely",
+       states=1792)
 expect(tlc(module, HERE / "HandoverGap.cfg"),
        "unguarded handover control", violation="Gapless")
 prefix = tlc(module, HERE / "PrefixGap.cfg")
@@ -105,3 +113,87 @@ for gate, safe, mutant, expected_private in (
                 f'/\\ privateRestored = {str(expected_private).upper()}'}
     if not required <= last or "<Vote " not in states[-1]:
         raise SystemExit(f"{mutant}: counterexample is not a checked-public-prefix vote")
+
+
+# Keep all restart fixtures identical except the two counterfactual switches.
+def scenario_constants(config):
+    return (HERE / config).read_text(encoding="utf-8").split("SPECIFICATION")[0].splitlines()[1:]
+
+base = scenario_constants("Diverged.cfg")
+if scenario_constants("MatchingRestart.cfg") != [
+    line.replace("ContinuityMatches = FALSE", "ContinuityMatches = TRUE") for line in base
+]:
+    raise SystemExit("matching restart changed more than assumed continuity")
+for cfg in ("PendingPrefixWitness.cfg", "DivergedPrefixWitness.cfg"):
+    if scenario_constants(cfg) != base:
+        raise SystemExit(f"{cfg}: diverged witness changed the premises")
+if scenario_constants("MatchingResumeWitness.cfg") != scenario_constants("MatchingRestart.cfg"):
+    raise SystemExit("matching witness changed the premises")
+for cfg in ("DivergenceVerifyShortcut.cfg", "DivergenceVoteShortcut.cfg"):
+    if scenario_constants(cfg) != [
+        line.replace("BypassDivergence = FALSE", "BypassDivergence = TRUE") for line in base
+    ]:
+        raise SystemExit(f"{cfg}: counterfactual changed more than restart admission")
+
+
+def trace(result):
+    """Inspect adjacent TLC states, never combine facts from unrelated steps."""
+    return [(block, {line.strip() for line in block.splitlines()})
+            for block in re.split(r"(?m)^State \d+:", result.stdout)[1:]]
+
+
+def has_transition(states, before, after):
+    return any(before <= states[i - 1][1] and after <= states[i][1]
+               for i in range(1, len(states)))
+
+
+pending = {r'/\ mode = "active"', r'/\ verified = 1',
+           r'/\ body = <<"valid", "valid">>', r'/\ cert = <<"exact", "exact">>'}
+stopped = {r'/\ mode = "stopped"', r'/\ interrupted = TRUE',
+           r'/\ verified = 1', r'/\ body = <<"valid", "missing">>',
+           r'/\ cert = <<"exact", "missing">>', r'/\ voted = FALSE',
+           r'/\ privateRestored = FALSE', r'/\ syncFlag = FALSE'}
+diverged = stopped - {r'/\ mode = "stopped"'} | {r'/\ mode = "diverged"'}
+
+prefix = interrupted_tlc("PendingPrefixWitness.cfg")
+expect(prefix, "proper prefix with pending successor reaches interruption",
+       violation="NeverInterruptedPrefix")
+if not has_transition(trace(prefix), pending, stopped):
+    raise SystemExit("interruption witness lost its pending-successor transition")
+
+witness = interrupted_tlc("DivergedPrefixWitness.cfg")
+expect(witness, "stopped prefix reaches diverged state", violation="NeverDivergedPrefix")
+if not has_transition(trace(witness), stopped, diverged):
+    raise SystemExit("diverged witness lacks stopped -> diverged transition")
+
+matching = interrupted_tlc("MatchingResumeWitness.cfg")
+expect(matching, "matching restart votes after rechecking successor",
+       violation="NeverMatchingVote")
+matched = trace(matching)
+restart = stopped - {r'/\ mode = "stopped"'} | {r'/\ mode = "active"'}
+safe_vote = {r'/\ mode = "active"', r'/\ interrupted = TRUE',
+             r'/\ verified = 2', r'/\ body = <<"valid", "valid">>',
+             r'/\ cert = <<"exact", "exact">>', r'/\ privateRestored = TRUE',
+             r'/\ voted = TRUE', r'/\ unsafeVote = FALSE'}
+if not has_transition(matched, stopped, restart) or not safe_vote <= matched[-1][1]:
+    raise SystemExit("matching witness lacks safe restart and checked vote")
+
+for cfg, requirement in (
+    ("DivergenceVerifyShortcut.cfg", r'/\ verified = 2'),
+    ("DivergenceVoteShortcut.cfg", r'/\ voted = TRUE'),
+):
+    result = interrupted_tlc(cfg)
+    steps = trace(result)
+    if not (result.returncode == 13
+            and "Error: Temporal properties were violated." in result.stdout
+            and ("Back to state" in result.stdout or "Stuttering" in result.stdout)):
+        raise SystemExit(f"{cfg}: unexpected TLC result\n{result.stdout}")
+    resumed = next((i for i in range(1, len(steps))
+                    if diverged <= steps[i - 1][1]
+                    and restart <= steps[i][1]
+                    and "<UnsafeResume " in steps[i][0]), None)
+    if resumed is None or not any(requirement in fields and r'/\ verified = 2' in fields
+                                  and r'/\ cert = <<"exact", "exact">>' in fields
+                                  for _, fields in steps[resumed + 1:]):
+        raise SystemExit(f"{cfg}: no checked post-divergence transition")
+    print(f"{cfg}: post-divergence progress control detected", flush=True)

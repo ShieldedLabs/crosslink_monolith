@@ -26,6 +26,32 @@ handover to isolate readiness and keep exploration small. They do not establish
 that roster, locks, private history or halt state are correctly recovered by
 an implementation, nor decide when a halt applies.
 
+## Interrupted import and assumed continuity
+
+`InterruptedImport` is a two-slot, test-only specialization of the same
+recovery actions. It permits interruption only after slot 1 has been checked
+and the valid body **and exact certificate** for slot 2 are pending but not
+yet verified. Interruption preserves the checked prefix, drops the pending
+successor and clears private readiness. An intentionally false invariant
+produces a trace from the pending state to the stopped state; a second
+reachability witness shows the stopped state entering `diverged` when the
+assumed continuity check does not match. The divergent fixture also checks
+that this state is reached on fair runs and, from then on, **every subsequent
+state** retains the prefix and has not voted. This tests verification and vote
+transitions, not just the definition of `Ready`.
+
+With the *same* prefix, evidence, service and readiness premises but matching
+continuity, a fair restart can reacquire the dropped successor, check its
+exact certificate, restore private readiness and vote; a witness trace checks
+that actual sequence. Two counterfactual controls change only the test-only
+`BypassDivergence` switch, reactivating an already divergent import. They
+exhibit subsequent verification and voting using the ordinary recovery
+actions. The intentionally false witness invariants are reachability probes,
+not safety failures. The fixture restricts verification of slot 2 until after
+interruption and disables historical handover to isolate this comparison.
+Whether continuity matches is **supplied**, not proved to be accurately
+checked, persisted or revalidated by production; no restart policy is set.
+
 A live source serves slots `1..LiveEnd`. Its retirement requires `historyOn`
 and **checked historical coverage of every slot in `1..LiveEnd`**, even when
 this receiver already verified some of them. `CheckHistorical(i)` assumes
