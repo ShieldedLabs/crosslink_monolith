@@ -69,8 +69,10 @@ def roster_transient(a, b, first_rosters, second_rosters):
             or x["before"] != "-" or y["before"] != "-"
             or x["fin"] not in path or y["fin"] not in path
             or path.index(y["fin"]) != path.index(x["fin"]) + 1
-            or a.commits[left[13]]["before"] != x["fin"]
-            or b.commits[right[13]]["before"] != y["fin"]):
+            or any(a.commits[k]["before"] != x["fin"] or b.commits[k]["before"] != y["fin"]
+                   for k in left[13:])
+            or first_rosters[-1][1]["before"] != x["fin"]
+            or second_rosters[-1][1]["before"] != y["fin"]):
         raise ValueError("transient siblings do not match the independent roster scenario")
     # The children have different hashes, so S2 cannot compare them as one
     # consensus input. Still check that the only observed difference is their

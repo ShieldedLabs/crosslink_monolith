@@ -114,6 +114,12 @@ class TransientSiblingTests(unittest.TestCase):
         def change_marker(data):
             data[1].commits["late"]["fin"] = "genesis"
 
+        def collapse_suffix_markers(data):
+            data[1].commits["b22"]["before"] = "genesis"
+
+        def change_final_marker(data):
+            data[5][-1]["before"] = "b2"
+
         def extra_admission(data):
             right = data[1]
             right.commits["extra"] = dict(right.commits["b22"])
@@ -139,6 +145,8 @@ class TransientSiblingTests(unittest.TestCase):
             (change_citation, "transient siblings do not match"),
             (change_roster_snapshot, "transient siblings do not match"),
             (change_marker, "transient siblings do not match"),
+            (collapse_suffix_markers, "transient siblings do not match"),
+            (change_final_marker, "transient siblings do not match"),
             (extra_admission, "roster pair differs outside"),
             (change_transient_result, "transient siblings changed ledger results"),
             (change_prefix_result, "shared roster prefix changed ledger results"),
