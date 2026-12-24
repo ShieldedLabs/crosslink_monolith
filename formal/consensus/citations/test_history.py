@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, call
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from citations.history_check import H, ZERO, check, root
@@ -72,3 +72,19 @@ class HistoryTests(unittest.TestCase):
               contextlib.redirect_stdout(io.StringIO()) as output):
             verify.controls()
         self.assertEqual(output.getvalue().count('mutation rejected'), 3)
+
+
+class SceneSelectionTests(unittest.TestCase):
+    def test_selected_scene_does_not_run_the_other_scenes(self):
+        with (patch.object(verify, "capture_history", return_value="fixture") as capture,
+              patch.object(verify, "check", return_value=1),
+              contextlib.redirect_stdout(io.StringIO())):
+            verify.nodes(verify.SCENES[1])
+        capture.assert_called_once_with(verify.SCENES[1])
+
+    def test_default_node_mode_preserves_all_scenarios(self):
+        with (patch.object(verify, "capture_history", return_value="fixture") as capture,
+              patch.object(verify, "check", return_value=1),
+              contextlib.redirect_stdout(io.StringIO())):
+            verify.nodes()
+        self.assertEqual(capture.call_args_list, [call(name) for name in verify.SCENES])

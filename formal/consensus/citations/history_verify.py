@@ -34,8 +34,8 @@ def capture_history(name):
     print("Captured", name, trace.name, flush=True)
     return rows
 
-def nodes():
-    for name in SCENES:
+def nodes(selected_scene=None):
+    for name in (SCENES if selected_scene is None else (selected_scene,)):
         rows = capture_history(name)
         n = check(rows, genesis=REGTEST_GENESIS)
         print(name, n, "accepted or restored observations", flush=True)
@@ -63,7 +63,17 @@ def controls():
             raise AssertionError(label + " mutation passed")
 
 if __name__ == "__main__":
-    mode = sys.argv[1] if len(sys.argv) > 1 else "all"
-    if mode in ("all", "--model-only"): model()
-    if mode in ("all", "--node-only"): nodes()
-    if mode in ("all", "--controls-only"): controls()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", choices=("all",), default="all")
+    modes = parser.add_mutually_exclusive_group()
+    for name in ("model", "node", "controls"):
+        modes.add_argument("--" + name + "-only", dest="selection", action="store_const", const=name)
+    parser.add_argument("--scene", choices=SCENES)
+    args = parser.parse_args()
+    mode = args.selection or args.mode
+    if args.scene and mode != "node":
+        parser.error("--scene requires --node-only")
+    if mode in ("all", "model"): model()
+    if mode in ("all", "node"): nodes(args.scene)
+    if mode in ("all", "controls"): controls()

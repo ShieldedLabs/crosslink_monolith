@@ -1,5 +1,6 @@
 # Rust build artifacts.
 */target
+/target
 
 # Visual Studio developer files.
 .vs

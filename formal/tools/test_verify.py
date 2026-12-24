@@ -194,3 +194,30 @@ class FinalityTests(unittest.TestCase):
                 with patch.object(verify, "property_file", resolve):
                     with self.assertRaisesRegex(ValueError, f"{name} must call KeptAcrossRestart"):
                         verify.review_rule(entry, self.assumptions)
+
+
+class HistorySchedulingTests(unittest.TestCase):
+    def schedule(self, tier):
+        calls = []
+        def record(group, label, command, **kwargs):
+            calls.append((group, label, command))
+            return False
+        verify.run_checks(dict(id="FC-S021", directory="formal/consensus/citations"),
+                          tier, record, Path("formal-plan"), [], {}, planning=True)
+        return calls
+
+    def test_each_declared_scene_gets_its_own_check(self):
+        import ast
+        tree = ast.parse((verify.ROOT / "formal/consensus/citations/history_verify.py").read_text())
+        scenes = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "SCENES" for t in n.targets))
+        calls = self.schedule("medium")
+        self.assertEqual(len(calls), len(scenes))
+        self.assertEqual([c[2][c[2].index("--scene") + 1] for c in calls], list(scenes))
+        self.assertTrue(all(c[0] == "Medium" and "--node-only" in c[2] for c in calls))
+
+    def test_all_tiers_cover_model_three_scenes_and_controls(self):
+        calls = self.schedule("all")
+        self.assertEqual([c[0] for c in calls], ["Fast", "Medium", "Medium", "Medium", "Extensive"])
+        self.assertEqual(len(self.schedule("fast")), 1)
+        self.assertEqual(len(self.schedule("extensive")), 1)

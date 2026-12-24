@@ -112,6 +112,11 @@ TENDERLINK = {
         ("extensive", "Service, evidence and clock counterexamples", "--controls-only"),
     ),
 }
+HISTORY_SCENES = (
+    "pointer_histories_across_reorg_and_restart",
+    "pointer_histories_genesis_proposal_and_skip",
+    "pointer_histories_repeat_the_parents_certificate",
+)
 PYTHON = [sys.executable, "-B"]
 # Match other builds' Cargo profile to reuse their artifacts.
 PROFILE = os.environ.get("FORMAL_CARGO_PROFILE")
@@ -626,9 +631,14 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
             select = ["--rule", ZIP_RULES[property_id]]
         for level, label, flag in TENDERLINK[property_id]:
             if tier in (level, "all"):
-                run(level.capitalize(), label,
-                    PYTHON + [ROOT / prop["directory"] /
-                              ("history_verify.py" if property_id == "FC-S021" else "check.py"), *select, flag])
+                script = ROOT / prop["directory"] / (
+                    "history_verify.py" if property_id == "FC-S021" else "check.py")
+                if property_id == "FC-S021" and flag == "--node-only":
+                    for scene in HISTORY_SCENES:
+                        run(level.capitalize(), "Node history · " + scene,
+                            PYTHON + [script, flag, "--scene", scene])
+                else:
+                    run(level.capitalize(), label, PYTHON + [script, *select, flag])
     elif property_id in FORK_RULES:
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
