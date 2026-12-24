@@ -7,6 +7,45 @@ python3 -B -m unittest discover -s . -p 'test_*.py' -v
 python3 -B measure.py synthetic.jsonl
 ```
 
+## Actual local *checker* resources, separate from toy event times
+
+From the repository root on Linux, run the fixed offline command:
+
+```sh
+python3 -B formal/consensus/performance/local_wallet_resources.py
+```
+
+It prints JSON to stdout; **do not commit the output**. This command runs only
+`formal/consensus/wallet_views/trace_check.py` on the reviewed, hand-authored
+`formal/consensus/wallet_views/authored_calls.jsonl`. It pins **both** the
+reviewed input's and checker's SHA-256 and refuses changed bytes (including
+extra lines) pending review; it never accepts a path, a shell command, a live
+node, network input or private traces. Each
+fresh isolated child reads/parses seven call-window rows and calls the actual
+WL1/2 `check_trace` function 4,096 times (28,672 checked responses). Two
+identical fresh-process warmups precede five measured fresh-process repeats;
+warmups are reported but excluded from the descriptive medians.
+
+`elapsed_monotonic_ns` measures `time.monotonic_ns` across the repeated checker
+calls **inside** each child. `cpu_process_ns` measures `time.process_time_ns`
+across the same calls. The Linux `ru_maxrss` high-water mark is reported in
+KiB for the **whole child process**, including interpreter startup, import
+and one-time fixture parsing; it is not the checker's incremental heap.
+Elapsed/CPU exclude startup, fixture parsing, subprocess scheduling and
+JSON output; no input decoding or wallet/node service is timed. The report
+records the repository HEAD, SHA-256 of checker, pinned fixture and this
+measurement script, Python build/version/executable/flags, platform, exact
+workload and individual warmup/repeat samples. The script also rejects
+checker, harness or Git HEAD changes during measurement. Source hashes
+identify files; they do not establish checker correctness or trace
+authenticity. GC, OS page cache, contention and CPU frequency remain
+uncontrolled; the median is
+**descriptive**, not a confidence bound. This is a resource observation of an
+offline Python verification harness on synthetic input, **not** P-095–099
+node latency, wallet responsiveness, network bandwidth, consensus service
+capacity or production evidence. No result is fed into the toy `measure.py`
+JSONL / `compare.py` path, and no throughput rate is computed.
+
 Input is UTF-8 JSON Lines. All numeric input fields are unsigned 64-bit
 integers (booleans do not count as integers); per-second rates and
 across-run means are approximate floating-point summaries, never bounds.
