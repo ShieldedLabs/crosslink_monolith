@@ -2,13 +2,14 @@
 
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import check_aggregates
 from checks import tla
-from traces.actions import ledger_rows
-from traces.ledger import Ledger
+from traces.actions import after_burn_pools, ledger_rows
+from traces.ledger import Balance, Bond, Ledger
 from traces.rewards import allocate, reward_row, wide
 
 G, A, B, K, F, T = (x * 64 for x in "123456")
@@ -87,6 +88,57 @@ class LedgerTests(unittest.TestCase):
         for n in (-1, 2**64):
             with self.assertRaises(ValueError):
                 wide(n)
+
+    def test_slash_commit_moves_pools_after_the_rewards_probe(self):
+        # Rewards observes the activation block before record_slash_burns moves
+        # its burned value to NSM. Its child begins after that move.
+        writer = (WRITER + f"Commit {B} {A} - - | {B} {TAIL}\n"
+                  + f"Commit {T} {B} - - | {T} {TAIL}\n")
+        active = f"{K}:10:{F}:1:1:-:A"
+        paid = f"{K}:19:{F}:1:1:-:A"
+        burned = f"{K}:19:{F}:1:1:-:B"
+        begin = f"Begin {A} {G} 1 - 1:{T} - - 0:0:0\n"
+        first = (f"Action {A} {G} 1 1 {T} Create {K} - {F} 10 - unread true\n"
+                 f"Actions {A} 20 0 10 {active} {F}:0 10:0:0\n"
+                 f"Issue {A} 10\nRewards {A} {paid} {F}:1 19:0:1\n")
+
+        def block(hash, parent, status, pools):
+            return (f"Begin {hash} {parent} {2 if hash == B else 3} - - {status} {F}:0 {pools}\n"
+                    f"Actions {hash} 20 0 10 {status} {F}:0 {pools}\n"
+                    f"Issue {hash} 0\nRewards {hash} {status} {F}:0 {pools}\n")
+
+        activation = block(B, A, burned, "19:0:1")
+        child = block(T, B, burned, "0:0:0")
+        trace = (f"Staking 1\nRules 10 3 4 1 0 1 2:{F}\n" + begin + first
+                 + activation + child)
+        ledger = Ledger(trace, writer)
+        self.assertEqual(len(ledger_rows(ledger)[1]), 1)
+        for wrong in (block(T, B, burned, "1:0:0"),
+                      block(T, B, burned, "0:0:1"),
+                      block(T, B, paid, "0:0:0"),
+                      block(T, B, burned.replace(":19:", ":18:"), "0:0:0")):
+            with self.subTest(wrong=wrong.splitlines()[0][-80:]), self.assertRaises(ValueError):
+                ledger_rows(Ledger(trace.replace(child, wrong), writer))
+        # The slash probe must itself supply the exact burn; a child cannot
+        # make up a missing transfer, metadata change or untouched bank.
+        for wrong in (activation.replace(f"{F}:0", f"{F}:1"),
+                      activation.replace(f"{K}:19:", f"{K}:18:"),
+                      activation.replace("19:0:1", "18:0:1")):
+            with self.subTest(activation=wrong.splitlines()[0][-80:]), self.assertRaises(ValueError):
+                ledger_rows(Ledger(trace.replace(activation, wrong), writer))
+
+    def test_slash_commit_requires_observed_unbonding_and_bank_values(self):
+        original = Bond(7, F, 1, 1, T, "U2")
+        parent = Balance({K: original}, {F: 5}, (0, 7, 5))
+        before = Balance({K: Bond(7, F, 1, 1, T, "B")}, {F: 0}, parent.pools)
+        b = SimpleNamespace(hash=B, before=before, paid=Balance(before.bonds, before.banks, parent.pools))
+        self.assertEqual(after_burn_pools(parent, b, {F}), (0, 0, 0))
+        for wrong in (Balance(before.bonds, {}, parent.pools),
+                      Balance(before.bonds, {F: 0}, (0, 6, 5))):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                after_burn_pools(parent, SimpleNamespace(hash=B, before=wrong, paid=b.paid), {F})
+        with self.assertRaises(ValueError):
+            after_burn_pools(parent, SimpleNamespace(hash=B, before=before, paid=None), {F})
 
     def test_serialization(self):
         for invalid in (2**31, -1, 'x" |-> FALSE', {"malformed[]": 1}):
