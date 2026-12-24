@@ -6,7 +6,8 @@
 //! - `BFT_STATUS`: how many decided heights the sender holds (its BFT chain length).
 //! - `BFT_REQ`: a range of heights wanted.
 //! - `BFT_DECISIONS`: consecutive decided heights from the requested start, each its block and
-//!   its certificate, as the database stores them.
+//!   its certificate. A block carries a certificate for the height below, whose signatures are
+//!   mostly those of the decision before it, so each signature that repeats travels once.
 //!
 //! Two more go to peers that announce certificate proofs, and carry the same with every certificate
 //! without its signatures: `BFT_REQ_WITHOUT_SIGNATURES` and `BFT_DECISIONS_WITHOUT_SIGNATURES`.
@@ -15,7 +16,8 @@
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
-use zcash_primitives::bft::{TFC, BftHeight64, FatPointerToTFC};
+use zcash_primitives::bft::scheme::TaggedSignature;
+use zcash_primitives::bft::{BftHeight64, Certificate, FatPointerToTFC, CERTIFICATE_SEATS, SIGNER_BITMAP_LEN, TFC};
 
 use super::{
     PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES,
@@ -67,52 +69,153 @@ pub fn bft_req_without_signatures_packet(from: u64, count: u16) -> Vec<u8> {
 
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
 /// first is always included, so a large decision still travels alone). Each is its height
-/// (u64 LE), then its block and its fat pointer, each as a u32 LE length and the bytes. Every
-/// certificate must have its signatures.
+/// (u64 LE), its block with nobody signed in the parent's certificate (u32 LE length and bytes),
+/// the parent's certificate ([`write_parent_certificate`]), and its fat pointer (u32 LE length and
+/// bytes). Every certificate must have its signatures.
 pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
-    decisions_packet(PACKET_TYPE_BFT_DECISIONS, decisions, |block, fat_pointer| {
-        let block = block.zcash_serialize_to_vec().expect("the caller's certificates have their signatures");
-        [block, fat_pointer.to_bytes()]
-    })
+    let write_block = |out: &mut Vec<u8>, block: &TFC, earlier: Option<&Certificate>| {
+        write_with_length(out, &unsigned_block_bytes(block));
+        write_parent_certificate(out, &block.previous_block_fat_ptr.certificate, earlier);
+    };
+    decisions_packet(PACKET_TYPE_BFT_DECISIONS, decisions, write_block, FatPointerToTFC::to_bytes)
 }
 
 /// [`bft_decisions_packet`] with each certificate as its signers and the digest of its signatures,
-/// whether or not the signatures are here.
+/// whether or not the signatures are here, and the parent's certificate inside the block.
 pub fn bft_decisions_without_signatures_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
-    decisions_packet(PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, decisions, |block, fat_pointer| {
+    let write_block = |out: &mut Vec<u8>, block: &TFC, _: Option<&Certificate>| {
         let mut block_bytes = Vec::new();
         block.write_without_signatures(&mut block_bytes).expect("writing to a Vec does not fail");
-        [block_bytes, fat_pointer.to_bytes_without_signatures().to_vec()]
+        write_with_length(out, &block_bytes);
+    };
+    decisions_packet(PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, decisions, write_block, |fat_pointer| {
+        fat_pointer.to_bytes_without_signatures().to_vec()
     })
 }
 
+/// `bytes` after their u32 LE length, which is far below `u32::MAX`: a TFC is bounded by
+/// tenderlink's 1 MiB proposal limit, a fat pointer by its 128 seats.
+fn write_with_length(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// `write_block` gets the certificate of the decision before in the message, if there is one.
 fn decisions_packet<'a>(
     packet_type: u8,
     decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>,
-    encode: impl Fn(&TFC, &FatPointerToTFC) -> [Vec<u8>; 2],
+    write_block: impl Fn(&mut Vec<u8>, &TFC, Option<&Certificate>),
+    pointer_bytes: impl Fn(&FatPointerToTFC) -> Vec<u8>,
 ) -> Vec<u8> {
     let mut out = vec![packet_type, 0, 0];
     let mut n: u16 = 0;
+    let mut earlier: Option<&Certificate> = None;
     for (height, block, fat_pointer) in decisions {
         if n == MAX_DECISIONS_PER_MESSAGE {
             break;
         }
         let mut item = Vec::new();
         item.extend_from_slice(&height.0.to_le_bytes());
-        for bytes in encode(block, fat_pointer) {
-            // Both are bounded far below u32::MAX: a TFC by tenderlink's 1 MiB proposal
-            // limit, a fat pointer by its 128 seats.
-            item.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            item.extend_from_slice(&bytes);
-        }
+        write_block(&mut item, block, earlier);
+        write_with_length(&mut item, &pointer_bytes(fat_pointer));
         if n > 0 && out.len() + item.len() > DECISIONS_MESSAGE_BUDGET {
             break;
         }
         out.extend_from_slice(&item);
         n += 1;
+        earlier = Some(&fat_pointer.certificate);
     }
     out[1..3].copy_from_slice(&n.to_le_bytes());
     out
+}
+
+/// `block`'s encoding with nobody signed in its parent's certificate.
+fn unsigned_block_bytes(block: &TFC) -> Vec<u8> {
+    let unsigned = TFC {
+        version: block.version,
+        height: block.height,
+        previous_block_fat_ptr: block.previous_block_fat_ptr.bft_info().with_certificate(Certificate::EMPTY),
+        fat_pointer_history_root: block.fat_pointer_history_root,
+        fat_pointer_history_path: block.fat_pointer_history_path.clone(),
+        headers: block.headers.clone(),
+        slashforks: block.slashforks.clone(),
+        do_not_include_until_bc_height: block.do_not_include_until_bc_height,
+    };
+    unsigned.zcash_serialize_to_vec().expect("a certificate nobody signed serializes")
+}
+
+fn signature_at(certificate: &Certificate, position: usize) -> Option<&TaggedSignature> {
+    certificate.iter().find(|(signer, _)| *signer == position).map(|(_, signature)| signature)
+}
+
+/// Writes `certificate` for a reader that holds `earlier`, the certificate of the decision before:
+/// a signer bitmap of the positions whose signature is the one `earlier` has there, then the
+/// certificate of the other signers. The first decision of a message has no `earlier`.
+fn write_parent_certificate(out: &mut Vec<u8>, certificate: &Certificate, earlier: Option<&Certificate>) {
+    assert!(certificate.holds_signatures(), "the caller's certificates have their signatures");
+    let mut repeated = [0u8; SIGNER_BITMAP_LEN];
+    let mut others = Vec::new();
+    for (position, signature) in certificate.iter() {
+        if earlier.and_then(|earlier| signature_at(earlier, position)) == Some(signature) {
+            repeated[position / 8] |= 1 << (position % 8);
+        } else {
+            others.push((position, signature.clone()));
+        }
+    }
+    out.extend_from_slice(&repeated);
+    let others = Certificate::from_signers(others).expect("a certificate's own positions, in order");
+    out.extend_from_slice(&others.to_bytes());
+}
+
+/// Reads what [`write_parent_certificate`] wrote. `None` for a repeated position that `earlier`
+/// has no signature at, and for a signature written out that `earlier` has.
+fn read_parent_certificate(r: &mut Reader, earlier: Option<&Certificate>) -> Option<Certificate> {
+    let repeated = r.take(SIGNER_BITMAP_LEN)?;
+    let others = Certificate::read(&mut r.0).ok()?;
+    let mut signed = Vec::new();
+    for position in 0..CERTIFICATE_SEATS {
+        let held = earlier.and_then(|earlier| signature_at(earlier, position));
+        let written = signature_at(&others, position);
+        let signature = if repeated[position / 8] >> (position % 8) & 1 == 1 {
+            if written.is_some() {
+                return None;
+            }
+            held?
+        } else {
+            let Some(written) = written else { continue };
+            if held == Some(written) {
+                return None;
+            }
+            written
+        };
+        signed.push((position, signature.clone()));
+    }
+    Certificate::from_signers(signed)
+}
+
+/// The block in `bytes` ([`unsigned_block_bytes`]) with its parent's `certificate` put back, if it
+/// is one [`TFC::from_canonical_bytes`] takes and tenderlink could have decided.
+fn signed_block(bytes: &[u8], certificate: Certificate) -> Option<TFC> {
+    let mut block = TFC::zcash_deserialize(bytes).ok()?;
+    if !block.previous_block_fat_ptr.certificate.is_empty() || block.zcash_serialize_to_vec().ok()? != bytes {
+        return None;
+    }
+    // Tenderlink decides nothing larger, so a larger block is not a decision.
+    if bytes.len() - SIGNER_BITMAP_LEN + certificate.serialized_size() > tenderlink::PROPOSAL_MAX_SIZE {
+        return None;
+    }
+    block.previous_block_fat_ptr.certificate = certificate;
+    block.history_root_holds_parent_pointer().then_some(block)
+}
+
+/// The next block's bytes, after their length.
+fn take_block<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
+    let block_len = r.u32()? as usize;
+    // Tenderlink decides nothing larger, so a larger block is not a decision.
+    if block_len > tenderlink::PROPOSAL_MAX_SIZE {
+        return None;
+    }
+    r.take(block_len)
 }
 
 /// A cursor over a received message body (after the type byte). Every read is bounds-checked.
@@ -164,20 +267,25 @@ pub(crate) const ASSUME_TFC_HAS_HEADERS: () = ();
 /// proposals (`tfc_from_canonical_bytes`): a decision is remembered by its hash, which leaves that
 /// certificate out.
 pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
-    read_decisions(body, super::bft::tfc_from_canonical_bytes, FatPointerToTFC::try_from_bytes)
+    let read_block = |r: &mut Reader, earlier: Option<&Certificate>| {
+        let bytes = take_block(r)?;
+        signed_block(bytes, read_parent_certificate(r, earlier)?)
+    };
+    read_decisions(body, read_block, FatPointerToTFC::try_from_bytes)
 }
 
 /// [`read_bft_decisions`] for a `BFT_DECISIONS_WITHOUT_SIGNATURES` body. Every certificate somebody
 /// signed comes out without its signatures.
 pub fn read_bft_decisions_without_signatures(body: &[u8]) -> Option<Vec<WireDecision>> {
-    read_decisions(body, TFC::from_canonical_bytes_without_signatures, |bytes| {
+    let read_block = |r: &mut Reader, _: Option<&Certificate>| TFC::from_canonical_bytes_without_signatures(take_block(r)?);
+    read_decisions(body, read_block, |bytes| {
         FatPointerToTFC::from_bytes_without_signatures(bytes.try_into().ok()?)
     })
 }
 
 fn read_decisions(
     body: &[u8],
-    read_block: impl Fn(&[u8]) -> Option<TFC>,
+    read_block: impl Fn(&mut Reader, Option<&Certificate>) -> Option<TFC>,
     read_pointer: impl Fn(&[u8]) -> Option<FatPointerToTFC>,
 ) -> Option<Vec<WireDecision>> {
     let mut r = Reader(body);
@@ -185,15 +293,10 @@ fn read_decisions(
     if n > MAX_DECISIONS_PER_MESSAGE {
         return None;
     }
-    let mut decisions = Vec::with_capacity(n.into());
+    let mut decisions: Vec<WireDecision> = Vec::with_capacity(n.into());
     for _ in 0..n {
         let height = BftHeight64(r.u64()?);
-        let block_len = r.u32()? as usize;
-        // Tenderlink decides nothing larger, so a larger block is not a decision.
-        if block_len > tenderlink::PROPOSAL_MAX_SIZE {
-            return None;
-        }
-        let block = read_block(r.take(block_len)?)?;
+        let block = read_block(&mut r, decisions.last().map(|earlier| &earlier.fat_pointer.certificate))?;
         // ASSUME_TFC_HAS_HEADERS: a block's snapshot is its first header's parent, so a
         // block with none is no block.
         if block.headers.is_empty() {
@@ -201,7 +304,7 @@ fn read_decisions(
         }
         let fp_len = r.u32()? as usize;
         let fat_pointer = read_pointer(r.take(fp_len)?)?;
-        if let Some(prev) = decisions.last().map(|d: &WireDecision| d.height) {
+        if let Some(prev) = decisions.last().map(|d| d.height) {
             // Both heights are the peer's: nothing follows u64::MAX.
             if prev.checked_next() != Some(height) {
                 return None;
@@ -387,18 +490,36 @@ mod tests {
 
     /// `n` decisions in `1..max_n`, at consecutive heights from anywhere in u64 that leaves room
     /// for them.
+    /// A block's parent certificate takes some signatures of the decision before it, and has
+    /// others at the same positions.
     fn any_decisions(max_n: usize, max_headers: usize) -> impl Strategy<Value = Vec<WireDecision>> {
-        let decision = (any_block(max_headers), any_fat_pointer());
+        let decision = (any_block(max_headers), any_fat_pointer(), any::<[u8; SIGNER_BITMAP_LEN]>(), any::<[u8; SIGNER_BITMAP_LEN]>());
         proptest::collection::vec(decision, 1..max_n).prop_flat_map(|decisions| {
             let n = decisions.len() as u64;
             let from = prop_oneof![Just(0), Just(u64::MAX - (n - 1)), 0..=u64::MAX - (n - 1)];
             (Just(decisions), from)
         }).prop_map(|(decisions, from)| {
-            decisions
-                .into_iter()
-                .enumerate()
-                .map(|(i, (block, fat_pointer))| WireDecision { height: BftHeight64(from + i as u64), block, fat_pointer })
-                .collect()
+            let mut out: Vec<WireDecision> = Vec::new();
+            for (i, (mut block, fat_pointer, taken, changed)) in decisions.into_iter().enumerate() {
+                if let Some(earlier) = out.last() {
+                    let parent = &mut block.previous_block_fat_ptr.certificate;
+                    let mut signed: std::collections::BTreeMap<_, _> = parent.iter().map(|(position, signature)| (position, signature.clone())).collect();
+                    for (position, signature) in earlier.fat_pointer.certificate.iter() {
+                        let bit = |bits: &[u8; SIGNER_BITMAP_LEN]| bits[position / 8] >> (position % 8) & 1 == 1;
+                        if bit(&taken) {
+                            signed.insert(position, signature.clone());
+                        } else if bit(&changed) {
+                            let mut other: [u8; 64] = signature.as_bytes()[1..].try_into().unwrap();
+                            other[position % 64] ^= 1;
+                            signed.insert(position, TaggedSignature::ed25519(other));
+                        }
+                    }
+                    *parent = Certificate::from_signers(signed).unwrap();
+                    block = with_parent_certificate(block);
+                }
+                out.push(WireDecision { height: BftHeight64(from + i as u64), block, fat_pointer });
+            }
+            out
         })
     }
 

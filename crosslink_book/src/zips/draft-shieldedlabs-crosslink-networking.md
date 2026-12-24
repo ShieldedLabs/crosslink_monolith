@@ -442,8 +442,10 @@ one more than the one before, and none follows $2^{64} - 1$. Each decision is
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | BFT height | 8 | unsigned integer | The height decided. |
-| TFC length | 4 | unsigned integer | The length of the TFC, at most $\mathsf{MAX\_PROPOSAL\_SIZE}$. |
-| TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]). |
+| TFC length | 4 | unsigned integer | The length of the next field. |
+| TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]), with an all-zero signer bitmap and no signatures in the certificate of its parent. |
+| Repeated signers | 16 | bitmap | The roster positions whose signature in the parent's certificate is the one at that position in the fat pointer of the decision before this one in the message. All zero in the first decision. |
+| Other signers | variable | bytes | The signer bitmap and signatures of the other signers of the parent's certificate, encoded as a certificate is. |
 | Fat pointer length | 4 | unsigned integer | The length of the fat pointer. |
 | Fat pointer | variable | bytes | The fat pointer to the TFC (see the fat pointer [^crosslink-finality-fat-pointer]). |
 
@@ -451,8 +453,11 @@ The certificate of a decision is its fat pointer.
 
 A decision MUST have a TFC with at least one header, since the snapshot of a TFC is the parent of
 its first header. A receiver MUST refuse a message with bytes after its last decision, a length that
-runs past the end of the message, a TFC that is not in canonical encoding, and a TFC longer than
-$\mathsf{MAX\_PROPOSAL\_SIZE}$.
+runs past the end of the message, a TFC that is not in canonical encoding or whose TFC field names a
+signer of its parent's certificate, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$ with that
+certificate restored. It MUST also refuse a repeated signer that the decision before does not have, a
+position among both the repeated and the other signers, and a signature among the other signers that
+the decision before has at that position.
 
 TODO: The encoding of the fat pointer under the post-quantum voting keys, whose signatures differ in size.
 

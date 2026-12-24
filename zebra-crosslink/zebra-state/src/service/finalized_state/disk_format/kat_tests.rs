@@ -97,10 +97,10 @@ fn kat_bft_conflict_key() {
     );
 }
 
-/// A stored TFC is its network serialization: the bytes of the block in
+/// A stored TFC is its canonical encoding. This one is the block of
 /// `new_network::kat_tests::kat_bft_decisions_packet_one` but for the history root, which that
-/// one computes. The bytes its hash covers come first, then the rest of the parent's pointer and
-/// the history path.
+/// one computes. The bytes its hash covers come first, then the rest of the parent's pointer,
+/// signatures included, and the history path.
 #[test]
 fn kat_stored_tfc() {
     let ledger = "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a7777777777777777777777777777777777777777777777777777777777777777010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000";

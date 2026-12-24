@@ -175,12 +175,14 @@ fn kat_bft_decisions_packet_empty() {
     assert_eq!(read_bft_decisions(&packet[1..]), Some(Vec::new()));
 }
 
-/// BFT_DECISIONS with one decision: height u64 LE, then block and fat pointer each u32 LE
-/// length-prefixed. The block and pointer serializations are pinned with it.
+/// BFT_DECISIONS with one decision: height u64 LE, the block (u32 LE length-prefixed), its parent's
+/// certificate, and the fat pointer (u32 LE length-prefixed). The block and pointer serializations
+/// are pinned with it.
 ///
-/// The block is 504 bytes (`f8010000`): what its hash covers, then the rest of its parent's
-/// pointer and the history path. The pointer is 60 (`3c000000`), ending in an all-zero signer
-/// bitmap.
+/// The block is 374 bytes (`76010000`): what its hash covers, then the rest of its parent's
+/// pointer with an all-zero signer bitmap, and the history path. The parent's certificate is an
+/// all-zero bitmap, since there is no decision before to repeat signatures of, then its own bitmap
+/// and two signatures. The pointer is 60 bytes (`3c000000`), ending in an all-zero signer bitmap.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
@@ -189,12 +191,14 @@ fn kat_bft_decisions_packet_one() {
     let root = hex::encode(block.fat_pointer_history_root);
     let hash = hex::encode(block.blake3_hash().0);
     let expected = [
-        "4201000a00000000000000f8010000",
+        "4201000a0000000000000076010000",
         "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
         &root,
         "010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000",
-        "09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04",
+        "09000000000000000200008000000000000000000000000000000000",
         &format!("02{}{}", "88".repeat(32), "99".repeat(32)),
+        "00000000000000000000000000000000",
+        "03000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04",
         "3c000000",
         &hash,
         "0a000000000000000000008000000000000000000000000000000000",
