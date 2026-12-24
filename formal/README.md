@@ -20,65 +20,29 @@ python3 -B formal/tools/verify.py --list-rules
 
 ### Signing and recovery (P-026 and P-068)
 
-Read [Signing.tla](consensus/spec/Signing.tla) for the six predicates. Run each suite with
-Cargo, Python and TLC from the repository root.
+Read the pass conditions in [Signing.tla](consensus/spec/Signing.tla) and the corresponding
+[Rust tests](../tenderlink/src/engine/tests/signing.rs).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-026 --strict
 python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
-The [Rust test](../tenderlink/src/engine/tests/signing.rs) covers 84 single-round cases. It combines
-prevotes and precommits, block and nil votes, three emission modes and seven restart cases.
-It interrupts before or after signing, restarts after publication, or fails a write of
-the intent or signed vote. Each failed write either keeps the old bytes or installs the
-new bytes. Only the test backend knows which happened. The engine gets the same error.
-
-P-061 checks P-060 in all three emission modes. Give one validator 7 of 10 voting
-units and restart it with a pending nil prevote. In one recovery call, it signs that prevote,
-which forms a quorum, then signs a nil precommit. Each signature needs its own durable
-intent. Skipping the second checkpoint must fail `AuthorizedCalls`. The stronger
-[Lean premise](../tenderlink/formal/unbounded_local_refinement.lean) that each checkpoint
-corresponds to a legal sequence of voting steps remains open for Rust (P-109).
-
-P-064 adds 18 cases. After a nil prevote at height 4, round 1, the engine advances to
-round 2 or height 5. The write succeeds, fails with the old bytes intact, or fails after
-installing the new bytes. After restart, delayed prevotes may lead to a new round 1
-precommit only if the old bytes survived. TLC checks each fresh vote against every earlier
-durable position. The [Lean theorem](../tenderlink/formal/durability_unbounded.lean)
-`retired_never_current` establishes the underlying ordering in the abstract model.
-
-P-068 requires the failed engine to stop signing and publishing. The test tries to use
-it again, then discards it and reopens storage. If the signed vote survived, the new
-engine must reuse it. If only the intent survived, it may sign that same choice.
-
-P-060 checks the saved intent before signing. P-062 checks the intent and signed record
-before each handoff to `Sink::send`, including restart, periodic and targeted replays.
-P-063 checks the restored choices, signed records and lock. P-026 checks for conflicting
-signatures across the restart. The test also tries to override each recovered intent.
-
-The production probes use `SIGNING_TRACE` with a fresh path. The test adds case markers,
-decodes the installed bytes and records the votes received by the sink. Use a full
-`Signing 3` capture with all 105 cases for `check.py --replay PATH`. Traces use signature digests.
-Each history uses one signing key, a fixed roster and simulated atomic storage. The tests
-exclude physical disk failures, torn writes, rollback, key replacement and network delivery.
-P-059 and P-065 remain open obligations under P-026.
+For manual capture, set `SIGNING_TRACE` to a fresh path. Replay a complete `Signing 3`
+capture containing all 105 cases with
+`python3 -B formal/consensus/signing/check.py --replay PATH`.
+The tests use one signing key, a fixed roster and simulated atomic storage. Physical disk
+failures, torn writes, rollback, key replacement and network delivery are outside their scope.
+P-059 and P-065 remain open obligations. P-109 tracks the stronger correspondence between
+[legal voting steps](../tenderlink/formal/unbounded_local_refinement.lean) and checkpoints.
 
 ### Atomic checkpoints (P-066)
 
-[AtomicCheckpoint](consensus/spec/Checkpoint.tla) checks the storage guarantee that
-P-026 and P-068 assume. After an interrupted write, recovery may return either complete
-image. After success, it must return the new one. Run from the repository root with
+Review [AtomicCheckpoint](consensus/spec/Checkpoint.tla).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-066 --strict
 ```
-
-The model explores partial writes to two regions and recovery from a previous journal.
-The [Zebra test](../zebra-crosslink/zebra-state/src/new_network/signing_image.rs) runs the
-real replacement and load functions on simulated files. For each crash, TLC compares
-the old, attempted and recovered bytes using IDs assigned by exact byte equality.
-The raw image file may be incomplete when the journal can repair it.
 
 To keep a test capture, set `CHECKPOINT_TRACE` to a fresh absolute path and run the
 `zebra-state` library test `a_crash_anywhere_leaves_the_old_image_or_the_new_one`
@@ -88,9 +52,7 @@ emits this trace. These checks assume reliable sync and atomic file creation.
 
 ### Image validation (P-067)
 
-[ImageAdmission](consensus/spec/ImageValidation.tla) checks which files the store may
-open. A matching journal can repair an interrupted update. If a journal is torn, the
-remaining image must pass validation on its own. Only two absent files mean empty.
+Review [ImageAdmission](consensus/spec/ImageValidation.tla).
 
 ```sh
 python3 -B formal/tools/verify.py --property P-067 --strict
@@ -103,23 +65,13 @@ test `durable_store_reopens_from_the_files` to retain its trace. Replay with
 
 ### Storage slots and live references (P-072 and P-073)
 
-Read [Retention.tla](consensus/spec/Retention.tla). `PoolBound` checks fresh allocations.
-`LiveBodyAllocation` checks the three callers and requires a free position for each.
-An honest proposer using an exclusive key cannot receive its own proposal from the network
-while still reserving its bytes. This assumes that published signing state survives restart.
-`ReferenceIntegrity` checks each live header, body and certificate against the stored
-contents. They share the same trace and command.
+Review [Retention.tla](consensus/spec/Retention.tla) and the
+[Rust retention tests](../tenderlink/src/engine/tests/retention.rs).
+Both properties share a trace and command.
 
 ```sh
 python3 -B formal/tools/verify.py --property P-072 --strict
 ```
-
-The [Rust tests](../tenderlink/src/engine/tests/retention.rs) cover every assignment of
-roles to slots, including synthetic full pools. A separate engine test pauses local
-proposal signing after the new body replaces an old one. A delayed decision for the
-old proposal must use a separate slot. Recovery must preserve the decided block.
-The tests also reopen an older, inconsistent checkpoint in which both roles claim
-the same slot. Recovery must reject it, even when the block bytes are identical.
 
 Set `RETENTION_TRACE` to a fresh absolute path for one serial engine or Zebra scenario.
 Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. Retention 3
@@ -279,67 +231,45 @@ model and evidence.
 
 ## Run locally
 
-From the repository root, select one property with Python 3.11 or newer.
-The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
-traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2,
-FC-S005 checks L3 and FC-S006 checks the effect of a BFT decision alone. FC-S008 through
-FC-S011 check B1 through B4 respectively. FC-S012 checks R1 and FC-S013 checks L4.
-FC-S014 and FC-S015 check C1 and C4 in opposite directions.
-FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
-tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
-FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
-The TL-S suite IDs end in the corresponding rule number.
-TL-S011 checks round synchronisation. TL-V001 checks vote counting and equivocation
-on the same frame observations. Its derived bound [P-071](consensus/spec/Voting.tla)
-allows one prevote and one precommit per signer in the active tally. Replay checks the
-tables before and after each frame. Repeated votes in the frame are allowed. TL-L001 checks
-[catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
-Run them independently so a failure of one rule leaves the other results visible.
-Use the report to inspect the results in the property browser.
+From the repository root, use Python 3.11 or newer and select a property from
+[properties.toml](properties.toml). Each invocation runs one suite. Omitting `--property`
+selects NET-S001.
 
 ```sh
 python3 -B formal/tools/verify.py --property FC-S001 --strict
-python3 -B formal/tools/verify.py --property FC-S002 --strict
-python3 -B formal/tools/verify.py --property FC-S003 --strict
-python3 -B formal/tools/verify.py --property FC-S004 --strict
-python3 -B formal/tools/verify.py --property FC-S005 --strict
-python3 -B formal/tools/verify.py --property FC-S006 --strict
-python3 -B formal/tools/verify.py --property FC-S008 --strict
-python3 -B formal/tools/verify.py --property FC-S009 --strict
-python3 -B formal/tools/verify.py --property FC-S010 --strict
-python3 -B formal/tools/verify.py --property FC-S011 --strict
-python3 -B formal/tools/verify.py --property FC-S012 --strict
-python3 -B formal/tools/verify.py --property FC-S013 --strict
-python3 -B formal/tools/verify.py --property FC-S014 --strict
-python3 -B formal/tools/verify.py --property FC-S015 --strict
-python3 -B formal/tools/verify.py --property FC-S016 --strict
-python3 -B formal/tools/verify.py --property FC-S017 --strict
-python3 -B formal/tools/verify.py --property FC-S018 --strict
-python3 -B formal/tools/verify.py --property FC-S019 --strict
-python3 -B formal/tools/verify.py --property TL-S000 --strict
-python3 -B formal/tools/verify.py --property TL-S001 --strict
-python3 -B formal/tools/verify.py --property TL-S002 --strict
-python3 -B formal/tools/verify.py --property TL-S003 --strict
-python3 -B formal/tools/verify.py --property TL-S004 --strict
-python3 -B formal/tools/verify.py --property TL-S005 --strict
-python3 -B formal/tools/verify.py --property TL-S006 --strict
-python3 -B formal/tools/verify.py --property TL-S007 --strict
-python3 -B formal/tools/verify.py --property TL-S008 --strict
-python3 -B formal/tools/verify.py --property TL-S009 --strict
-python3 -B formal/tools/verify.py --property TL-S010 --strict
-python3 -B formal/tools/verify.py --property TL-S011 --strict
-python3 -B formal/tools/verify.py --property TL-V001 --strict
-python3 -B formal/tools/verify.py --property TL-S012 --strict
-python3 -B formal/tools/verify.py --property TL-A001 --strict
-python3 -B formal/tools/verify.py --property TL-L001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
-Omitting `--property` selects the NET-S001 seed retry suite.
+### Standalone checks
+
+From a clean checkout with the required tools on `PATH`, select groups explicitly.
+Use `--help` for available groups and repeat `--group` to select several.
 
 ```sh
-python3 -B formal/tools/verify.py
+python3 -B formal/tools/run_standalone.py --group admission
+python3 -B formal/tools/run_standalone.py --all
 ```
+
+The standalone runner records results in `formal/reports/standalone.json`.
+The `p108` group runs its Python unit tests. Run its Rust, model and runtime-replay
+checks using the [P-108 commands](consensus/p108_pilot/README.md#run).
+Run the registered property suites separately to obtain their reports.
+
+### Plan reruns
+
+From a clean checkout, print its source identity, then use those values to select reruns.
+The planner prints commands for incomplete reports and their executable dependents.
+Changed input fingerprints select every affected report. Run the printed commands,
+then check report completeness.
+
+```sh
+python3 -B formal/tools/plan_reruns.py --show-source
+python3 -B formal/tools/plan_reruns.py --source-head COMMIT --source-digest DIGEST
+python3 -B formal/tools/check_reports.py
+```
+
+Replace `COMMIT` and `DIGEST` with the full values printed by `--show-source`.
+Use `--help` for report selection and output options.
 
 ### Prerequisites
 

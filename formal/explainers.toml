@@ -702,6 +702,30 @@ Keep retrying required unavailable evidence with capped exponential backoff,
 alternative sources and resource bounds. Report the gap and its duration.
 Whether to assemble a certificate from several peers' votes remains undecided."""
 
+[NET-S001]
+explanation = """
+A disconnected seed gets a 90-second deadline. Sending the first packet of a fresh
+handshake starts another 90 seconds. Queueing a dial or retransmitting an old packet
+leaves the clock running. Authentication in either direction ends the obligation;
+a later disconnection starts a new episode. Exactly 90 seconds is on time."""
+example = """
+After a disconnect at time zero:
+Fresh packet at 80 s, observation ends at 91 s       Pass: the last gap is 11 s
+Retransmission at 80 s, observation ends at 91 s     Fail: the gap is 91 s
+Authenticated callback at 90 s, end at 200 s         Pass: the clock stops on time
+Authenticated callback at 90.000000001 s             Fail: the clock ran too long"""
+
+[FC-S001]
+next = "FC-S002"
+explanation = """
+When fin is defined, walking backwards from best through its parents must reach it.
+Compare block identities: two blocks at the same height can be on different branches."""
+example = """
+Best chain, oldest first    fin    Result
+G, A, B, X                  A      Pass: A is an ancestor of X
+G                           G      Pass: equality is allowed
+G, R, S                     A      Fail: A is absent, even if R has A's height"""
+
 [FC-S002]
 next = "FC-S003"
 explanation = """

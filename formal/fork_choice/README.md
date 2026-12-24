@@ -1,25 +1,7 @@
 # Fork choice and local finality
 
-| Property | Human review | Question |
-| --- | --- | --- |
-| FC-S001 · F1 | [FinalizedPrefix][spec] | Does the selected chain contain fin? |
-| FC-S002 · F2 | [BestChain][spec] | Did the node select the required tip? |
-| FC-S003 · L1 | [LocalFinality][spec] | Did fin update correctly? |
-| FC-S004 · L2 | [DurableFinality][spec] | Was fin durable before publication and recovered on restart? |
-| FC-S005 · L3 | [InitialFinality][spec] | Did fin first appear at h2 and identify the selected chain's h1 block? |
-| FC-S006 · F2 and L1 | [DecisionOnly](spec/DecisionIndependence.tla) | Did a BFT decision alone leave best and fin unchanged? |
-| FC-S008 · B1 | [SnapshotMatches][spec] | Do both BFT readers report the newest TFC's snapshot? |
-| FC-S009 · B2 | [FinalizedAncestor][spec] | Is fin on the path to the snapshot? |
-| FC-S010 · B3 | [RetainsDecision][spec] | Is the decided branch available with its bonds? |
-| FC-S011 · B4 | [StopsAtLimit][spec] | Did the node stop BFT and freeze fin at the right time? |
-| FC-S012 · R1 | [ReorgBound][spec] | Does the host refuse to propose on the divergent branch? |
-| FC-S013 · L4 | [BatchEquivalent][spec] | Does one L1 update give the same fin as all updates? |
-| FC-S014 · C1 | [CitationsOnOnePath][spec] | Does a PoW chain cite one path of TFCs in order? |
-| FC-S017 · C2 | [HoldingsIndependent][spec] | Do other TFCs affect fin with the same L1 inputs? |
-| FC-S016 · C3 | [PowProtectsFinality][spec] | Can conflicting TFCs break finality if PoW prefixes agree? |
-| FC-S015 · C4 | [SnapshotsOnOnePath][spec] | Do the snapshots of one BFT chain follow one PoW path? |
-| FC-S018 · S1 | [ReportsFinal][spec] | Does a final status name precisely the prefix ending at fin? |
-| FC-S019 · S2 | [ConsensusIndependent][spec] | Can local fin change a roster or a ledger result? |
+Use the [property browser](../README.md#browse-properties) for requirements, formal statements,
+examples and correspondence claims. Capture and replay instructions follow below.
 
 ## Consensus independence
 
@@ -185,18 +167,9 @@ the chain snapshot lags. Unresolved live races remain a human review item.
 
 ## Finalized prefix
 
-Start with [rule F1 in the draft ZIP][zip] and [the pass condition][spec]. The question is
-whether the node can still reach its locally finalized block by walking back from its chosen
-PoW tip. Compare block identities. Heights alone cannot distinguish siblings.
-
-| Best chain, oldest first | Local fin | F1 | Reason |
-| --- | --- | --- | --- |
-| G, A, B, X | A | Pass | A is an ancestor of X. |
-| G | G | Pass | Equality is allowed. |
-| G, R, S | A | Fail | R and A have equal height but different identities. |
-
-F1 is a condition on **one state**. It would permit moving fin back from B to A along the
-same chain. F1 alone also permits keeping the same tip forever.
+Review `FinalizedPrefix` in [Finality.tla][spec].
+The [property browser](../README.md#browse-properties) contains FC-S001's explanation,
+examples and limitations.
 
 ## Selection and finality updates
 
