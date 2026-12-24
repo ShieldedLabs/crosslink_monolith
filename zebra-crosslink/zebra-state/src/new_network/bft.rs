@@ -4742,7 +4742,7 @@ mod tests {
                     0 => record_of(height, None, &mut rng),
                     1 => record_of(height, Some(&block_at(height, &[])), &mut rng),
                     2 => record_of(height, Some(&block_at(height, if height == rule_height { &rules } else { &[] })), &mut rng),
-                    _ => (0..rng.gen_range(1..40)).map(|_| rng.gen()).collect(),
+                    _ => (0..rng.gen_range(1..40)).map(|_| rng.gen::<u8>()).collect(),
                 };
                 locks_a_value_without_the_rule |= height == rule_height && kind == 1;
                 wal.write(BftHeight64(u64::from(height)), &record).unwrap();
