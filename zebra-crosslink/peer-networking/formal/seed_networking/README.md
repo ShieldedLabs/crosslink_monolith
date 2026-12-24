@@ -440,7 +440,34 @@ It is neither a refinement proof nor a measurement of production recovery.
 | Reputation | `failure_count` is marked TODO; `mark_recent` sets it to zero | Failed service rounds increment a transient observation counter; no scoring or trust inference is claimed |
 | Isolation/recovery | This module contains no isolation detector or bounded independent-source recovery mechanism | A bounded quiet interval triggers a diagnostic; bounded independent public service restores independent evidence |
 
-The selection check abstracts one table after bucket sampling. It does not claim
+### Production selection and origin
+
+Run `cargo test --locked -p peer-networking --lib selection_checks` from Zebra.
+[The relation](discovery/selection.rs) accepts a dial sequence only if some
+one-per-bucket sample explains the whole sequence, including recent-table
+priority, live-key filtering and the first preference in each table. Rust
+draws one sample for each of 2,048 four-key snapshots across both tables.
+The tests include overlapping prefixes, bucket collisions and a live peer
+outside the tables. They check that earlier requests survive, and that only
+a recent dial earns a one-use selection marker just before 30 seconds.
+The existing expiry test checks its removal at 30 seconds. Controls reject
+truncated, duplicate, live, foreign, reordered and over-capacity outputs.
+Bucket assignment and randomness quality are outside this comparison.
+
+Another 64 snapshots compare expiry and reconstruction. Recent entries
+survive exactly ten minutes, then expire. Alleged entries lack that timer.
+Reconstruction retains supplied seeds only. On 24 seed order/live-set
+combinations two successive calls append the same disconnected subsequence,
+including any duplicates supplied to the manager. No rotation happens here.
+
+[Zebra's loop](../../../zebra-state/src/new_network.rs) requests seed
+reconnects every pass, checks selection every 6 seconds and gossip every
+2.5 seconds, resetting each deadline from the current clock after work.
+Loop delay adds to those intervals. A response to a selected recent key can
+mark peer origin for the reported-tip median. An alleged dial does not earn
+that marker. Neither the marker nor a fresh prefix proves ownership.
+
+The Python selection check abstracts one table after bucket sampling. It does not claim
 every stored new group is sampled, a global first preference across recent and
 alleged tables, group uniqueness of both dials, or independent-source selection
 in Rust. No changes to these implementation behaviors are proposed here.
@@ -490,3 +517,12 @@ of one through three turns. Transient availability costs decay or reset.
 Only independent evidence starts a durable penalty, which expires according
 to elapsed turns even through restart. Attribution, durable storage, bounded
 record replacement, scoring and operational recovery budgets remain open.
+
+[The record model](discovery/policy_model.py) bounds observations by
+(identity, source), including provenance in the storage budget. Its
+100,842 five-event histories vary capacity, expiry, refresh, restart and
+ineligible observations. Restart preserves absolute expiry. Controls disable
+expiry, capacity, source retention or clock retention. Admission is an input.
+Full stores decline new observations in this experiment. Replacement and
+the policy for selecting sources remain open. These durable records are a
+policy experiment separate from Zebra's in-memory ten-minute table.

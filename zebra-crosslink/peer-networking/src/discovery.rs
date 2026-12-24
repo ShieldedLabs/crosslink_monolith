@@ -862,3 +862,218 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../formal/seed_networking/discovery/selection.rs"]
+mod selection;
+
+#[cfg(test)]
+mod selection_checks {
+    use super::*;
+    use rand::{SeedableRng, rngs::StdRng};
+    use selection::{Entry, permits};
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    fn public(id: u8, group: u8) -> STPAddress {
+        STPAddress {
+            ip: Ipv4Addr::new(45, group, 1, id).to_ipv6_mapped(),
+            port: 12000 + u16::from(id),
+            magic1: CRYPTO_MAGIC,
+            key: vec![id; 32],
+        }
+    }
+
+    #[test]
+    fn two_table_selection_and_origin() {
+        let mut rng = StdRng::seed_from_u64(342);
+        let now = Instant::now();
+        let peers = [public(1, 0), public(2, 0), public(3, 1), public(4, 2)];
+        let mut counts = [0usize; 3];
+        for recent in 0..16usize {
+            for live in 0..16usize {
+                for buckets in [[0, 1, 2, 3], [0, 0, 1, 1], [0, 1, 0, 1], [0; 4]] {
+                    for external in [false, true] {
+                        let sender = public(5, 0);
+                        let mut manager = PeerManager::new(public(6, 3), vec![], 17);
+                        let mut connections = Vec::new();
+                        if external {
+                            connections.push((sender.clone(), [1; 64]));
+                        }
+                        let mut entries = Vec::new();
+                        for (i, peer) in peers.iter().enumerate() {
+                            let entry = Entry {
+                                recent: recent & (1 << i) != 0,
+                                bucket: buckets[i],
+                                live: live & (1 << i) != 0,
+                                held_group: if i < 2 {
+                                    external || live & 3 != 0
+                                } else {
+                                    live & (1 << i) != 0
+                                },
+                            };
+                            if entry.live {
+                                connections.push((peer.clone(), [2; 64]));
+                            }
+                            let b = entry.bucket as u16;
+                            if entry.recent {
+                                manager.recent.entry(b).or_default().insert(
+                                    peer.clone(),
+                                    RecentPeerAddress {
+                                        recv_time_ns: 0,
+                                        failure_count: 0,
+                                    },
+                                );
+                            } else {
+                                manager
+                                    .alleged
+                                    .entry(b)
+                                    .or_default()
+                                    .insert(peer.clone(), sender.connection_key());
+                            }
+                            entries.push(entry);
+                        }
+                        // Existing seed requests must survive the append unchanged.
+                        let mut dials = vec![sender.clone()];
+                        manager.select_peers(
+                            now,
+                            &connections,
+                            &mut rng,
+                            &mut dials,
+                            &mut Vec::new(),
+                        );
+                        assert_eq!(dials[0], sender);
+                        let output: Vec<_> = dials[1..]
+                            .iter()
+                            .map(|a| peers.iter().position(|p| p == a).unwrap())
+                            .collect();
+                        assert!(permits(&entries, &output), "{entries:?} -> {output:?}");
+                        counts[output.len()] += 1;
+                        manager.expire_selections(now + Duration::from_millis(29999));
+                        for (i, p) in peers.iter().enumerate() {
+                            let key = p.connection_key();
+                            assert_eq!(
+                                manager.take_selected(key),
+                                entries[i].recent && output.contains(&i)
+                            );
+                            assert!(!manager.take_selected(key));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(counts.iter().sum::<usize>(), 2048);
+        assert!(counts.iter().all(|&n| n > 0));
+    }
+
+    #[test]
+    fn selection_relation_rejects_incomplete_and_wrong_outputs() {
+        let held = Entry {
+            recent: true,
+            bucket: 0,
+            live: false,
+            held_group: true,
+        };
+        let fresh = Entry {
+            bucket: 1,
+            held_group: false,
+            ..held
+        };
+        let alleged = Entry {
+            recent: false,
+            ..fresh
+        };
+        let entries = [
+            held,
+            fresh,
+            alleged,
+            Entry {
+                live: true,
+                bucket: 2,
+                ..held
+            },
+        ];
+        assert!(permits(&entries, &[1, 0]));
+        for wrong in [
+            &[][..],
+            &[1],
+            &[0, 1],
+            &[1, 2],
+            &[1, 1],
+            &[1, 3],
+            &[1, 4],
+            &[1, 0, 2],
+        ] {
+            assert!(!permits(&entries, wrong), "{wrong:?}");
+        }
+        assert!(!permits(&[held, Entry { bucket: 0, ..fresh }], &[1, 0]));
+    }
+    #[test]
+    fn expiry_refresh_restart_and_seed_requests() {
+        let mut rng = StdRng::seed_from_u64(343);
+        let candidate = public(1, 0);
+        let sender = public(2, 1);
+        let local = public(3, 2);
+        let mut cases = 0;
+        for flags in 0..16usize {
+            let seed = flags & 1 != 0;
+            let recent = flags & 2 != 0;
+            let alleged = flags & 4 != 0;
+            let refresh = flags & 8 != 0;
+            let seeds = if seed {
+                vec![candidate.clone()]
+            } else {
+                vec![]
+            };
+            for age in [0, 599_999_999_999, 600_000_000_000, 600_000_000_001] {
+                let mut manager = PeerManager::new(local.clone(), seeds.clone(), 17);
+                if recent {
+                    manager.mark_recent(candidate.clone(), 0);
+                }
+                if alleged {
+                    manager.add_alleged(&sender, [candidate.clone()], &mut rng);
+                }
+                if refresh {
+                    manager.mark_recent(candidate.clone(), 1);
+                }
+                let now = age + 1;
+                let last = if refresh {
+                    Some(age)
+                } else {
+                    recent.then_some(now)
+                };
+                let (r, a) = selection::retained(seed, last, alleged);
+                manager.expire_addresses(now);
+                assert_eq!(manager.address_counts(), (usize::from(r), usize::from(a)));
+                let restarted = PeerManager::new(local.clone(), seeds.clone(), 18);
+                assert_eq!(restarted.address_counts(), (0, 0));
+                let mut requests = Vec::new();
+                restarted.reconnect_seeds(&[], &mut requests);
+                assert_eq!(requests, seeds);
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 64);
+
+        let peers = [candidate, sender, public(4, 3)];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 1]] {
+            let seeds = order.iter().map(|&i| peers[i].clone()).collect();
+            let manager = PeerManager::new(local.clone(), seeds, 17);
+            for mask in 0..8usize {
+                let live: Vec<_> = (0..3)
+                    .filter(|&i| mask & (1 << i) != 0)
+                    .map(|i| (peers[i].clone(), [1; 64]))
+                    .collect();
+                let expected: Vec<_> = selection::requests(&order, mask)
+                    .into_iter()
+                    .map(|i| peers[i].clone())
+                    .collect();
+                for _ in 0..2 {
+                    let mut requests = Vec::new();
+                    manager.reconnect_seeds(&live, &mut requests);
+                    assert_eq!(requests, expected);
+                }
+            }
+        }
+    }
+}

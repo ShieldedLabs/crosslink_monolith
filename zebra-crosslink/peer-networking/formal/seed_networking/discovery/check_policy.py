@@ -4,64 +4,10 @@
 This desired-policy model is independent of the Rust implementation. Its
 bounded progress claim is conditional on explicit bounded service assumptions.
 """
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from itertools import combinations, permutations, product
 
-
-@dataclass(frozen=True)
-class Peer:
-    identity: int
-    group: int
-    source: int
-    public: bool = True
-
-
-def select(sample, held, limit=2):
-    """One table's already sampled bucket representatives, as in select_peers."""
-    candidates = [p for p in sample if p.identity not in held]
-    groups = {p.group for p in sample if p.identity in held}
-    for i, peer in enumerate(candidates):
-        if peer.group not in groups:
-            candidates[0], candidates[i] = candidates[i], candidates[0]
-            break
-    return candidates[:limit]
-
-
-@dataclass(frozen=True)
-class State:
-    records: frozenset = frozenset()
-    provenance: frozenset = frozenset()
-    failures: int = 0
-    quiet: int = 0
-    isolated: bool = False
-    independent: bool = False
-    queries: int = 0
-
-
-def step(state, peer, *, available, controlled_sources, controlled_groups,
-         threshold=2, persist=True, detect=True, ongoing=True, restart=False):
-    """One scheduled service round, after source availability has stabilized.
-
-    Availability includes a usable public address, local capacity, completed
-    authentication and response within this round. Independent sources and
-    groups are separate parameters; neither implies independent ownership.
-    """
-    if restart:
-        return replace(state, records=state.records if persist else frozenset(),
-                       provenance=state.provenance if persist else frozenset(),
-                       failures=0,
-                       quiet=0, isolated=False, independent=False)
-    active = ongoing or not state.records
-    usable = active and available and peer.public
-    independent = usable and peer.source not in controlled_sources and peer.group not in controlled_groups
-    quiet = 0 if independent else min(threshold, state.quiet + 1)
-    return State(
-        state.records | ({peer} if usable else set()),
-        state.provenance | ({(peer.identity, peer.source)} if usable else set()),
-        state.failures + int(active and not usable), quiet,
-        detect and quiet >= threshold,
-        state.independent or independent, state.queries + int(active))
-
+from policy_model import Peer, Records, State, record_step, select, step
 
 
 def check_composition():
@@ -116,11 +62,64 @@ def check_reputation():
                     assert not transient
 
 
+def check_records():
+    # An independent history oracle tracks successful admissions and deadlines.
+    cases = 0
+    peers = (Peer(0, 0, 0), Peer(0, 0, 1), Peer(1, 1, 1))
+    for ttl, capacity in product((1, 2, 3), (1, 2)):
+        for events in product(range(7), repeat=5):
+            state, expected, now = Records(), {}, 0
+            for event in events:
+                peer = peers[event] if event < 3 else None
+                tick, restart = event == 3, event == 4
+                now += int(tick)
+                expected = {key: end for key, end in expected.items() if end > now}
+                if peer is not None:
+                    key = (peer.identity, peer.source)
+                    if key in expected or len(expected) < capacity:
+                        expected[key] = now + ttl
+                # Unauthenticated and nonpublic observations must not refresh.
+                if event == 5:
+                    peer = peers[0]
+                elif event == 6:
+                    peer = replace(peers[0], public=False)
+                state = record_step(state, peer, ttl=ttl, capacity=capacity,
+                                    advance=tick, restart=restart,
+                                    authenticated=event != 5)
+                assert state.now == now
+                assert state.observations == frozenset((*key, end) for key, end in expected.items())
+                assert len(state.observations) <= capacity
+            cases += 1
+    # Paired negative controls demonstrate that each obligation is observable.
+    first, second = peers[:2]
+    stored = record_step(Records(), first)
+    assert record_step(stored, second, admitted=False) == stored
+    assert record_step(stored, restart=True) == stored
+    assert not record_step(stored, restart=True, persist=False).observations
+    full = record_step(stored, second, capacity=1)
+    overflow = record_step(stored, second, capacity=1, bound=False)
+    assert len(full.observations) == 1 and len(overflow.observations) == 2
+    sourced = record_step(stored, second)
+    erased = record_step(stored, second, retain_source=False)
+    assert {o[1] for o in sourced.observations} == {0, 1}
+    assert {o[1] for o in erased.observations} == {0}
+    aged = record_step(stored, advance=True)
+    expired = record_step(aged, advance=True)
+    stale = record_step(aged, advance=True, expire=False)
+    assert not expired.observations and stale.observations
+    restored = record_step(aged, restart=True)
+    reset = record_step(aged, restart=True, retain_clock=False)
+    assert not record_step(restored, advance=True).observations
+    assert record_step(reset, advance=True).observations
+    return cases
+
+
 def check():
     if not __debug__:
         raise RuntimeError("Policy checks require Python assertions")
     check_composition()
     check_reputation()
+    record_cases = check_records()
     checks = 0
     peers = [Peer(i, i % 3, i % 2) for i in range(4)]
     # Enumerate sampled representatives, ordering, live subsets and dial caps.
@@ -182,7 +181,8 @@ def check():
     # Sources remaining unavailable permit diagnosis, never unconditional recovery.
     assert not base.independent
     assert (checks, recovered) == (632, 99)
-    print(f"PASS: {checks} selection cases; {recovered} bounded service compositions; 4 negative controls")
+    print(f"PASS: {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
+          f"{record_cases} record histories; 4 record negative controls")
 
 
 if __name__ == "__main__":

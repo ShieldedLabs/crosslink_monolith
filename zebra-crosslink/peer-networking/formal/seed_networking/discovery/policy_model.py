@@ -1,0 +1,90 @@
+"""Bounded desired-policy transitions, independent of production code.
+
+TTL and capacity are symbolic policy parameters, not chosen deployment values.
+Record admission is an input: no eviction or source trust policy is prescribed.
+"""
+from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True)
+class Peer:
+    identity: int
+    group: int
+    source: int
+    public: bool = True
+
+
+def select(sample, held, limit=2):
+    """One table's already sampled bucket representatives, as in select_peers."""
+    candidates = [p for p in sample if p.identity not in held]
+    groups = {p.group for p in sample if p.identity in held}
+    for i, peer in enumerate(candidates):
+        if peer.group not in groups:
+            candidates[0], candidates[i] = candidates[i], candidates[0]
+            break
+    return candidates[:limit]
+
+
+@dataclass(frozen=True)
+class State:
+    records: frozenset = frozenset()
+    provenance: frozenset = frozenset()
+    failures: int = 0
+    quiet: int = 0
+    isolated: bool = False
+    independent: bool = False
+    queries: int = 0
+
+
+def step(state, peer, *, available, controlled_sources, controlled_groups,
+         threshold=2, persist=True, detect=True, ongoing=True, restart=False):
+    """One scheduled service round, after source availability has stabilized.
+
+    Availability includes a usable public address, local capacity, completed
+    authentication and response within this round. Independent sources and
+    groups are separate parameters; neither implies independent ownership.
+    """
+    if restart:
+        return replace(state, records=state.records if persist else frozenset(),
+                       provenance=state.provenance if persist else frozenset(),
+                       failures=0,
+                       quiet=0, isolated=False, independent=False)
+    active = ongoing or not state.records
+    usable = active and available and peer.public
+    independent = usable and peer.source not in controlled_sources and peer.group not in controlled_groups
+    quiet = 0 if independent else min(threshold, state.quiet + 1)
+    return State(
+        state.records | ({peer} if usable else set()),
+        state.provenance | ({(peer.identity, peer.source)} if usable else set()),
+        state.failures + int(active and not usable), quiet,
+        detect and quiet >= threshold,
+        state.independent or independent, state.queries + int(active))
+
+
+
+@dataclass(frozen=True)
+class Records:
+    now: int = 0
+    # Each authenticated observation retains its own source and deadline.
+    observations: frozenset = frozenset()
+
+
+def record_step(state, peer=None, *, ttl=2, capacity=2, advance=False,
+                restart=False, persist=True, authenticated=True, admitted=True,
+                expire=True, bound=True, retain_source=True, retain_clock=True):
+    """Abstract storage boundary; time advances independently of observations.
+
+    Existing material survives restart without being refreshed. Capacity counts
+    source observations, bounding provenance as well as distinct identities.
+    """
+    now = 0 if restart and not retain_clock else state.now + int(advance)
+    observations = state.observations if not restart or persist else frozenset()
+    if expire:
+        observations = frozenset(o for o in observations if o[2] > now)
+    if peer is not None and not restart and authenticated and peer.public and admitted:
+        source = peer.source if retain_source else 0
+        key = (peer.identity, source)
+        previous = frozenset(o for o in observations if o[:2] != key)
+        if not bound or len(previous) < capacity:
+            observations = previous | {(peer.identity, source, now + ttl)}
+    return Records(now, frozenset(observations))
