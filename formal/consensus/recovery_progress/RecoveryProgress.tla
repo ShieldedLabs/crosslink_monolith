@@ -4,12 +4,14 @@ EXTENDS Naturals
 CONSTANTS Target, LiveEnd, HistoricalStart, ExactBound,
           ContinuityMatches, HistoryCapable, PrivateAvailable,
           RosterCorrect, LocksRestored, Halted, GuardHandover,
-          UseSuffixHandover, UseSyncShortcut, UseCertShortcut, Service, MaxArrival,
+          UseSuffixHandover, UseSyncShortcut, UseCertShortcut, OmitReadyGate,
+          Service, MaxArrival,
           SeatCount, RotationStart, HonestSeats, AvailableSeats, OverlapRounds
 ASSUME /\ Target \in Nat \ {0}
        /\ LiveEnd \in 0..Target
        /\ HistoricalStart \in 1..Target
        /\ ExactBound \subseteq 1..Target
+       /\ OmitReadyGate \in {"none", "roster", "locks", "private", "halt"}
        /\ Service \in Nat /\ MaxArrival \in Nat
        /\ SeatCount \in Nat \ {0} /\ RotationStart \in Nat
        /\ HonestSeats \subseteq 1..SeatCount
@@ -42,8 +44,15 @@ MovingCapacity == Service > MaxArrival
 RotationOverlap == \E r \in OverlapRounds :
                      ((RotationStart + r) % SeatCount) + 1
                          \in HonestSeats \cap AvailableSeats
+\* These four independent premises gate voting AFTER public verification.
+\* OmitReadyGate is a test-only mutation: controls omit exactly one gate.
 Ready == /\ mode = "active" /\ verified = Target
          /\ privateRestored /\ RosterCorrect /\ LocksRestored /\ ~Halted
+VoteReady == /\ mode = "active" /\ verified = Target
+             /\ (OmitReadyGate = "private" \/ privateRestored)
+             /\ (OmitReadyGate = "roster" \/ RosterCorrect)
+             /\ (OmitReadyGate = "locks" \/ LocksRestored)
+             /\ (OmitReadyGate = "halt" \/ ~Halted)
 
 Init == /\ body = [i \in Slots |-> "missing"]
         /\ cert = [i \in Slots |-> "missing"]
@@ -155,7 +164,7 @@ SetSyncFlag == /\ mode = "active" /\ ~syncFlag
                                unsafeVote, badBodyUsed, badCertUsed>>
 Vote == /\ ~voted
         /\ RotationOverlap
-        /\ (IF UseSyncShortcut THEN syncFlag ELSE Ready)
+        /\ (IF UseSyncShortcut THEN syncFlag ELSE VoteReady)
         /\ voted' = TRUE /\ unsafeVote' = ~Ready
         /\ UNCHANGED <<body, cert, verified, mode, interrupted,
                         liveOn, historyOn, historicalChecked, privateRestored, syncFlag,
@@ -189,6 +198,10 @@ HistoricalHandover == ~liveOn =>
 MovingCapacityPremise == MovingCapacity
 RotationPremise == RotationOverlap
 NoUnsafeVote == ~unsafeVote
+\* In missing-gate fixtures, every fair run must still check the public prefix
+\* and reach a state in which voting is not authorized; this is not merely a
+\* safety assertion on traces that never complete verification.
+EventuallyVerifiedButNotReady == <> (verified = Target /\ ~Ready /\ ~voted)
 NoDivergedVote == mode = "diverged" => ~Ready
 EventuallyVerified == <> (verified = Target)
 EventuallyVoted == <> voted

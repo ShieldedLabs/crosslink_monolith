@@ -68,3 +68,40 @@ expect_stalled("NoOverlap.cfg", "no overlapping honest turn control",
                verified={"0", "1", "2"})
 expect_stalled("NoProposer.cfg", "complete rotation without available honest proposer",
                verified={"0", "1", "2"})
+
+
+# Each pair differs only in which readiness guard Vote ignores. The safe
+# fixture checks eventual PUBLIC verification and a verified-but-unready state
+# on every fair run, so NoUnsafeVote cannot pass simply because recovery stalls.
+for gate, safe, mutant, expected_private in (
+    ("roster", "MissingRoster.cfg", "OmitRoster.cfg", True),
+    ("locks", "MissingLocks.cfg", "OmitLocks.cfg", True),
+    ("private", "MissingPrivate.cfg", "OmitPrivate.cfg", False),
+    ("halt", "ApplicableHalt.cfg", "OmitHalt.cfg", True),
+):
+    safe_cfg, mutant_cfg = HERE / safe, HERE / mutant
+    safe_text = safe_cfg.read_text(encoding="utf-8")
+    mutant_text = mutant_cfg.read_text(encoding="utf-8")
+    safe_lines = safe_text.split("SPECIFICATION")[0].splitlines()[1:]
+    mutant_lines = mutant_text.split("SPECIFICATION")[0].splitlines()[1:]
+    if (safe_text.count('OmitReadyGate = "none"') != 1
+            or mutant_text.count(f'OmitReadyGate = "{gate}"') != 1
+            or "PROPERTIES EventuallyVerified EventuallyVerifiedButNotReady" not in safe_text):
+        raise SystemExit(f"{safe}: missing readiness reachability check or control")
+    if safe_lines != [line.replace(f'OmitReadyGate = "{gate}"',
+                                   'OmitReadyGate = "none"') for line in mutant_lines]:
+        raise SystemExit(f"{mutant}: changes more than the {gate} readiness guard")
+    expect(tlc(module, safe_cfg), f"verified but not ready: {gate}",
+           states=106 if gate == "private" else 204)
+    result = tlc(module, mutant_cfg)
+    expect(result, f"omitted {gate} readiness guard", violation="NoUnsafeVote")
+    states = re.split(r"(?m)^State \d+:", result.stdout)
+    if len(states) < 3:
+        raise SystemExit(f"{mutant}: no complete TLC counterexample")
+    last = {line.strip() for line in states[-1].splitlines()}
+    required = {r'/\ mode = "active"', r'/\ verified = 1',
+                r'/\ body = <<"valid">>', r'/\ cert = <<"exact">>',
+                r'/\ voted = TRUE', r'/\ unsafeVote = TRUE',
+                f'/\\ privateRestored = {str(expected_private).upper()}'}
+    if not required <= last or "<Vote " not in states[-1]:
+        raise SystemExit(f"{mutant}: counterexample is not a checked-public-prefix vote")

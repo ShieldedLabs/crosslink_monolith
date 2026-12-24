@@ -14,7 +14,17 @@ identity-bound decision needs its exact certificate. The model distinguishes
 missing from invalid material, permits a single interruption and restart only
 with matching continuity, and requires the restored roster, locks, private
 signing state and no halt before voting. Those inputs are premises, not proofs
-that any import or runtime provides them.
+that any import or runtime provides them. Four one-slot readiness fixtures
+individually withhold the correct roster, restored locks, available private
+signing history or absence of an applicable halt. Each checks `NoUnsafeVote`
+**and** temporal reachability of `verified = Target /\ ~Ready /\ ~voted` on
+fair executions, so public verification genuinely completes without granting
+permission to vote. Paired test-only `OmitReadyGate` controls change just the
+named guard; TLC traces reach an exact-certificate, valid-body public prefix
+and then detect an unauthorized vote. These fixtures disable historical
+handover to isolate readiness and keep exploration small. They do not establish
+that roster, locks, private history or halt state are correctly recovered by
+an implementation, nor decide when a halt applies.
 
 A live source serves slots `1..LiveEnd`. Its retirement requires `historyOn`
 and **checked historical coverage of every slot in `1..LiveEnd`**, even when
