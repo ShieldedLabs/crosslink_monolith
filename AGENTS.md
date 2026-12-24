@@ -146,6 +146,25 @@ a feature or a reason.
 Changing the name starts a new chain, and the old chain's state stays behind
 under the old name.
 
+## Regtest configs
+
+Regtest follows upstream Zebra's rule: a config that names no upgrade heights
+gets every upgrade through Canopy at block 1 and nothing after it. A config for
+a Crosslink Regtest must therefore name two things:
+
+- `NU8 = 1` under `[network.testnet_parameters.activation_heights]`, which
+  starts NU5 through NU8 at block 1.
+- Crosslink's height: `bootstrap_activation_height` under
+  `[network.testnet_parameters.crosslink]`, or, without that table,
+  `Crosslink = 150` beside `NU8`. The height must be the one BFT bootstraps from.
+
+A missing line gives no error. The node starts and mines, but without NU8 the
+upgrades from NU5 wait for Crosslink's height, and without either line the chain
+stops at Canopy's rules and Crosslink never activates. Copy both tables from
+`zebra-crosslink/dilated_regtest/node0.toml.in`. A Rust test that calls
+`Network::new_regtest` sets `nu8` and `crosslink` in its
+`ConfiguredActivationHeights` for the same reason.
+
 ## Units
 
 cTAZ means Crosslink TAZ, the featurenet's coin: 1 cTAZ is 100,000,000 zats.

@@ -10,7 +10,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
-use zebra_chain::parameters::testnet::RegtestParameters;
+use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 use zebra_chain::parameters::Network;
 use zebra_state::{BondKey, BondStatusInChain, Bond, TransactionLocation};
 
@@ -25,6 +25,11 @@ fn key(tag: u8, id: u32) -> [u8; 32] {
 #[ignore]
 fn node_payout_cost() {
     let network = Network::new_regtest(RegtestParameters {
+        activation_heights: ConfiguredActivationHeights {
+            nu8: Some(1),
+            crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+            ..Default::default()
+        },
         crosslink: Some(zcash_primitives::bft::PROTOTYPE_PARAMETERS),
         ..Default::default()
     });

@@ -9,7 +9,7 @@ use bond_accel::workload::{Action, Spec};
 use bond_accel::{Dust, FinId, Model, Policy};
 use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
-use zebra_chain::parameters::testnet::RegtestParameters;
+use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 use zebra_chain::parameters::Network;
 use zebra_state::{BondKey, BondStatusInChain, Bond, TransactionLocation};
 
@@ -30,6 +30,11 @@ fn fin_key(id: FinId) -> PubKeyID {
 
 fn network() -> Network {
     Network::new_regtest(RegtestParameters {
+        activation_heights: ConfiguredActivationHeights {
+            nu8: Some(1),
+            crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+            ..Default::default()
+        },
         crosslink: Some(zcash_primitives::bft::PROTOTYPE_PARAMETERS),
         ..Default::default()
     })

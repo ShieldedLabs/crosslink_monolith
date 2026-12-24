@@ -862,7 +862,12 @@ fn temporary_orchard_disabling_soft_fork_heights() {
 /// starts, so issuance is conserved at every height and the miner never receives that share.
 #[test]
 fn pos_subsidy_conserves_issuance() {
-    for network in [Network::new_regtest(RegtestParameters::default()), Network::new_default_testnet(), Network::Mainnet] {
+    let regtest = Network::new_regtest(ConfiguredActivationHeights {
+        nu8: Some(1),
+        crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+        ..Default::default()
+    }.into());
+    for network in [regtest, Network::new_default_testnet(), Network::Mainnet] {
         let start = network.pos_issuance_start_height();
         assert_eq!(start.is_none(), network == Network::Mainnet, "only Mainnet has no staking share");
 

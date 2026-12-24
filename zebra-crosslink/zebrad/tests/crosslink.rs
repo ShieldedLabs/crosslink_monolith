@@ -397,6 +397,16 @@ fn regtest_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> 
     test_network(params, "")
 }
 
+/// The harness network's upgrade heights: every Zcash upgrade through NU8 at height 1, and Crosslink
+/// where `params` starts it, or at height 1 when BFT is supplied.
+fn harness_heights(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+    zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+        nu8: Some(1),
+        crosslink: Some(params.bootstrap.activation_height().unwrap_or(1).max(1)),
+        ..Default::default()
+    }
+}
+
 /// The network a test file's node runs: regtest with the file's Crosslink parameters, and the
 /// file's `[network]` parameters (activation heights, funding streams, lockbox payouts,
 /// checkpoints, unshielded coinbase spends) when its node config sets any. test_start and
@@ -406,6 +416,7 @@ fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_c
 
     let default = || {
         Network::new_regtest(RegtestParameters {
+            activation_heights: harness_heights(params),
             crosslink: Some(*params),
             ..Default::default()
         })
@@ -478,8 +489,8 @@ fn test_format_node_config_round_trips_the_network() {
     use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
     let plain = test_network(&HARNESS_PARAMETERS, "");
-    let defaulted = node_config_with_activation_heights(ConfiguredActivationHeights::default());
-    assert_eq!(test_network(&HARNESS_PARAMETERS, &defaulted), plain);
+    let same = node_config_with_activation_heights(harness_heights(&HARNESS_PARAMETERS));
+    assert_eq!(test_network(&HARNESS_PARAMETERS, &same), plain);
 
     let heights = ConfiguredActivationHeights { nu6: Some(1), nu6_3: Some(10), ..Default::default() };
     let later_upgrade = Network::new_regtest(RegtestParameters {
@@ -2654,7 +2665,7 @@ impl BlockGen {
     #[allow(dead_code)]
     pub fn init_regtest_at_tip(tip: Arc<Block>) -> Self {
         let mut gen = BlockGen {
-            network: Network::new_regtest(Default::default()),
+            network: regtest_network(&zcash_primitives::bft::PROTOTYPE_PARAMETERS),
             sapling_root: sapling::tree::NoteCommitmentTree::default().root(),
             orchard_root: orchard::tree::NoteCommitmentTree::default().root(),
             ironwood: IronwoodCoins::default(),

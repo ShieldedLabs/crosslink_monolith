@@ -110,6 +110,11 @@ impl Ingest {
             // The corpus is built for the test-format harness's network; on any other the
             // coinbase amounts differ and every seed is rejected before reaching deeper checks.
             let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters {
+                activation_heights: zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+                    nu8: Some(1),
+                    crosslink: Some(1),
+                    ..Default::default()
+                },
                 crosslink: Some(crate::crosslink::test_format::HARNESS_PARAMETERS),
                 ..Default::default()
             });

@@ -127,7 +127,7 @@ What the config's `[network]` table does to the network the node joins (`load_wi
 | `network = "Testnet"` and a `[network.testnet_parameters]` table whose `network_magic` is `CNi` or `ClT` and any last byte | The one built into the program. The line and the whole table are ignored, with the warning `ignored these config keys`. The same holds for a `[network.network]` table, which is how `zebrad generate` writes them. |
 | `network = "Testnet"` and a `[network.testnet_parameters]` table with another magic | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
 | `network = "Testnet"` alone, or `ZEBRA_NETWORK__NETWORK=Testnet` with no table | None: the node refuses to start, and the error names the line to delete and the network the program was built for. |
-| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters |
+| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 150` under `[network.testnet_parameters.activation_heights]`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
 
 Write the table only for a private network of your own. It has to state all of the following to have the same rules as the built-in network. Replace `network_magic` with four numbers of your own that do not begin with 67, 78, 105 or 67, 108, 84, and list your network's nodes in `state.network_initial_peers`.
 

@@ -1025,7 +1025,11 @@ async fn mempool_rejects_oversized_staking_amount() {
         transaction::StakingAction,
     };
 
-    let network = Network::new_regtest(Default::default());
+    let network = Network::new_regtest(ConfiguredActivationHeights {
+        nu8: Some(1),
+        crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+        ..Default::default()
+    }.into());
     let (_, intent_secret) = grind_intent_secret(&[1; 32], &network.genesis_hash().0, &[1; 32]);
     let state = service_fn(|request: zebra_state::Request| async move {
         match request {
@@ -7040,7 +7044,11 @@ mod staking_signature {
     /// `check_block_context_rules`, so a coinbase outside the staking window gets this error too.
     #[test]
     fn coinbase_with_a_staking_action_is_rejected() {
-        let network = zebra_chain::parameters::Network::new_regtest(Default::default());
+        let network = zebra_chain::parameters::Network::new_regtest(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+            nu8: Some(1),
+            crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+            ..Default::default()
+        }.into());
         let block_context = crate::transaction::BlockContext {
             height: block::Height(1),
             time: chrono::Utc::now(),

@@ -841,10 +841,7 @@ fn coinbase_skips_receivers_in_rejected_pools() {
         nu6_2: Some(1),
         ..Default::default()
     });
-    let without_nu5 = regtest(ConfiguredActivationHeights {
-        canopy: Some(1),
-        ..Default::default()
-    });
+    let without_nu5 = regtest(Default::default());
     let scheduled = |net| NetworkUpgrade::Nu5.activation_height(net).is_some();
     assert!(scheduled(&without_nu6_3) && !scheduled(&without_nu5));
     let nu6_3_height = |net| NetworkUpgrade::Nu6_3.activation_height(net);
