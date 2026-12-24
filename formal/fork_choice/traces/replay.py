@@ -11,8 +11,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def tlc_budget(rule, observations):
-    """Bound long B3 capture replays without changing the checked observation set."""
-    return 600 if rule == "B3" and observations >= 2000 else 120
+    """Bound long B3/B4 capture replays without changing the checked observation set."""
+    return 600 if rule in ("B3", "B4") and observations >= 2000 else 120
 
 
 def observations(text, allow_undefined=False):
