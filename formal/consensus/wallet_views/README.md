@@ -12,4 +12,8 @@ cd formal/consensus/wallet_views && python3 -B -m unittest -v test_trace_check
 python3 -B trace_check.py authored_calls.jsonl
 ```
 
-WL3/4 is separately bounded in `WalletReadiness.tla`; neither model chooses a freshness threshold or upgrades a node-reported final marker into independently certified finality.
+## WL3/4 bounded observation and readiness
+
+`WalletReadiness.tla` models a persisted, checkpoint-bound readiness record. An ordinary restart preserves it; restore, checkpoint replacement and deletion clear it until an explicit verification action. Its `WalletObservation` reports readiness, live freshness and catch-up separately even when finality disclosure is gated. A stalled timestamp can become stale without deleting durable readiness; catch-up can later advance fin. A one-confirmation block does not become node-final until fin reaches it; an independently checked certificate is a separate evidence action, never inferred from the node report or depth. Reporting implies ready, the current checkpoint covered by fin, and the inclusive timestamp freshness predicate in shared `Wallet.tla`.
+
+Run `python3 -B formal/consensus/wallet_views/check_readiness.py` with TLC on `PATH`. It checks normal examples at `Recency` 0, 1 and 2 and expects counterexamples for stale/catch-up reachability and six injected faults. These are **illustrative finite bounds, not a selected policy threshold**. Certificate checking, timestamp authenticity, checkpoint provenance, durable storage and production observations are assumptions, not established here. No minimum period of stability or acceptance policy for a stalled node is selected.
