@@ -66,6 +66,59 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(summarize(rows)["recovery"]["safe_voting_outstanding_age_ns"], 4)
         self.assertEqual(summarize(rows)["recovery"]["convergence_outstanding_age_ns"], 4)
 
+    def test_checked_in_stage_fixture_is_synthetic_and_censored(self):
+        with (HERE / "synthetic_stages.jsonl").open(encoding="utf-8") as stream:
+            report = summarize(stream)
+        self.assertTrue(report["synthetic"])
+        self.assertEqual(report["window"]["duration_ns"], 12_000_000_000)
+        self.assertEqual(report["stages"]["included_to_finalized"]["terminated_count"], 1)
+        self.assertEqual(report["stages"]["included_to_finalized"]["outstanding_count"], 1)
+        self.assertEqual(report["block_stages"]["block_seen_to_block_fin"]["observed"]["count"], 1)
+        self.assertEqual(report["block_stages"]["block_seen_to_block_fin"]["terminated_count"], 1)
+        self.assertEqual(report["tip_gap"]["toy-validator"]["last_blocks"], 2)
+        self.assertEqual(report["halted_at_ns"], 10_000_000_000)
+
+    def test_reorg_and_reinclusion_do_not_forge_finality_latency(self):
+        rows = [record("start", 0, synthetic=True, source="test"),
+                record("submitted", 1, id="a"), record("included", 2, id="a"),
+                record("reorged", 4, id="a"), record("included", 7, id="a"),
+                record("end", 10)]
+        report = summarize(rows)
+        stage = report["stages"]["included_to_finalized"]
+        self.assertEqual(stage["observed"]["count"], 0)
+        self.assertEqual(stage["terminated_age_ns"]["max_ns"], 2)
+        self.assertEqual(stage["outstanding_age_ns"]["max_ns"], 3)
+        self.assertEqual(report["stages"]["submitted_to_included"]["observed"]["max_ns"], 1)
+        self.assertEqual(report["backlog_at_end"]["awaiting_finality"], 1)
+        self.assertEqual(report["backlog_at_end"]["age_at_end_ns"]["awaiting_finality"]["max_ns"], 3)
+        self.assertEqual(report["events"]["included"], 2)
+        self.assertEqual(report["throughput_per_s"]["finalized"], 0)
+        self.assertEqual(summarize(rows[:-1] + [record("finalized", 9, id="a"),
+                                             record("end", 10)])["stages"]["included_to_finalized"]["observed"]["max_ns"], 2)
+
+    def test_block_backlogs_reorg_halt_and_tip_gap(self):
+        rows = [record("start", 0, synthetic=True, source="test"),
+                record("block_seen", 1, id="b1", height=7),
+                record("block_decided", 2, id="b1"),
+                record("block_seen", 3, id="b2", height=8),
+                record("block_reorged", 4, id="b1"),
+                record("block_seen", 5, id="b3", height=7),
+                record("block_fin", 6, id="b3"),  # replayed without local decision
+                record("tip_gap", 7, node="v", gap_blocks=5),
+                record("tip_gap", 8, node="v", gap_blocks=2),
+                record("halted", 9), record("end", 10)]
+        report = summarize(rows)
+        self.assertEqual(report["block_stages"]["block_seen_to_block_fin"]["observed"]["max_ns"], 1)
+        self.assertEqual(report["block_stages"]["block_seen_to_block_fin"]["terminated_age_ns"]["max_ns"], 3)
+        self.assertEqual(report["block_stages"]["block_seen_to_block_fin"]["outstanding_age_ns"]["max_ns"], 7)
+        decision = report["block_stages"]["block_seen_to_block_decided"]
+        self.assertEqual(decision["terminated_count"], 1)  # fin without a decision
+        self.assertEqual(report["backlog_at_end"]["blocks_awaiting_fin"], 1)
+        self.assertEqual(report["backlog_at_end"]["blocks_awaiting_decision"], 1)
+        self.assertEqual(report["backlog_at_end"]["peak"]["blocks_awaiting_fin"], 2)
+        self.assertEqual(report["tip_gap"]["v"], {"samples": 2, "last_blocks": 2, "peak_blocks": 5})
+        self.assertEqual(report["halted_at_ns"], 9)
+
     def test_equal_timestamps_and_notification_after_inclusion(self):
         rows = [record("start", 0, synthetic=False, source="test"),
                 record("submitted", 1, id="a"), record("included", 1, id="a"),
@@ -87,6 +140,21 @@ class MeasurementTests(unittest.TestCase):
             ([start, record("included", 1, id="a"), record("end", 2)], "unknown work"),
             ([start, record("submitted", 1, id="a"), record("finalized", 2, id="a"),
               record("end", 3)], "before inclusion"),
+            ([start, record("submitted", 1, id="a"), record("reorged", 2, id="a"),
+              record("end", 3)], "reorg without inclusion"),
+            ([start, record("submitted", 1, id="a"), record("included", 2, id="a"),
+              record("included", 3, id="a"), record("end", 4)], "without reorg"),
+            ([start, record("block_seen", 1, id="b", height=1),
+              record("block_decided", 2, id="b"), record("block_decided", 3, id="b"),
+              record("end", 4)], "duplicate or reorged"),
+            ([start, record("block_fin", 1, id="b"), record("end", 2)], "unknown block"),
+            ([start, record("block_seen", 1, id="b", height=1),
+              record("block_fin", 2, id="b"), record("block_reorged", 3, id="b"),
+              record("end", 4)], "reorg after fin"),
+            ([start, record("block_seen", 1, id="b", height=1),
+              record("block_fin", 2, id="b"), record("block_decided", 3, id="b"),
+              record("end", 4)], "decision after fin"),
+            ([start, record("halted", 1), record("halted", 2), record("end", 3)], "duplicate halt"),
             ([start, record("safe_voting", 1), record("end", 2)], "before reconnected"),
             ([start, record("converged", 1), record("end", 2)], "before reconnected"),
             ([start, record("submitted", 1, id="a"), record("submitted", 2, id="a"),

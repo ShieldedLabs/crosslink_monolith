@@ -11,8 +11,10 @@ from pathlib import Path
 
 
 STAGES = ("submitted", "notified", "included", "finalized")
-PAIRS = (("submitted", "notified"), ("submitted", "included"),
-         ("included", "finalized"))
+PAIRS = (("submitted", "notified"), ("submitted", "included"))
+BLOCK_STAGES = ("block_seen", "block_decided", "block_fin")
+BLOCK_PAIRS = (("block_seen", "block_decided"), ("block_seen", "block_fin"),
+               ("block_decided", "block_fin"))
 COUNTERS = ("cpu_ns", "rx_bytes", "tx_bytes")
 GAUGES = ("rss_bytes",)
 
@@ -43,11 +45,32 @@ def distribution(values):
             "max_ns": values[-1]}
 
 
+def paired(items, begin, finish, end, terminated=()):
+    """Do not turn right-censored or explicitly terminated work into successes."""
+    if isinstance(terminated, str):
+        terminated = (terminated,)
+    observed = [item[finish] - item[begin] for item in items
+                if begin in item and finish in item]
+    outstanding = [end - item[begin] for item in items
+                   if begin in item and finish not in item
+                   and not any(stage in item for stage in terminated)]
+    stopped = [min(item[stage] for stage in terminated if stage in item) - item[begin]
+               for item in items if begin in item and finish not in item
+               and any(stage in item for stage in terminated)]
+    return {"observed": distribution(observed),
+            "outstanding_count": len(outstanding),
+            "outstanding_age_ns": distribution(outstanding),
+            "terminated_count": len(stopped),
+            "terminated_age_ns": distribution(stopped)}
+
+
 def summarize(lines):
-    work, resources, milestones = {}, {}, {}
+    work, attempts, blocks, resources, milestones, gaps = {}, [], {}, {}, {}, {}
     counts = Counter()
-    backlog = {"awaiting_inclusion": 0, "awaiting_finality": 0}
-    peaks = {"awaiting_inclusion": 0, "awaiting_finality": 0}
+    backlog = {"awaiting_inclusion": 0, "awaiting_finality": 0,
+               "blocks_awaiting_decision": 0, "blocks_awaiting_fin": 0}
+    peaks = dict(backlog)
+    halt = None
     first = last = previous = None
     metadata = None
 
@@ -84,19 +107,74 @@ def summarize(lines):
                     if ident not in work:
                         raise ValueError("unknown work id")
                     item = work[ident]
-                    if kind in item:
+                    if kind != "included" and kind in item:
                         raise ValueError("duplicate stage")
-                    if kind == "included" and "finalized" in item:
-                        raise ValueError("inclusion after finality")
-                    if kind == "finalized" and "included" not in item:
-                        raise ValueError("finality before inclusion")
-                    item[kind] = t
                     if kind == "included":
+                        if "current_included" in item or "finalized" in item:
+                            raise ValueError("inclusion without reorg or after finality")
+                        item.setdefault("included", t)  # first inclusion of this work
+                        attempt = {"included": t}
+                        attempts.append(attempt)
+                        item["current_included"] = attempt
                         backlog["awaiting_inclusion"] -= 1
                         backlog["awaiting_finality"] += 1
                     elif kind == "finalized":
+                        if "current_included" not in item:
+                            raise ValueError("finality before inclusion")
+                        item["current_included"]["finalized"] = t
                         backlog["awaiting_finality"] -= 1
+                    if kind != "included":
+                        item[kind] = t
                 counts[kind] += 1
+            elif kind == "reorged":
+                ident = label(row, "id")
+                if ident not in work or "current_included" not in work[ident]:
+                    raise ValueError("reorg without inclusion")
+                item = work[ident]
+                if "finalized" in item:
+                    raise ValueError("reorg after finality")
+                item.pop("current_included")["reorged"] = t
+                backlog["awaiting_finality"] -= 1
+                backlog["awaiting_inclusion"] += 1
+                counts[kind] += 1
+            elif kind in BLOCK_STAGES or kind == "block_reorged":
+                ident = label(row, "id")
+                if kind == "block_seen":
+                    if ident in blocks:
+                        raise ValueError("duplicate block id")
+                    blocks[ident] = {kind: t, "height": integer(row, "height")}
+                    backlog["blocks_awaiting_decision"] += 1
+                    backlog["blocks_awaiting_fin"] += 1
+                else:
+                    if ident not in blocks:
+                        raise ValueError("unknown block id")
+                    block = blocks[ident]
+                    if kind in block or "block_reorged" in block:
+                        raise ValueError("duplicate or reorged block stage")
+                    if kind == "block_decided":
+                        if "block_fin" in block:
+                            raise ValueError("decision after fin")
+                        backlog["blocks_awaiting_decision"] -= 1
+                    elif kind == "block_fin":
+                        backlog["blocks_awaiting_fin"] -= 1
+                        if "block_decided" not in block:
+                            backlog["blocks_awaiting_decision"] -= 1
+                    else:
+                        if "block_fin" in block:
+                            raise ValueError("block reorg after fin")
+                        backlog["blocks_awaiting_fin"] -= 1
+                        if "block_decided" not in block:
+                            backlog["blocks_awaiting_decision"] -= 1
+                    block[kind] = t
+                counts[kind] += 1
+            elif kind == "halted":
+                if halt is not None:
+                    raise ValueError("duplicate halt")
+                halt = t
+                counts[kind] += 1
+            elif kind == "tip_gap":
+                node = label(row, "node")
+                gaps.setdefault(node, []).append((t, integer(row, "gap_blocks")))
             elif kind in ("reconnected", "safe_voting", "converged"):
                 if kind in milestones:
                     raise ValueError("duplicate recovery milestone")
@@ -124,18 +202,32 @@ def summarize(lines):
     if last is None:
         raise ValueError("missing end record")
     duration = last - first
-    stages = {}
-    for begin, finish in PAIRS:
-        observed = [item[finish] - item[begin] for item in work.values()
-                    if begin in item and finish in item]
-        censored = [last - item[begin] for item in work.values()
-                    if begin in item and finish not in item]
-        stages[f"{begin}_to_{finish}"] = {
-            "observed": distribution(observed),
-            "outstanding_count": len(censored),
-            "outstanding_age_ns": distribution(censored),
-        }
+    stages = {f"{begin}_to_{finish}": paired(work.values(), begin, finish, last)
+              for begin, finish in PAIRS}
+    stages["included_to_finalized"] = paired(
+        attempts, "included", "finalized", last, "reorged")
+    block_stages = {f"{begin}_to_{finish}": paired(
+        blocks.values(), begin, finish, last,
+        ("block_reorged", "block_fin") if finish == "block_decided" else "block_reorged")
+        for begin, finish in BLOCK_PAIRS}
+    backlog_ages = {
+        "awaiting_inclusion": [last - item["submitted"] for item in work.values()
+                               if "current_included" not in item and "finalized" not in item],
+        "awaiting_finality": [last - item["current_included"]["included"]
+                              for item in work.values() if "current_included" in item
+                              and "finalized" not in item],
+        "blocks_awaiting_decision": [last - block["block_seen"]
+                                     for block in blocks.values() if "block_decided" not in block
+                                     and "block_fin" not in block and "block_reorged" not in block],
+        "blocks_awaiting_fin": [last - block["block_seen"] for block in blocks.values()
+                                if "block_fin" not in block and "block_reorged" not in block],
+    }
+    backlog["age_at_end_ns"] = {key: distribution(values)
+                                 for key, values in backlog_ages.items()}
     backlog["peak"] = peaks
+    gap_summary = {node: {"samples": len(samples), "last_blocks": samples[-1][1],
+                          "peak_blocks": max(gap for _, gap in samples)}
+                   for node, samples in sorted(gaps.items())}
     resource_summary = {}
     for node, history in sorted(resources.items()):
         start_t, start = history[0]
@@ -163,9 +255,10 @@ def summarize(lines):
                                     "duration_ns": duration},
             "events": dict(sorted(counts.items())),
             "throughput_per_s": {key: counts[key] * 1_000_000_000 / duration
-                                 for key in STAGES},
-            "stages": stages, "backlog_at_end": backlog,
-            "recovery": recovery, "resources": resource_summary}
+                                 for key in STAGES + BLOCK_STAGES},
+            "stages": stages, "block_stages": block_stages,
+            "backlog_at_end": backlog, "tip_gap": gap_summary,
+            "halted_at_ns": halt, "recovery": recovery, "resources": resource_summary}
 
 
 def main():
