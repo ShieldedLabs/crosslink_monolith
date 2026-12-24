@@ -5,7 +5,7 @@ CONSTANTS Target, LiveEnd, HistoricalStart, ExactBound,
           ContinuityMatches, HistoryCapable, PrivateAvailable,
           RosterCorrect, LocksRestored, Halted, GuardHandover,
           UseSuffixHandover, UseSyncShortcut, UseCertShortcut, Service, MaxArrival,
-          SeatCount, RotationStart, HonestSeats, OverlapRounds
+          SeatCount, RotationStart, HonestSeats, AvailableSeats, OverlapRounds
 ASSUME /\ Target \in Nat \ {0}
        /\ LiveEnd \in 0..Target
        /\ HistoricalStart \in 1..Target
@@ -13,6 +13,7 @@ ASSUME /\ Target \in Nat \ {0}
        /\ Service \in Nat /\ MaxArrival \in Nat
        /\ SeatCount \in Nat \ {0} /\ RotationStart \in Nat
        /\ HonestSeats \subseteq 1..SeatCount
+       /\ AvailableSeats \subseteq 1..SeatCount
        /\ OverlapRounds \subseteq 0..(SeatCount - 1)
 
 Slots == 1..Target
@@ -36,8 +37,11 @@ CertOK(i) == cert[i] = "exact" \/
 \* Service > MaxArrival is separately required to drain a moving target.
 FixedService == Service > 0
 MovingCapacity == Service > MaxArrival
+\* Visiting an honest seat is insufficient if that proposer is not reachable
+\* during the overlapping rounds. Availability is an independent premise.
 RotationOverlap == \E r \in OverlapRounds :
-                     ((RotationStart + r) % SeatCount) + 1 \in HonestSeats
+                     ((RotationStart + r) % SeatCount) + 1
+                         \in HonestSeats \cap AvailableSeats
 Ready == /\ mode = "active" /\ verified = Target
          /\ privateRestored /\ RosterCorrect /\ LocksRestored /\ ~Halted
 

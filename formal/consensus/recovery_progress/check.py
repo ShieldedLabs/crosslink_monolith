@@ -63,3 +63,5 @@ def expect_stalled(config, label, *, verified):
 expect_stalled("NoService.cfg", "zero verified service control", verified={"0"})
 expect_stalled("NoOverlap.cfg", "no overlapping honest turn control",
                verified={"0", "1", "2"})
+expect_stalled("NoProposer.cfg", "complete rotation without available honest proposer",
+               verified={"0", "1", "2"})

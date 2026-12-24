@@ -50,13 +50,15 @@ reachable delivery are assumed, not established by this model.
   target also passes at `(1, 1)`, while the moving-tip equal-rate control
   fails to drain. No such capacity bound has been measured in production.
 - `RotationOverlap` presumes a fixed ordered roster, a start residue that
-  already includes height, an honest and available proposer seat and a
-  sufficiently long overlapping round window. The positive two-seat fixture
-  has `RotationStart = 0`, `HonestSeats = {2}` and
-  `OverlapRounds = {0, 1}`. The separate [`Rotation`](../rotation/Rotation.tla)
+  already includes height, an honest proposer seat, an independently
+  available proposer seat and a sufficiently long overlapping round window.
+  The positive two-seat fixture has `RotationStart = 0`,
+  `HonestSeats = AvailableSeats = {2}` and `OverlapRounds = {0, 1}`. The separate [`Rotation`](../rotation/Rotation.tla)
   lemma checks that *each* seat appears over a complete fixed-roster window;
   it does **not** supply overlap, honesty, service or timely validation. The
-  `NoOverlap` fair temporal control completes recovery but never votes.
+  `NoOverlap` and `NoProposer` fair temporal controls complete recovery but
+  never vote: one has no overlapping honest turn, while the other has a
+  complete rotation window but no reachable honest proposer.
 
 These are bounded, synthetic assume-guarantee checks, not a theorem composing
 network service, rotation and runtime recovery, a measured production rate or
