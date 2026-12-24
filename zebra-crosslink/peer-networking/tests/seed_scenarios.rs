@@ -151,3 +151,95 @@ fn replay_seed_scenarios() {
     assert!(count > 0, "no matching seed scenarios");
     std::fs::write(output.join("count"), count.to_string()).unwrap();
 }
+
+#[path = "../formal/seed_networking/models/dials.rs"]
+mod dials;
+
+#[test]
+fn configured_requests_through_shared_admission() {
+    // The simulated endpoint cannot send to these addresses.
+    let peers = [2, 3, 4].map(|id| {
+        let mut peer = address(id);
+        peer.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        peer
+    });
+    let ids = |addresses: Vec<STPAddress>| -> Vec<usize> {
+        addresses.iter().map(|a| peers.iter().position(|p| p == a).unwrap()).collect()
+    };
+    let mut observations = 0;
+    let mut repeated_first = 0;
+    let mut failed = 0;
+    let mut delayed = 0;
+    for pending in 1..=3 {
+        for outbound in 1..=3 {
+            let slots = pending.min(outbound);
+            for order in [[0, 1], [1, 0]] {
+                let seeds = order.map(|i| peers[i].clone());
+                for flags in 0usize..32 {
+                    let first_bft = flags & 1 != 0;
+                    let ordinary = flags & 2 != 0;
+                    let blocked = flags & 4 != 0;
+                    let terminal = flags & 8 != 0;
+                    let early = flags & 16 != 0;
+                    let manager = PeerManager::new(address(1), seeds.to_vec(), 0);
+                    let probe = TraceProbe::new(&peers[0]);
+                    let mut sim = SeedSimulation::new(peers[0].clone(), probe.observer());
+                    sim.configure_dials(seeds.to_vec(), pending, outbound);
+                    let mut model = dials::Dials::default();
+                    let mut history = Vec::new();
+                    // Both consumers at t=0. Cross the 60s expiry with and
+                    // without a just-prior service. A fresh reservation made
+                    // at t=59 must survive the original attempt's deadline.
+                    for (turn, now) in [0, 0, 1, if early { 59 } else { 60 }, 60, 61, 121].into_iter().enumerate() {
+                        sim.advance_to(now);
+                        if turn == 3 && terminal && history.contains(&0) {
+                            sim.fail();
+                            model.fail(0);
+                            failed += 1;
+                        }
+                        let full = blocked && turn < 2;
+                        sim.set_full(full);
+                        let bft = match turn {
+                            0 => first_bft,
+                            1 => !first_bft,
+                            2 | 4 => false,
+                            _ => true,
+                        };
+                        let mut requests = Vec::new();
+                        if bft {
+                            sim.bft();
+                            requests.extend(order);
+                        } else {
+                            let mut actual = Vec::new();
+                            if ordinary && turn < 2 {
+                                actual.push(peers[2].clone());
+                                requests.push(2);
+                            }
+                            manager.reconnect_seeds(sim.base_snapshot(), &mut actual);
+                            requests.extend(order);
+                            assert_eq!(ids(actual.clone()), requests);
+                            sim.base(actual);
+                        }
+                        let expected = model.service(now, &requests, slots, full);
+                        let commands = ids(sim.take_commands());
+                        assert_eq!(commands, expected, "turn {turn}, flags {flags}, {model:?}");
+                        assert_eq!(ids(sim.queued()), model.waiting());
+                        assert_eq!(sim.reservations(), model.reserved().iter()
+                            .map(|&i| peers[i].connection_key()).collect());
+                        if full && !sim.queued().is_empty() { delayed += 1; }
+                        history.extend(commands);
+                        observations += 1;
+                    }
+                    assert!(!history.is_empty());
+                    if slots == 1 && !ordinary && !terminal {
+                        assert!(history.len() >= 3 && history.iter().all(|&i| i == order[0]));
+                        repeated_first += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(observations, 4032);
+    assert_eq!(repeated_first, 80);
+    assert!(failed > 0 && delayed > 0);
+}

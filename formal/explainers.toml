@@ -1021,8 +1021,11 @@ apply to exposed slots. A finalizer address can get fresh handshake grace,
 but only a matching session proof counts toward roster protection. The
 bounded comparisons observe local decisions, not authenticated delivery.
 
-Zebra asks for disconnected seeds in configuration order each pass. Its
-additional selection gives recent addresses first use of two requests.
+Zebra asks for disconnected seeds in configuration order each pass. With
+one effective place, the shared admission test observes repeated grants to
+the first key at local expiry. A rotating cursor would need to advance on
+actual grants. Merely repeating both requests provides no such guarantee.
+Zebra’s additional selection gives recent addresses first use of two requests.
 A live key can consume a bucket draw without producing a dial. A recent
 selection can mark the responding peer as selected for tip reporting.
 Unconfirmed gossip alone earns no such marker.

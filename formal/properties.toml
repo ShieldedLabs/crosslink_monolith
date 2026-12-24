@@ -4535,6 +4535,7 @@ source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Status eligibility" = "formal/consensus/admission/status_admission.rs"
 "Conditional completion" = "formal/consensus/admission/ServicePipeline.tla"
 "Runtime ingress admission" = "tenderlink/src/engine/runtime.rs"
 "Transport resource bounds" = "tenderlink/src/transport.rs"
@@ -4598,6 +4599,8 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
+"Conditional rotation proof" = "formal/consensus/admission/Rotation.lean"
 "Conditional stage composition" = "formal/consensus/admission/Recovery.lean"
 "Slot relation" = "formal/consensus/admission/slots.rs"
 "Slot comparisons" = "tenderlink/src/transport/eclipse_tests.rs"

@@ -2565,6 +2565,8 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
 mod catchup;
 #[cfg(test)]
 mod p108_pass_replay;
+#[cfg(test)]
+mod status_admission_correspondence;
 
 #[cfg(test)]
 mod tests {

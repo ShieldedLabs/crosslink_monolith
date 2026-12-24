@@ -296,3 +296,43 @@ stay full and discovery can be unavailable. The 90-second fresh-handshake
 rule supplies none of the downstream premises. The six-decision schedule
 and 18-tick example cannot be substituted without matching clocks, workload
 and identities. Useful pairwise delivery remains stronger than one recovery.
+
+### Current-roster status correspondence
+
+`status_admission.rs` gives an independent finite eligibility relation for a
+well-formed status after session identification: the sender is a current
+member, its sequence exceeds any previous sequence, and any request token is
+at most that sequence. The runtime sibling test
+`status_admission_correspondence.rs` executes real HELLO and status receive
+handling for 144 combinations, including next-roster-only identities. It checks
+processed/rejected metrics, retained sequence and height, and drained receive
+accounting. Capacity and completed service are premises; this does not assert
+admission under queue pressure or a wall-clock service bound.
+
+Run from `tenderlink`:
+`CARGO_PROFILE_TEST_DEBUG=0 cargo test --offline --locked --lib status_admission_correspondence`.
+
+### Configured requests and grants
+
+Run `cargo test --locked -p peer-networking --features seed-simulation --test seed_scenarios configured_requests_through_shared_admission`
+from Zebra. The [dial model](../../../zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs)
+predicts three observations per service call. Compare the reservation set,
+waiting FIFO and ordered commands with the real shared hub and a simulated
+command endpoint. All keys are in distinct public groups. There are no live
+peers, allow-list restrictions, kills or advertised finalizers in this slice.
+
+The test varies pending and outbound limits from one to three, consumer
+order, seed order, earlier ordinary requests, terminal failures, blocked
+handoff and service at 59 versus 60 seconds. Across 576 seven-call schedules,
+80 have just one effective place, no earlier ordinary request and no injected
+failure. In those cases local timeout permits repeated reservations for the
+first key even though both are requested. This is a finite fixed-order
+witness. The simulation cannot observe packets or remote authentication.
+
+[Rotation.lean](Rotation.lean) proves a different, desired policy. Given a
+stable ring of n distinct keys and actual grants, choosing the nearest
+eligible position and advancing past it serves each continuously eligible
+target within n grants. The proof includes fixed-priority and intermittent
+eligibility countermodels. No bound on the interval between grants follows.
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Rotation.lean`
+from the repository root.
