@@ -41,8 +41,10 @@ fn canonical_two_value_reference_safety() {
                     Input::ProposeExpired,
                     Input::PrevoteExpired,
                     Input::Poll,
-                    Input::Validity(false),
-                    Input::Validity(true),
+                    Input::Validity(1, false),
+                    Input::Validity(1, true),
+                    Input::Validity(2, false),
+                    Input::Validity(2, true),
                 ];
                 for value in [1, 2] {
                     for validity in [None, Some(false), Some(true)] {
@@ -701,6 +703,11 @@ fn completed_validity_belongs_to_the_exact_signed_header() {
         "another signed header reused the old answer"
     );
     let before = state.clone();
+    assert_eq!(
+        state.step(Input::Validity(1, true), weights, None, true),
+        Err("validity for stale header")
+    );
+    assert_eq!(state, before, "stale answer changed the candidate state");
     assert_eq!(
         state.step(
             Input::Proposal(

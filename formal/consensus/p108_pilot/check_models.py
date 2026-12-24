@@ -1,4 +1,4 @@
-"""Check the standalone executable rules and six intentional rule mutations.
+"""Check the standalone executable rules and seven intentional rule mutations.
 
 No node, Cargo dependencies, keys, network or TLA+ installation is needed.
 A mutant must compile and then fail the named semantic assertion.
@@ -31,6 +31,9 @@ MUTANTS = (
     ("value-instead-of-header", "old.header == p.header",
      "old.value == p.value && old.prior == p.prior", HEADER,
      "another signed header reused the old answer"),
+    ("stale-validity-answer",
+     'if proposal.header != header {\n                    return Err("validity for stale header");\n                }',
+     'let _ = (proposal, header);', HEADER, "validity for stale header"),
 )
 
 

@@ -4683,8 +4683,9 @@ models incrementally toward a complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
-differential checks for selected calls and crash cuts. Header identity is explicit. General
-admission, acquisition-generation identity, all effects and decisions, arbitrary rosters and
+differential checks for selected calls and crash cuts. Validity answers are bound to the
+signed-header identity, but not yet to an acquisition generation. General admission, all
+effects and decisions, arbitrary rosters and
 runtime scheduling remain open;
 the candidate still needs human fidelity review."""
 

@@ -122,7 +122,8 @@ fn act(
             let v = vote(c, signer, m.round, VoteKind::Prevote, value.map(id));
             e.receive(ordinary(Some(&v), None, &[]), None, out).unwrap();
         }
-        model::Input::Validity(yes) => {
+        model::Input::Validity(header, yes) => {
+            assert_eq!(m.proposal.unwrap().header, header);
             let tag = e.body_tag(e.d().slot.unwrap());
             e.validity(tag, if yes { Status::Valid } else { Status::Invalid }, out)
                 .unwrap();
@@ -269,7 +270,7 @@ fn refinement_two_round_locks_and_effects() {
                                 &mut e,
                                 &mut m,
                                 &mut out,
-                                model::Input::Validity(true),
+                                model::Input::Validity(next_value, true),
                                 me,
                             );
                         }
@@ -361,7 +362,7 @@ fn duplicate_header_preserves_final_validity() {
                 &mut e,
                 &mut m,
                 &mut out,
-                model::Input::Validity(true),
+                model::Input::Validity(1, true),
                 Some(3),
             );
         }
@@ -378,7 +379,7 @@ fn duplicate_header_preserves_final_validity() {
         }
         let before = m.clone();
         assert_eq!(
-            m.step(model::Input::Validity(false), [1; 4], Some(3), true),
+            m.step(model::Input::Validity(1, false), [1; 4], Some(3), true),
             Err("validity downgrade")
         );
         assert_eq!(m, before);

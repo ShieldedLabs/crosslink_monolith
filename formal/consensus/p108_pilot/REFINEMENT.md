@@ -51,9 +51,11 @@ Reviewing this distinction against Rust exposed a separate `resolve_id` fanout: 
 for one signed header could mark another retained header valid when both named the same body.
 The P-078 regression now exercises a delayed decision and a current-round proposal with equal
 body bytes and different signed headers; the callback only authorizes its tagged acquisition.
-The voting candidate has no acquisition-generation tag on its `Validity` input. It assumes
-that result belongs to the current selected proposal; stale-result rejection is checked by
-the separate P-078 retention tests, not by this candidate interpreter.
+The voting candidate now requires the signed-header identity on its `Validity` input and
+rejects an answer for an earlier header, even when both headers name the same body. It
+still has no acquisition-generation tag: an answer from an earlier acquisition of the
+same header remains outside this interpreter. The P-078 retention tests check that
+separate production boundary.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.

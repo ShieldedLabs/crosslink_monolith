@@ -1077,9 +1077,10 @@ reference models one transition at a time toward the full specification. The
 candidate voting reference and pending-effect automaton now check selected
 real-engine transitions, installed signing intents, the retained body's digest
 and restart images. The reference treats an exact signed header as an identity
-of its own: a host's validity answer for one header cannot silently carry to another with
-the same value. The candidate does not yet tag validity replies by acquisition
-generation. Full admission and decision refinement remains open."""
+of its own: a completed host answer names that header, and the candidate rejects it
+if a different header is selected, even when both name the same body. The candidate
+does not yet tag validity replies by acquisition generation. Full admission and
+decision refinement remains open."""
 
 [P-109]
 next = "P-110"

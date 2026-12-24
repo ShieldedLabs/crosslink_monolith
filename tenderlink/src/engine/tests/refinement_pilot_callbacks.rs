@@ -127,7 +127,7 @@ fn ordered_callback_replies_are_part_of_the_input() {
             host.events.clear();
             host.answers = replies.clone().into();
             let effects = m
-                .step_recorded(model::Input::Validity(true), [1; 4], Some(3), &replies)
+                .step_recorded(model::Input::Validity(1, true), [1; 4], Some(3), &replies)
                 .unwrap();
             let tag = e.body_tag(e.d().slot.unwrap());
             e.validity(tag, Status::Valid, &mut host).unwrap();

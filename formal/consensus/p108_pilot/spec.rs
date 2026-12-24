@@ -26,7 +26,8 @@ pub struct Proposal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     Proposal(Proposal, Option<bool>),
-    Validity(bool),
+    /// A completed answer for the named signed-header identity.
+    Validity(u8, bool),
     Prevote(usize, Option<Value>),
     ProposeExpired,
     PrevoteExpired,
@@ -176,9 +177,10 @@ impl State {
                     status
                 };
             }
-            Input::Validity(yes) => {
-                if self.proposal.is_none() {
-                    return Err("validity without proposal");
+            Input::Validity(header, yes) => {
+                let proposal = self.proposal.ok_or("validity without proposal")?;
+                if proposal.header != header {
+                    return Err("validity for stale header");
                 }
                 if self.validity == Some(true) && !yes {
                     return Err("validity downgrade");

@@ -46,7 +46,7 @@ impl State {
                 },
                 Some(valid),
             ),
-            Input::Proposal(valid) => spec::Input::Validity(valid),
+            Input::Proposal(valid) => spec::Input::Validity(1, valid),
             Input::Vote(signer, yes) => {
                 // The original reference's exploration ignored conflicting
                 // second inputs. Preserve that exploration contract here;
