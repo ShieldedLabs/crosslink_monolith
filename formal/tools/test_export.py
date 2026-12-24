@@ -11,6 +11,18 @@ import verify
 
 
 class BrowserTests(unittest.TestCase):
+    def test_human_review_summary_is_exported_without_approving_properties(self):
+        summary = {"FC-S001": {"aspects": {"intent": {
+            "count": 1, "rows": [{"reviewer": "example", "verdict": "disagree",
+                                  "note": "</script><script>alert(1)</script>"}]}}}}
+        with patch.object(export.human_review, "review_summary", return_value=summary):
+            data = export.catalogue()
+        self.assertEqual(data["human_reviews"], summary)
+        html = export.render(data)
+        self.assertNotIn("</script><script>alert(1)</script>", html)
+        self.assertIn("Human reviews", html)
+        self.assertTrue(all("approved" not in p for p in data["entries"]))
+
     def test_catalogue(self):
         data = export.catalogue()
         ids = [p["id"] for p in data["entries"]]

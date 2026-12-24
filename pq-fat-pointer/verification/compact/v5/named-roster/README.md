@@ -19,10 +19,12 @@ chain context and must verify the compact proof body.
 | Every admitted roster and hint slice feeds the reader successfully and returns paths in the specified order | [`NamedRoster.PathInput.from_admission`](NamedPathInput.lean) |
 | The two-pass controller retains exactly the supplied proof suffix and compares both passes’ outputs, given correspondence of its callbacks | [`NamedRoster.Tape.agrees`](NamedTape.lean) |
 | The caller-pinned portable entry agrees on every representable input when the concrete callbacks agree | [`NamedRoster.Tape.verify_for`](NamedTape.lean) |
-
 | The native constructor re-encodes the submitted bytes, passes vote and bitmap guards, and creates the prescribed vote key, paths and seed | [Decoder and guards](NamedInstance.lean), [encoder](NamedEncode.lean), [constructor](NamedConstruct.lean) |
 | Derived Rust equality compares each recorded scalar and every Merkle opening in order, including repeated queries | [Read equality](NamedReadEquality.lean) |
 | The extracted message prefix consumes four finalizer words from the selected seat with the prescribed 32-byte block, BLAKE3 counter and flags | [Message row](NamedMessage.lean) |
+| The extracted signer worker emits the independent named signature schedule, with all 561 calls and the exact sink updates | [Worker theorem](signer/NamedWorkerPlan.lean) |
+| The release constructor selects the exact path and name used by each worker. Batch evaluation preserves signer order, coefficients and rejection of duplicate destinations. | [Constructor bridge](first-pass/NamedWorkerBridge.lean), [batch theorem](first-pass/NamedWorkerBatch.lean), [coefficient theorem](first-pass/NamedWorkerEvaluate.lean) |
+| The link reader samples selector and column challenges in order and uses the checked named coefficient evaluator. The reference link decision retains the ring challenges in order. | [Challenge handoff](first-pass/NamedWorkerHandoff.lean), [link stage](first-pass/NamedWorkerLink.lean) |
 | The exported verifier agrees with the Lean verifier given correspondence of the native reduction before WHIR | [Release entry](first-pass/PublicVerifier.lean), [WHIR composition](first-pass/ReleaseSuffix.lean) |
 
 Charon and Aeneas regenerate the portable driver, statement and path readers,
@@ -41,9 +43,14 @@ enforces complete consumption. The remaining
 pre-WHIR computation. The [named-roster reduction reference](first-pass/NamedPrefix.lean)
 fixes the equations, including the first hash row for each selected name.
 The native reduction must establish the resulting opening state, target,
-and callable basis. The full signer worker
-remains an open part of that condition. Aeneas still fails to translate the
-full unmodified worker at the FORS loop.
+and callable basis. The [signer certificate](signer/README.md)
+proves the extracted worker against the independent named schedule. The
+joined audit connects the release constructor, per-signer evaluation,
+checked equality-table windows, and the projected link-round reader. It
+uses a sequential model of batch evaluation. The release parallel
+controller and composition of this stage into the complete native
+reduction remain open, including the transport through the compression,
+packing, and ring stages and the final opening state.
 
 ## Replay
 
@@ -57,3 +64,8 @@ for the composed native audit. It uses a clean checkout of historical commit
 formal workspace dependencies. Both scripts compare regenerated source models
 and independently replay the built audit with stock `leanchecker --fresh`.
 Development builds can pass `--leap` first and set `LEAP_TOOL`.
+
+Pass `--signer` to `first-pass/check.sh` for the full joined signer audit.
+It adds the historical worker and arithmetic dependencies, checks the
+release wiring and link reader projections, and independently replays
+`NamedWorkerFinalAudit` with the stock kernel.

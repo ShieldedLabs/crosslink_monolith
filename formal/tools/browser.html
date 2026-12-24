@@ -18,6 +18,9 @@ small,footer{font-size:.82rem;color:#516579}
 .home:hover{background:#e5edef}
 .home:focus-visible{outline:3px solid #e79430;outline-offset:2px}
 .home svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.review-start{font:inherit;font-weight:600;min-height:44px;padding:9px 16px;border:1px solid #006866;border-radius:6px;background:#006866;color:white;cursor:pointer;margin:0 12px 12px 0}
+.review-start:hover{background:#005451}
+.review-start:focus-visible{outline:3px solid #e79430;outline-offset:3px}
 input,select{width:100%;font:inherit;font-size:.9rem;padding:9px;border:1px solid #bdcbd2;border-radius:6px;background:white;margin:5px 0}
 nav{overflow:auto;flex:1;margin:10px -8px;padding:0 8px}
 nav strong{display:block;margin:12px 0 4px;color:#536978;text-transform:uppercase;font-size:.72rem;letter-spacing:.09em}
@@ -92,12 +95,13 @@ var sub{font-style:normal}
 <input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
 <select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
 <small id="count" aria-live="polite"></small>
+<a href="#human-reviews">Human reviews</a>
 <nav aria-label="Properties"></nav>
 <footer></footer>
 </aside>
 <main><article></article></main>
 <script>
-const {head, entries, order} = /*CATALOGUE*/;
+const {head, entries, order, human_reviews = {}, human_review_history = []} = /*CATALOGUE*/;
 const rules = new Map(entries.filter(p=>p.impact).map(p=>[p.impact.id, p]));
 const properties = new Map(entries.flatMap(p=>[p, ...(p.obligations || [])]).map(p=>[p.id,p]));
 const $ = selector => document.querySelector(selector);
@@ -352,6 +356,103 @@ function reviewLinks(p) {
     }
   }
 }
+const reviewAspects = {intent:'Intent',zip:'ZIP',specification:'Specification',correspondence:'Correspondence'};
+function humanReviews(parent, p) {
+  const summary = human_reviews[p.id]?.aspects || {};
+  const box = section(parent, 'Human review', false);
+  add(box,'p','Counts show distinct humans with a current substantive judgement. Unsure, skipped and stale answers remain visible separately. Reviewing one statement does not approve the whole property.');
+  const body = tableBody(box,['Aspect','Current reviewers','History']);
+  for (const [aspect,label] of Object.entries(reviewAspects)) {
+    const data = summary[aspect] || {};
+    const row = add(body,'tr');
+    add(row,'td',label);
+    add(row,'td',String(data.count || 0));
+    const cell = add(row,'td');
+    const rows = data.rows || [];
+    if (!rows.length) add(cell,'small','No recorded judgements');
+    for (const record of rows) {
+      const details = section(cell,'@'+record.reviewer+' · '+record.verdict+
+        (record.freshness !== 'current' ? ' · '+record.freshness : '')+
+        (record.target ? ' · '+record.target : ''));
+      if (record.answer) add(details,'p',record.answer);
+      add(details,'p',record.note || 'No note recorded.');
+      add(details,'small',record.completed+' · '+record.origin);
+      if (record.freshness_notes?.length) add(details,'p',record.freshness_notes.join(' '));
+      if (record.revision) sourceLink(details,record.revision.slice(0,10),
+        'https://github.com/ShieldedLabs/crosslink_monolith/tree/'+record.revision);
+    }
+  }
+  add(box,'p','Ask your agent to use the crosslink-review skill from this repository. It presents one question at a time, accepts custom answers and lets you skip or say you are unsure.');
+  sourceLink(box,'Open the review skill',
+    'https://github.com/ShieldedLabs/crosslink_monolith/blob/'+head+'/skills/crosslink-review/SKILL.md');
+  const sessions = human_review_history.filter(s=>s.review.some(r=>r.property===p.id));
+  if (sessions.length) {
+    const history = section(box,'All review iterations');
+    for (const session of sessions) {
+      const detail = section(history,'@'+session.reviewer+' · '+session.completed);
+      sourceLink(detail,'Recorded session',
+        'https://github.com/ShieldedLabs/crosslink_monolith/blob/'+head+'/'+session.file);
+      for (const record of session.review.filter(r=>r.property===p.id)) {
+        add(detail,'p',reviewAspects[record.aspect]+
+          (record.target ? ' · '+record.target : '')+' · '+record.verdict+
+          ' · '+record.freshness);
+        if (record.answer) add(detail,'p',record.answer);
+        if (record.note) add(detail,'p',record.note);
+      }
+    }
+  }
+}
+function humanReviewOverview() {
+  article.replaceChildren();
+  add(article,'h1','Human reviews');
+  add(article,'p','To start a review, click the button to copy this prompt, then paste it into your coding agent.');
+  const prompt = 'Start a Crosslink human review by reading and following '+
+    'https://github.com/ShieldedLabs/crosslink_monolith/blob/dev/skills/crosslink-review/SKILL.md';
+  const copy = add(article,'button','Copy review prompt','review-start');
+  copy.type = 'button';
+  const status = add(article,'small');
+  status.setAttribute('role','status');
+  let fallback;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      status.textContent = 'Prompt copied. Paste it into your coding agent.';
+      if (fallback) fallback.hidden = true;
+    } catch {
+      status.textContent = 'Select and copy the prompt below, then paste it into your coding agent.';
+      if (!fallback) {
+        fallback = document.createElement('textarea');
+        fallback.readOnly = true;
+        fallback.rows = 8;
+        fallback.style.width = '100%';
+        fallback.setAttribute('aria-label','Review prompt');
+        fallback.value = prompt;
+        status.after(fallback);
+      }
+      fallback.hidden = false;
+      fallback.focus();
+      fallback.select();
+    }
+  };
+  add(article,'p','Review intent, ZIP alignment, formal statements or implementation evidence. Each judgement applies to its recorded revision and scope. Disagreements remain open until explicitly resolved.');
+  const concerns = location.hash === '#human-disagreements';
+  add(article,'a',concerns ? 'Show all properties' : 'Show recorded concerns')
+    .href = concerns ? '#human-reviews' : '#human-disagreements';
+  const body = tableBody(article,['Property',...Object.values(reviewAspects)],'grid');
+  for (const p of [...properties.values()].sort(compareProperties)) {
+    if (concerns && !Object.values(human_reviews[p.id]?.aspects || {})
+        .some(a=>a.disagree || a.question)) continue;
+    const row = add(body,'tr');
+    add(add(row,'td'),'a',p.id+' · '+p.title).href = '#'+p.id;
+    for (const aspect of Object.keys(reviewAspects)) {
+      const data = human_reviews[p.id]?.aspects?.[aspect] || {};
+      const cell = add(row,'td',String(data.count || 0));
+      if (data.disagree || data.question) add(cell,'small','Concern recorded');
+      if (data.stale || data.recheck) add(cell,'small','Re-review needed');
+      if (data.unsure) add(cell,'small','Unsure recorded');
+    }
+  }
+}
 function show(p) {
   article.replaceChildren();
   $('main').scrollTop = 0;
@@ -363,6 +464,7 @@ function show(p) {
     const coverage = obligation.predicate ? 'Checked' : 'Open';
     add(article,'small',[obligation.id,'Supporting obligation',coverage,obligation.origin || p.origin].join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
+    humanReviews(article,obligation);
     explain(obligation.explainer);
     reviewLinks(obligation);
     return;
@@ -378,6 +480,7 @@ function show(p) {
   }
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
+  humanReviews(article,p);
   explain(p.explainer);
   reviewLinks(p);
   if (p.obligations?.length) {
@@ -513,7 +616,8 @@ function refresh() {
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
-  if (overview) hierarchy(); else show(selected);
+  if (['#human-reviews','#human-disagreements'].includes(location.hash)) humanReviewOverview();
+  else if (overview) hierarchy(); else show(selected);
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }

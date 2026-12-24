@@ -1,17 +1,7 @@
 # Reconnecting to one configured seed
 
-When node A observes that it has lost its connection to seed B, A has **90 seconds to start a fresh
-handshake**. Each start gives A another 90 seconds to start the next one. The obligation ends as
-soon as A has a live, authenticated transport connection to B, regardless of who called whom. A
-later disconnect starts a new episode.
-
-The clock resets when A sends the first packet of a fresh handshake to B. Queueing a dial,
-retransmitting a packet from an old handshake, or receiving an unauthenticated packet leaves the
-clock running. A can recognize success before the application exchanges HELLO messages.
-
-This requirement assumes A keeps running, B stays configured with the same identity and address, and
-unrelated work leaves capacity for a dial. An outstanding attempt to B can hang forever. A must
-still make its next attempt on time.
+NET-S001's requirement, assumptions and examples are in the
+[property browser](../../../../formal/README.md#browse-properties).
 
 ## Review the pass condition
 
@@ -30,14 +20,7 @@ nanoseconds. The trace begins at observed loss and includes an explicit final `E
 3. `OnTime` compares the timestamps. When their whole seconds differ by 90, the later
    nanosecond field must be no greater than the earlier one.
 
-Try these cases by hand. Each starts with an observed loss at time zero.
-
-| Events after loss | Result | Why |
-| --- | --- | --- |
-| Fresh packet at 80 s, observation ends at 91 s | Pass | The last gap is 11 s. |
-| Retransmission at 80 s, observation ends at 91 s | Fail | The gap is 91 s. |
-| Authenticated callback at 90 s, observation ends at 200 s | Pass | The clock stops on time. |
-| Authenticated callback at 90.000000001 s, end at 200 s | Fail | The clock ran too long. |
+The property browser includes examples for fresh sends, retransmissions and the exact deadline.
 
 ## Review the correspondence
 

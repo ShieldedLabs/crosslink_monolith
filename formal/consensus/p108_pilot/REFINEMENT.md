@@ -22,6 +22,19 @@ ignores conflicting repeat inputs during its finite exploration; the canonical i
 rejects them. This is not an assumption of the separate local signer safety regression:
 that regression deliberately delivers authenticated Byzantine equivocations.
 
+| Candidate behavior | Existing specification to compare |
+|---|---|
+| Fresh/re-proposal prevotes | [Choices.tla](../spec/Choices.tla): `FreshPrevote`, `ReproposalPrevote` |
+| Polka adoption and lock | [Choices.tla](../spec/Choices.tla): `AdoptValue` |
+| Nil precommit preserves lock and valid value | [Choices.tla](../spec/Choices.tla): `NilPrecommit` |
+| Strict stake threshold | [Voting.tla](../spec/Voting.tla): `Quorum` |
+| No conflicting same-round signatures | [Signing.tla](../spec/Signing.tla): `SignOnce` |
+
+The bounded exploration uses four weighted seats, one height and two abstract values.
+Selected sequences cover rounds 0–2, observers and ordered host replies. Differential
+matrices include positive weights near the configured `u64` boundary, with independent
+reference sums in `u128`. The Boolean compatibility adapter calls the same voting reference.
+
 ## Public-input endpoints
 
 | Reference | Independently observed Rust projection |
@@ -60,6 +73,7 @@ answer. This is a selected correspondence check, not a proof for all acquisition
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
+Whether the extra prevote retransmission belongs in the authoritative spec needs fidelity review.
 The trace-transparency fixture separately compares full encoded frames and state snapshots.
 Every frame is decoded and re-encoded. The decision callback checks its proposal body,
 height, round, value and distinct precommit votes. A separate callback summary is compared
@@ -113,6 +127,47 @@ runtime's participation permit checks before invoking the signing closure, propa
 failures, and returns success once that closure succeeds. A late-quorum regression uses only honest, non-equivocating peers: after an uncertain nil
 signature at the timeout, the old engine signs a value from the late quorum. `SignOnce`
 rejects that actual trace. No live-node exploit or full regtest reproduction is claimed.
+
+## Runtime pass checks
+
+The unit fixture `tenderlink/src/engine/runtime/p108_pass_replay.rs` supplies pass milliseconds
+and ordered transport pulls through a `cfg(test)` adapter. It retains the real runtime order:
+
+```text
+timer → checkpoint → receive → HostWork schedule → poll → schedule
+      → publication → access → exchange
+```
+
+Passes at 0 and 100 ms offer one synthetic HELLO and its session. `AccessEngine` must observe
+receive/processing totals `(0, 0)` then `(1, 1)`, with installed descriptors matching public
+snapshots. The second exchange retains the session and offers a decoded status with the
+expected sequence, height, round, step and persisted configuration. Repeating the script
+compares ordered outgoing bytes and complete installed images.
+
+The checkpoint control at 999 ms leaves progress buffered. At 1,000 ms, replacement occurs
+before receiving the queued HELLO. The backend can retain the old image or install the new
+one before reporting failure. Both outcomes halt before the second access, outgoing handoff,
+retry or status publication. Failed-attempt bytes match the corresponding successful write.
+Reopening yields the appropriate surviving image. Each image then starts a fresh runtime and
+is compared against a cleanly committed copy of that same image. The first public snapshot
+matches the recovered descriptor, the next pass accepts the HELLO, and ordered handoffs,
+statuses and installed successors match the image-specific clean control.
+
+The integration fixture `tenderlink/tests/p108_runtime_replay.rs` drives three production
+`runtime::run` passes with one synthetic roster member and an idle transport. A barrier in
+`AccessEngine` lets the driver finish each pass before waking the next. Moving the trusted
+tip from height 0 to 1 retires a pending proposal and installs height 2. A second proposal
+completes with `None`. Checks require old-scope access before retirement, retirement before
+new acquisition, exact callback order, zero transport receives, an unchanged image after
+`None`, and reopened descriptors matching public snapshots. Two invocations compare public
+snapshots, callback events and every installed image byte.
+
+Both fixtures exercise private `HostWork` through the runtime. They create local
+`SharedTransport` sockets and keep synthetic keys in memory. The unit fixture supplies its
+own exchanges without servicing STP. Open runtime obligations include general recording,
+cross-process comparison, controlled randomness, host validity replies, decisions, transport
+admission, retransmission, later signing, arbitrary crash cuts and an independent voting
+oracle. The integration fixture controls only trusted-tip changes and a `None` proposal.
 
 ## Independent checks and limits
 
