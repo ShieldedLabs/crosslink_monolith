@@ -55,8 +55,8 @@ seconds nor a NET-S001 deadline.
 stages, but recall is mandatory at the first full-stage opportunity and frees
 one unit slot in one decision; outbound admission then takes at most four
 opportunities. `SeedBorrowNoRecall.cfg` and `SeedUnreserved.cfg` show that a
-full stage can wait indefinitely if it offers no recall: they violate the
-four-opportunity bound, rather than proving unbounded starvation. No default
+full stage without recall can miss the four-opportunity bound. These finite
+checks do not establish unbounded starvation. No default
 reservation, eviction rule, or recall deadline is chosen here. The positive
 checks rely on the assumed serialized decision cadence; there is no real-time
 bound on a decision or evidence that ordinary peers keep receiving service.

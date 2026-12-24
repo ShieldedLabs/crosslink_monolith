@@ -73,4 +73,5 @@ TypeOK ==
     /\ ~(pendingSeed /\ outboundSeed)
 
 SeedWithinBound == opportunities = Bound => outboundSeed
+ReservedWithinTwo == opportunities = 2 => outboundSeed
 =============================================================================
