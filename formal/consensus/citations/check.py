@@ -17,10 +17,13 @@ from s2_ledger.traces.ledger import Ledger
 from wallet.check import check_capture, contract
 import test_roots
 
-SIBLINGS = "pointer_histories_across_reorg_and_restart"
-WALLET = "wallet_views_across_reorg"
-FORK = "withdrawal_uses_its_own_parent"
-DELAY = "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back"
+SCENES = (
+    "pointer_histories_across_reorg_and_restart",
+    "wallet_views_across_reorg",
+    "withdrawal_uses_its_own_parent",
+    "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back",
+)
+SIBLINGS, WALLET, FORK, DELAY = SCENES
 INPUTS = ("CITATION_TRACE", "BFT_FINALITY_TRACE", "BFT_SNAPSHOT_TRACE")
 
 
@@ -73,9 +76,13 @@ def siblings(rows, roots):
     check([dict(rows[restarted[-1]], pointer="-")], "erase a pointer on restart", True)
 
 
-def nodes(capture=scene):
+def nodes(capture=scene, selected_scene=None):
+    if selected_scene is not None and selected_scene not in SCENES:
+        raise ValueError("unknown citation scenario: " + selected_scene)
     for name, extra in ((SIBLINGS, ()), (WALLET, ("WALLET_TRACE", "FIN_TRACE")),
                         (FORK, ("STAKING_TRACE",)), (DELAY, ())):
+        if selected_scene is not None and name != selected_scene:
+            continue
         data = capture(name, *INPUTS, *extra, capture_log=True)
         rows, stakes, roots = readings(data)
         check(rows, name)
@@ -111,10 +118,13 @@ if __name__ == "__main__":
     modes.add_argument("--model-only", action="store_true")
     modes.add_argument("--node-only", action="store_true")
     modes.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--scene", choices=SCENES)
     args = parser.parse_args()
+    if args.scene and not args.node_only:
+        parser.error("--scene requires --node-only")
     if not (args.controls_only or args.node_only):
         expect(tlc(HERE / "Reads.tla", HERE / "Reads.cfg", *DEPS), "block citations", states=80)
     if not (args.controls_only or args.model_only):
-        nodes()
+        nodes(selected_scene=args.scene)
     if not (args.model_only or args.node_only):
         controls()

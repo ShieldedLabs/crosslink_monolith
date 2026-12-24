@@ -3580,7 +3580,10 @@ TLC checks siblings, repeated citations and missing data. Join each admitted poi
 the checked block and the corresponding TFC. Replay L1, a withdrawal on both branches,
 wallet RPCs, a lost snapshot and a restart. Two sibling blocks carry different valid
 quorums for the same TFC. A diagnostic tracker checks that the separate
-certificate sequences survive a fork. FC-S021 checks the consensus roots."""
+certificate sequences survive a fork. FC-S021 checks the consensus roots.
+Each node scenario has a separate registered deadline; the default node command
+still runs all four scenarios. No observations are omitted to meet a timeout.
+"""
 limitation = """
 The unavailable-pointer cases are model inputs. The certificate is in the block body,
 outside the Zcash header. The FC-S020 tracker's roots are diagnostic and
