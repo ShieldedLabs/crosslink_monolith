@@ -33,14 +33,14 @@ def sources(root: Path) -> dict[str, Path]:
     }
 
 
-def relocate(release: Path, historical: Path) -> None:
+def relocate(release: Path, historical: Path, *extra: str) -> None:
     old = sources(historical)
     new = sources(release)
     for name in SHARED:
         if new[name].read_bytes() != old[name].read_bytes():
             raise ValueError(f"Shared proof changed in {name}")
     closure = set()
-    todo = ["NativeCaller", "NativeSecond"]
+    todo = ["NativeCaller", "NativeSecond", *extra]
     while todo:
         name = todo.pop()
         if name not in old or name in closure:
@@ -70,4 +70,4 @@ def relocate(release: Path, historical: Path) -> None:
 
 
 if __name__ == "__main__":
-    relocate(Path(sys.argv[1]), Path(sys.argv[2]))
+    relocate(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])
