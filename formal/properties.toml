@@ -4535,6 +4535,7 @@ source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Conditional completion" = "formal/consensus/admission/ServicePipeline.tla"
 "Runtime ingress admission" = "tenderlink/src/engine/runtime.rs"
 "Transport resource bounds" = "tenderlink/src/transport.rs"
 
@@ -4554,7 +4555,8 @@ Reserve configurable pending and outbound capacity for multiple distinct configu
 and rotate fairly among them. Track discovery provenance and prefer diversity across
 authenticated keys, IP prefixes and sources. Keys and prefixes do not establish independent
 control. Allow temporary exceptions under limited connectivity and keep seeking diverse
-replacements. Preserve healthy connections and reserve room to explore better peers.
+replacements. Preserve useful links subject to bounded recall of borrowed capacity, including from
+responsive ordinary peers for seeds or diversity, while maintaining class minimums.
 
 Give ordinary peers and authenticated finalizers separate policies and minimum budgets
 under global limits. Persist bounded, diverse peer identities, addresses and last successes.
@@ -4580,7 +4582,11 @@ use cooldowns. Preserve useful links, consensus checks and finality. Seek sustai
 connectivity and corroborated chain progress. Track connectivity recovery separately
 from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
 limitation = """
-Agreed policy pending implementation and verification. Model deterministic progress under
+Public-prefix slot decisions have a bounded differential check against Tenderlink.
+It compares constructed snapshots and synthetic sessions, excluding private deployments.
+Configured-peer eviction protection does not imply reserved seed capacity. Capacity,
+rotation, class floors and independent discovery recovery remain conditional models.
+Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
@@ -4590,6 +4596,10 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Slot relation" = "formal/consensus/admission/slots.rs"
+"Slot comparisons" = "tenderlink/src/transport/eclipse_tests.rs"
+"Class floors during recall" = "formal/consensus/admission/SeedRecallService.tla"
+"Discovery and recovery" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/check_policy.py"
 "Guided delivery service premise" = "tenderlink/PROOF.md"
 "Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
 "Prospective roster cache regression" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
@@ -4688,7 +4698,10 @@ An eligible seed that remains reachable eventually has an authenticated live ses
 fair dialing, timely transport and eventual successful authentication."""
 source = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
 prerequisites = ["NET-S001", "P-106"]
-limitation = "The retry deadline only bounds attempts. It does not make a remote peer answer."
+limitation = "The retry deadline only bounds attempts. The separate lifecycle experiment assumes fair retry and eventual transport success. Authentication and useful delivery need further premises."
+
+[candidate.artifacts]
+"One loss and retry" = "formal/consensus/admission/SeedLifecycle.tla"
 
 [[candidate]]
 id = "NET-S002"

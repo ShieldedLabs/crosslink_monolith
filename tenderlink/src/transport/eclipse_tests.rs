@@ -448,3 +448,47 @@ fn slot_history_and_session_proof_have_different_lifetimes() {
         assert!(!connect(&mut h, closed, [4;64], now));
     }
 }
+
+#[test]
+fn live_and_pending_dials_share_the_outbound_budget() {
+    use PeerTier::*;
+    let (mut h, _pump) = node(2, 2);
+    let mut rng = ChaCha20Rng::seed_from_u64(344);
+    let [live, pending, candidate] = [0, 1, 0].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let key = live.connection_key();
+    let now = Instant::now();
+    h.initiate(live.clone(), now);
+    assert!(connect(&mut h, &live, [1;64], now));
+    let mut outcomes = [0; 2];
+    for cap in [1, 2, 3, 8, 9] {
+        h.limits.max_outbound_connections = cap;
+        for (role, tier) in [Other, NextRoster, CurrentRoster].into_iter().enumerate() {
+            for flags in 0..16usize {
+                let owner = flags & 1 != 0;
+                let advertised = flags & 2 != 0;
+                let known = flags & 4 != 0;
+                let configured = flags & 8 != 0;
+                h.configured.clear();
+                h.connecting.clear();
+                h.pending_connects.clear();
+                h.finalizer_addresses.clear();
+                h.peers.get_mut(&key).unwrap().tier = tier;
+                if owner { h.configured.insert(key); }
+                if configured { h.configured.insert(candidate.connection_key()); }
+                if advertised { h.finalizer_addresses.insert(pending.connection_key(), NextRoster); }
+                if known { h.finalizer_addresses.insert(candidate.connection_key(), CurrentRoster); }
+                h.connecting.insert(pending.connection_key(), now);
+                let seats = [slots::Seat { group: 0, role, operator: owner, eligible: false }];
+                let want = slots::dial(&seats, cap, h.limits.max_pending_connects,
+                                       (false, advertised, false), known, configured);
+                h.initiate(candidate.clone(), now);
+                assert_eq!(h.connecting.contains_key(&candidate.connection_key()), want);
+                assert_eq!(h.pending_connects.len(), usize::from(want));
+                assert!(h.is_connected(key));
+                outcomes[usize::from(want)] += 1;
+            }
+        }
+    }
+    assert_eq!(outcomes.iter().sum::<usize>(), 240);
+    assert!(outcomes.iter().all(|&n| n > 0));
+}

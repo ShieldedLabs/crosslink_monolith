@@ -969,7 +969,7 @@ def accept_event(live, event):
 [NET-R001]
 next = "NET-R002"
 explanation = """
-Issue #342 asks what happens when one source monopolizes requests.
+Issue #342 concerns connection slots. Service can also fail after admission.
 One peer advertises useful evidence but never answers. A second peer has it.
 After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
@@ -1011,8 +1011,15 @@ At startup, try a reachable honest configured seed. Keep discovering peers durin
 normal operation and increase discovery when the peer set shrinks or becomes less
 diverse. After a disconnect, even an independent source that finds a reachable
 honest peer needs a free pending slot and a free outbound slot. Reserve both for
-several distinct seeds, rotate among them and retain room to try new peers without
-evicting healthy ones.
+several distinct seeds and rotate among them. A responsive ordinary peer may
+give back a borrowed slot for a seed or a more diverse peer within a bounded
+time. Preserve minimum ordinary and finalizer service during recall.
+
+Today the transport can protect an existing configured connection while
+refusing a new configured dial at the pending limit. Public prefix shares
+apply to exposed slots. A finalizer address can get fresh handshake grace,
+but only a matching session proof counts toward roster protection. The
+bounded comparisons observe local decisions, not authenticated delivery.
 
 Record where peers came from and keep a bounded set of successful identities and
 addresses across restarts. Authenticate them again and expire stale entries.

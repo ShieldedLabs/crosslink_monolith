@@ -420,3 +420,73 @@ Tenderlink's concurrent use of the transport and eventual recovery outside this 
 [runtime]: ../../../../tenderlink/src/engine/runtime.rs
 [transport]: ../../../../tenderlink/src/transport.rs
 [wire]: ../../tests/seed_reconnect.rs
+
+## Discovery functional policy checks
+
+Run `python3 -B discovery/check_policy.py` from `seed_networking`. This is a
+small exhaustive Python reference check, separate from the existing seed
+deadline TLA+ models. It makes no network connections and modifies no node.
+It is neither a refinement proof nor a measurement of production recovery.
+
+### Inventory of `src/discovery.rs`
+
+| Surface | Actual behavior in this module | Desired policy checked separately |
+| --- | --- | --- |
+| Selection | Samples one representative per recent bucket, filters live identities, prefers an unheld address group, then selects up to two; alleged selection uses remaining capacity and its own preference pass | Sampled candidates respect live exclusion, cap, and first unheld group preference |
+| Diversity | Recent buckets use prefix and selector; alleged buckets use sender prefix and selector; recent table has priority | Group and source controls are separate model parameters; different groups alone imply no ownership guarantee |
+| Ongoing discovery | `select_peers`, `gossip`, and seed reconnect are callable operations; this module supplies no scheduler guarantee | A service round continues querying even with existing records |
+| Records | `new` creates empty recent, alleged and pending maps; recent entries expire after ten minutes; seeds are separately configured | Records and provenance survive restart, transient failures reset |
+| Provenance | Alleged entries retain a relay connection key in a sender bucket; recent entries retain reception time and a failure field | Model stores identity/source pairs, without treating them as live connection evidence |
+| Reputation | `failure_count` is marked TODO; `mark_recent` sets it to zero | Failed service rounds increment a transient observation counter; no scoring or trust inference is claimed |
+| Isolation/recovery | This module contains no isolation detector or bounded independent-source recovery mechanism | A bounded quiet interval triggers a diagnostic; bounded independent public service restores independent evidence |
+
+The selection check abstracts one table after bucket sampling. It does not claim
+every stored new group is sampled, a global first preference across recent and
+alleged tables, group uniqueness of both dials, or independent-source selection
+in Rust. No changes to these implementation behaviors are proposed here.
+
+### Assumptions and composition
+
+Only public internet candidates are usable in the desired model. The `public`
+flag is an explicit environment input, not a tested IP classification routine.
+Controlled source IDs and controlled group IDs are independently parameterized.
+The model uses these labels for functional eligibility; it discovers no real
+operator ownership or adversarial resource bounds.
+
+A successful recovery case requires either a configured honest seed that
+provides an independent public endpoint or eventual independent public source
+service. An honest seed's existence alone does not imply that its endpoint is
+available, delivered, selected, authenticated or independent of current groups.
+One service round abstracts all those bounded local and transport steps. After
+the environment stabilizes, the checked bound is three service rounds when an
+independent endpoint is actually served within those rounds. There may be an
+arbitrary unavailable prefix; the enumerated prefixes are zero to two rounds.
+The quiet diagnostic appears after two unsuccessful independent-evidence rounds.
+Thus diagnosis followed by such a service window composes to at most five rounds,
+conditional on the service assumption. These are reference parameters, not
+seconds, Rust deadlines, or unconditional public internet guarantees.
+
+Restart retains desired durable observations, clears live evidence and resets
+the quiet timer. The bound starts again after restart; unrestricted recurring
+restarts invalidate a wall-clock recovery bound. Permanently unavailable sources
+permit a quiet diagnostic but no recovery conclusion. A quiet diagnostic is not
+proof of malicious isolation: normal outages have the same observable outcome.
+
+Negative controls disable the detector, stop querying once records exist,
+discard durable records on restart, and withhold source availability. The suite
+asserts that the corresponding desired conclusions are absent. Private candidates
+also fail the independent public evidence condition. None is a vulnerability
+reproduction or a trace against an implementation.
+
+The separate composition check accepts only an ordered request, admission,
+transport acceptance, authentication and verified delivery for one attempt.
+It rejects every truncated prefix, missing event and mixed attempt. With
+one failed prefix and a successful retry, each stage taking at most its
+given gap including retry waits, twice the sum of gaps suffices. This
+arithmetic assumes bounded success and says nothing about STP internals.
+
+The single-identity reputation check varies five observations and lifetimes
+of one through three turns. Transient availability costs decay or reset.
+Only independent evidence starts a durable penalty, which expires according
+to elapsed turns even through restart. Attribution, durable storage, bounded
+record replacement, scoring and operational recovery budgets remain open.

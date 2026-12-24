@@ -189,7 +189,8 @@ production. Private addresses and group exemptions remain outside scope.
 The 6,912 full-table cases vary three roles per incumbent, eligibility masks,
 operator membership, direction and arrival kind on one three-seat layout.
 128 further cases vary pending classification and limits with one same-group
-pending dial and no live outbound peers. Separate repeated handshakes check
+pending dial and no live outbound peers. Another 240 compare one live
+outbound seat and one pending dial in a different group. Separate repeated handshakes check
 stale proof rejection, retained admission age, renewed address grace and
 sticky close intent. These are synthetic transitions from constructed
 snapshots, including states that may be unreachable. No network delivery,
@@ -210,3 +211,60 @@ Outbound group checks happen at initiation. Advertised finalizers use a
 separate share under the common pending cap. A configured ordinary dial
 bypasses the prefix check but still needs total space. Protection from
 eviction reserves neither a pending dial nor an outbound seat for a seed.
+
+## Conditional service experiments
+
+ServicePipeline separates admission, peer/class selection and completion.
+TLC checks both target classes under continuous eligibility with admission
+by tick two and one or two work ticks per selection. A second-in-class
+record needs at most eight selections, hence 18 ticks including admission.
+This means at most 18G elapsed only with a supplied maximum gap G including
+work and initial delay. Controls remove admission or progress, conflate
+selection with completion or demand completion one tick earlier. A full
+upstream ring can exclude a peer before any scheduler turn. Current-roster
+status priority in transport and runtime only covers specific inbox pressure.
+
+The [network ZIP](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
+requires periodic identical round messages and proposals, and decision
+resends until peer decision or height change. Request-driven delivery in
+[Tenderlink](../../../tenderlink/PROOF.md) needs useful pairwise service
+within the relevant window. Neither bounded local turns nor a single
+successful reconnect establishes those retransmissions or that premise.
+
+These are desired policy experiments. They do not establish actual STP behavior,
+implemented seed reservations, handshake completion, identity authentication,
+message delivery, or evidence processing.
+
+`SeedLifecycle.tla` keeps a configured desired key separate from its actual
+opaque Absent/Pending/Connected observation. A failed attempt and one later
+session loss retain the desired key. Weakly fair local retry assumes capacity
+and a local attempt opportunity; strongly fair connection separately assumes
+an honest reachable remote eventually succeeds among repeated pending attempts.
+The latter is an environmental premise, not a consequence of retry fairness.
+There is no finite retry, connection, or wall-clock bound. `Fair` checks eventual
+connection and reconnection after the modeled loss. `NoRetry` permits infinite
+absence, while `Unreachable` permits an infinite failed-attempt cycle. A pending
+key represents one attempt; it does not refine STP's internal attempt machinery.
+
+`SeedRecallService.tla` supplies the class floor missing from the earlier
+`SeedPressure` schedule. At each independent synthetic Pending/Outbound stage,
+four units contain three ordinary units and one finalizer unit. The seed needs
+two units, initially borrowed by ordinary records. Two one-unit recalls preserve
+one ordinary and one finalizer unit, then one admission advances the seed;
+the two stages therefore need six completed opportunities. The next two turns
+process a retained record of each class, in either order. `Fair` checks both
+class floors throughout, seed placement by six turns, and both services by
+eight. `NoRecall` refutes the seed bound, and `NoFloor` removes a finalizer unit
+and immediately refutes its floor. Processing is a synthetic service mark;
+there are no concurrent arrivals, record removal/replenishment, real byte
+sizes, or dispatcher refinement. These bounds hold in completed decisions,
+not in elapsed time, and do not establish ordinary/finalizer service under
+continuing pressure.
+
+Existing `SeedCapacity` covers reserved versus borrowed capacity and explicit
+recall; `SeedPressure` covers variable-size whole-tail recall and the ordinary
+floor; `SeedRotation` covers fair two-key selection, the opportunity cost of
+failure, and retention of another connected key. Rotation is separate from
+reachability: selecting every key cannot establish successful connection.
+
+Run `python3 -B formal/consensus/admission/check_policy.py` with `tlc` on PATH.
