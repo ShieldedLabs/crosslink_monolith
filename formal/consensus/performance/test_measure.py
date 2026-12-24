@@ -203,6 +203,18 @@ class MeasurementTests(unittest.TestCase):
         cases = [
             ([record("start", 0, synthetic=1, source="test"), record("end", 1)],
              "synthetic boolean"),
+            (['{"type":"start","t_ns":0,"synthetic":true,"synthetic":false,"source":"test"}',
+              record("end", 1)], "duplicate JSON field synthetic"),
+            (['{"type":"start","t_ns":0,"synthetic":true,"source":"test",'
+              '"run_id":"toy","build":"toy","repeat":0,"workload":'
+              '{"roster_size":3,"roster_size":7}}', record("end", 1)],
+             "duplicate JSON field roster_size"),
+            ([record("start", 0, synthetic=True, source="test", captured_log="not allowed"),
+              record("end", 1)], "unexpected fields in start: captured_log"),
+            ([record("start", 0, synthetic=True, source="test"),
+              '{"type":"end","t_ns":1,"cpu_ns":NaN}'], "nonfinite JSON value"),
+            ([record("start", 0, synthetic=True, source="test"),
+              record("end", 1, raw_trace="not allowed")], "unexpected fields in end: raw_trace"),
             ([start, record("end", 0)], "empty observation"),
             ([start, record("end", 2), record("submitted", 3, id="a")], "after end"),
             ([start, record("submitted", 2, id="a"), record("end", 1)], "decreased"),

@@ -20,6 +20,34 @@ GAUGES = ("rss_bytes",)
 WORKLOAD_FIELDS = ("roster_size", "arrival_milli_per_s", "outage_ns",
                    "bandwidth_bytes_per_s", "competing_milli_per_s",
                    "starting_gap_blocks")
+FIELDS = {
+    "start": {"type", "t_ns", "synthetic", "source", "run_id", "build", "repeat", "workload"},
+    "end": {"type", "t_ns"},
+    **{stage: {"type", "t_ns", "id"} for stage in STAGES + ("reorged",)},
+    "block_seen": {"type", "t_ns", "id", "height"},
+    **{stage: {"type", "t_ns", "id"} for stage in BLOCK_STAGES[1:] + ("block_reorged",)},
+    "tip_gap": {"type", "t_ns", "node", "gap_blocks"},
+    "halted": {"type", "t_ns"},
+    **{stage: {"type", "t_ns"} for stage in
+       ("disconnected", "reconnected", "safe_voting", "converged")},
+    "resource": {"type", "t_ns", "node", *COUNTERS, *GAUGES},
+    "traffic": {"type", "t_ns", "node", "direction", "class", "outcome",
+                "retry", "wire_bytes", "payload_bytes"},
+    "operation": {"type", "t_ns", "node", "name", "outcome", "cache", "count", "cpu_ns"},
+}
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON field {key}")
+        result[key] = value
+    return result
+
+
+def nonfinite(_value):
+    raise ValueError("nonfinite JSON value")
 
 
 def integer(row, key):
@@ -94,10 +122,15 @@ def summarize(lines):
 
     for line_no, raw in enumerate(lines, 1):
         try:
-            row = json.loads(raw)
+            row = json.loads(raw, object_pairs_hook=unique_object, parse_constant=nonfinite)
             if not isinstance(row, dict):
                 raise ValueError("record must be an object")
             kind = label(row, "type")
+            if kind not in FIELDS:
+                raise ValueError(f"unknown event type {kind}")
+            unexpected = row.keys() - FIELDS[kind]
+            if unexpected:
+                raise ValueError(f"unexpected fields in {kind}: {', '.join(sorted(unexpected))}")
             t = integer(row, "t_ns")
             if previous is not None and t < previous:
                 raise ValueError("timestamps decreased")
@@ -254,7 +287,7 @@ def summarize(lines):
                 entry["cpu_ns"] += cpu
                 counts[kind] += 1
             else:
-                raise ValueError(f"unknown event type {kind}")
+                raise ValueError(f"unhandled event type {kind}")
             previous = t
             for key in peaks:
                 peaks[key] = max(peaks[key], backlog[key])

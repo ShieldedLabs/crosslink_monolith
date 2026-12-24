@@ -17,8 +17,12 @@ compare repeated runs, `start` additionally requires nonempty `run_id` and
 `roster_size`, `arrival_milli_per_s`, `outage_ns`,
 `bandwidth_bytes_per_s`, `competing_milli_per_s` and
 `starting_gap_blocks` (nonnegative integers; roster and bandwidth positive).
-A partial set is rejected. These are declared workload **inputs**, not
-measured arrivals or verified network service. `build` must identify the
+A partial set is rejected. Duplicate JSON keys, nonfinite numbers and
+unrecognized event fields are rejected rather than silently discarded. This
+helps catch accidental trace fields but is **not** a privacy audit: labels and
+source text can themselves contain sensitive information. The workload
+fields are declared **inputs**, not measured arrivals or verified network
+service. `build` must identify the
 actual tested artifact/configuration for observations; synthetic tests use
 an explicit fixture-generator label. Legacy single-file ingestion may omit
 all four fields, but cannot enter comparisons.
@@ -145,8 +149,12 @@ The formula in `fixture_runs.py` is arbitrary **test data construction**, not
 a protocol or queuing simulation. Its bandwidth and load labels cannot be
 used to estimate production capacity, saturation or recovery deadlines.
 
-For a real local measurement, the operator would need to predefine the
-observation clock, precise event boundaries and convergence criteria, gather
+All backlog counts start empty at `start`; every work item must be introduced
+inside the window. Preexisting work and partial event streams are not
+supported, so this cannot establish sustained production capacity across an
+arbitrary live-window cut. For a real local measurement, the operator would
+need to predefine the observation clock, precise event boundaries and
+convergence criteria, gather
 public/authorized instrumented measurements with complete coverage and
 reproducible artifact/configuration provenance, independently review privacy,
 and repeat under controlled load, churn and loss. No such dataset is
