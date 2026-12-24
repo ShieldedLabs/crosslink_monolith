@@ -9,7 +9,7 @@ audit=FirstPassAudit
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --leap) mode=leap ;;
-        --signer) assembly=full_workspace; target=NamedWorkerHandoff; audit=NamedWorkerFinalAudit ;;
+        --signer) assembly=full_workspace; target=NamedWorkerCoverage; audit=NamedWorkerFinalAudit ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -43,8 +43,8 @@ if [[ $assembly == full_workspace ]]; then
         tee "$work/signer-extraction.log"
     cp "$work/signer-extraction/NamedWorker.lean" "$work/historical/"
     cp "$signer"/{NamedWorkerFlow,NamedWorkerPlan,NamedWorkerName,NamedWorkerRel,NamedWorkerReference}.lean         "$work/historical/"
-    extra+=(NamedWorkerReference Lookup.Batch LinksProof.Run LinksOuter.Handoff)
-    cp "$here"/{NamedWorkerBridge,NamedWorkerBatch,NamedWorkerEvaluate,NamedWorkerLink,NamedWorkerHandoff,NamedWorkerFinalAudit}.lean "$work/formal/"
+    extra+=(NamedWorkerReference Lookup.Batch LinksProof.Run LinksOuter.Handoff LinkParallel.Join)
+    cp "$here"/{NamedWorkerBridge,NamedWorkerBatch,NamedWorkerEvaluate,NamedWorkerLink,NamedWorkerHandoff,SignerDispatch,NamedWorkerDispatch,NamedWorkerCoverage,NamedWorkerFinalAudit}.lean "$work/formal/"
     cat >>"$work/formal/lakefile.toml" <<'CONFIG'
 
 [[lean_lib]]
@@ -61,6 +61,15 @@ name = "NamedWorkerLink"
 
 [[lean_lib]]
 name = "NamedWorkerHandoff"
+
+[[lean_lib]]
+name = "SignerDispatch"
+
+[[lean_lib]]
+name = "NamedWorkerDispatch"
+
+[[lean_lib]]
+name = "NamedWorkerCoverage"
 
 [[lean_lib]]
 name = "FirstPassAudit"
