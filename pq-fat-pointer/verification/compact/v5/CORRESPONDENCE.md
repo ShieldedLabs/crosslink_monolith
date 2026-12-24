@@ -3,8 +3,9 @@
 The composed results below apply to the earlier 56-byte roster format
 at checkpoint `c2d25e89`. The node’s current 88-byte roster format adds a
 finalizer name. The [release front-end correspondence](named-roster/README.md)
-covers the current admission, roster digest, portable verifier driver and
-signer path reader. The full verifier composition for this format is open.
+covers the current admission, constructor, native transcript walk, record
+comparison and checked WHIR suffix. Its exported verifier theorem still
+requires correspondence of the native reduction before WHIR.
 
 The independent Lean specification defines admission and the compact proof
 checks. The composed theorem covers acceptance and rejection of every

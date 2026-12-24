@@ -55,6 +55,33 @@ theorem offset_iff (statement payload : Bytes) (used : Nat) :
       (clearTail_iff _ _).mpr tail, (Tree.validRows_iff payload _ (by omega)).mpr ⟨stakes, names⟩,
       quorum, by omega⟩
 
+/-- Successful admission determines the exact row, hint and suffix boundaries. -/
+theorem parts_layout {st payload rows hints tail : Bytes}
+    (admitted : parts st payload = some (rows, hints, tail)) :
+    let n := Pilot.u16 st 76
+    let used := 88 * n + 80 * Pilot.count st n
+    Pilot.Admits st payload used ∧
+      rows.length = 88 * n ∧ hints.length = 80 * Pilot.count st n ∧
+      payload = rows ++ hints ++ tail := by
+  unfold parts at admitted
+  cases available : offset st payload with
+  | none => simp [available] at admitted
+  | some k =>
+    simp only [available, Option.bind_some] at admitted
+    have valid := (offset_iff st payload k).mp available
+    obtain ⟨_, _, _, _, pos, _, _, _, _, _, calculate, fits⟩ := (offset_iff st payload k).mp available
+    have capacity : 88 * Pilot.u16 st 76 ≤ k := by omega
+    have nonzero : k ≠ 0 := by omega
+    simp only [partition, nonzero, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at admitted
+    obtain ⟨hr, hh, ht⟩ := admitted
+    subst rows hints tail
+    have size : (payload.take k).length = k := by simp [Nat.min_eq_left fits]
+    refine ⟨calculate ▸ valid, ?_, ?_, ?_⟩
+    · simp [size, Nat.min_eq_left capacity]
+    · simp [size]
+      omega
+    · rw [List.take_append_drop, List.take_append_drop]
+
 theorem agrees (statement payload : Slice U8) :
     RustRoster.admit statement payload ⦃ out =>
       readParts out = parts (bytes statement) (bytes payload) ⦄ := by
