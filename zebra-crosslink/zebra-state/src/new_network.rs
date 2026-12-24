@@ -4531,12 +4531,10 @@ pub fn sync(
                                 let mut spent_utxos = std::collections::HashMap::new();
                                 for tx in &block_arc.transactions {
                                     if zebra_chain::shutdown::is_shutting_down() { return true; }
-                                    for input in tx.inputs() {
-                                        if let zebra_chain::transparent::Input::PrevOut { outpoint, .. } = input {
-                                            if !spent_utxos.contains_key(&outpoint) {
-                                                if let Some(utxo) = read_state.any_chain_utxo(&outpoint) {
-                                                    spent_utxos.insert(outpoint, utxo);
-                                                }
+                                    for outpoint in tx.spent_outpoints() {
+                                        if !spent_utxos.contains_key(&outpoint) {
+                                            if let Some(utxo) = read_state.any_chain_utxo(&outpoint) {
+                                                spent_utxos.insert(outpoint, utxo);
                                             }
                                         }
                                     }
