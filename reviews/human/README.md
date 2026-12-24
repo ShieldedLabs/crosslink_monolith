@@ -14,9 +14,16 @@ before starting questions. The Human reviews page provides a prompt you can copy
 your coding agent.
 
 From `dev`, start the chosen agent-guided session with committed review inputs.
+`start` requires an explicit `--aspect`. Use `mixed` for all four dimensions, or
+repeat the flag to name a particular combination. Review mode selects breadth and
+ordering. It does not supply an implicit aspect choice. The CLI reports the exact
+`aspect_counts`, `completed_aspect_counts` and requested aspects so the agent can
+check that the plan matches the human's choices. Mixed sessions balance available
+aspects before repeating one. A short plan or a topic with limited available
+artifacts can represent fewer aspects, which the counts show explicitly.
 
 ```sh
-python3 -B formal/tools/human_review.py start --reviewer YOUR_GITHUB_USERNAME --mode overview --count 5
+python3 -B formal/tools/human_review.py start --reviewer YOUR_GITHUB_USERNAME --mode overview --aspect mixed --count 5
 python3 -B formal/tools/human_review.py resume
 python3 -B formal/tools/human_review.py next SESSION
 python3 -B formal/tools/human_review.py answer SESSION --verdict unsure --note 'Need to inspect the quorum assumptions'
@@ -46,6 +53,21 @@ single scenario answer. An agent can help write a judgement, but the human owns 
 GitHub usernames identify the stated reviewer. Git commit provenance and the
 maintainer importing a guest review provide attribution, not automatic identity
 verification by this tool.
+
+To change the unanswered portion of a saved session, preview a replacement plan.
+
+```sh
+python3 -B formal/tools/human_review.py replan SESSION --aspect mixed --count 10
+```
+
+Here `--count` is the number of remaining unanswered units. After confirmation,
+repeat with `--confirm`. Previously answered questions, checkpoint files and
+publication progress remain intact. Answered units are excluded from the new
+selection. The original source revision stays pinned. The tool requires the
+newly selected input files, catalogue and question bank to match that revision.
+If those files changed, preserve the draft and begin a new session with a link to
+the earlier one. It never migrates human answers onto changed source material.
+Existing drafts can still be resumed without replanning.
 
 Use `--help` for `deep`, `scatter`, `gaps`, `stale` and `disagreements` modes,
 `--topic` and `--aspect`. `scatter` saves its seed and exact selection. `overview`

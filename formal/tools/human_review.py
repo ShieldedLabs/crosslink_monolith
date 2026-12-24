@@ -331,7 +331,29 @@ def review_summary(entries=None, root=ROOT):
     return result
 
 
-def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=None, root=ROOT):
+def expand_aspects(aspects):
+    if 'mixed' in aspects:
+        return list(ASPECTS)
+    if not aspects or any(aspect not in ASPECTS for aspect in aspects):
+        raise ValueError('Choose explicit review aspects, or mixed')
+    return [aspect for aspect in ASPECTS if aspect in aspects]
+
+
+def balance_aspects(units, requested):
+    groups = {aspect: [unit for unit in units if unit['aspect'] == aspect] for aspect in requested}
+    balanced = []
+    while any(groups.values()):
+        for aspect in requested:
+            if groups[aspect]:
+                balanced.append(groups[aspect].pop(0))
+    return balanced
+
+
+def unit_key(unit):
+    return (unit['property'], unit['aspect'], unit.get('target', ''))
+
+
+def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=None, root=ROOT, exclude=()):
     if mode not in MODES or count < 1:
         raise ValueError('Choose a valid mode and a positive count')
     pool = list(entries.values())
@@ -361,8 +383,10 @@ def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=No
                 content += ' networking' if ('net-' in entry['id'].lower() or 'peer' in content) else ''
             return all(t in content for t in terms)
         pool = [e for e in pool if matches(e)]
-    requested = set(aspects or (['intent'] if mode in ('overview', 'scatter', 'gaps') else ASPECTS))
-    units = [u for entry in pool for u in review_units(entry) if u['aspect'] in requested]
+    requested = expand_aspects(aspects or (['intent'] if mode in ('overview', 'scatter', 'gaps') else ASPECTS))
+    excluded = set(exclude)
+    units = [u for entry in pool for u in review_units(entry)
+             if u['aspect'] in requested and unit_key(u) not in excluded]
     rng = random.Random(seed)
     if not exact_deep:
         rng.shuffle(units)
@@ -388,6 +412,8 @@ def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=No
                 ordered.append(unit)
                 used.add(category)
         units = ordered + [u for u in units if u not in ordered]
+    if aspects and len(requested) > 1:
+        units = balance_aspects(units, requested)
     return units[:count]
 
 
@@ -435,7 +461,10 @@ def next_question(session, entries, root):
     answered = {(r['property'], r['aspect'], r.get('target', '')) for r in session['review']}
     unrecorded = len(session['review']) - session.get('published_count', 0)
     progress = dict(recorded=session.get('published_count', 0), unrecorded=unrecorded,
-                    checkpoint_recommended=unrecorded >= 5)
+                    checkpoint_recommended=unrecorded >= 5,
+                    requested_aspects=session.get('requested_aspects', []),
+                    aspect_counts={aspect: sum(u['aspect'] == aspect for u in session['units']) for aspect in ASPECTS},
+                    completed_aspect_counts={aspect: sum(r['aspect'] == aspect for r in session['review']) for aspect in ASPECTS})
     unit = next((u for u in session['units'] if (u['property'], u['aspect'], u['target']) not in answered), None)
     if unit is None:
         return dict(session=session['session'], complete=True, answered=len(answered), total=len(session['units']), **progress)
@@ -461,7 +490,7 @@ def render_toml(session):
         return json.dumps(value, ensure_ascii=False)
     output = []
     for key in ('version', 'reviewer', 'started', 'completed', 'revision', 'book_tree', 'mode',
-                'origin', 'seed', 'session'):
+                'origin', 'seed', 'topic', 'requested_aspects', 'session'):
         if key in session:
             output.append(f'{key} = {scalar(session[key])}')
     for row in session['review']:
@@ -504,15 +533,31 @@ def publish_batch(root, session, entries):
     return relative
 
 
-def require_committed_inputs(root, units, entries):
-    if git(root, 'branch', '--show-current') != 'dev':
-        raise ValueError('Run human reviews from dev')
+def input_paths(root, units, entries):
     refs = ['formal/properties.toml', 'formal/questions.toml']
     for unit in units:
         fp = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)
         refs.extend(path.partition('#')[0] for path in fp['files'])
-    if git(root, 'status', '--porcelain', '--', *sorted(set(refs))):
+    return sorted(set(refs))
+
+
+def require_committed_inputs(root, units, entries):
+    if git(root, 'branch', '--show-current') != 'dev':
+        raise ValueError('Run human reviews from dev')
+    if git(root, 'status', '--porcelain', '--', *input_paths(root, units, entries)):
         raise ValueError('Commit or resolve changes to selected review inputs before starting a review')
+
+
+def require_pinned_inputs(root, units, entries, revision):
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision):
+        raise ValueError('Invalid pinned source revision')
+    require_committed_inputs(root, units, entries)
+    try:
+        changed = git(root, 'diff', '--name-only', revision, '--', *input_paths(root, units, entries))
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Pinned revision is unavailable. Preserve this draft and start a new session.') from exc
+    if changed:
+        raise ValueError('Selected inputs changed from the pinned revision. Preserve this draft and start a new session linked to it.')
 
 
 def main(argv=None):
@@ -526,7 +571,7 @@ def main(argv=None):
         p.add_argument('--count', type=int, default=5)
         p.add_argument('--topic', default='')
         p.add_argument('--seed', type=int, help='Reproduce a selection using an explicit seed')
-        p.add_argument('--aspect', choices=ASPECTS, action='append')
+        p.add_argument('--aspect', choices=(*ASPECTS, 'mixed'), action='append', required=name == 'start')
     for name in ('next', 'resume', 'answer', 'checkpoint', 'finalize'):
         p = commands.add_parser(name)
         p.add_argument('session', nargs='?' if name == 'resume' else None)
@@ -537,6 +582,12 @@ def main(argv=None):
             p.add_argument('--question-id', default='')
         if name in ('checkpoint', 'finalize'):
             p.add_argument('--confirm', action='store_true', help='Use only after the human confirms the review summary')
+    p = commands.add_parser('replan')
+    p.add_argument('session')
+    p.add_argument('--aspect', choices=(*ASPECTS, 'mixed'), action='append', required=True)
+    p.add_argument('--count', type=int, required=True, help='Number of remaining unanswered review units')
+    p.add_argument('--topic', default=None)
+    p.add_argument('--confirm', action='store_true')
     commands.add_parser('check')
     commands.add_parser('export')
     args = parser.parse_args(argv)
@@ -558,7 +609,7 @@ def main(argv=None):
         session = dict(version=1, reviewer=valid_reviewer(args.reviewer),
                        started=datetime.now(timezone.utc).isoformat(), revision=revision,
                        book_tree=git(root, 'rev-parse', 'HEAD:crosslink_book'), mode=args.mode,
-                       origin='interactive', seed=args.seed, session=uuid.uuid4().hex[:12],
+                       origin='interactive', seed=args.seed, topic=args.topic, requested_aspects=expand_aspects(args.aspect), session=uuid.uuid4().hex[:12],
                        units=units, review=[])
         for unit in units:
             unit['fingerprint'] = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)['digest']
@@ -570,9 +621,32 @@ def main(argv=None):
                                        if k in ('reviewer', 'started', 'mode', 'published', 'published_count', 'checkpoint_files')})
                 for p in sorted(draft_dir(root).glob('*.json'))]
     session = json.loads(draft_path(root, args.session).read_text())
-    if session.get('published') and args.command in ('answer', 'checkpoint', 'finalize'):
+    if session.get('published') and args.command in ('answer', 'checkpoint', 'finalize', 'replan'):
         raise ValueError('This session was finalized. Start a new session for another judgement.')
-    if args.command == 'answer':
+    if args.command == 'replan':
+        answered = {unit_key(row) for row in session['review']}
+        topic = session.get('topic', '') if args.topic is None else args.topic
+        requested = expand_aspects(args.aspect)
+        units = select_units(entries, session['mode'], args.count, topic, session.get('seed', 0), requested, root,
+                             exclude=answered)
+        if not units:
+            raise ValueError('No unanswered units match the requested aspects and topic. The draft is unchanged.')
+        require_pinned_inputs(root, units, entries, session['revision'])
+        for unit in units:
+            unit['fingerprint'] = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)['digest']
+            unit['question'] = question_for(unit, entries, root)
+        if not args.confirm:
+            return dict(confirmation_required=True, remaining=units, revision=session['revision'],
+                        requested_aspects=requested,
+                        remaining_aspect_counts={a: sum(u['aspect'] == a for u in units) for a in ASPECTS})
+        preserved = [unit for unit in session['units'] if unit_key(unit) in answered]
+        if len(preserved) != len(answered):
+            raise ValueError('Draft answers do not match the existing selection. The draft is unchanged.')
+        session['units'] = preserved + units
+        session['topic'] = topic
+        session['requested_aspects'] = requested
+        save_draft(root, session)
+    elif args.command == 'answer':
         current = next_question(session, entries, root)
         if current['complete']:
             raise ValueError('Session is complete')

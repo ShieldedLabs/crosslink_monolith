@@ -39,13 +39,30 @@ at any point. There are no mandatory review counts or approval thresholds.
 For example, start with
 
 ```sh
-python3 -B formal/tools/human_review.py start --reviewer GITHUB_USERNAME --mode overview --count 5
+python3 -B formal/tools/human_review.py start --reviewer GITHUB_USERNAME --mode overview --count 5 --aspect mixed
 ```
 
 Use the returned session path with `next`, `answer`, `resume` and `finalize` as described
 by their `--help`. Resume an existing draft when requested. Let the CLI select and
 fingerprint units. Keep a person's response associated with the exact question and
 review aspect they examined.
+
+Always pass explicit aspect flags matching the human's choices. Use `--aspect mixed`
+for all four aspects, or repeat `--aspect` for a chosen subset. Review breadth and
+review aspect are separate choices. A broad overview can include ZIP, specification
+and correspondence questions. Before presenting the first question, inspect the selected
+units and tell the human the actual aspect distribution and question count. If a chosen
+aspect is unavailable for the topic or the count is too small to include every requested
+aspect, explain that limitation. Never silently substitute intent-only review.
+
+If setup was wrong, preserve all answered questions under their original aspect and
+revision. Correct only the remaining selection using the CLI when possible. Do not
+relabel an intent answer as specification or correspondence approval. If the original
+revision cannot support a corrected selection, retain the draft and explain the
+remaining-session option without requiring the reviewer to answer completed questions again.
+Use `replan SESSION --count REMAINING --aspect ...` to preview the correction and
+repeat with `--confirm` to apply the agreed scope. Report the corrected distribution.
+Prefer this recovery over asking the reviewer to discard valid completed answers.
 
 Present one question at a time. Explain the scenario with ordinary technical language,
 using a small ASCII diagram or Pythonic translation when helpful. Property identifiers

@@ -1,7 +1,9 @@
 """Regression checks for scoped human judgements and independent reviewer accounting."""
 
 from copy import deepcopy
+import io
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import tomllib
@@ -269,8 +271,8 @@ requirement = "Retry."
                 patch.object(review, 'require_committed_inputs'), \
                 patch.object(review.random, 'SystemRandom') as entropy:
             entropy.return_value.randrange.side_effect = [114, 115]
-            first = review.main(['start', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
-            second = review.main(['start', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
+            first = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
+            second = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
             for response, seed in ((first, 114), (second, 115)):
                 draft = json.loads(review.draft_path(self.root, response['session']).read_text())
                 self.assertEqual(draft['seed'], seed)
@@ -315,7 +317,7 @@ options = ["Keep it.", "Change it."]
             return 'a' * 40
         with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder), \
                 patch.object(review, 'git', side_effect=fake_git), patch.object(review, 'require_committed_inputs'):
-            first = review.main(['start', '--reviewer', 'alice', '--topic', 'TEST', '--count', '1'])
+            first = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--topic', 'TEST', '--count', '1'])
             session_id = first['session']
             original = deepcopy(first['question'])
             bank.write_text(bank.read_text().replace('original', 'changed'))
@@ -480,6 +482,91 @@ options = ["Keep it.", "Change it."]
             self.assertEqual(path.read_text(), 'version = [')
             draft = json.loads(review.draft_path(self.root, session_id).read_text())
             self.assertEqual(draft.get('published_count', 0), 0)
+
+    def test_start_requires_explicit_aspects_before_creating_a_draft(self):
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir') as drafts, \
+                patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as exc:
+                review.main(['start', '--reviewer', 'alice'])
+            self.assertEqual(exc.exception.code, 2)
+            drafts.assert_not_called()
+
+    def test_mixed_selection_balances_all_available_aspects(self):
+        entries = review.load_catalogue(self.root)
+        for mode in ('overview', 'deep', 'scatter', 'gaps'):
+            with self.subTest(mode=mode):
+                units = review.select_units(entries, mode, 4, topic='TEST', aspects=['mixed'], root=self.root)
+                self.assertEqual([u['aspect'] for u in units], list(review.ASPECTS))
+                self.assertEqual(len({review.unit_key(u) for u in units}), 4)
+        # A scarce aspect never gets silently replaced with an unrelated kind of review.
+        self.assertEqual(review.select_units(entries, 'overview', 4, topic='OTHER', aspects=['zip'], root=self.root), [])
+        mixed_candidate = review.select_units(entries, 'overview', 4, topic='OTHER', aspects=['mixed'], root=self.root)
+        self.assertEqual([u['aspect'] for u in mixed_candidate], ['intent'])
+
+    def test_mixed_start_reports_actual_plan_counts_and_requested_aspects(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder), \
+                patch.object(review, 'git', return_value='a' * 40), patch.object(review, 'require_committed_inputs'):
+            result = review.main(['start', '--reviewer', 'alice', '--aspect', 'mixed', '--topic', 'TEST', '--count', '4'])
+            self.assertEqual(result['requested_aspects'], list(review.ASPECTS))
+            self.assertEqual(result['aspect_counts'], dict.fromkeys(review.ASPECTS, 1))
+            self.assertEqual(result['completed_aspect_counts'], dict.fromkeys(review.ASPECTS, 0))
+            scarce = review.main(['start', '--reviewer', 'alice', '--aspect', 'mixed', '--topic', 'OTHER', '--count', '4'])
+            self.assertEqual(scarce['aspect_counts'], dict(intent=1, zip=0, specification=0, correspondence=0))
+            before = sorted(folder.iterdir())
+            with self.assertRaisesRegex(ValueError, 'No review units'):
+                review.main(['start', '--reviewer', 'alice', '--aspect', 'zip', '--topic', 'OTHER'])
+            self.assertEqual(before, sorted(folder.iterdir()))
+
+    def test_replan_preserves_answers_checkpoints_and_pinned_revision(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder), \
+                patch.object(review, 'require_pinned_inputs') as pinned:
+            session_id = self.batch_draft()
+            review.main(['answer', session_id, '--verdict', 'agree'])
+            review.main(['checkpoint', session_id, '--confirm'])
+            path = review.draft_path(self.root, session_id)
+            before = json.loads(path.read_text())
+            raw = path.read_bytes()
+            preview = review.main(['replan', session_id, '--aspect', 'mixed', '--topic', 'TEST', '--count', '3'])
+            self.assertTrue(preview['confirmation_required'])
+            self.assertEqual(preview['remaining_aspect_counts'], dict(intent=0, zip=1, specification=1, correspondence=1))
+            self.assertEqual(path.read_bytes(), raw)
+            confirmed = review.main(['replan', session_id, '--aspect', 'mixed', '--topic', 'TEST', '--count', '3', '--confirm'])
+            after = json.loads(path.read_text())
+            for key in ('review', 'published_count', 'checkpoint_files', 'revision'):
+                self.assertEqual(before[key], after[key])
+            self.assertEqual(len(after['units']), 4)
+            self.assertEqual(len({review.unit_key(u) for u in after['units']}), 4)
+            self.assertEqual(confirmed['aspect_counts'], dict.fromkeys(review.ASPECTS, 1))
+            self.assertEqual(confirmed['completed_aspect_counts'], dict(intent=1, zip=0, specification=0, correspondence=0))
+            pinned.assert_called_with(self.root, after['units'][1:], review.load_catalogue(self.root), 'a' * 40)
+            preserved = path.read_bytes()
+            pinned.side_effect = ValueError('Selected inputs changed from the pinned revision')
+            with self.assertRaisesRegex(ValueError, 'pinned revision'):
+                review.main(['replan', session_id, '--aspect', 'specification', '--count', '2', '--confirm'])
+            self.assertEqual(path.read_bytes(), preserved)
+
+    def test_replan_rejects_changed_pinned_files_but_allows_unrelated_changes(self):
+        def run(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, text=True).strip()
+        run('init', '-b', 'dev')
+        run('add', '.')
+        run('-c', 'user.name=Review Test', '-c', 'user.email=review@example.invalid', 'commit', '-m', 'Initial inputs')
+        revision = run('rev-parse', 'HEAD')
+        units = review.review_units(self.entry)
+        (self.root / 'unrelated.txt').write_text('Outside the declared review scope')
+        run('add', 'unrelated.txt')
+        run('-c', 'user.name=Review Test', '-c', 'user.email=review@example.invalid', 'commit', '-m', 'Unrelated change')
+        review.require_pinned_inputs(self.root, units, review.load_catalogue(self.root), revision)
+        path = self.root / 'impl.rs'
+        path.write_text(path.read_text() + 'fn changed() {}')
+        run('add', 'impl.rs')
+        run('-c', 'user.name=Review Test', '-c', 'user.email=review@example.invalid', 'commit', '-m', 'Changed inspected source')
+        with self.assertRaisesRegex(ValueError, 'pinned revision'):
+            review.require_pinned_inputs(self.root, units, review.load_catalogue(self.root), revision)
 
     def test_draft_paths_reject_traversal(self):
         with self.assertRaises(ValueError):
