@@ -16,6 +16,12 @@ def main():
         raise SystemExit(f"{result.stdout}\nMissing unreserved-admission counterexample")
     print("unreserved admission: infinite starvation counterexample detected")
 
+    service = HERE / "Service.tla"
+    expect(tlc(service, HERE / "Service.cfg"), "admitted nonbulk service")
+    expect(tlc(service, HERE / "ServiceBulk.cfg"), "admitted bulk service")
+    expect(tlc(service, HERE / "ServiceIdle.cfg"),
+           "missed service opportunity", violation="OpportunityWithinBound")
+
 
 if __name__ == "__main__":
     main()
