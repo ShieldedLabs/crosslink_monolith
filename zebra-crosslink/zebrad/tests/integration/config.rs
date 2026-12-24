@@ -310,6 +310,7 @@ fn dir_is_populated(dir: &Path) -> bool {
 /// they use the generated config. So parallel execution can cause port and
 /// cache conflicts.
 #[test]
+#[ignore = "expects Zebra's default config, and runs a node on the user's own cache and seed"]
 fn config_tests() -> Result<()> {
     valid_generated_config("start", "Starting zebrad")?;
 
