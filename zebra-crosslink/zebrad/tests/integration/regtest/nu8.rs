@@ -284,6 +284,7 @@ async fn v7_transaction_is_refused_before_nu8_and_mined_from_nu8() -> Result<()>
 /// the mined one again from NU8, and a block with it is committed. The node then switches back
 /// to the first branch, which has more work, and keeps mining V7 transactions on it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "calls the invalidateblock RPC, which this zebrad does not have"]
 async fn v7_transaction_is_mined_again_after_a_reorg_across_nu8() -> Result<()> {
     let _init_guard = zebra_test::init();
     tokio::time::timeout(Duration::from_secs(300), async {

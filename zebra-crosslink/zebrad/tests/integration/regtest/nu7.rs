@@ -205,6 +205,7 @@ async fn nu7_v4_mempool_activation() -> Result<()> {
 
 /// Real mempool admission, aggregate fees, and parent-dependent NU7 mining survive reorgs and restart.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "calls the invalidateblock RPC, which this zebrad does not have"]
 async fn nu7_nsm_mining_reorg_and_restart() -> Result<()> {
     use zebra_chain::{
         amount::NonNegative,
