@@ -1024,9 +1024,11 @@ pub enum Unproven {
     Asking,
 }
 
-/// What the sync loop shows a person about its peers' tips and proofs.
+/// What the sync loop shows of its peers' tips and proofs, to a person and to zebrad's sync status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SyncSignal {
+    /// Connected peers that have stated a tip.
+    pub peers_with_tips: usize,
     pub our_tip_height: u32,
     pub target: SyncTarget,
     /// What `heavier_fork_height` gives.

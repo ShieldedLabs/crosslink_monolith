@@ -2036,10 +2036,10 @@ pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync:
 pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
 
-/// Where block downloads are headed, and whether a proof backs it, for the GUI. The sync loop
-/// replaces it on each download pass.
+/// Where block downloads are headed, and whether a proof backs it, for the GUI and for zebrad's
+/// sync status. The sync loop replaces it on each download pass.
 pub static SYNC_SIGNAL: std::sync::Mutex<flyclient::SyncSignal> =
-    std::sync::Mutex::new(flyclient::SyncSignal { our_tip_height: 0, target: flyclient::SyncTarget::AtTip, heavier_fork_height: None });
+    std::sync::Mutex::new(flyclient::SyncSignal { peers_with_tips: 0, our_tip_height: 0, target: flyclient::SyncTarget::AtTip, heavier_fork_height: None });
 
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
@@ -3108,6 +3108,7 @@ pub fn sync(
                     fly_our_work = (our_finalized_height, our_tip_height, flyclient::our_work(&block_writer.finalized_state.db, our_tip_height));
                 }
                 *SYNC_SIGNAL.lock().unwrap() = flyclient::SyncSignal {
+                    peers_with_tips: peers.values().filter(|peer| peer.their_tree != NearTipBranches::default()).count(),
                     our_tip_height,
                     target: flyclient::sync_target(our_tip_height, our_finalized_height, fly_our_work.2, &states),
                     heavier_fork_height: flyclient::heavier_fork_height(&states),
