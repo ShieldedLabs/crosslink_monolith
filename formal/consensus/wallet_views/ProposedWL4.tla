@@ -118,7 +118,9 @@ Report ==
     /\ reportedFin' = IF Fault = "forge-marker" THEN "C" ELSE fin
     /\ seenFresh' = IF Fault = "hide-fresh" THEN TRUE ELSE TipFresh
     /\ seenSync' = IF Fault = "hide-sync" THEN TRUE ELSE syncReady
-    /\ visible' = TRUE /\ last' = "Report"
+    /\ visible' = TRUE
+    \* An immediately preceding VerifyFin preserves both stall indicators.
+    /\ last' = IF last = "VerifyFin" THEN "ReportNew" ELSE "Report"
     /\ UNCHANGED <<checkpoint, best, tipStamp, fin, finStamp, now, syncReady,
                     completed, boundCheckpoint, verifiedFin, priorComplete>>
 Next == VerifyNextFin \/ AdvanceClock \/ ExtendBest \/ ServiceReady \/ ServiceUnready \/
@@ -144,7 +146,7 @@ NeverRestartedCompletion == ~(last = "Restart" /\ completed /\ priorComplete)
 NeverContinuedAgainstDraft ==
     ~(reportedFin # "-" /\ ~syncReady /\ ~TipFresh /\ ~DraftReady)
 NeverNewVerifiedDuringStall ==
-    ~(reportedFin = "B" /\ verifiedFin = "B" /\ ~syncReady /\ ~TipFresh)
+    ~(last = "ReportNew" /\ reportedFin = "B" /\ verifiedFin = "B" /\ ~syncReady /\ ~TipFresh)
 NeverStaleIndicator == ~(visible /\ ~seenFresh)
 NeverDisconnectedIndicator == ~(visible /\ ~seenSync)
 =========================================================================

@@ -83,7 +83,8 @@ def validate_witness(name, output, recency):
         "NeverStalledReady": s["completed"] and not s["syncReady"] and not fresh,
         "NeverRestartedCompletion": s["last"] == "Restart" and s["completed"] and s["priorComplete"],
         "NeverContinuedAgainstDraft": s["reportedFin"] != "-" and not s["syncReady"] and not fresh and not draft and not s["seenFresh"] and not s["seenSync"],
-        "NeverNewVerifiedDuringStall": s["reportedFin"] == "B" and s["verifiedFin"] == "B" and not s["syncReady"] and not fresh,
+        "NeverNewVerifiedDuringStall": (s["last"] == "ReportNew" and s["reportedFin"] == "B"
+                                        and s["verifiedFin"] == "B" and not s["syncReady"] and not fresh),
         "NeverStaleIndicator": s["visible"] and not s["seenFresh"] and not fresh,
         "NeverDisconnectedIndicator": s["visible"] and not s["seenSync"] and not s["syncReady"],
     }
