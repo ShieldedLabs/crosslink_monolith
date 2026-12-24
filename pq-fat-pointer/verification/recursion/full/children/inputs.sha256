@@ -4,3 +4,6 @@ f7fb2465767c492320fcb991c79d03082e076731c143cdd711833d5e307a3d55  engine/src/fla
 912918b1cf28ace25a2fff307cdd62f33465e3c9f6cc1e0c0637a74df7e3bbb7  engine/src/flat/full/transcript.rs
 e82e8bf00da4d689d561e6cc7f0de98d52fd9c4ebeae8cfe939869aedde95bc8  engine/src/flat/full/equations.rs
 f7ede835fb5fb8024fa8cd3f0a629989963cbccf96f16255241f19b64864ac38  engine/src/flat/full/whir.rs
+91bdd3286232126f09e425ed77a8ffbc110f5de824aa52cda543020f20bfa2dc  engine/src/flat/full/hash.rs
+28f2628ae757d7a7fee4006aac6d9cc0049cc51e3da46dfa3ab32bdb2dbdd7ae  engine/src/flat/full/proof.rs
+f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  engine/proof-hash/src/lib.rs
