@@ -202,7 +202,7 @@ fn kat_bft_decisions_packet_one() {
     .concat();
     assert_eq!(hex::encode(&packet), expected);
     assert_eq!(root, "b1c60a0c18bf1f2c6152ea689bef5e2c6137c940eadaee91a39dc07da33a2ea3");
-    assert_eq!(hash, "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hash, "1c64f8e19e977a86f6842107b499517dacfaa859a03f30eff06629335242b626");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
         Some(vec![WireDecision { height: BftHeight64(10), block, fat_pointer }])
