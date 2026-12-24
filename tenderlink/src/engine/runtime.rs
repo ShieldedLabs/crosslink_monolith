@@ -436,6 +436,10 @@ pub struct RuntimeConfig {
     pub max_bft_addresses: usize,
     /// Optional shared cumulative application counters; disabled by default.
     pub metrics: Option<Arc<RuntimeMetrics>>,
+    // Unit-test-only pass clock and transport handoff. Absent from production
+    // builds and unused by ordinary tests unless explicitly installed.
+    #[cfg(test)]
+    replay: Option<Arc<std::sync::Mutex<PassReplay>>>,
 }
 /// The timeouts [`RuntimeConfig::new`] gives the engine, in milliseconds: round 0's, and what each
 /// later round adds.
@@ -481,6 +485,8 @@ impl RuntimeConfig {
             max_receive_per_tick: 32,
             max_bft_addresses: crate::DEFAULT_MAX_BFT_ADDRESSES,
             metrics: None,
+            #[cfg(test)]
+            replay: None,
         }
     }
     fn limits(&self) -> wire::Limits {
@@ -1290,9 +1296,28 @@ impl ReplySink for Replies<'_> {
         }
     }
 }
+// A deliberately narrow test-only handoff: production exchange still builds
+// its real push, and receive still consumes the ordered pull on the next pass.
+#[cfg(test)]
+#[derive(Default)]
+struct PassReplay {
+    times: VecDeque<u64>,
+    pulls: VecDeque<NetworkThreadPull>,
+    pushes: Vec<NetworkThreadPush>,
+}
+#[cfg(test)]
+impl PassReplay {
+    fn service(&mut self, push: NetworkThreadPush) -> Option<NetworkThreadPull> {
+        self.pushes.push(push);
+        Some(self.pulls.pop_front().expect("script has one pull per exchange"))
+    }
+}
+
 struct Network {
     handle: ConsumerHandle,
     pull: NetworkThreadPull,
+    #[cfg(test)]
+    replay: Option<Arc<std::sync::Mutex<PassReplay>>>,
     peers: Vec<Peer>,
     generation: u64,
     candidate_cursor: Option<ConnectionKey>,
@@ -1386,6 +1411,8 @@ impl Network {
         Ok(Self {
             handle,
             pull: NetworkThreadPull::default(),
+            #[cfg(test)]
+            replay: config.replay.clone(),
             peers: Vec::new(),
             generation: 0,
             candidate_cursor: None,
@@ -2037,6 +2064,10 @@ impl Network {
             push.wanted_connections.retain(|(address, _)| !synthetic.iter().any(|p| p.address == *address));
         }
         self.pull = measure(config.metrics.as_ref().map(|m| &m.transport_service), || {
+            #[cfg(test)]
+            if let Some(script) = &self.replay {
+                return script.lock().unwrap().service(push);
+            }
             self.handle.service(push)
         }).ok_or_else(|| io::Error::other("tenderlink shared transport stopped"))?;
         drop(permit);
@@ -2333,7 +2364,17 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let mut acknowledged: Option<HostTip> = None;
     eprintln!("tenderlink: starting at height {height}; guided receiver-selected STP");
     loop {
-        let now = millis(zebra_debug_time::std_instant_now().saturating_duration_since(start))?;
+        let now = {
+            #[cfg(test)]
+            if let Some(script) = &config.replay {
+                script.lock().unwrap().times.pop_front()
+                    .ok_or_else(|| io::Error::other("test pass script exhausted"))?
+            } else {
+                millis(zebra_debug_time::std_instant_now().saturating_duration_since(start))?
+            }
+            #[cfg(not(test))]
+            millis(zebra_debug_time::std_instant_now().saturating_duration_since(start))?
+        };
         // Request zero to observe the current trusted tip even while a saved
         // signing height is ahead of the reconstructed chain. No peer supplies it.
         let read_tip = (host.read_tip.0)(zcash_primitives::bft::BftHeight64(0));
@@ -2522,6 +2563,8 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
 
 #[cfg(test)]
 mod catchup;
+#[cfg(test)]
+mod p108_pass_replay;
 
 #[cfg(test)]
 mod tests {

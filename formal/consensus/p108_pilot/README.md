@@ -67,6 +67,16 @@ it must not become a protocol requirement merely because the current engine emit
   an actual sent vote. Missing decision, signed-vote and publication probes are negative controls.
   Explicit counts and order checks reject missing snapshots and effects. The cache representation
   is excluded. This is one fixture, not a production-runtime replay facility.
+- `tenderlink/src/engine/runtime/p108_pass_replay.rs` uses a narrow `cfg(test)`
+  clock/pull seam to run two real `runtime::run` passes at 0 and 100 ms. The first
+  exchange returns one synthetic public HELLO and its local session; the next
+  pass calls the real `Network::receive` before HostWork and accepts exactly one
+  authenticated input. At `AccessEngine`, independently counted receive and
+  processing totals must be `(0, 0)` then `(1, 1)`; installed backend descriptors
+  must match the public snapshots. The second exchange must retain the session
+  and offer one independently decoded status with the expected sequence, height,
+  round, step and persisted config. It compares ordered outgoing bytes and complete
+  installed images on a repeated script. No packet is serviced by STP.
 - `tenderlink/tests/p108_runtime_replay.rs` drives **production `runtime::run`** for
   three bounded passes with a single synthetic roster member and no peers or seeds.
   A test driver waits for the end of each real pass before waking the next; the
@@ -90,18 +100,20 @@ replay of arbitrary production traffic. It uses the real `SharedTransport`
 end of a pass. No vote validation, decision callback, outgoing peer frame,
 transport admission, retransmission, or crash cut is in this script. Host tip
 changes and a `None` proposal are the only controlled asynchronous replies.
-The runtime uses `zebra_debug_time::std_instant_now()` and its private `Network`
-owns `NetworkThreadPull`, receives, service and exchange; neither the clock
-reads nor the ordered transport pulls/replies are supplied by public APIs.
-`HostWork` and its schedule/poll methods are private to `runtime.rs`. To replay
-recorded, nonempty traffic and host replies at exact pass boundaries **without
-using live sockets**, a reviewed test-only seam in `runtime.rs` is required:
-accept an injected clock and transport pull/service backend while executing
-its existing timer → checkpoint → receive → HostWork schedule → poll → schedule
-→ publication → access → exchange order, and expose ordered public effect
-observations. A test cannot install that seam from the permitted test-only
-files. No production seam or behavioral change is assumed here; the runtime
-fixture's repeated equality is not independent rule correspondence for voting.
+The unit-test seam exists only under `cfg(test)` in `runtime.rs`. It supplies
+ordered pass milliseconds and one `NetworkThreadPull` per exchange, retaining
+production timer → checkpoint → receive → HostWork schedule → poll → schedule
+→ publication → access → exchange order and its ordinary decoding/peer checks.
+Production builds retain the original clock and `ConsumerHandle::service` call;
+the public API and protocol are unchanged. The fixture still creates a local
+`SharedTransport` to attach the BFT consumer, but its scripted exchanges never
+call its service, dial, or send packets. The capture contains only public wire
+bytes, snapshots, images and outgoing handoffs; test keys are synthetic and not
+recorded. `HostWork` and its methods remain private, with pending host futures
+in this first input script. There is not yet a general recorder, cross-process
+trace comparison, injected randomness, real transport-admission proof, host
+validity reply, decision, crash cut, or independent voting oracle for this
+runtime script. Equality under the same two inputs does not prove refinement.
 
 The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
 why every failed vote-signing callback must deactivate the engine before another vote can be
@@ -123,6 +135,7 @@ Cargo dependencies must already be available for an offline run.
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib refinement_pilot -- --nocapture
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery
 cargo test --offline --manifest-path tenderlink/Cargo.toml --test p108_runtime_replay
+cargo test --offline --manifest-path tenderlink/Cargo.toml --lib one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass
 python3 -B formal/consensus/p108_pilot/check_models.py
 python3 -B formal/consensus/p108_pilot/check_replay.py
 python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'
