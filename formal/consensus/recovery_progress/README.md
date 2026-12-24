@@ -42,7 +42,11 @@ reachable delivery are assumed, not established by this model.
   [`MovingTarget`](../moving_target/MovingTarget.tla). The positive fixture
   uses `(Service, MaxArrival) = (2, 1)`, as in its moving-tip check. The
   moving-tip rate recurrence is checked separately, not refined by the
-  individual recovery steps. A fixed
+  individual recovery steps. Its `AvailableEpochs` assumes every needed
+  body and its evidence can be checked during that epoch: the checked
+  historical handover is one necessary source premise, but does not establish
+  service at the required rate. Outage and late-restoration controls expose
+  the dependence on availability even when `Service > MaxArrival`. A fixed
   target also passes at `(1, 1)`, while the moving-tip equal-rate control
   fails to drain. No such capacity bound has been measured in production.
 - `RotationOverlap` presumes a fixed ordered roster, a start residue that
