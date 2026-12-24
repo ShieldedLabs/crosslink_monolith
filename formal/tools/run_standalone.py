@@ -30,7 +30,8 @@ def step(name, directory, *arguments):
 # The commands below follow each directory's README. P-108 here runs only its
 # Python completeness tests, not check_replay.py's Cargo build or Rust suites.
 GROUPS = {
-    "admission": [step("bounded admission and service", ".", "formal/consensus/admission/check.py")],
+    "admission": [step("bounded admission and service", ".", "formal/consensus/admission/check.py"),
+                  step("Rust service projection", ".", "formal/consensus/admission/selection_projection.py")],
     "rotation": [step("fixed-roster rotation", ".", "formal/consensus/rotation/check.py")],
     "recovery_progress": [step("fixed-target recovery", ".", "formal/consensus/recovery_progress/check.py")],
     "moving_target": [step("moving-target capacity", ".", "formal/consensus/moving_target/check_moving_target.py")],
@@ -38,6 +39,7 @@ GROUPS = {
     "wallet_views": [
         step("response coherence", ".", "formal/consensus/wallet_views/check.py"),
         step("readiness", ".", "formal/consensus/wallet_views/check_readiness.py"),
+        step("proposed WL4 comparison", ".", "formal/consensus/wallet_views/check_proposed_wl4.py"),
         step("trace reader tests", "formal/consensus/wallet_views", "-m", "unittest", "-v", "test_trace_check"),
         step("authored synthetic calls", "formal/consensus/wallet_views", "trace_check.py", "authored_calls.jsonl"),
     ],

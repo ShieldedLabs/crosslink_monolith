@@ -12,8 +12,10 @@ python3 -B formal/tools/run_standalone.py --all
 Exactly one of `--all` or one or more distinct `--group` selections is required.
 Groups are `admission`, `rotation`, `recovery_progress`, `moving_target`,
 `recovery_safety`, `wallet_views`, `performance` and `p108`. The commands
-follow the respective directory READMEs: wallet views includes the two TLC
-scripts, trace-reader tests and the synthetic authored-call check; performance
+follow the respective directory READMEs: admission also requires `rustc` for
+the checked selection projection. Wallet views includes the two draft TLC
+scripts, the separate proposed WL4 comparison, trace-reader tests and the
+synthetic authored-call check; performance
 runs its Python unit tests; P-108 runs **only its Python unit tests**, not the
 Rust/Cargo, model-build or runtime-replay checks. The runner never calls
 `verify.py` or updates any of the 43 property reports.

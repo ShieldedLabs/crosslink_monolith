@@ -28,7 +28,8 @@ class StandaloneTests(unittest.TestCase):
         self.assertEqual(list(runner.GROUPS), ["admission", "rotation", "recovery_progress",
                                                "moving_target", "recovery_safety", "wallet_views",
                                                "performance", "p108"])
-        self.assertEqual(len(runner.GROUPS["wallet_views"]), 4)
+        self.assertEqual(len(runner.GROUPS["wallet_views"]), 5)
+        self.assertEqual(len(runner.GROUPS["admission"]), 2)
         self.assertTrue(all("verify.py" not in row["argv"]
                             for commands in runner.GROUPS.values() for row in commands))
         for argv in ([], ["--all", "--group", "p108"], ["--group", "not-a-group"]):
