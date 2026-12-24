@@ -406,15 +406,8 @@ function humanReviewOverview() {
   article.replaceChildren();
   add(article,'h1','Human reviews');
   add(article,'p','To start a review, click the button to copy this prompt, then paste it into your coding agent.');
-  const prompt = 'Start a Crosslink human review using the crosslink-review skill. '+
-    'Read https://github.com/ShieldedLabs/crosslink_monolith/blob/dev/skills/crosslink-review/SKILL.md '+
-    'and follow it from the repository on dev. First ask what kind of review I want, '+
-    'whether to cover several categories or take a deep dive, which review aspects to examine, '+
-    'and how many questions or how much time I have. Offer to resume a saved draft if one exists. '+
-    'Wait for my choices before starting. Present one MCQ at a time with Other, unsure and skip, '+
-    'save each answer locally, and offer to publish every five answers after I confirm the batch summary. '+
-    'Keep me updated about what is local, pushed and visible at '+
-    'https://shieldedlabs.github.io/crosslink_fv_human_reviews/#human-reviews.';
+  const prompt = 'Start a Crosslink human review by reading and following '+
+    'https://github.com/ShieldedLabs/crosslink_monolith/blob/dev/skills/crosslink-review/SKILL.md';
   const copy = add(article,'button','Copy review prompt','review-start');
   copy.type = 'button';
   const status = add(article,'small');

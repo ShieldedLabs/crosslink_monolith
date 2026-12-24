@@ -3,6 +3,11 @@ name: crosslink-review
 description: Guide a human through independent reviews of Crosslink properties, ZIP alignment, formal specifications and implementation correspondence. Record their answers and review freshness using the Crosslink review CLI.
 ---
 
+This file defines the complete review workflow, including session setup, questioning,
+saving answers and publication. When invoked through its URL, read it before beginning
+the review. Use an existing Crosslink monolith checkout or clone
+`https://github.com/ShieldedLabs/crosslink_monolith.git` if needed.
+
 Work from the Crosslink monolith repository on `dev`. Read `reviews/human/README.md` and run
 `python3 -B formal/tools/human_review.py --help` for the current CLI. This skill also works
 in agent harnesses that can run Python and Git.
