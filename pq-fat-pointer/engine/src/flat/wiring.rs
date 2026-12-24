@@ -275,16 +275,20 @@ impl<W: Wiring> Builder<W> {
         heads
     }
     fn signature(&mut self, p: &Path) {
-        let name = match &p.finalizer {
-            Some(finalizer) => &finalizer[..],
-            None => &p.pk[..],
+        // End the name slice borrow before the signature traversal.
+        let msg = {
+            let name = match &p.finalizer {
+                Some(finalizer) => &finalizer[..],
+                None => &p.pk[..],
+            };
+            let msg = self.call(0, 8 * name.len());
+            let mut j = 0;
+            while j < name.len() {
+                self.sink.fix(msg, 4 + j, name[j]);
+                j += 1;
+            }
+            msg
         };
-        let msg = self.call(0, 8 * name.len());
-        let mut j = 0;
-        while j < name.len() {
-            self.sink.fix(msg, 4 + j, name[j]);
-            j += 1;
-        }
         self.key = p.pk[..4].try_into().unwrap();
         let salt = self.call(1 << 54, 32);
         let inner = self.call(0, 32);

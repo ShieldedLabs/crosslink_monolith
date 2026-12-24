@@ -3,7 +3,7 @@
 from pathlib import Path
 import hashlib
 
-WIRING = "b2e432dcccb67928cf3b8f01fe7884127c15246e66aada55e25d11c558c39755"
+WIRING = "513f54f04d9c0a00666b34254ce9361397509b3af8460b52466e13b783522965"
 PATHS = "d8af52078c12b5fdfa7bb67dff40eb2a2ad4c7d787ca28525a691e61a526773c"
 
 
@@ -22,7 +22,8 @@ def project(engine: Path, output: Path) -> None:
         i = text.index(start)
         return text[i:text.index(stop, i)]
 
-    prefix = part(wiring, "        let name = match &p.finalizer", "        self.key = p.pk[..4]")
+    prefix = part(wiring, "            let name = match &p.finalizer", "            msg\n")
+    prefix = "".join(line[4:] for line in prefix.splitlines(keepends=True))
     builder = part(wiring, "struct Builder<W>", "    fn path(")
     path = part(paths, "pub struct Path {", "impl Sink for Vec<Path>")
     output.write_text(
