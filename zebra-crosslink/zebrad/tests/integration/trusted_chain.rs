@@ -20,7 +20,7 @@ use zebra_state::{
 use zebra_test::{args, prelude::*};
 
 use crate::common::{
-    config::{os_assigned_rpc_port_config, read_listen_addr_from_logs, testdir},
+    config::{node_state_config, os_assigned_rpc_port_config, read_listen_addr_from_logs, testdir},
     launch::{
         kill_and_assert_stopped, wait_for_mempool_activation, ZebradTestDirExt, LAUNCH_DELAY,
     },
@@ -61,7 +61,7 @@ async fn trusted_chain_sync_handles_forks_correctly() -> Result<()> {
     // Spawn a read state with the RPC syncer to check that it has the same best chain as Zebra
     let (read_state, _latest_chain_tip, mut chain_tip_change, _sync_task) =
         zebra_rpc::sync::init_read_state_with_syncer(
-            config.state,
+            node_state_config(&config),
             &config.network.network,
             indexer_listen_addr,
         )

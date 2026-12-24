@@ -9,7 +9,7 @@ use std::{
 use color_eyre::eyre::{bail, eyre, Result, WrapErr};
 use rand::Rng;
 
-use crate::config::{ZebradConfig, CHAIN_DIRECTORY};
+use crate::config::{chain_cache_dir, ZebradConfig, CHAIN_DIRECTORY};
 
 #[cfg(windows)]
 mod windows;
@@ -33,7 +33,7 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     let seed = match &config.state.seed_file {
         Some(path) => path.clone(),
         None => {
-            let default_cache = zebra_chain::common::default_cache_dir().join(CHAIN_DIRECTORY);
+            let default_cache = chain_cache_dir(&zebra_chain::common::default_cache_dir());
             if normalized(&config.state.cache_dir)? != normalized(&default_cache)? {
                 bail!("custom state.cache_dir requires an absolute state.seed_file outside the chain cache; give each node its own seed file");
             }

@@ -445,7 +445,7 @@ async fn restores_non_finalized_state_and_commits_new_blocks() -> Result<()> {
     use zebra_rpc::server::OPENED_RPC_ENDPOINT_MSG;
 
     use crate::common::{
-        config::{os_assigned_rpc_port_config, read_listen_addr_from_logs},
+        config::{node_state_config, os_assigned_rpc_port_config, read_listen_addr_from_logs},
         regtest::MiningRpcMethods,
     };
 
@@ -470,8 +470,7 @@ async fn restores_non_finalized_state_and_commits_new_blocks() -> Result<()> {
     let last_hash = *generated_block_hashes
         .last()
         .expect("should have at least one block hash");
-    let backup_tip_path = config
-        .state
+    let backup_tip_path = node_state_config(&config)
         .non_finalized_state_backup_dir(&network)
         .expect("persistent state has non-finalized backups enabled")
         .join(last_hash.to_string());

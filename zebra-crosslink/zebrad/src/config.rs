@@ -4,7 +4,10 @@
 //! application's configuration file and/or command-line options
 //! for specifying it.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
@@ -148,6 +151,13 @@ pub struct ZebradConfig {
     /// Off unless `multiplier` is 2 or more. Every node on the network must
     /// carry identical settings; see [`zebra_debug_time`].
     pub debug_time_dilation: zebra_debug_time::Config,
+}
+
+/// The state cache directory a node runs with, given the `state.cache_dir` it is configured
+/// with: this build's chain directory inside it. Loading a config applies it once, so a test
+/// that builds a config in memory and hands it to a node reads that node's state through this.
+pub fn chain_cache_dir(configured: &Path) -> PathBuf {
+    configured.join(CHAIN_DIRECTORY)
 }
 
 impl ZebradConfig {
@@ -304,9 +314,7 @@ impl ZebradConfig {
         // to running with no config file.
         // Nightly builds keep their chain apart from the featurenet's: a build uses either every
         // @Nightly line or every @Featurenet line.
-        config.state
-            .cache_dir
-            .push(CHAIN_DIRECTORY);
+        config.state.cache_dir = chain_cache_dir(&config.state.cache_dir);
 
         config.resolve_slashforks();
 
@@ -447,5 +455,44 @@ impl With<MinerAddressType> for ZebradConfig {
         );
 
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{chain_cache_dir, CHAIN_DIRECTORY};
+
+    fn pushed(configured: &Path) -> PathBuf {
+        let mut dir = configured.to_path_buf();
+        dir.push(CHAIN_DIRECTORY);
+        dir
+    }
+
+    /// The directory a node runs with is the configured one with the chain directory pushed on,
+    /// byte for byte, for the default cache directory and for one a user gives.
+    #[test]
+    fn chain_cache_dir_is_the_configured_dir_with_the_chain_directory() {
+        for configured in [
+            zebra_chain::common::default_cache_dir(),
+            PathBuf::from("/srv/zebra cache"),
+            PathBuf::from("relative/cache"),
+        ] {
+            let resolved = chain_cache_dir(&configured);
+            assert_eq!(resolved.as_os_str(), pushed(&configured).as_os_str());
+            assert_eq!(resolved.parent(), Some(configured.as_path()));
+        }
+    }
+
+    /// As `chain_cache_dir_is_the_configured_dir_with_the_chain_directory`, for a directory that
+    /// already ends in the chain directory: it is pushed on again, so a config is resolved once,
+    /// when it is loaded, and never twice.
+    #[test]
+    fn chain_cache_dir_is_the_configured_dir_with_the_chain_directory_control() {
+        let configured = chain_cache_dir(Path::new("/srv/zebra"));
+        let twice = chain_cache_dir(&configured);
+        assert_eq!(twice.as_os_str(), pushed(&configured).as_os_str());
+        assert_ne!(twice, configured);
     }
 }

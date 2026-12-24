@@ -21,7 +21,7 @@ use zebra_rpc::config::mining::MinerAddressType;
 use zebra_test::command::TestChild;
 use zebrad::{
     components::{mempool, sync, tracing, With},
-    config::ZebradConfig,
+    config::{chain_cache_dir, ZebradConfig},
 };
 
 use crate::common::cached_state::DATABASE_FORMAT_CHECK_INTERVAL;
@@ -98,6 +98,15 @@ pub fn take_free_service_ports(config: &mut ZebradConfig) {
         config.lightwalletd.ready_port = Some(ready);
     }
     config.stp.listen_addr = zebra_test::net::free_stp_addr();
+}
+
+/// The state config a node started with `config` runs with: loading appends the chain
+/// directory to its cache directory, so a test that opens the node's state, or looks for files
+/// it writes there, uses this rather than `config.state`.
+pub fn node_state_config(config: &ZebradConfig) -> zebra_state::Config {
+    let mut state = config.state.clone();
+    state.cache_dir = chain_cache_dir(&config.state.cache_dir);
+    state
 }
 
 /// Configures `config` to connect to the default DNS seeders for its network.
