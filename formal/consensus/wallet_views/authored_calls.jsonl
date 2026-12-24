@@ -1,0 +1,7 @@
+{"during":[{"best":["G","A","C"],"fin":"G","txs":{"T":["A"],"U":["A"],"M":[]}}],"query":{"kind":"block","id":"A"},"reply":{"tip":"C","fin":"G","block":"A","status":"Confirmed","depth":2}}
+{"during":[{"best":["G","A","C"],"fin":"G","txs":{"T":["A"],"U":["A"],"M":[]}}],"query":{"kind":"tx","id":"T"},"reply":{"tip":"C","fin":"G","block":"A","status":"Confirmed","depth":2}}
+{"during":[{"best":["G","A","C"],"fin":"G","txs":{"T":["A"],"U":["A"],"M":[]}}],"query":{"kind":"tx","id":"M"},"reply":{"tip":"C","fin":"G","block":"-","status":"NoBlock","depth":0}}
+{"during":[{"best":["G","A","C"],"fin":"G","txs":{"T":["A"],"U":["A"],"M":[]}}],"query":{"kind":"block","id":"G"},"reply":{"tip":"C","fin":"G","block":"G","status":"Final","depth":3}}
+{"during":[{"best":["G","A","C"],"fin":"G","txs":{"T":["A"],"U":["A"],"M":[]}},{"best":["G","B","D"],"fin":"B","txs":{"T":["B"],"U":[],"M":[]}}],"query":{"kind":"tx","id":"T"},"reply":{"tip":"D","fin":"B","block":"B","status":"Final","depth":2}}
+{"during":[{"best":["G","B","D"],"fin":"B","txs":{"T":["B"],"U":[],"M":[]}}],"query":{"kind":"block","id":"A"},"reply":{"tip":"D","fin":"B","block":"A","status":"OffBest","depth":0}}
+{"during":[{"best":["G","B","D"],"fin":"B","txs":{"T":["B"],"U":[],"M":[]}}],"query":{"kind":"tx","id":"U"},"reply":{"tip":"D","fin":"B","block":"-","status":"NoBlock","depth":0}}
