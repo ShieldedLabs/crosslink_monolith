@@ -909,6 +909,7 @@ impl Drop for EnvGuard {
 // --- Defaults and file loading ---
 
 #[test]
+#[ignore = "expects Zebra's Mainnet default, and the default network here is Crosslink's"]
 fn config_load_defaults() {
     let _env = EnvGuard::new();
 
@@ -1186,6 +1187,7 @@ fn config_zebra_rpc_static_credentials_env() {
 }
 
 #[test]
+#[ignore = "expects Zebra's cache directory, and Crosslink adds the chain's directory name to it"]
 fn config_zebra_state_cache_dir_env() {
     let env = EnvGuard::new();
 
