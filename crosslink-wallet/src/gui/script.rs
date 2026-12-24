@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use softer_gui::{
     AxisDiff, Event, Framebuffer, AXIS_MOUSE_X, AXIS_MOUSE_Y, AXIS_SCROLL_H, AXIS_SCROLL_V,
     AXIS_WHEEL_H, AXIS_WHEEL_V, AXIS_ZOOM, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EVENT_AXES,
-    EVENT_BUTTONS, EVENT_CLOSE, EVENT_RENDER, EVENT_TEXT, WHEEL_CLICK,
+    CP_COPY, CP_CUT, CP_PASTE, EVENT_BUTTONS, EVENT_CLOSE, EVENT_COPYPASTE, EVENT_RENDER, EVENT_TEXT, WHEEL_CLICK,
 };
 
 use crate::gui::CursorIcon;
@@ -534,7 +534,7 @@ fn key_code(name: &str) -> Option<u32> {
     }
     Some(match name.to_ascii_lowercase().as_str() {
         "esc" | "escape" => 1, "minus" => 12, "equal" => 13, "backspace" => 14, "tab" => 15,
-        "enter" => 28, "ctrl" => 29, "shift" => 42, "alt" => 56, "space" => 57,
+        "enter" => 28, "ctrl" => 29, "shift" => 42, "alt" => 56, "cmd" => 125, "space" => 57,
         "f1" => 59, "f2" => 60, "f3" => 61, "f4" => 62, "f5" => 63, "f6" => 64, "f7" => 65,
         "f8" => 66, "f9" => 67, "f10" => 68, "f11" => 87, "f12" => 88,
         "home" => 102, "up" => 103, "pageup" => 104, "left" => 105, "right" => 106, "end" => 107,
@@ -772,6 +772,12 @@ impl ScriptWindow {
     fn push_button(&mut self, code: u32, down: bool) {
         let (word, bit) = ((code as usize >> 6) & 7, 1u64 << (code & 63));
         if down { self.bits[word] |= bit; } else { self.bits[word] &= !bit; }
+        // softer_gui reports these chords as requests of their own, before the key.
+        let command = if cfg!(target_os = "macos") { 125 } else { 29 };
+        let action = match code { 46 => CP_COPY, 45 => CP_CUT, 47 => CP_PASTE, _ => 0 };
+        if down && action != 0 && self.bits[command >> 6] >> (command & 63) & 1 == 1 {
+            self.events.push_back(Event { kind: EVENT_COPYPASTE, action, ..Event::default() });
+        }
         self.events.push_back(Event { kind: EVENT_BUTTONS, bits: self.bits, ..Event::default() });
         self.fresh = false;
     }
@@ -864,11 +870,11 @@ impl ScriptWindow {
                 Some(code) => self.push_button(code, cmd == "down"),
                 None => fail(&format!("line {}: unknown key or button {:?}", self.pc + 1, rest)),
             },
-            "key" => match key_code(rest) {
-                Some(code) => {
-                    self.push_button(code, true);
+            "key" => match rest.split('+').map(key_code).collect::<Option<Vec<u32>>>() {
+                Some(codes) => {
+                    for code in &codes { self.push_button(*code, true); }
                     self.push_render();
-                    self.push_button(code, false);
+                    for code in codes.iter().rev() { self.push_button(*code, false); }
                     self.push_render();
                     self.fresh = false;
                 }
@@ -1301,8 +1307,8 @@ impl ScriptWindow {
 
     /// One random step of input, as script commands.
     fn monkey_lines(&self, rng: &mut u64) -> Vec<String> {
-        const KEYS: [&str; 26] = ["esc", "enter", "tab", "backspace", "delete", "home", "end", "left", "right", "up", "down",
-            "pageup", "pagedown", "space", "a", "j", "x", "c", "minus", "equal", "0", "f3", "f4", "f5", "f8", "insert"];
+        const KEYS: [&str; 29] = ["esc", "enter", "tab", "backspace", "delete", "home", "end", "left", "right", "up", "down",
+            "pageup", "pagedown", "space", "a", "j", "x", "c", "v", "y", "z", "minus", "equal", "0", "f3", "f4", "f5", "f8", "insert"];
         const TEXT: [&str; 12] = ["1", "0.5", "999999999999", "-3", "abc", " ", "u1qqq", "é", "日本", "1e9", ".", "0x10"];
         let mut r = |n: u64| (rng_next(rng) % n.max(1)) as i64;
         let (w, h) = (self.width as u64, self.height as u64);
@@ -2516,8 +2522,9 @@ impl ScriptWindow {
             }
 
             // The box behind the text: the last rectangle drawn before it that lies under its middle.
+            // What is selected of it is marked by a rectangle too, which is not its box.
             let mid = [(s.vis[0] + s.vis[2]) / 2, (s.vis[1] + s.vis[3]) / 2];
-            let behind = self.rects.iter().rev().find(|r| r.at < t.at && r.color >> 24 >= 0x20 && holds(r.b, mid)
+            let behind = self.rects.iter().rev().find(|r| r.at < t.at && r.color >> 24 >= 0x20 && r.color != crate::gui::style::TEXT_SELECTION && holds(r.b, mid)
                 && r.b[3] - r.b[1] >= t.h as i32 / 2 && r.b[2] - r.b[0] >= 4);
             if let Some(r) = behind {
                 let side = (s.full[0] - r.b[0]).min(r.b[2] - s.full[2]);
