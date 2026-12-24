@@ -30,7 +30,9 @@ use zebra_test::{args, prelude::*};
 
 use super::nu7::{mempool, send, spend};
 use crate::common::{
-    config::{os_assigned_rpc_port_config, read_listen_addr_from_logs, testdir},
+    config::{
+        os_assigned_rpc_port_config, read_listen_addr_from_logs, take_own_node_resources, testdir,
+    },
     launch::{ZebradTestDirExt, LAUNCH_DELAY},
     regtest::MiningRpcMethods,
 };
@@ -166,6 +168,7 @@ async fn opted_in_nodes_use_compact_blocks_and_ordinary_peers_receive_full_block
             .clone();
 
         let (link_b, wire_b, proxy_b) = observe(p2p_a).await?;
+        take_own_node_resources(&mut config);
         config.network.initial_testnet_peers = [link_b.to_string()].into();
         config.network.peerset_initial_target_size = 1;
         // Keep address discovery from opening another loopback connection around the observers.
@@ -180,6 +183,7 @@ async fn opted_in_nodes_use_compact_blocks_and_ordinary_peers_receive_full_block
         at_height(&b, 102).await?;
 
         let (link_c, wire_c, proxy_c) = observe(p2p_a).await?;
+        take_own_node_resources(&mut config);
         config.network.initial_testnet_peers = [link_c.to_string()].into();
         config.network.compact_block_relay = false;
         let mut node_c = testdir()?
