@@ -97,3 +97,106 @@ fn status_admission_correspondence_current_roster_and_sequence() {
     }
     assert_eq!(checked, 144);
 }
+
+#[path = "../../../../formal/consensus/admission/receive_room.rs"]
+mod room;
+
+#[test]
+fn whole_tail_admission_matches_post_state_relation() {
+    use room::{Decision, Offer, Queues};
+    let (config, _, _, _, mut network) = tests::metrics_fixture();
+    let shapes = [vec![], vec![1], vec![3], vec![2, 1]];
+    let mut outcomes = [0usize; 5];
+    let mut checked = 0;
+    let limits = |[messages, bytes]: room::Limit| ReceiveUsage { messages, bytes };
+    for code in 0usize..256 {
+        let before: Queues = std::array::from_fn(|i| {
+            std::array::from_fn(|c| shapes[(code >> (4 * i + 2 * c)) & 3].clone())
+        });
+        let totals = before.each_ref().map(|pair| {
+            [
+                pair.iter().map(Vec::len).sum::<usize>(),
+                pair.iter().flatten().sum::<usize>(),
+            ]
+        });
+        for extra in [[0, 0], [1, 0], [0, 3], [1, 2], [1, 4]] {
+            let global = std::array::from_fn(|r| totals[0][r] + totals[1][r] + extra[r]);
+            for local in [false, true] {
+                let per_peer = if local {
+                    std::array::from_fn(|r| totals[0][r].max(totals[1][r]))
+                } else {
+                    global
+                };
+                for flags in 0usize..8 {
+                    let members = [flags & 1 != 0, flags & 2 != 0];
+                    let cursor = flags >> 2;
+                    for (class, tag) in [
+                        (0, wire::STATUS_TAG),
+                        (0, wire::FRAME_TAG),
+                        (1, wire::BODY_RESPONSE_TAG),
+                    ] {
+                        for bytes in [1, 2, 4] {
+                            let offer = Offer {
+                                class,
+                                bytes,
+                                status: tag == wire::STATUS_TAG,
+                                members,
+                                global,
+                                per_peer,
+                                cursor,
+                            };
+                            let (decision, expected) = offer.decide(&before);
+                            network.rx_limit = limits(global);
+                            network.rx_peer_limit = limits(per_peer);
+                            network.rx_evict_cursor = cursor;
+                            network.rx_usage = Default::default();
+                            for (i, peer) in network.peers.iter_mut().enumerate() {
+                                peer.member = members[i].then_some(i as u32);
+                                peer.pending = Default::default();
+                                for c in 0..2 {
+                                    for &size in &before[i][c] {
+                                        peer.pending[c].push(vec![0; size]);
+                                        network.rx_usage[c].add(size);
+                                    }
+                                }
+                            }
+                            network.retain_received(0, vec![tag; bytes], &config);
+                            let mut next_cursor = cursor;
+                            let kind = match decision {
+                                Decision::Append => 0,
+                                Decision::Reject => 1,
+                                Decision::Reclaim(i, c) => {
+                                    next_cursor = 1 - i;
+                                    if c == class { 2 } else { 3 + i }
+                                }
+                            };
+                            assert_eq!(network.rx_evict_cursor, next_cursor);
+                            let mut total = [ReceiveUsage::default(); 2];
+                            for (i, peer) in network.peers.iter().enumerate() {
+                                for (c, queue) in peer.pending.iter().enumerate() {
+                                    let sizes = &expected[i][c];
+                                    assert!(
+                                        queue
+                                            .messages
+                                            .iter()
+                                            .map(Vec::len)
+                                            .eq(sizes.iter().copied()),
+                                        "case {checked} {before:?} -> {decision:?}"
+                                    );
+                                    let usage = limits([sizes.len(), sizes.iter().sum()]);
+                                    assert_eq!(queue.usage, usage);
+                                    total[c] = total[c].plus(usage);
+                                }
+                            }
+                            assert_eq!(network.rx_usage, total);
+                            outcomes[kind] += 1;
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 184_320);
+    assert!(outcomes.iter().all(|&n| n > 0), "{outcomes:?}");
+}

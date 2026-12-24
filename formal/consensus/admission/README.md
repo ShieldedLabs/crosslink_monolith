@@ -336,3 +336,37 @@ target within n grants. The proof includes fixed-priority and intermittent
 eligibility countermodels. No bound on the interval between grants follows.
 Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Rotation.lean`
 from the repository root.
+
+### Whole-message admission
+
+Run the Tenderlink library tests filtered by `inbox_status_priority` and
+`status_admission_correspondence`. [Inbox](inbox.rs) predicts the full
+transport BFT inbox after a third record with a one-message peer limit.
+10,368 cases vary tiers, stale sessions, structure, repeated keys, count
+and bytes. Both possible victims, append and rejection must occur.
+
+[Runtime carry](receive_room.rs) independently recomputes hypothetical
+post-state occupancy from two peers' FIFO contents. 184,320 cases compare
+retained lengths, queue accounting and the donor cursor for append, rejection,
+cross-class reclaim from either peer and same-class status priority.
+A single tail must suffice. Reservations constrain the pressured resources.
+Transport protects matching next-roster messages from status displacement.
+Runtime uses current membership. These are different predicates.
+
+The fixtures call individual admission functions directly with synthetic
+record sizes, including sizes too small for wire decoding. The separate
+HELLO/status test covers well-formed records. None of these experiments
+establishes a waiting-time bound during continuous overload.
+
+### Conditional risk
+
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/RecoveryRisk.lean`.
+For a finite population of weighted histories, assume the conditional
+chance of no useful independent delivery in each window after all prior
+misses is at most q/d with positive d. Then n consecutive misses have
+probability at most (q/d)^n. The proof permits overlapping source-control,
+group-control and residual service events using a union bound. It requires
+bounds on their conditional probability mass. Counts of keys, groups or
+sources alone supply no such bounds. A common outage can make successive
+misses perfectly correlated. The counterexample checks that marginal rates
+alone do not multiply. This provides no numerical estimate for the node.

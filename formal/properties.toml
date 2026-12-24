@@ -4529,12 +4529,15 @@ Regressions check that one current-roster finalizer status can displace one queu
 unauthenticated control at transport and runtime when its peer queue is empty. The runtime
 test uses default budgets; the direct transport test uses a scaled inbox. The earlier
 STP receive ring remains a separate best-effort drop point. Existing saturation
-tests cover selected fixed peers and classes. Identity-wide budgets, end-to-end deadlines,
-variable-size admission, overload recovery and general service bounds remain open."""
+tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
+record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
+deadlines, overload recovery and general service bounds remain open."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Transport inbox" = "formal/consensus/admission/inbox.rs"
+"Runtime carry" = "formal/consensus/admission/receive_room.rs"
 "Status eligibility" = "formal/consensus/admission/status_admission.rs"
 "Conditional completion" = "formal/consensus/admission/ServicePipeline.tla"
 "Runtime ingress admission" = "tenderlink/src/engine/runtime.rs"
@@ -4600,6 +4603,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
+"Conditional window risk" = "formal/consensus/admission/RecoveryRisk.lean"
 "Conditional rotation proof" = "formal/consensus/admission/Rotation.lean"
 "Conditional stage composition" = "formal/consensus/admission/Recovery.lean"
 "Slot relation" = "formal/consensus/admission/slots.rs"

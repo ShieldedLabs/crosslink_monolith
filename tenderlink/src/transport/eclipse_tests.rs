@@ -492,3 +492,77 @@ fn live_and_pending_dials_share_the_outbound_budget() {
     assert_eq!(outcomes.iter().sum::<usize>(), 240);
     assert!(outcomes.iter().all(|&n| n > 0));
 }
+
+#[path = "../../../formal/consensus/admission/inbox.rs"]
+mod inbox;
+
+#[test]
+fn inbox_status_priority_matches_retention_relation() {
+    use crate::engine::wire::{HELLO_TAG, STATUS_BYTES, STATUS_TAG, VERSION};
+    use PeerTier::*;
+    let (mut handle, _pump) = node(4, 4);
+    let mut rng = ChaCha20Rng::seed_from_u64(345);
+    let now = Instant::now();
+    let peers = [0, 1, 2].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    for a in &peers {
+        assert!(connect(&mut handle, a, [1; 64], now));
+    }
+    let mut hub = Hub { handle, consumers: Default::default(), redial: HashMap::new(),
+        lock_times: Default::default(), dial_only: None };
+    let bft = Consumer::Bft as usize;
+    let mut outcomes = [0usize; 4];
+    for roles in 0usize..27 {
+        let tier = |i: usize| (roles / [1, 3, 9][i]) % 3;
+        for (i, k) in keys.iter().enumerate() {
+            hub.handle.peers.get_mut(k).unwrap().tier = [Other, NextRoster, CurrentRoster][tier(i)];
+        }
+        for flags in 0usize..32 {
+            let incoming = if flags & 8 != 0 { 0 } else { 2 };
+            let count_cap = if flags & 16 != 0 { 2 } else { 3 };
+            for (sizes, spare) in [([2,3],0), ([STATUS_BYTES, 3],0),
+                                    ([STATUS_BYTES, STATUS_BYTES],0), ([2,3],STATUS_BYTES)] {
+                let cap = sizes[0] + sizes[1] + spare;
+                for variant in 0..3 {
+                    let mut status = vec![0; STATUS_BYTES];
+                    status[0] = STATUS_TAG;
+                    status[1] = VERSION;
+                    if variant == 1 { status[1] ^= 1; }
+                    if variant == 2 { status.pop(); }
+                    let mut messages = SessionMessages::new();
+                    let records = std::array::from_fn(|i| {
+                        let key = [0,1,incoming][i];
+                        let matching = flags & (1 << i) == 0;
+                        let packet = if i == 2 { status.clone() } else { vec![HELLO_TAG; sizes[i]] };
+                        let bytes = packet.len();
+                        messages.push_back((keys[key], [if matching { 1 } else { 2 }; 64], packet));
+                        inbox::Record { key, bytes, matching, tier: tier(key) }
+                    });
+                    let peer_cap = STATUS_BYTES;
+                    let expected = inbox::retained(records, cap, count_cap, peer_cap, variant == 0);
+                    hub.consumers[bft] = Default::default();
+                    hub.consumers[bft].attached = true;
+                    let limits = &mut hub.handle.limits;
+                    limits.consumer_inbox_messages = count_cap;
+                    limits.consumer_inbox_bytes = cap;
+                    limits.consumer_inbox_peer_messages = 1;
+                    limits.consumer_inbox_peer_bytes = peer_cap;
+                    let drops = hub.handle.stats.inbox_dropped_bytes;
+                    hub.route(messages.clone());
+                    let actual = &hub.consumers[bft];
+                    assert!(actual.inbox.iter().eq(expected.iter().map(|&i| &messages[i])));
+                    let mut by_peer = HashMap::new();
+                    for &i in &expected { by_peer.insert(keys[records[i].key], (1, records[i].bytes)); }
+                    assert_eq!(actual.inbox_by_peer, by_peer);
+                    let bytes: usize = expected.iter().map(|&i| records[i].bytes).sum();
+                    assert_eq!(actual.inbox_bytes, bytes);
+                    let offered: usize = records.iter().map(|r| r.bytes).sum();
+                    assert_eq!(hub.handle.stats.inbox_dropped_bytes - drops, (offered - bytes) as u64);
+                    outcomes[(0..3).find(|i| !expected.contains(i)).unwrap_or(3)] += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(outcomes.iter().sum::<usize>(), 10_368);
+    assert!(outcomes.iter().all(|&n| n > 0));
+}
