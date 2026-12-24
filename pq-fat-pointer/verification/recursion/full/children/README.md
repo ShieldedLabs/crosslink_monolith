@@ -1,0 +1,42 @@
+# Constraints for each child of the full recursive proof
+
+These proofs cover local obligations inside the two-child circuit. The
+[flat verifier theorem](../../../compact/v5/named-roster/README.md) gives
+the target acceptance decision for each child.
+
+| Requirement | Evidence |
+| --- | --- |
+| REC-01 · Strict quorum for the child's own bitmap | [Extracted quorum correspondence](QuorumEntry.lean) covers all rosters of up to 1,024 seats, with full 64-bit stake weights, including zero stake and exactly two thirds. [Arithmetic](FullQuorum.lean) proves the 74-bit accumulators, their capacity and the terminal 75-bit borrow. |
+| REC-10 · Preserve repeated queries and row order | [Switches](FullSwitch.lean) prove that a Boolean switch permutes its two wires, keeps one output per occurrence and restores order when the switches run backwards. [Adjacent queries](FullNeighbours.lean) prove that an equal parent address requires equal ordered hash inputs, and an equal full address requires equal leaf words. |
+| REC-13 · Standalone child size | [Byte accounting](FullBound.lean) bounds the modeled named-roster child by 569,980 bytes for every supported shape, even charging each occurrence a full authentication path. This covers the 88-byte roster rows, 80-byte hints, front reads and Merkle paths. The figure is a child budget. |
+
+The quorum model uses the exact source-projected roster loops. The
+pinned translator cannot handle the wire's nested borrow, the mutable
+enumerated iterator or the current range trait, so the projection
+erases the wire lifetime and replaces the two bounded loops with forward
+index loops. The gate operations, row order, selected-seat test and two
+accumulator widths come from the Rust source. The mathematical
+interpretation checks assignments and records a failed constraint as
+rejection. The projection takes the public bitmap callback and the
+field-gate interpretation as interfaces to the parent circuit.
+
+The switch, adjacency and budget theorems are Lean models tied to the
+listed Rust source revisions. Connecting them to the actual emitted
+wires, the BLAKE3 checks, witness serialization and the parent verifier
+remains open. Declaration-level review of REC-01, REC-10 and REC-13 is
+still pending.
+
+## Replay
+
+Use the output directory of a successful stock run of
+[the flat audit](../../../compact/v5/named-roster/README.md#replay)
+with `--reduction`.
+
+```sh
+bash check.sh /absolute/stock-flat-reduction /absolute/new-child-audit
+```
+
+This regenerates the quorum projection with pinned Charon and Aeneas,
+rebuilds the local Lean modules, and freshly replays the entire audit
+closure in the official kernel. The production source pins, projected
+modules, source digests and audit log identify what was checked.
