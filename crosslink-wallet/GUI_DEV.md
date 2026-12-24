@@ -432,6 +432,7 @@ The tools find what is broken. These they cannot find; check them by reading you
 | `scripts/explore_minspec.gui` | | The same at `minspec`. |
 | `scripts/inspector.gui` | | The block inspector, opened and resized by its grip, also where a short window holds it up. |
 | `scripts/sync.gui`, `sync_claimed.gui`, `forked.gui`, `stalled_forked.gui` | | The network box while the node syncs toward a proven or a claimed tip, and with a heavier fork seen below finality or past the reorg limit. |
+| `scripts/burned.gui` | | A bond that a slash burned, in the history and "Edit Stake". |
 | `scripts/bench.gui` | | What `bench` times. |
 
 Layout is by `clay` (`../clay-rs`); the window, input and pixels are by `softer_gui`, a

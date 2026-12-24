@@ -172,6 +172,21 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             dummy_bond(0x3, wallet::PubKeyID([0xCC; 32])),
             dummy_bond(0x4, wallet::PubKeyID([0xDD; 32])),
         ];
+        if fake_chain == gui::FakeChain::Stalled {
+            let (burned, _, latest_zats) = dummy_bond(0x8, named[0].0);
+            let mut create = WalletTx::with_fake_data(WalletTxKind::Stake, burned.initial_val, 0, false, false, "", (gui::FAKE_STALL_BASE - 5_000) as u32);
+            create.staking_action = Some(wallet::StakingAction::Create {
+                amount_zats: burned.initial_val,
+                unique_pubkey: burned.pk,
+                bond_salt: wallet::bft::BondSalt([0; 32]),
+                target_finalizer: named[0].1,
+                signature: wallet::bft::BondSignature::NIL,
+            });
+            let mut ws = wallet_state.lock().unwrap();
+            // The list shows the last one first.
+            ws.user_txs.push(create);
+            ws.stake_positions_burned = vec![(burned, latest_zats + 2_500_000)];
+        }
         // On the stalled chain the three show each wait: one ready to withdraw, one unstaked
         // after the last final block, and one unstaked too recently for the calendar.
         wallet_state.lock().unwrap().stake_positions_unbonded = if fake_chain == gui::FakeChain::Stalled {

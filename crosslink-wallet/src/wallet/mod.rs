@@ -440,6 +440,22 @@ impl ManualWallet {
         self.chain_tip_h.min(self.sync_h)
     }
 
+    /// Notes that the node has no record of `bond_key`, a bond of ours that no withdrawal the
+    /// wallet has scanned ends. The bond was burned, unless its withdrawal is in a block the
+    /// wallet has yet to scan. So it counts as burned from the second answer on, once the wallet
+    /// has scanned to the tip, which is past every block the first answer could have seen.
+    fn bond_record_missing(&mut self, bond_key: BondKey) {
+        let scanned = self.sync_h >= self.chain_tip_h;
+        match self.missing_bonds.get_mut(&bond_key) {
+            Some(burned) => *burned |= scanned,
+            None => { self.missing_bonds.insert(bond_key, false); }
+        }
+    }
+
+    fn is_burned(&self, bond_key: &BondKey) -> bool {
+        self.missing_bonds.get(bond_key) == Some(&true)
+    }
+
     fn ironwood_values(&self) -> Vec<u64> {
         let sent_nfs: Vec<_> = self.sent_txs.values().flat_map(|sent| sent.o_spends.iter()).collect();
         self.accounts[0].unspent_orchard_notes.iter().map(|note| {
@@ -1405,6 +1421,8 @@ pub struct WalletState {
 
     pub stake_positions_bonded: Vec<(ScanBond, PubKeyID /* target finalizer */, u64 /* latest zats */)>,
     pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // withdrawable; no longer finalizer-targeted
+    /// Bonds a slash burned, each with the last value the wallet saw. In neither list above.
+    pub stake_positions_burned: Vec<(ScanBond, u64)>,
 
     pub filters: FinalizerFilters,
 }
@@ -1974,6 +1992,9 @@ pub struct ManualWallet {
     /// when another wallet holding the bond's key acted on it.
     pub seen_bond_txids: HashMap<BondKey, TxId>,
     pub care_about_bonds: Vec<BondKey>,
+    /// Our bonds that the node last said it has no record of, each true once it counts as burned
+    /// ([ManualWallet::bond_record_missing]).
+    pub missing_bonds: HashMap<BondKey, bool>,
     pub sent_txs: HashMap<TxId, SentTx>,
     /// Includes preparations not yet proved; refreshed from live proposals every wallet round.
     pub reserved_orchard_nfs: Vec<orchard::note::Nullifier>,
@@ -4140,6 +4161,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             seen_bond_values: HashMap::new(),
             seen_bond_txids: HashMap::new(),
             care_about_bonds: Vec::new(),
+            missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
 
@@ -5539,6 +5561,16 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let miner_txs = miner_wallet.txs.clone();
 
             let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs, &genesis_hash);
+            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
+            let ManualWallet { missing_bonds, care_about_bonds, .. } = &mut user_wallet;
+            missing_bonds.retain(|bond_key, _| care_about_bonds.contains(bond_key));
+            let stake_positions_burned: Vec<(ScanBond, u64)> = stake_positions_bonded.iter().map(|(bond, _, zats)| (bond, zats))
+                .chain(stake_positions_unbonded.iter().map(|(bond, zats, _)| (bond, zats)))
+                .filter(|(bond, _)| user_wallet.is_burned(&bond.pk))
+                .map(|(bond, zats)| (bond.clone(), user_wallet.seen_bond_values.get(&bond.pk).copied().unwrap_or(*zats)))
+                .collect();
+            stake_positions_bonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
+            stake_positions_unbonded.retain(|(bond, _, _)| !user_wallet.is_burned(&bond.pk));
             let mut user_staked_funds = 0;
             let mut user_withdrawable_funds = 0;
             for (bond, _finalizer, latest_zats) in &mut stake_positions_bonded {
@@ -5557,7 +5589,6 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     user_withdrawable_funds += *latest_zats;
                 }
             }
-            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
 
             // Publish the latest positions snapshot for the wallet_staking_positions RPC:
             // active bonds grouped by target finalizer, withdrawable bonds as a flat list.
@@ -5652,6 +5683,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             lock.stake_positions_bonded = stake_positions_bonded;
             lock.stake_positions_unbonded = stake_positions_unbonded;
+            lock.stake_positions_burned = stake_positions_burned;
 
             lock.wallets_sync_h = wallets_sync_h.0.into();
             lock.wallets_tip_h = network_tip_h.0.into();
@@ -5709,13 +5741,21 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             faucet_shield_cooldown_instant = Instant::now();
 
             // also inspect bonds
-            for bond_key in &user_wallet.care_about_bonds {
+            for bond_key in &user_wallet.care_about_bonds.clone() {
                 match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
                     Ok(response) => {
                         let info = response.into_inner();
+                        user_wallet.missing_bonds.remove(bond_key);
                         user_wallet.seen_bond_values.insert(*bond_key, info.amount);
                         if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
                             user_wallet.seen_bond_txids.insert(*bond_key, TxId::from_bytes(bond_txid));
+                        }
+                    }
+                    Err(e) if e.code() == tonic::Code::NotFound => {
+                        let was_burned = user_wallet.is_burned(bond_key);
+                        user_wallet.bond_record_missing(*bond_key);
+                        if !was_burned && user_wallet.is_burned(bond_key) {
+                            tracing::warn!(name: "wallet.bond_burned", %bond_key, "a slash burned this bond");
                         }
                     }
                     Err(e) => {
@@ -6583,7 +6623,7 @@ mod tests {
         let wallet = ManualWallet {
             name: "note-position-test", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         (wallet, keys, note, recipient)
@@ -7500,7 +7540,7 @@ mod tests {
         let mut victim = ManualWallet {
             name: "victim", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(FUNDED_TIP), sync_h: BlockHeight(FUNDED_TIP), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![], missing_bonds: HashMap::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(FUNDED_TIP + 1), bond_tx, &mut 0, TxStatus::OnBc).unwrap();

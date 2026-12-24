@@ -1,0 +1,11 @@
+# scene stalled
+# A bond that a slash burned: its row in the history says so first, in place of "Staked", and it
+# is in no list of "Edit Stake".
+expect "Burned by a slash"
+shot burned_bond
+size minspec
+expect "Burned by a slash"
+shot burned_bond_minspec
+size mainline
+click "Edit Stake"
+shot burned_bond_edit_stake

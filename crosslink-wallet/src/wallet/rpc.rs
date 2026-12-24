@@ -179,7 +179,7 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                 .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
                 .collect();
             // zebrad read these from its state; the wallet knows the current roster's.
-            let (roster, chain) = { let ws = ctx.wallet_state.lock().unwrap(); (ws.roster.clone(), ws.chain) };
+            let (roster, chain, burned) = { let ws = ctx.wallet_state.lock().unwrap(); (ws.roster.clone(), ws.chain, ws.stake_positions_burned.clone()) };
             let finalizer_addresses: serde_json::Map<String, Value> = active
                 .keys()
                 .map(|finalizer| {
@@ -196,6 +196,8 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                 "active": active_json,
                 "finalizer_addresses": finalizer_addresses,
                 "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
+                // A bond whose create the wallet has not seen has no value to show.
+                "burned": burned.iter().filter(|(bond, latest_zats)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX).map(position).collect::<Vec<_>>(),
             }))
         }
 

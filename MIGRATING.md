@@ -507,7 +507,7 @@ To convert rewards with a signature made offline:
 3. `crosslink-cold-signer convert` signs, with the hot key version the finalizer last published.
 4. `wallet_staking_action` with `ConvertFinalizerRewardSigned` sends it: the same finalizer address and amount, the `bond_salt` of step 2, the `last_conversion` of step 1, and the signature file's content.
 
-`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
+`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. `dev` adds `burned`, the bonds a slash burned, in the form of `withdrawable`, with the last value the wallet saw. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
 
 ## gRPC (light wallet server)
 
