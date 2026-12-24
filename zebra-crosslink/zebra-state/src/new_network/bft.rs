@@ -4724,6 +4724,9 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("new_network::bft::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("ZEBRA_BFT_HOST_TEST", name)
+            // The current-thread Tokio host runs on the libtest worker. Give
+            // this isolated process the same 16 MiB stack as the node.
+            .env("RUST_MIN_STACK", "16777216")
             .env("TMPDIR", directory.path())
             .output().expect("isolated host test starts");
         let stdout = String::from_utf8_lossy(&output.stdout);
