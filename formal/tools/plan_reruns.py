@@ -7,6 +7,7 @@ design-review links are deliberately not executable dependencies.
 """
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -89,7 +90,27 @@ def plan(properties, reports_dir, head, digest, tier="all"):
     selected = [key for key in order if problems[key] or reasons[key]]
     commands = {key: ["python3", "-B", "formal/tools/verify.py", "--property", key,
                       "--tier", tier, "--strict"] for key in selected}
-    return dict(source_head=head, source_digest=digest, tier=tier,
+    # Statuses are exclusive for a compact overview; all actual problems remain
+    # available per property, including simultaneous failures and stale inputs.
+    categories = {}
+    for key in order:
+        issues = problems[key]
+        if not issues:
+            category = "valid"
+        elif issues == ["missing report"]:
+            category = "missing"
+        elif any(issue.startswith("failed") for issue in issues):
+            category = "failed"
+        elif any(issue in ("unstable run", "wrong revision", "dirty run",
+                           "mismatched input digest") for issue in issues):
+            category = "stale"
+        else:
+            category = "invalid"
+        categories[key] = category
+    counts = Counter(categories.values())
+    summary = {name: counts[name] for name in ("valid", "missing", "failed", "stale", "invalid")}
+    return dict(source_head=head, source_digest=digest, tier=tier, total=len(properties),
+                summary=summary, categories=categories,
                 problems={key: problems[key] for key in order if problems[key]},
                 downstream_of={key: sorted(set(reasons[key])) for key in selected if reasons[key]},
                 selected=selected, commands=commands)
@@ -110,9 +131,13 @@ def main(argv=None):
     parser.add_argument("--reports-dir", type=Path, default=verify.REPORTS)
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
     parser.add_argument("--json", action="store_true", help="emit a machine-readable plan")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="show counts and source identity without individual rerun commands")
     args = parser.parse_args(argv)
     try:
         head, digest = source_identity()
+        if args.summary_only and args.json:
+            raise ValueError("--summary-only cannot be combined with --json")
         if args.show_source:
             if args.source_head or args.source_digest:
                 raise ValueError("--show-source cannot be combined with --source-head/--source-digest")
@@ -136,8 +161,11 @@ def main(argv=None):
         print(json.dumps(result, indent=2))
     else:
         print(f"Source HEAD: {head}\nSource digest: {digest}\nTier: {args.tier}")
+        print(f"Baseline: {result['summary']['valid']}/{result['total']} valid; "
+              + ", ".join(f"{name} {result['summary'][name]}" for name in
+                          ("missing", "failed", "stale", "invalid")))
         print(f"Selected: {len(result['selected'])}/{len(properties)} suites; no suites run")
-        for key in result["selected"]:
+        for key in [] if args.summary_only else result["selected"]:
             issues = result["problems"].get(key, [])
             causes = result["downstream_of"].get(key, [])
             print(f"{key}: {'; '.join(issues) if issues else 'downstream dependency'}"

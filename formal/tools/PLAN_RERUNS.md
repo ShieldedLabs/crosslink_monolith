@@ -8,7 +8,10 @@ python3 -B formal/tools/plan_reruns.py --source-head <40-char-HEAD> --source-dig
 ```
 
 Paste the two values printed by `--show-source`; the planner refuses a different
-checkout or changed inputs. Use `--json` for structured output, `--tier fast`
+checkout or changed inputs. Use `--summary-only` for baseline counts without
+commands (`valid`, `missing`, `failed`, `stale`, `invalid`). These are exclusive
+categories; detailed per-report reasons retain all concurrent problems. Use
+`--json` for structured output, `--tier fast`
 for a fast-tier report set, or `--reports-dir formal/reports/<directory>` to
 inspect a separate report set **within this checkout's reports tree**. The
 planner prints serial `verify.py --property ... --tier ... --strict` commands;

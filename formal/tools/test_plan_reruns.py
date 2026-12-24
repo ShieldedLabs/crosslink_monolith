@@ -46,7 +46,9 @@ class PlannerTests(unittest.TestCase):
             return plan_reruns.plan(self.properties, self.reports, "a" * 40, "b" * 64)
 
     def test_complete_selects_nothing(self):
-        self.assertEqual(self.plan()["selected"], [])
+        result = self.plan()
+        self.assertEqual(result["selected"], [])
+        self.assertEqual(result["summary"], dict(valid=4, missing=0, failed=0, stale=0, invalid=0))
 
     def test_missing_reaches_transitive_dependents_only(self):
         (self.reports / "FC-S001.json").unlink()
@@ -55,6 +57,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(result["problems"], {"FC-S001": ["missing report"]})
         self.assertEqual(result["downstream_of"], {"FC-S002": ["FC-S001"],
                                                    "FC-S006": ["FC-S001"]})
+        self.assertEqual(result["summary"], dict(valid=3, missing=1, failed=0, stale=0, invalid=0))
         self.assertEqual(result["commands"]["FC-S006"], [
             "python3", "-B", "formal/tools/verify.py", "--property", "FC-S006",
             "--tier", "all", "--strict"])
@@ -68,6 +71,7 @@ class PlannerTests(unittest.TestCase):
         self.assertIn("failed check", result["problems"]["FC-S002"])
         self.assertIn("mismatched input digest", result["problems"]["NET-S001"])
         self.assertNotIn("FC-S001", result["selected"])
+        self.assertEqual(result["summary"], dict(valid=2, missing=0, failed=1, stale=1, invalid=0))
 
     def test_wrong_revision_unstable_and_incomplete_checks_fail_closed(self):
         self.report("FC-S002", head="0" * 40, stable=False,
@@ -76,6 +80,12 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(any("missing required checks" in issue for issue in problems))
         self.assertIn("wrong revision", problems)
         self.assertIn("unstable run", problems)
+
+    def test_invalid_report_is_distinct_from_failed_and_stale(self):
+        (self.reports / "FC-S001.json").write_text("{")
+        result = self.plan()
+        self.assertEqual(result["categories"]["FC-S001"], "invalid")
+        self.assertEqual(result["summary"], dict(valid=3, missing=0, failed=0, stale=0, invalid=1))
 
     def test_symlink_file_and_directory_are_rejected_without_reading(self):
         (self.reports / "FC-S001.json").unlink()
@@ -131,7 +141,10 @@ class CLITests(unittest.TestCase):
              patch.object(verify, "registry", return_value={"NET-S001": {"id": "NET-S001"}}), \
              patch.object(plan_reruns, "safe_reports_dir", return_value=Path("/tmp")), \
              patch.object(plan_reruns, "plan", return_value={"selected": [], "commands": {},
-                                                              "problems": {}, "downstream_of": []}), \
+                                                              "problems": {}, "downstream_of": {},
+                                                              "summary": {"valid": 1, "missing": 0,
+                                                                          "failed": 0, "stale": 0,
+                                                                          "invalid": 0}, "total": 1}), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             try:
                 code = plan_reruns.main(args)
@@ -144,6 +157,11 @@ class CLITests(unittest.TestCase):
         code, output, _ = self.run_main(args)
         self.assertEqual(code, 0)
         self.assertIn("Selected: 0/1", output)
+        self.assertIn("Baseline: 1/1 valid", output)
+        code, output, _ = self.run_main([*args, "--summary-only"])
+        self.assertEqual(code, 0)
+        self.assertIn("Baseline: 1/1 valid", output)
+        self.assertNotIn("--property", output)
         code, output, _ = self.run_main([*args, "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(output)["selected"], [])
