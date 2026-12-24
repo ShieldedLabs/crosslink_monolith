@@ -66,12 +66,31 @@ def check_pair():
     reject([*early[:-1], delayed], "Delaying the slash fork")
 
 
+def check_tied_cutoff():
+    # The node fixture adds rank stakes to keep signer order stable under
+    # reward rounding. Exercise equal stakes separately, not as a node trace.
+    # See zebra-state's a_tie_at_the_roster_cap_seats_the_larger_identity.
+    a, b, c, d, block, tfc = (digit * 64 for digit in "123456")
+    stakes = f"{a}:10,{b}:10,{c}:10,{d}:10"
+    order = f"{d}:10,{c}:10,{b}:10,{a}:10"
+    active = f"{d}:10,{c}:10"
+    raw = (f"BftRoster 4\nBlock {block} 9 {stakes} -\n"
+           f"Decision 0 {tfc} {block} {stakes} - {stakes} - {order} "
+           f"{a},{b},{c},{d} 2 {active} -\nLive 1 0 {active}\n")
+    snapshot = f"BftSnapshot 1\nApplied 0 {tfc} {block} {block} {tfc} {block}\n"
+    row, = roster_rows(raw, snapshot)
+    expect(check_rows([row]), "Synthetic four-way tie at cap two", states=1)
+    ranked = row["ranked"]
+    flipped = [ranked[0], ranked[2], ranked[1], ranked[3]]
+    reject([dict(row, ranked=flipped, active=flipped[:2], installed=[flipped[:2]])], "Wrong tie winner")
+
+
 def check_frozen():
     rows, events, raw = capture("voting_roster_frozen_while_pow_advances")
     row, = rows
     ranked = row["ranked"]
-    if row["cap"] != 2 or len(ranked) != 4 or len({m[1] for m in ranked}) != 1:
-        raise ValueError("expected a tie across the cutoff")
+    if row["cap"] != 2 or len(ranked) != 4 or len({m[1] for m in ranked}) != 4:
+        raise ValueError("expected four distinct rank stakes competing for two seats")
     tip = events[-1]["best"][-1]
     lines = raw.splitlines()
     live = [i for i, line in enumerate(lines) if line.startswith("Live 1 ")]
@@ -79,12 +98,15 @@ def check_frozen():
     if not live or not live[0] < later < live[-1]:
         raise ValueError("no live engine observations on both sides of the new bond")
     balances = aggregate(*lines[later].split()[3:])
-    newcomer = max(balances, key=lambda m: m[1])
-    if newcomer[0] in row["keys"] or len(balances) <= len(ranked):
+    incumbents = set(row["keys"])
+    if len(balances) != 5 or not incumbents.issubset(dict(balances)):
+        raise ValueError("expected the four incumbents and one new finalizer")
+    newcomer, = [m for m in balances if m[0] not in incumbents]
+    if newcomer[1] <= max(power for key, power in balances if key in incumbents):
         raise ValueError("the new finalizer must outrank the frozen roster on the best chain")
 
     flipped = [ranked[0], ranked[2], ranked[1], ranked[3]]
-    reject([dict(row, ranked=flipped, active=flipped[:2], installed=[flipped[:2]])], "Wrong tie winner")
+    reject([dict(row, ranked=flipped, active=flipped[:2], installed=[flipped[:2]])], "Wrong stake winner")
     reject([dict(row, active=ranked, installed=[ranked])], "Ignoring the roster cap")
     reject([dict(row, installed=[*row["installed"][:-1], [newcomer, ranked[0]]])],
            "Changing the engine roster during a stall")
@@ -122,5 +144,6 @@ if __name__ == "__main__":
         models()
     if args.node or args.node_only:
         check_pair()
+        check_tied_cutoff()
         check_frozen()
         check_decisions()

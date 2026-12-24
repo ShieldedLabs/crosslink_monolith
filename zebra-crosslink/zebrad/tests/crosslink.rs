@@ -6041,7 +6041,9 @@ fn bft_rounds_scene_with(
     bft_rounds_scene_with_prefunded_coins(tf, node_proposes, last_loaded, params, txs_at, false)
 }
 
-/// Optionally keep four early, one-note coinbases for a test's bonds after BFT activation.
+const FROZEN_ROSTER_BONDS: usize = 8;
+
+/// Optionally mine early, one-note coinbases for the frozen roster's late challenger.
 fn bft_rounds_scene_with_prefunded_coins(
     tf: &mut TF,
     node_proposes: &[bool],
@@ -6100,23 +6102,13 @@ fn bft_rounds_scene_with_prefunded_coins(
                 .flat_map(move |power| (0..stake / power % 10).map(move |_| (finalizer, power)))
         })
         .collect();
-    let setup_blocks = if prefund_late_bonds { 4 } else { 3 };
-    for _ in 0..setup_blocks {
-        let block = if prefund_late_bonds {
-            gen.next_coin_block(1)
-        } else {
-            gen.next_block(&miner)
-        };
-        tf.push_instr_load_pow(&block, 0);
+    for _ in 0..3 {
+        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
     tf.push_instr_load_pow(&gen.next_coin_block(members.len()), 0);
-    // Leave the first four early notes unspent when this scene funds late newcomer bonds.
-    let initial_bond_coins = if prefund_late_bonds {
-        &gen.ironwood.unspent()[4..]
-    } else {
-        gen.ironwood.unspent()
-    };
-    let bonds: Vec<Arc<Transaction>> = initial_bond_coins
+    let bonds: Vec<Arc<Transaction>> = gen
+        .ironwood
+        .unspent()
         .iter()
         .zip(members)
         .enumerate()
@@ -6130,7 +6122,12 @@ fn bft_rounds_scene_with_prefunded_coins(
     let mut pow = Vec::new();
     while height(&gen) < BFT_ROUNDS_ACTIVATION {
         let txs = txs_at(height(&gen) + 1, gen.next_upgrade(), &finalizers);
-        let block = gen.next_block_with_txs(&miner, &txs);
+        let block = if prefund_late_bonds && pow.len() < FROZEN_ROSTER_BONDS {
+            assert!(txs.is_empty());
+            gen.next_coin_block(1)
+        } else {
+            gen.next_block_with_txs(&miner, &txs)
+        };
         if height(&gen) <= last_loaded {
             tf.push_instr_load_pow(&block, 0);
         }
@@ -6211,8 +6208,8 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
         ..BFT_ROUNDS_PARAMETERS
     };
     let mut tf = TF::new(&params);
-    // Keep four early, full-reward notes: the scene's split coinbase notes cannot fund
-    // four 1-ZEC bonds, and new coinbases after activation have a smaller subsidy.
+    // The incumbent stakes accrue rewards until activation. Eight 1-ZEC bonds
+    // put the newcomer above even the largest incumbent at the new PoW tip.
     let mut scene = bft_rounds_scene_with_prefunded_coins(
         &mut tf,
         &[],
@@ -6231,7 +6228,8 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
         tf.push_instr_load_pow(&scene.gen.next_block(&scene.miner), 0);
     }
     let newcomer = fixture_finalizer(b"after-roster-cut");
-    let bonds: Vec<_> = bond_coins(&mut tf, &mut scene.gen, 4)
+    assert_eq!(scene.gen.ironwood.unspent().len(), FROZEN_ROSTER_BONDS);
+    let bonds: Vec<_> = scene.gen.ironwood.unspent()
         .iter().enumerate().map(|(i, coin)| staking_tx_create_bond_funded(
             &scene.gen, format!("late-stake-{i}").as_bytes(), newcomer, 100_000_000, coin,
         )).collect();
