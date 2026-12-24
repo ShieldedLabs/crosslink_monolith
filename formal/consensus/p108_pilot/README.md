@@ -50,7 +50,8 @@ it must not become a protocol requirement merely because the current engine emit
 - Independent model exploration checks reference invariants. This checks the reference,
   not the implementation. Differential tests provide the separate implementation comparison.
 - Buffered failure tests decode actual installed backend bytes and observe signing and
-  publication through the real interfaces. They cover retained and applied write errors,
+  publication through the real interfaces. A non-nil precommit requires the retained body's
+  configured digest to match its value. The tests cover retained and applied write errors,
   uncertain signer results and recovery from the surviving backend.
 - Negative controls remove or change required votes, locks, certificates, persistence
   barriers and outputs. Missing callback replies or trace records are inconclusive.

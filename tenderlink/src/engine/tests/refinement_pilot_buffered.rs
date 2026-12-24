@@ -73,6 +73,11 @@ fn image(s: &impl Storage) -> Option<Image> {
                 signers,
             }
         }),
+        body: d.vc.map(|vc| {
+            s.config()
+                .expect("configured retained body")
+                .body_id(s.body(vc.proposal.index))
+        }),
         intent: d.intents[2].map(choice),
         own: s
             .own(VoteKind::Precommit)

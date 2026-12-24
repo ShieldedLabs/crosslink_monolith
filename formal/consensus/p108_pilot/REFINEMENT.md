@@ -85,6 +85,10 @@ certificate rows, and checks strict quorum with independent arithmetic. Installe
 intent must match lock, valid value and certificate. Nil intent can be installed while the
 descriptor still says prevote; successful publication requires the subsequent phase update.
 This intermediate state must not be rejected merely because endpoint phases differ.
+For a non-nil precommit, the observer hashes the actual body bytes in the certified
+slot of the decoded durable replacement and requires that digest to equal the signed value.
+Missing or mismatched retained bodies are separate negative controls. This checks the
+local precommit boundary, not later network availability or historical serving.
 
 The observer checks a successful intent flush before signing and an installed exact signed
 vote before sending. Failed writes may retain old bytes or apply the complete replacement

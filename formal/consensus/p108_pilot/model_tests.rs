@@ -189,6 +189,7 @@ mod pending_effect_controls {
                     value: [1; 32],
                     signers: vec![0, 1, 3],
                 }),
+                body: Some([1; 32]),
                 intent: Some(vote),
                 own: None,
             },
@@ -273,6 +274,22 @@ mod pending_effect_controls {
                 })],
                 Some(vote),
                 "value intent without matching lock and evidence",
+            ),
+            (
+                vec![Event::Installed(Image {
+                    body: Some([2; 32]),
+                    ..intent.clone()
+                })],
+                Some(vote),
+                "value intent without retained body",
+            ),
+            (
+                vec![Event::Installed(Image {
+                    body: None,
+                    ..intent.clone()
+                })],
+                Some(vote),
+                "value intent without retained body",
             ),
             (
                 vec![Event::Installed(intent.clone())],
@@ -366,6 +383,7 @@ mod stronger_effect_controls {
                     value: [1; 32],
                     signers: vec![0, 1, 3],
                 }),
+                body: Some([1; 32]),
                 intent: Some(choice),
                 own: None,
             },
@@ -491,6 +509,7 @@ mod stronger_effect_controls {
             lock: None,
             valid: None,
             certificate: None,
+            body: None,
             intent: Some(choice),
             own: None,
         };

@@ -4323,10 +4323,16 @@ on a best-effort basis. If the required body is missing or corrupt after restart
 signing restrictions and locks, suspend operations that depend on it, recover from peers
 and verify its exact commitment before resuming."""
 limitation = """
-Agreed requirements pending implementation and verification. Release of undecided bodies
-across arbitrarily many rounds with no decision remains bookmarked."""
+The P-108 buffered observer checks that a durable non-nil precommit intent retains body
+bytes with the committed digest in selected local scenarios. It does not establish ongoing
+serving, recovery availability or general production runtime coverage. Release of undecided
+bodies across arbitrarily many rounds with no decision remains bookmarked."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
+
+[candidate.artifacts]
+"Pending precommit body condition" = "formal/consensus/p108_pilot/effects.rs"
+"Durable body observer" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
 
 [[candidate]]
 id = "P-089"

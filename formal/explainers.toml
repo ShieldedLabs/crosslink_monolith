@@ -683,6 +683,9 @@ decided bodies while active consensus keeps reserved capacity. Active finalizers
 get guaranteed service opportunities for undecided bodies and other peers get
 best-effort service. After losing a body on restart, keep locks and signing
 restrictions, suspend dependent operations and verify the recovered commitment.
+The pending-effect observer now hashes the body in each tested durable image
+before non-nil precommit signing and rejects a missing or mismatched body.
+This checks a local boundary, not eventual body retrieval or serving.
 Discarding an undecided body across many rounds remains an open decision."""
 
 [P-089]
@@ -1046,7 +1049,8 @@ host replies, persistence outcomes and randomness. Compare consensus state and
 ordered effects after every step, with canonical bytes compared exactly. Ending
 at the same tip would miss an extra vote signed on the way. A fixed Tenderlink
 component script now matches byte for byte in two probe-off runs and a probe-on
-run, and round-trips each encoded frame. It covers one synthetic-key scenario.
+run, even when the trace files cannot open, and round-trips each encoded frame.
+It covers one synthetic-key scenario.
 Production replay should be opt-in, disconnected from the live network and free
 of private keys or secrets. That complete facility remains open."""
 python = '''
@@ -1065,10 +1069,11 @@ step. Check intermediate safety, crash points, actual effects and the final stat
 so a correct endpoint cannot hide an unsafe intermediate action. Extend executable
 reference models one transition at a time toward the full specification. The
 candidate voting reference and pending-effect automaton now check selected
-real-engine transitions, installed signing intents and restart images. The
-reference treats an exact signed header as an identity of its own: a host's
-validity answer for one header cannot silently carry to another header with
-the same value. Full admission and decision refinement remains open."""
+real-engine transitions, installed signing intents, the retained body's digest
+and restart images. The reference treats an exact signed header as an identity
+of its own: a host's validity answer for one header cannot silently carry to another with
+the same value. The candidate does not yet tag validity replies by acquisition
+generation. Full admission and decision refinement remains open."""
 
 [P-109]
 next = "P-110"
