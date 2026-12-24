@@ -68,7 +68,7 @@ the encoding and the commitment.
 
 Each chain depends on the other, so validation has a serial dependency in both directions.
 
-- A proof-of-work block that cites a TFC the node has not received cannot be judged until the TFC
+- A proof-of-work block that cites a TFC the node has not received cannot be accepted until the TFC
   arrives. A node resolves the citation only against the decided TFCs it holds, and a decided TFC
   is final in its own context, so every TFC a node accepts is final.
 - A finalizer cannot vote on a proposal until it holds the proposal's snapshot and that block's
@@ -83,10 +83,11 @@ order, each after the proof-of-work blocks up to its snapshot, meets every depen
 ### Not yet determinable
 
 Besides valid and invalid, a TFC or a block can be not yet determinable: the node lacks data that a
-rule needs, and takes no position until it arrives. A peer can cite a hash for which nothing exists,
-so waiting is never an obligation. The node holds the item without judging it and judges again when
-the data arrives, and it may drop an item it cannot yet judge without prejudice. Once the data is
-held the outcome is final for good, because the data is fixed by the bytes of the blocks.
+rule needs, and no rule it can already evaluate refuses the item. A peer can cite a hash for which
+nothing exists, so waiting is never an obligation. The node holds the item, neither accepting nor
+refusing it, and judges again when the data arrives, and it may drop such an item without prejudice.
+Once the data is held the outcome is final for good, because the data is fixed by the bytes of the
+blocks.
 
 The order of checks bounds what an adversary can cost a validator. The rules that read only the
 bytes of a TFC come first, including the proof of work of each carried header, which costs one hash

@@ -398,10 +398,12 @@ A higher target on a sibling branch fails both checks. C1 compares TFC identitie
 when two TFCs have the same snapshot. C4 compares snapshots, excluding the confirmation
 headers above them.
 
-The [node scenario](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2209) validates two
+The [node scenario](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2343) validates two
 siblings, decides one and attempts to cite the other. Zebra resolves pointers against
 one append-only chain. Rank orders its members, but tells us nothing about an unknown
-sibling. The commitment check holds that citation pending before the gate.
+sibling. The commitment check refuses that citation before the gate: the sibling has the
+cited height of the parent's TFC, so the leaf its pointer makes cannot extend the parent's
+history whichever TFC arrives. A citation of the next, undecided TFC is held pending there.
 [Synthetic histories](traces/test_ancestry.py) exercise both branches as known targets
 and reject a switch between them.
 
@@ -420,13 +422,14 @@ Decide tfc parentTFC snapshot
 
 A dash denotes absence. A question mark denotes an unavailable parent header at a deferred
 gate. The harness checks `Accept`, `Reject` and `Defer` against the submitted instructions.
-The commitment check precedes the ancestry gate: in this scenario the two invalid
-pointer histories are rejected there, and the unresolved sibling is held pending
-there, so none produces a `Gate` row. The contract requires ordered, hash-matched
-commitment rejection messages for both invalid blocks and a passing, completed
-harness instruction for the pending block; it still matches every positive gate,
-TFC check and publication. The pending outcome is **not** a gate observation, and
-this capture cannot show how that sibling would be judged at the later gate.
+The commitment check precedes the ancestry gate: in this scenario the three invalid
+pointer histories, a regressed citation, a cleared one and the sibling's, are rejected
+there, and the citation of the undecided TFC is held pending there, so none produces a
+`Gate` row. The contract requires ordered, hash-matched commitment rejection messages
+for the three invalid blocks and a passing, completed harness instruction for the
+pending block; it still matches every positive gate, TFC check and publication. The
+pending outcome is **not** a gate observation, and this capture cannot show how the
+pending block would be judged at the later gate.
 TLC checks successful validations and publications. An absent rejection without
 independent pre-gate evidence cannot establish that the node saw an invalid candidate.
 

@@ -26,8 +26,8 @@ Decide {K0} {J0} {A0}
 
 # Contract fixtures specify the harness instructions independently of the
 # recorded rows. G branches to A-B-C and D-E; H-J-K-L is the decided TFC path.
-G, A, B, C, D, E, F, I, O, P, Q, Z, H, J, K, R, T, U, M, L = (
-    f"{i + 20:064x}" for i in range(20)
+G, A, B, C, D, E, F, I, O, P, Q, Z, H, J, K, R, T, U, M, L, S = (
+    f"{i + 20:064x}" for i in range(21)
 )
 CONTRACT_TRACE = f"""Ancestry 1
 Gate {A} {G} - - Accept
@@ -82,11 +82,17 @@ INSTRUCTION_LOG = "\n".join([
     f"  P  LOAD_POW (6 - {Z}, parent: {O}) [ SHOULD_DEFER ]",
     "Test done, shutting down",
 ]) + "\n"
+# A node that refuses before the gate also refuses S, which cites the unknown
+# sibling M, and holds Z, which cites an undecided TFC, pending.
+PRE_GATE_LOG = INSTRUCTION_LOG.replace(
+    f"  P  LOAD_POW (6 - {Z}, parent: {O}) [ SHOULD_DEFER ]",
+    f"  P  LOAD_POW (6 - {S}, parent: {O}) [ SHOULD_FAIL ]\n"
+    f"  P  LOAD_POW (6 - {Z}, parent: {O}) [ SHOULD_DEFER ]")
 EARLY_REJECTIONS = "\n".join(
     f"ts=2026-12-24T03:00:00Z level=WARN event=block.rejected "
     f"target=zebra_state::new_network height=6 hash={child} phase=commitment "
     "reason=InvalidBlockCommitment(InvalidPointerHistory)"
-    for child in (P, Q)
+    for child in (P, Q, S)
 ) + "\n"
 
 
@@ -101,13 +107,26 @@ class ContractTests(unittest.TestCase):
             CONTRACT_TRACE + NEGATIVE_GATES, INSTRUCTION_LOG))
 
     def test_pre_gate_commitment_verdicts(self):
-        self.assertIn("two pre-gate commitment rejections", self.check(
-            CONTRACT_TRACE, EARLY_REJECTIONS + INSTRUCTION_LOG))
+        self.assertIn("three pre-gate commitment rejections", self.check(
+            CONTRACT_TRACE, EARLY_REJECTIONS + PRE_GATE_LOG))
 
     def test_missing_pre_gate_evidence(self):
-        log = EARLY_REJECTIONS + INSTRUCTION_LOG
+        log = EARLY_REJECTIONS + PRE_GATE_LOG
+        sibling_rejection = EARLY_REJECTIONS.splitlines()[2] + "\n"
         for index, mutated in enumerate((
             log.replace(EARLY_REJECTIONS.splitlines()[0] + "\n", ""),
+            # The sibling citation held pending, or never submitted, is not this suffix.
+            log.replace(sibling_rejection, ""),
+            log.replace(sibling_rejection, "").replace(
+                f"{S}, parent: {O}) [ SHOULD_FAIL ]", f"{S}, parent: {O}) [ SHOULD_DEFER ]"),
+            log.replace(sibling_rejection, "").replace(
+                f"  P  LOAD_POW (6 - {S}, parent: {O}) [ SHOULD_FAIL ]\n", ""),
+            EARLY_REJECTIONS.replace(sibling_rejection, "") + INSTRUCTION_LOG,
+            log.replace(f"hash={S}", f"hash={Q}"),
+            log.replace(f"LOAD_POW (6 - {S}, parent: {O})", f"LOAD_POW (6 - {S}, parent: {I})"),
+            log.replace(f"height=6 hash={S}", f"height=7 hash={S}").replace(
+                f"LOAD_POW (6 - {S}", f"LOAD_POW (7 - {S}"),
+            log.replace(S, Z),
             log.replace(f"hash={P}", f"hash={Z}"),
             log.replace(f"height=6 hash={P}", f"height=7 hash={P}"),
             log.replace(f"hash={P}", f"hash={Q}"),
@@ -133,12 +152,12 @@ class ContractTests(unittest.TestCase):
             CONTRACT_TRACE + f"Gate {Z} {O} {L} {M} Defer\n",
         ):
             with self.subTest(mutated=mutated), self.assertRaises(ValueError):
-                self.check(mutated, EARLY_REJECTIONS + INSTRUCTION_LOG)
+                self.check(mutated, EARLY_REJECTIONS + PRE_GATE_LOG)
         with self.assertRaises(ValueError):
             self.check(CONTRACT_TRACE + NEGATIVE_GATES.replace(
                 f"Gate {P} {O} {L} {K} Reject", f"Gate {P} {O} {L} - Reject"), INSTRUCTION_LOG)
         with self.assertRaises(ValueError):
-            self.check(CONTRACT_TRACE, (EARLY_REJECTIONS + INSTRUCTION_LOG).replace(
+            self.check(CONTRACT_TRACE, (EARLY_REJECTIONS + PRE_GATE_LOG).replace(
                 f"{P}, parent: {O})", f"{P}, parent: {D})"))
 
 

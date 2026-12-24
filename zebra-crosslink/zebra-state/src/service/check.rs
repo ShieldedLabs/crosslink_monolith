@@ -138,6 +138,10 @@ pub(crate) fn block_is_valid_for_recent_chain(
 pub(super) enum PointerSource<'a> {
     Live(&'a crate::new_network::bft::BftChain),
     Backup(block::fat_pointer_history::Leaf),
+    /// The pointer's own bytes, without the TFC it cites. A history built this way only refuses
+    /// a block early, by a mismatch that `Live` would find too, whichever TFC arrives; it never
+    /// admits one.
+    Unchecked,
 }
 
 /// Advance only the candidate's own prefix. Missing local evidence must be
@@ -178,6 +182,10 @@ pub(super) fn pow_history(
                 }
                 leaf
             }
+            // `BftChain::history_leaf` checks the pointer against its TFC and roster, then
+            // returns this same leaf or nothing.
+            PointerSource::Unchecked => block::fat_pointer_history::Leaf::from_pointer(pointer)
+                .ok_or(InvalidPointerHistory)?,
         })
     };
     if history.last() != leaf.as_ref() {
@@ -223,6 +231,27 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
     network: &Network,
     history_tree: &HistoryTree,
     pointer_history: &block::fat_pointer_history::History,
+) -> Result<(), ValidateContextError> {
+    block_commitment_check(block, network, history_tree, pointer_history, true)
+}
+
+/// [`block_commitment_is_valid_for_chain_history`] without the citation trace, for a pointer
+/// history that is not yet the block's: one built from [`PointerSource::Unchecked`].
+pub(crate) fn block_commitment_matches_unrecorded(
+    block: Arc<Block>,
+    network: &Network,
+    history_tree: &HistoryTree,
+    pointer_history: &block::fat_pointer_history::History,
+) -> Result<(), ValidateContextError> {
+    block_commitment_check(block, network, history_tree, pointer_history, false)
+}
+
+fn block_commitment_check(
+    block: Arc<Block>,
+    network: &Network,
+    history_tree: &HistoryTree,
+    pointer_history: &block::fat_pointer_history::History,
+    record: bool,
 ) -> Result<(), ValidateContextError> {
     fat_pointer_is_null_where_unbindable(&block, network)?;
     let commitment = block.commitment(network)?;
@@ -306,21 +335,23 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
             );
 
             if actual_hash_block_commitments == hash_block_commitments {
-                network_trace::citation::history(|| {
-                    use crate::new_network::fin::{trace_certificate, trace_history};
-                    format!(
-                        "PoW {} {} {} {} {} {} {} {}",
-                        height.0, block.hash(), block.header.previous_block_hash,
-                        trace_certificate(&block.fat_pointer_to_tfc), trace_history(pointer_history),
-                        hex::encode(<[u8; 32]>::from(history_tree_root)),
-                        hex::encode(<[u8; 32]>::from(auth_data_root)),
-                        hex::encode(block.header.commitment_bytes.0),
-                    )
-                });
-                network_trace::citation::record(|| {
-                    let pointer = crate::new_network::fin::pointer_id(&block.fat_pointer_to_tfc);
-                    format!("Bound {} {} {} {pointer}", height.0, block.hash(), block.header.previous_block_hash)
-                });
+                if record {
+                    network_trace::citation::history(|| {
+                        use crate::new_network::fin::{trace_certificate, trace_history};
+                        format!(
+                            "PoW {} {} {} {} {} {} {} {}",
+                            height.0, block.hash(), block.header.previous_block_hash,
+                            trace_certificate(&block.fat_pointer_to_tfc), trace_history(pointer_history),
+                            hex::encode(<[u8; 32]>::from(history_tree_root)),
+                            hex::encode(<[u8; 32]>::from(auth_data_root)),
+                            hex::encode(block.header.commitment_bytes.0),
+                        )
+                    });
+                    network_trace::citation::record(|| {
+                        let pointer = crate::new_network::fin::pointer_id(&block.fat_pointer_to_tfc);
+                        format!("Bound {} {} {} {pointer}", height.0, block.hash(), block.header.previous_block_hash)
+                    });
+                }
                 Ok(())
             } else {
                 Err(ValidateContextError::InvalidBlockCommitment(
