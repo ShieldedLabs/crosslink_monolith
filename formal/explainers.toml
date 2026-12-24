@@ -814,7 +814,23 @@ On restart, the PoW frontier must match the branch's count, root and last
 certificate. The initial empty genesis frontier has no earlier PoW observation;
 the checker accepts it only for the independently supplied genesis hash. Unknown
 restore points remain rejected. The unmodified capture must pass before any
-mutation control runs, so an unrelated rejection cannot validate a broken control."""
+mutation control runs, so an unrelated rejection cannot validate a broken control.
+
+Correct roots alone do not establish valid transitions. On a single PoW branch,
+a changed certificate must advance its cited height. A null citation cannot erase
+an earlier certificate. A BFT successor must append its immediate predecessor,
+with consecutive predecessor heights. Controls recompute consistent hashes around
+invalid transitions to check that the checker enforces these rules too. Production
+Rust already enforces the extension order; this closes a gap in independent trace
+checking.
+
+A valid prefix is not a complete scenario. The node wrapper separately requires
+the relevant sibling, successor, restart, resumed-descendant, skip and repeat
+observations. Missing witnesses are incomplete evidence. These guards catch the
+demonstrated truncation but do not prove complete instrumentation. The first
+unrecorded ancestors are assumed empty because commitment tracing begins after
+the regtest chain-history activation block; independently establishing that
+boundary remains part of P-110."""
 example = """
              A cites TFC 1 with signers X
 parent ──────┤
