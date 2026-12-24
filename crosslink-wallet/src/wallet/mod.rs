@@ -121,6 +121,7 @@ fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, 
 type StakingReplyTx = tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>;
 type SendReplyTx = tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>;
 type MergeReplyTx = tokio::sync::oneshot::Sender<Result<String, String>>;
+type PrepareConversionReplyTx = tokio::sync::oneshot::Sender<Result<(BondKey, BondSalt), String>>;
 
 /// What the wallet's JSON-RPC server and the wallet engine share: one slot per explicit action
 /// (taken by the engine when it is free to build it, answered on the oneshot), and snapshots
@@ -130,6 +131,8 @@ pub struct WalletRpcState {
     pub staking: Mutex<Option<(StakingActionRequest, StakingReplyTx)>>,
     pub basic_send: Mutex<Option<(u64, String, SendReplyTx)>>,
     pub merge_notes: Mutex<Option<MergeReplyTx>>,
+    /// The address of the finalizer whose rewards are to be converted, and the amount.
+    pub prepare_conversion: Mutex<Option<(String, u64, PrepareConversionReplyTx)>>,
     pub staking_positions: Mutex<zcash_primitives::bft::WalletStakingPositions>,
     pub spendable_funds: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>>,
     pub ufvk: Mutex<Option<String>>,
@@ -157,6 +160,9 @@ impl WalletRpcState {
     pub fn stage_merge_notes(&self, reply: MergeReplyTx) -> Result<(), MergeReplyTx> {
         Self::stage(&self.merge_notes, reply, |tx| tx.is_closed())
     }
+    pub fn stage_prepare_conversion(&self, finalizer: String, amount_zats: u64, reply: PrepareConversionReplyTx) -> Result<(), (String, u64, PrepareConversionReplyTx)> {
+        Self::stage(&self.prepare_conversion, (finalizer, amount_zats, reply), |(_, _, tx)| tx.is_closed())
+    }
 
     fn take_staking(&self) -> Option<(StakingActionRequest, StakingReplyTx)> {
         self.staking.lock().unwrap().take().filter(|(_, tx)| !tx.is_closed())
@@ -166,6 +172,9 @@ impl WalletRpcState {
     }
     fn take_merge_notes(&self) -> Option<MergeReplyTx> {
         self.merge_notes.lock().unwrap().take().filter(|tx| !tx.is_closed())
+    }
+    fn take_prepare_conversion(&self) -> Option<(String, u64, PrepareConversionReplyTx)> {
+        self.prepare_conversion.lock().unwrap().take().filter(|(_, _, tx)| !tx.is_closed())
     }
     fn publish_staking_positions(&self, positions: zcash_primitives::bft::WalletStakingPositions) {
         *self.staking_positions.lock().unwrap() = positions;
@@ -1649,6 +1658,13 @@ fn bond_key_of(usk: &UnifiedSpendingKey) -> Result<&BondSpendingKey, String> {
     usk.bond().ok_or_else(|| "This wallet's spending key has no bond key.".to_string())
 }
 
+/// The key of the bond that converts `amount_zats` of `finalizer`'s rewards under `bond_salt`.
+fn conversion_bond_key(usk: &UnifiedSpendingKey, finalizer: PubKeyID, amount_zats: u64, bond_salt: &BondSalt) -> Result<(SigningKey, BondKey), String> {
+    let signing_key = bond_key_of(usk)?.derive_signing_key(&finalizer.0, amount_zats, bond_salt);
+    let bond_key = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+    Ok((signing_key, bond_key))
+}
+
 fn transparent_keys_from_usk(usk: &UnifiedSpendingKey, index: u32) -> Option<(secp256k1::PublicKey, secp256k1::SecretKey)> {
     let transparent = usk.transparent()?;
     let account_pubkey = transparent.to_account_pubkey();
@@ -2646,24 +2662,32 @@ impl ManualWallet {
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
-    /// targeting that same finalizer. The finalizer's node signs: the conversion carries
-    /// the finalizer's authorization over (bond key, amount), by its current hot key. The bond key is derived exactly like a Create's so
-    /// `bond_signing_key` recovers it later from the mined action.
+    /// targeting that same finalizer, whose node signs the authorization.
     pub fn convert_finalizer_reward_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer_key: &dyn FinalizerSigner,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
         let finalizer = finalizer_key.finalizer()?;
+        self.convert_authorized_finalizer_reward_using_ironwood(network, tx, client, src_usk, orchard_tree, amount_zats, finalizer,
+            BondSalt(os_random_bytes()), |bond_key| finalizer_key.sign_reward_conversion(bond_key, amount_zats))
+    }
 
-        let bond_salt = BondSalt(os_random_bytes());
-        let signing_key = bond_key_of(src_usk)?.derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
-        let unique_pubkey = BondKey(<[u8; 32]>::from(
-            zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+    /// Moves `amount_zats` of `finalizer`'s earned commission into a new bond we own, targeting
+    /// that same finalizer. `authorize` gives the finalizer's last conversion and its hot key's
+    /// signature for the bond key it is passed. The bond key is derived exactly like a Create's so
+    /// `bond_signing_key` recovers it later from the mined action.
+    pub fn convert_authorized_finalizer_reward_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer: bft::PubKeyID,
+        bond_salt: BondSalt, authorize: impl FnOnce(&BondKey) -> Result<(TxId, bft::scheme::TaggedSignature), String>,
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
+        let (signing_key, unique_pubkey) = conversion_bond_key(src_usk, finalizer, amount_zats, &bond_salt)?;
         // Consensus checks the signature against the finalizer's current hot key and last
         // conversion, which only the chain knows.
-        let (last_conversion, finalizer_signature) = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
+        let (last_conversion, finalizer_signature) = authorize(&unique_pubkey)?;
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
@@ -5727,6 +5751,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
         }
 
+        if let Some((finalizer, amount_zats, sender)) = rpc_state.take_prepare_conversion() {
+            let bond_salt = BondSalt(os_random_bytes());
+            let _ = sender.send(decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer|
+                conversion_bond_key(&user_usk, finalizer.identity(&node_chain.id), amount_zats, &bond_salt)).map(|(_, bond_key)| (bond_key, bond_salt)));
+        }
+
         if rpc_stake.is_none() && !proposed_user_shield.is_in_progress() {
             let staged_action = rpc_state.take_staking();
             if let Some((request, sender)) = staged_action {
@@ -5748,6 +5778,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             None => Err(NO_FINALIZER_SIGNER.to_string()),
                         }
                     }
+                    StakingActionRequest::ConvertFinalizerRewardSigned{ amount_zats, finalizer, bond_salt, last_conversion, finalizer_signature } =>
+                        decode_finalizer_address(&finalizer, &node_chain).and_then(|finalizer| {
+                            let signature = hex::decode(finalizer_signature.trim()).ok()
+                                .and_then(|bytes| bft::scheme::TaggedSignature::from_bytes(&bytes))
+                                .ok_or_else(|| "finalizer_signature is no tagged signature in hex.".to_string())?;
+                            user_wallet.convert_authorized_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats,
+                                finalizer.identity(&node_chain.id), bond_salt, |_| Ok((last_conversion, signature)))
+                        }),
                     StakingActionRequest::PublishHotKey{ key_version } => {
                         match &finalizer_signer {
                             Some(signer) => user_wallet.publish_hot_key_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, key_version, signer.as_ref()),

@@ -1,7 +1,7 @@
 [package]
 name = "crosslink-cold-signer"
 version = "0.0.0"
-description = "Signs Crosslink cold sign requests with a finalizer's BLINCS cold key, offline: reads a request file, writes a response file. No node or network code."
+description = "Signs offline for a Crosslink finalizer: cold sign requests with its BLINCS cold key, and conversions of its rewards with its hot key. No node or network code."
 publish = false
 edition.workspace = true
 rust-version.workspace = true

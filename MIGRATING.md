@@ -431,7 +431,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 
 | Method | Old | New | What to do |
 |---|---|---|---|
-| `getfinalizerrewardbalance` | parameter: `zfinv1…` address or key | parameter: a `zfin…` address of this network, or the identity as 64 characters of byte-reversed hex | Send the new forms. A bad address gives `invalid finalizer address for {param}: {error}`. |
+| `getfinalizerrewardbalance` | parameter: `zfinv1…` address or key | parameter: a `zfin…` address of this network, or the identity as 64 characters of byte-reversed hex | Send the new forms. A bad address gives `invalid finalizer address for {param}: {error}`. The result was the balance alone, a number. Read `balance` from the object `{"balance", "last_conversion"}`. |
 | `get_tfl_roster_zats`, `get_tfl_roster_with_addresses` | `finalizer_address` is `zfinv1…` or `null`; `pub_key` is an Ed25519 key | `finalizer_address` is `zfin…` text or `null`; `pub_key` is the finalizer identity | Treat `pub_key` as an opaque ID. It cannot verify a signature. |
 | `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
@@ -445,7 +445,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `sendrawtransaction` | | Bytes after the end of the transaction are refused with code `-22` | Send the exact bytes. |
 | any method, with a missing or wrong cookie or password | an empty reply | HTTP status 401 with a JSON-RPC error | Read the status. |
 | `getaddresstxids`, `getaddressutxos` | | Refuse a request with more than 10,000 addresses or 100,000 results | Ask for fewer addresses or a shorter range. |
-| `getbondinfo` | `amount`, `status`, `last_action_height` | same | Nothing. `status`: 0 active, 1 unbonding, 2 withdrawn, 3 burned. |
+| `getbondinfo` | `amount`, `status`, `last_action_height` | same, or `null` once the bond is withdrawn or burned | `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
 
 A roster member as JSON:
 
@@ -483,6 +483,7 @@ A fat pointer as JSON. A node that took the certificate on a proof has no signat
 | `{"BeginDelegationUnbonding": {"bond_key"}}` | `{"Unbond": {"bond_key"}}` |
 | `{"WithdrawDelegationBond": {"bond_key"}}` | `{"Withdraw": {"bond_key"}}` |
 | `{"ConvertFinalizerRewardToDelegationBond": {"amount_zats", "finalizer_key_seed"}}` | `{"ConvertFinalizerReward": {"amount_zats"}}` |
+| | `{"ConvertFinalizerRewardSigned": {"amount_zats", "finalizer", "bond_salt", "last_conversion", "finalizer_signature"}}` |
 | | `{"PublishHotKey": {"key_version"}}` |
 | | `{"PublishHotKeyCertificate": {"certificate"}}` (hex) |
 
@@ -498,6 +499,13 @@ The reply is `{"txid", "kind", "bond_key"}` on both branches.
 | | `PublishHotKey` |
 
 `ConvertFinalizerReward` and `PublishHotKey` need the finalizer node to sign, so the wallet must be connected to it over STP and listed in its `[stp] control_keys`.
+
+To convert rewards with a signature made offline:
+
+1. `getfinalizerrewardbalance` on a node gives `balance` and `last_conversion`.
+2. `wallet_prepare_conversion` with `[finalizer address, amount_zats]` on the wallet gives `bond_key` and `bond_salt`.
+3. `crosslink-cold-signer convert` signs, with the hot key version the finalizer last published.
+4. `wallet_staking_action` with `ConvertFinalizerRewardSigned` sends it: the same finalizer address and amount, the `bond_salt` of step 2, the `last_conversion` of step 1, and the signature file's content.
 
 `wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
 
@@ -724,6 +732,7 @@ To keep the cold key off the node, use the program `crosslink-cold-signer` (`zeb
 ```text
 crosslink-cold-signer show    REQUEST
 crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE --request FILE --response FILE [--yes]
+crosslink-cold-signer convert --node-secret FILE --key-version N --chain HEX --bond-key HEX --amount-zats N --last-conversion HEX --signature FILE [--yes]
 crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX --network mainnet|testnet|regtest
 ```
 

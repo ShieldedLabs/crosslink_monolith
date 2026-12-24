@@ -305,9 +305,14 @@ pub trait Rpc {
     #[method(name = "getbondinfo")]
     async fn get_bond_info(&self, bond_key: String) -> Result<Option<GetBondInfoResponse>>;
 
-    /// Returns a finalizer's unconverted reward-bank balance in zatoshis: the
-    /// commission it has earned on its delegators' block rewards and not yet
-    /// converted into a bond.
+    /// Returns what a conversion of a finalizer's rewards needs from the chain, at the best tip:
+    /// `{"balance", "last_conversion"}`.
+    ///
+    /// `balance` is the finalizer's unconverted reward-bank balance in zatoshis: the commission
+    /// it has earned on its delegators' block rewards and not yet converted into a bond.
+    /// `last_conversion` is the txid of its last conversion, 64 zeros if it has none. The
+    /// finalizer's next conversion must name it, so an offline signer signs over it
+    /// (`crosslink-cold-signer convert`).
     ///
     /// # Parameters
     ///
@@ -319,7 +324,7 @@ pub trait Rpc {
     ///   every RPC prints one (a roster member's `pub_key`, or an identity
     ///   `wallet_staking_positions` groups bonds by).
     #[method(name = "getfinalizerrewardbalance")]
-    async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64>;
+    async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<GetFinalizerRewardBalanceResponse>;
 
     /// Sends the raw bytes of a signed transaction to the local node's mempool, if the transaction is valid.
     /// Returns the [`SentTransactionHash`] for the transaction, as a JSON string.
@@ -2212,7 +2217,7 @@ where
         }
     }
 
-    async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64> {
+    async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<GetFinalizerRewardBalanceResponse> {
         let finalizer = self.parse_finalizer_param(&finalizer, "finalizer")?;
 
         let response = self
@@ -2221,11 +2226,21 @@ where
             .oneshot(zebra_state::ReadRequest::FinalizerRewardBalance(finalizer))
             .await
             .map_misc_error()?;
+        let zebra_state::ReadResponse::FinalizerRewardBalance(balance) = response else {
+            unreachable!("Unexpected response from state service: {response:?}")
+        };
 
-        match response {
-            zebra_state::ReadResponse::FinalizerRewardBalance(balance) => Ok(balance),
-            _ => unreachable!("Unexpected response from state service: {response:?}"),
-        }
+        let response = self
+            .read_state
+            .clone()
+            .oneshot(zebra_state::ReadRequest::LastRewardConversion(finalizer))
+            .await
+            .map_misc_error()?;
+        let zebra_state::ReadResponse::LastRewardConversion(last_conversion) = response else {
+            unreachable!("Unexpected response from state service: {response:?}")
+        };
+
+        Ok(GetFinalizerRewardBalanceResponse { balance, last_conversion })
     }
 
 
@@ -5561,6 +5576,19 @@ pub struct GetBondInfoResponse {
     /// The block height of the last staking action on this bond.
     #[getter(copy)]
     last_action_height: u32,
+}
+
+/// Response to a `getfinalizerrewardbalance` RPC request.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, Getters, new)]
+pub struct GetFinalizerRewardBalanceResponse {
+    /// The finalizer's unconverted rewards, in zatoshis.
+    #[getter(copy)]
+    balance: u64,
+    /// The txid of the finalizer's last conversion, in byte-reversed hex as a txid is shown, or
+    /// zeros if it has none.
+    #[getter(copy)]
+    #[serde(with = "zcash_primitives::bft::serde_as::txid_reversed_hex")]
+    last_conversion: zcash_primitives::transaction::TxId,
 }
 
 /// A hex-encoded [`ConsensusBranchId`] string.

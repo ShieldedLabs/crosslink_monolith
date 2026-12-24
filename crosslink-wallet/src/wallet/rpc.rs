@@ -152,6 +152,20 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
             Ok(serde_json::to_value(reply).expect("WalletStakingActionReply serializes"))
         }
 
+        // The bond key an offline signer signs a conversion for (crosslink-cold-signer convert), and
+        // the salt that gives it back to wallet_staking_action's ConvertFinalizerRewardSigned.
+        "wallet_prepare_conversion" => {
+            let finalizer: String = param(&params, 0, "finalizer")?;
+            let amount_zats: u64 = param(&params, 1, "amount_zats")?;
+            let fail = |e: String| err(VERIFY_ERROR, format!("Preparing the conversion failed: {e}"));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if ctx.rpc.stage_prepare_conversion(finalizer, amount_zats, tx).is_err() {
+                return Err(fail("Another conversion is being prepared, please try again soon".into()));
+            }
+            let (bond_key, bond_salt) = wait_reply(rx).await.map_err(fail)?;
+            Ok(json!({ "bond_key": bond_key, "bond_salt": bond_salt }))
+        }
+
         "wallet_staking_positions" => {
             let (active, withdrawable) = ctx.rpc.staking_positions.lock().unwrap().clone();
             // Present each (bond, latest value) pair as one flat JSON object, as zebrad did.

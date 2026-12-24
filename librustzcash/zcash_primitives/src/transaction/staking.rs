@@ -797,6 +797,18 @@ pub enum StakingActionRequest {
     /// Converts the reward bank of the node's own finalizer; the wallet signs the conversion
     /// authorization with the node's finalizer key.
     ConvertFinalizerReward{ amount_zats: u64 },
+    /// Converts the rewards of the finalizer at the address `finalizer`, on an authorization its
+    /// hot key signed anywhere. `bond_salt` is the one `wallet_prepare_conversion` gave with the
+    /// bond key that was signed over, `last_conversion` what `getfinalizerrewardbalance` said, and
+    /// `finalizer_signature` the tagged signature as hex.
+    ConvertFinalizerRewardSigned{
+        amount_zats: u64,
+        finalizer: std::string::String,
+        bond_salt: BondSalt,
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        last_conversion: TxId,
+        finalizer_signature: std::string::String,
+    },
     /// Publishes the certificate the node's cold key signs for its hot key of `key_version`, and
     /// makes that the newest key the node co-signs with.
     PublishHotKey{ key_version: u64 },
