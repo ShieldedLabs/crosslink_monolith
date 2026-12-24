@@ -32,12 +32,14 @@ expect(tlc(module, HERE / "RecoveryProgress.cfg"), "fixed target and checked han
 expect(tlc(HERE / "LaterRecovery.tla", HERE / "LaterRecovery.cfg", module),
        "post-retirement independent receiver")
 expect(tlc(module, HERE / "FixedEqual.cfg"), "fixed target at equal arrival rate")
+expect(tlc(module, HERE / "Diverged.cfg"), "diverged restart with historical handover",
+       states=9600)
 interrupted = HERE / "InterruptedImport.tla"
 
 def interrupted_tlc(config):
     return tlc(interrupted, HERE / config, module)
 
-expect(interrupted_tlc("Diverged.cfg"), "diverged import freezes verification/voting",
+expect(interrupted_tlc("InterruptedDiverged.cfg"), "diverged import freezes verification/voting",
        states=1312)
 expect(interrupted_tlc("MatchingRestart.cfg"), "matching import resumes safely",
        states=1792)
@@ -119,7 +121,7 @@ for gate, safe, mutant, expected_private in (
 def scenario_constants(config):
     return (HERE / config).read_text(encoding="utf-8").split("SPECIFICATION")[0].splitlines()[1:]
 
-base = scenario_constants("Diverged.cfg")
+base = scenario_constants("InterruptedDiverged.cfg")
 if scenario_constants("MatchingRestart.cfg") != [
     line.replace("ContinuityMatches = FALSE", "ContinuityMatches = TRUE") for line in base
 ]:
