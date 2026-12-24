@@ -35,6 +35,10 @@ def scene(name, *channels, capture_log=False):
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_TRACE", "_TRACE_DECISIONS"))}
         env.update({key: str(path) for key, path in paths.items()})
         env["CROSSLINK_TEST_TIMINGS"] = "off"
+        # These debug BFT scenes can exhaust Rust's default worker stack.
+        # Match the node's 16 MiB budget only in the isolated test process.
+        if "CHOICE_TRACE" in channels or "ROUND_TRACE" in channels:
+            env.setdefault("RUST_MIN_STACK", str(16 * 1024 * 1024))
         result = subprocess.run(
             cargo("test", "-p", "zebrad", "--test", "crosslink", f"crosslink_{name}",
                   "--", "--exact", "--nocapture"),

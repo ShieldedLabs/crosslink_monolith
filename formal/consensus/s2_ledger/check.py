@@ -186,7 +186,7 @@ def rewards():
     fault("Skip payment while finality stalls", dict(paid, issued=wide(0), miner=paid["subsidy"]))
     tie = reward_rows(capture(TIES))[-1]
     if (tie["distribution"]["rest"] == wide(0) or tie["commission"]["rest"] == wide(0)
-            or len(tie["bonds"]) != 7 or tie["cap"] != 3):
+            or len(tie["bonds"]) != 7 or tie["cap"] != 4):
         raise ValueError("missing tie across the rewards cutoff or exact division")
     for group, pool, i, j in (("bonds", "distribution", 0, 1), ("banks", "commission", -1, -2)):
         # Preserve the pool totals and change the witness as well as the

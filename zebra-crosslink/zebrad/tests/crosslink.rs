@@ -5863,11 +5863,13 @@ fn pos_issuance(network: &Network, height: u32) -> u64 {
 }
 
 /// D5 and CM3 go in opposite key directions. Seven tied bonds share one
-/// pool. Only the three largest finalizer keys share the other. Both leave dust.
+/// pool. Only the four largest finalizer keys share the other. Three would
+/// divide the regtest commission exactly, leaving no tie-break to check.
 #[test]
 fn crosslink_reward_remainders_follow_opposite_key_orders() {
     set_test_name(function_name!());
-    let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: 3, ..HARNESS_PARAMETERS };
+    const SEATS: usize = 4;
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: SEATS, ..HARNESS_PARAMETERS };
     let network = regtest_network(&params);
     let mut tf = TF::new(&params);
     let key = TestKey::new(b"crosslink test miner");
@@ -5875,7 +5877,7 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     let coins = bond_coins(&mut tf, &mut gen, 7);
-    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: 3 };
+    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: SEATS };
     let bonds = coins.iter().enumerate().map(|(i, coin)| {
         let target = fixture_finalizer(format!("tie-finalizer-{i}").as_bytes());
         let tx = staking_tx_create_bond_funded(&gen, format!("tie-bond-{i}").as_bytes(), target, 10_000_000, coin);
@@ -5885,7 +5887,7 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
     let issue = pos_issuance(&network, gen.tip.coinbase_height().unwrap().0);
     assert_ne!((issue - issue / 10) % 7, 0);
-    assert_ne!((issue / 10) % 3, 0);
+    assert_ne!((issue / 10) % SEATS as u64, 0);
     model.pay_split(issue);
     model.expect(&mut tf);
     test_bytes(tf.write_to_bytes());
@@ -6036,6 +6038,20 @@ fn bft_rounds_scene_with(
     params: &zcash_primitives::bft::ZcashCrosslinkParameters,
     txs_at: &dyn Fn(u32, NetworkUpgrade, &[u16; 3]) -> Vec<Arc<Transaction>>,
 ) -> BftRoundsScene {
+    bft_rounds_scene_with_prefunded_coins(tf, node_proposes, last_loaded, params, txs_at, false)
+}
+
+const FROZEN_ROSTER_BONDS: usize = 8;
+
+/// Optionally mine early, one-note coinbases for the frozen roster's late challenger.
+fn bft_rounds_scene_with_prefunded_coins(
+    tf: &mut TF,
+    node_proposes: &[bool],
+    last_loaded: u32,
+    params: &zcash_primitives::bft::ZcashCrosslinkParameters,
+    txs_at: &dyn Fn(u32, NetworkUpgrade, &[u16; 3]) -> Vec<Arc<Transaction>>,
+    prefund_late_bonds: bool,
+) -> BftRoundsScene {
     const STAKE: u64 = 10_000_000;
     let network = regtest_network(params);
     let key = TestKey::new(b"crosslink test miner");
@@ -6106,7 +6122,12 @@ fn bft_rounds_scene_with(
     let mut pow = Vec::new();
     while height(&gen) < BFT_ROUNDS_ACTIVATION {
         let txs = txs_at(height(&gen) + 1, gen.next_upgrade(), &finalizers);
-        let block = gen.next_block_with_txs(&miner, &txs);
+        let block = if prefund_late_bonds && pow.len() < FROZEN_ROSTER_BONDS {
+            assert!(txs.is_empty());
+            gen.next_coin_block(1)
+        } else {
+            gen.next_block_with_txs(&miner, &txs)
+        };
         if height(&gen) <= last_loaded {
             tf.push_instr_load_pow(&block, 0);
         }
@@ -6187,12 +6208,28 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
         ..BFT_ROUNDS_PARAMETERS
     };
     let mut tf = TF::new(&params);
-    let mut scene = bft_rounds_with_params(&mut tf, &[], BFT_ROUNDS_ACTIVATION, &params);
+    // The incumbent stakes accrue rewards until activation. Eight 1-ZEC bonds
+    // put the newcomer above even the largest incumbent at the new PoW tip.
+    let mut scene = bft_rounds_scene_with_prefunded_coins(
+        &mut tf,
+        &[],
+        BFT_ROUNDS_ACTIVATION,
+        &params,
+        &|_, _, _| Vec::new(),
+        true,
+    );
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(1, 0, None, 0);
 
+    // Advance PoW, not the BFT clock, until the next block can carry bonds.
+    let staking = params.staking;
+    assert!(staking.day_window > 0);
+    while (scene.gen.tip.coinbase_height().unwrap().0 + 1) % staking.period >= staking.day_window {
+        tf.push_instr_load_pow(&scene.gen.next_block(&scene.miner), 0);
+    }
     let newcomer = fixture_finalizer(b"after-roster-cut");
-    let bonds: Vec<_> = bond_coins(&mut tf, &mut scene.gen, 4)
+    assert_eq!(scene.gen.ironwood.unspent().len(), FROZEN_ROSTER_BONDS);
+    let bonds: Vec<_> = scene.gen.ironwood.unspent()
         .iter().enumerate().map(|(i, coin)| staking_tx_create_bond_funded(
             &scene.gen, format!("late-stake-{i}").as_bytes(), newcomer, 100_000_000, coin,
         )).collect();
