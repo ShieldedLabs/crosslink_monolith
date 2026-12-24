@@ -83,8 +83,15 @@ it must not become a protocol requirement merely because the current engine emit
   runtime without a second access, outgoing handoff, retry or status publication.
   Each failed attempt's bytes match the same attempt in an independent successful
   run; reopening the physical backend yields the old or new bytes respectively.
-  This checks that one write cut, not recovery, later signing or all crash cuts.
-  No packet is serviced by STP.
+  Each surviving image then starts a **fresh real runtime** with a fresh clock/pull
+  script and is compared separately against a cleanly committed copy of exactly
+  that image from the successful run. The decoded pre-restart descriptor matches
+  the first public access state; the next pass accepts the HELLO. For each image,
+  ordered handoffs, outgoing bytes, statuses and installed successors match its
+  clean control. The two saved descriptors differ in persisted progress, so no
+  cross-image equality is presumed. This tests one checkpoint error and restart,
+  not later signing, arbitrary crash cuts or general recovery. No packet is
+  serviced by STP.
 - `tenderlink/tests/p108_runtime_replay.rs` drives **production `runtime::run`** for
   three bounded passes with a single synthetic roster member and no peers or seeds.
   A test driver waits for the end of each real pass before waking the next; the
@@ -120,8 +127,9 @@ bytes, snapshots, images and outgoing handoffs; test keys are synthetic and not
 recorded. `HostWork` and its methods remain private, with pending host futures
 in this first input script. There is not yet a general recorder, cross-process
 trace comparison, injected randomness, real transport-admission proof, host
-validity reply, decision, crash cut, or independent voting oracle for this
-runtime script. Equality under the same two inputs does not prove refinement.
+validity reply, decision, arbitrary crash cuts, or independent voting oracle
+for this runtime script. Matching an image-specific clean restart does not prove
+refinement or that missing transport inputs will be retransmitted.
 
 The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
 why every failed vote-signing callback must deactivate the engine before another vote can be

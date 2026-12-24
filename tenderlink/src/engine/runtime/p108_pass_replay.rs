@@ -2,6 +2,7 @@
 //! Only the clock and the local transport handoff are substituted; all receive,
 //! engine, HostWork, checkpoint, snapshot and exchange logic is unchanged.
 use super::*;
+use crate::engine::Descriptor;
 use ed25519_zebra::SigningKey;
 use std::sync::Mutex;
 
@@ -58,6 +59,7 @@ struct Result {
     outbound: Vec<Vec<Vec<u8>>>,
     statuses: Vec<wire::WireStatus>,
     persisted_config: Id,
+    start: Option<Descriptor>,
     error: String,
     before: Vec<u8>,
     writes_before: usize,
@@ -68,7 +70,11 @@ struct Result {
     rejected: u64,
 }
 
-async fn scripted(failure: Option<Failure>, pass_times: [u64; 2]) -> Result {
+async fn scripted(
+    failure: Option<Failure>,
+    pass_times: [u64; 2],
+    initial_image: Option<Vec<u8>>,
+) -> Result {
     let (mut config, key) = super::tests::fixture();
     config.poll_interval = Duration::from_millis(1);
     config.metrics = Some(Arc::new(RuntimeMetrics::default()));
@@ -79,11 +85,17 @@ async fn scripted(failure: Option<Failure>, pass_times: [u64; 2]) -> Result {
     };
     let disk = Disk {
         size: durable::image_size(limits).unwrap(),
-        image: Arc::new(Mutex::new(None)),
+        image: Arc::new(Mutex::new(initial_image)),
         writes: Arc::new(Mutex::new(Vec::new())),
         attempts: Arc::new(Mutex::new(Vec::new())),
         fail_next: Arc::new(Mutex::new(None)),
     };
+    // Decode the *physical* image independently before the real runtime
+    // reopens it. A fresh backend/clock/pull script is made for each run.
+    let start = durable::DurableStore::open_buffered(disk.clone(), limits)
+        .unwrap()
+        .descriptor()
+        .cloned();
     let first_image = Arc::new(Mutex::new(None));
     let address = super::tests::address(40_001);
     let connection = address.connection_key();
@@ -226,6 +238,7 @@ async fn scripted(failure: Option<Failure>, pass_times: [u64; 2]) -> Result {
         outbound,
         statuses,
         persisted_config,
+        start,
         error,
         before,
         writes_before,
@@ -239,7 +252,7 @@ async fn scripted(failure: Option<Failure>, pass_times: [u64; 2]) -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass() {
-    let first = scripted(None, [0, 100]).await;
+    let first = scripted(None, [0, 100], None).await;
     assert_eq!(first.error, "test pass script exhausted");
     assert_eq!(
         first.access,
@@ -291,7 +304,7 @@ async fn one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass() {
         !first.image.is_empty(),
         "real durable boot never installed an image"
     );
-    let again = scripted(None, [0, 100]).await;
+    let again = scripted(None, [0, 100], None).await;
     assert_eq!(
         first, again,
         "same public pass clock/pulls must reproduce every observed image and handoff"
@@ -303,15 +316,25 @@ async fn failed_second_pass_reopens_retained_or_installed_image_without_publicat
     // The first pass at 0 installs the boot image. At 1_000, the real loop
     // consumes elapsed progress and reaches its due checkpoint before taking
     // the queued HELLO. No test calls Engine::checkpoint or HostWork itself.
-    let before_due = scripted(None, [0, 999]).await;
-    assert_eq!(before_due.attempts.len(), before_due.writes_before,
-               "the 999 ms pass should leave countdown dirt buffered");
-    let success = scripted(None, [0, 1_000]).await;
+    let before_due = scripted(None, [0, 999], None).await;
+    assert_eq!(
+        before_due.attempts.len(),
+        before_due.writes_before,
+        "the 999 ms pass should leave countdown dirt buffered"
+    );
+    let success = scripted(None, [0, 1_000], None).await;
     assert_eq!(success.error, "test pass script exhausted");
     assert_eq!(success.access.len(), 2);
-    assert_eq!((success.received, success.processed, success.rejected), (1, 1, 0));
+    assert_eq!(
+        (success.received, success.processed, success.rejected),
+        (1, 1, 0)
+    );
     assert_eq!(success.offered.len(), 2);
-    assert_eq!(success.statuses.len(), 1, "successful pass publishes the second status");
+    assert_eq!(
+        success.statuses.len(),
+        1,
+        "successful pass publishes the second status"
+    );
     assert_eq!(success.attempts, success.image);
     let next = success.writes_before;
     assert!(
@@ -323,7 +346,7 @@ async fn failed_second_pass_reopens_retained_or_installed_image_without_publicat
         "failure must cut a changed image"
     );
     for failure in [Failure::RetainOld, Failure::InstallNew] {
-        let failed = scripted(Some(failure), [0, 1_000]).await;
+        let failed = scripted(Some(failure), [0, 1_000], None).await;
         assert_eq!(failed.error, "tenderlink: Storage", "{failure:?}");
         assert_eq!(
             failed.access.len(),
@@ -364,4 +387,69 @@ async fn failed_second_pass_reopens_retained_or_installed_image_without_publicat
         );
         assert_eq!(failed.persisted_config, success.persisted_config);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_after_both_backend_error_outcomes_matches_each_clean_image_control() {
+    // Derive TWO independent clean controls from physical successful writes.
+    // The old image was installed before the 1,000-ms pass; the newer image
+    // is the first checkpoint write of that pass (not necessarily its last).
+    let success = scripted(None, [0, 1_000], None).await;
+    assert_eq!(success.error, "test pass script exhausted");
+    let old = success.before.clone();
+    let new = success.attempts[success.writes_before].clone();
+    assert_ne!(old, new, "elapsed countdown was physically committed");
+
+    let mut recovered_descriptors = Vec::new();
+    for (failure, clean_image) in [(Failure::RetainOld, old), (Failure::InstallNew, new)] {
+        let failed = scripted(Some(failure), [0, 1_000], None).await;
+        assert_eq!(failed.error, "tenderlink: Storage");
+        assert_eq!(failed.reopened, clean_image, "surviving image: {failure:?}");
+        // These are distinct fresh Runtime/HostWork/transport/host instances;
+        // each control starts from independently successful physical bytes.
+        // Compare WITHIN each image case, never across different countdowns.
+        let recovered = scripted(None, [0, 100], Some(failed.reopened)).await;
+        let clean = scripted(None, [0, 100], Some(clean_image)).await;
+        assert_eq!(
+            recovered, clean,
+            "restarted public snapshots, ordered handoffs and images: {failure:?}"
+        );
+        assert_eq!(recovered.error, "test pass script exhausted");
+        let saved = recovered
+            .start
+            .as_ref()
+            .expect("restart loads an existing image");
+        recovered_descriptors.push(saved.clone());
+        let [first, second] = recovered.access.as_slice() else {
+            panic!("exactly two access snapshots after restart: {failure:?}")
+        };
+        assert_eq!(
+            (first.0, first.1, first.2),
+            (saved.height.0, saved.round, saved.step),
+            "recovered public state vs decoded pre-restart image: {failure:?}"
+        );
+        assert_eq!((first.3, first.4, first.5, first.6), (0, 0, 0, 0));
+        assert_eq!((second.3, second.4, second.5, second.6), (1, 1, 0, 1));
+        assert_eq!(
+            (recovered.received, recovered.processed, recovered.rejected),
+            (1, 1, 0)
+        );
+        assert_eq!(recovered.offered.len(), 2);
+        assert_eq!(
+            recovered.statuses.len(),
+            1,
+            "one ordered status after accepted HELLO: {failure:?}"
+        );
+        assert_eq!(recovered.statuses[0].snapshot.config, saved.config);
+        assert_eq!(recovered.persisted_config, saved.config);
+    }
+    let [old, new] = recovered_descriptors.as_slice() else {
+        unreachable!()
+    };
+    assert!(
+        old.timers != new.timers
+            || old.height_remaining != new.height_remaining
+            || old.grid_remaining != new.grid_remaining,
+        "old and new checkpoints must differ in persisted progress"
+    );
 }
