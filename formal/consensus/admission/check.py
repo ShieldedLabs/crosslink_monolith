@@ -22,6 +22,13 @@ def main():
     expect(tlc(service, HERE / "ServiceIdle.cfg"),
            "missed service opportunity", violation="OpportunityWithinBound")
 
+    capacity = HERE / "SeedCapacity.tla"
+    for name, violation in (("Reserved", None), ("BorrowRecall", None),
+                            ("BorrowNoRecall", "SeedWithinBound"),
+                            ("Unreserved", "SeedWithinBound")):
+        expect(tlc(capacity, HERE / f"Seed{name}.cfg"),
+               f"seed capacity {name}", violation=violation)
+
 
 if __name__ == "__main__":
     main()

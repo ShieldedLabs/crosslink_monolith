@@ -33,4 +33,38 @@ or time between receive turns. A record can be rejected or evicted before the
 modeled service interval; a processed record can fail validation or have no
 current semantic use. These are separate obligations.
 
+## Conditional seed-capacity experiment
+
+`SeedCapacity.tla` is a **policy alternative**, not an implementation claim.
+It considers one configured, continuously eligible and requested seed key after
+loss of a session, with two separate stages: a pending-dial place and an
+outbound-session place. Each has two synthetic unit-sized slots; the seed can
+hold at most one attempt/place at a time. Each opportunity performs exactly
+one capacity decision, without competing arrivals or failed attempts. A
+pending attempt remains in place until the outbound decision; the model does
+not send a packet or authenticate a peer. The four opportunities are neither
+seconds nor a NET-S001 deadline.
+
+`SeedReserved.cfg` assumes one slot remains unavailable to ordinary peers in
+**each** stage. The seed reaches outbound within two decisions. In
+`SeedBorrowRecall.cfg`, ordinary peers initially borrow that place in both
+stages, but recall is mandatory at the first full-stage opportunity and frees
+one unit slot in one decision; outbound admission then takes at most four
+opportunities. `SeedBorrowNoRecall.cfg` and `SeedUnreserved.cfg` show that a
+full stage can wait indefinitely if it offers no recall: they violate the
+four-opportunity bound, rather than proving unbounded starvation. No default
+reservation, eviction rule, or recall deadline is chosen here. The positive
+checks rely on the assumed serialized decision cadence; there is no real-time
+bound on a decision or evidence that ordinary peers keep receiving service.
+
+The transport in `tenderlink/src/transport.rs` limits pending dials to 256 and
+outbound slots (including pending local dials) to 32 by default, with per-key
+coalescing and a full STP control ring that can delay handoff. Unlike the
+model's separate stage quotas, pending dials count against outbound admission
+in Rust; neither cap supplies a seed-reserved or borrowed slot. A locally
+queued dial, outbound capacity, an STP-accepted connect command, a fresh
+handshake packet and an authenticated session are distinct events. Thus this finite capacity experiment cannot
+establish the NET-S001 packet deadline, a session guarantee, inbound diversity
+or progress under ongoing ordinary arrivals.
+
 Run `python3 -B formal/consensus/admission/check.py` from the repository root.
