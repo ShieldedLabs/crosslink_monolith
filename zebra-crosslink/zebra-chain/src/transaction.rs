@@ -1665,7 +1665,7 @@ impl Transaction {
     ///
     /// The transparent value pool delta is whatever balances the staking pools' deltas, so it
     /// needn't match the inputs and outputs. An action whose amount is above `MAX_MONEY` gets no
-    /// deltas.
+    /// deltas. A coinbase input becomes the coinbase bundle that a V7 coinbase has in its place.
     pub fn test_v7_with_staking(
         network_upgrade: crate::parameters::NetworkUpgrade,
         inputs: Vec<transparent::Input>,
@@ -1702,8 +1702,26 @@ impl Transaction {
         use zp_tx::{
             bytes::{V7AuthBundleBytes, V7EffectBundleBytes},
             uninterpreted,
-            zip248::{BundleId, BundleType, BundleVariant, ValuePoolDeltas},
+            zip248::{BundleId, BundleType, BundleVariant, CoinbaseBundle, ValuePoolDeltas},
         };
+
+        let coinbase_bundle = inputs.iter().find_map(|input| match input {
+            transparent::Input::Coinbase { height, data, .. } => Some(
+                CoinbaseBundle::from_parts(
+                    compat::height_to_block_height(*height),
+                    zcash_protocol::value::Zatoshis::ZERO,
+                    Vec::new(),
+                    data.clone(),
+                    None,
+                )
+                .expect("a test coinbase has a height above zero and little miner data"),
+            ),
+            _ => None,
+        });
+        let inputs: Vec<_> = inputs
+            .into_iter()
+            .filter(|input| !matches!(input, transparent::Input::Coinbase { .. }))
+            .collect();
 
         let branch_id = network_upgrade
             .branch_id()
@@ -1770,7 +1788,7 @@ impl Transaction {
             None,
             None,
             None,
-            None,
+            coinbase_bundle,
             staking_bundles,
         )
         .expect("the staking bundle has its own type");

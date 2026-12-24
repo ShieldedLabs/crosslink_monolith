@@ -6947,7 +6947,7 @@ mod staking_signature {
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
     use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID};
     use zcash_primitives::transaction::TxId;
-    use zcash_primitives::transaction::StakingAction;
+    use zcash_primitives::transaction::{StakingAction, V7ConsensusError};
     use zebra_chain::{
         block,
         parameters::NetworkUpgrade,
@@ -7079,8 +7079,10 @@ mod staking_signature {
                 crate::transaction::check_block_context_rules(&coinbase, &block_context, &network, &Default::default()),
                 Err(TransactionError::CoinbaseHasStakingAction)
             ));
+            assert_eq!(coinbase.check_v7_consensus_rules(), Err(V7ConsensusError::CoinbaseStaking));
         }
 
+        assert!(coinbase_with(None).is_coinbase());
         assert!(check::coinbase_has_no_staking_action(&coinbase_with(None)).is_ok());
         assert!(check::coinbase_has_no_staking_action(&signed_with(create, &key)).is_ok());
     }
