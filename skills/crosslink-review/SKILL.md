@@ -75,6 +75,41 @@ Publishing a review does not approve protocol changes or authorize implementing 
 suggested fix. Keep sensitive findings out of public review records and offer private
 reporting when needed. Review notes and identities may appear on the public Rules site.
 
+At the start, explain that answers are saved locally after each response and that you
+will offer to publish every five answers, or sooner on request. Include the public
+[human review page](https://shieldedlabs.github.io/crosslink_fv_human_reviews/#human-reviews).
+For a short session, publish at its end. Count unsure and skip responses towards the
+interval, while keeping their coverage treatment unchanged. Explain that the reviewer
+can change this interval or keep the session local.
+
+After five new answers, show the batch summary and ask the human to confirm its accuracy
+and publication. Use `checkpoint SESSION` to preview the batch, then repeat with
+`--confirm` only after confirmation. This records the batch without closing the draft.
+Continue with the same session after publishing. A later checkpoint or finalization must
+include only answers that have not already been recorded.
+
+Before committing, inspect the index and working tree. Commit only this reviewer's new
+confirmed session files. Do not include another person's changes or unrelated staged
+files. Fetch and merge remote dev without force pushes or history rewriting. If publication
+conflicts with concurrent work, preserve the draft and records and explain the blocker.
+Validate review records, push dev, and verify the remote commit before reporting success.
+
+Clone or update the
+[Pages repository](https://github.com/ShieldedLabs/crosslink_fv_human_reviews) when accessible.
+Refresh that checkout with `python3 -B tools/refresh.py /path/to/crosslink_monolith --revision COMMIT`,
+using the exact pushed monolith revision,
+preserving retained machine reports. Commit only the generated site changes, incorporate
+concurrent publishing changes, push its `main` and check the deployment. When a ChatGPT
+mirror is maintained, publish the same generated HTML through the Sites workflow.
+Avoid publishing unrelated changes in either repository.
+
+After every batch, say how many answers are saved locally, confirmed in Git, and visible
+on the site. While deployment is pending, say that it is pending. On success, give the
+commit and [human review page](https://shieldedlabs.github.io/crosslink_fv_human_reviews/#human-reviews).
+If push or deployment access is unavailable, keep the records, report exactly what
+succeeded and what remains pending, and continue the local review. Never claim that a
+local answer is already on the site.
+
 If `dev` advances, preserve the original reviewed revision and let the freshness checker
 identify affected parts. Incorporate new remote changes through a normal merge when
 needed, validate records, and push only when publishing is authorized. Never force-push

@@ -338,6 +338,149 @@ options = ["Keep it.", "Change it."]
             with self.assertRaisesRegex(ValueError, 'snapshot digest'):
                 review.validate_session(data, {})
 
+    def batch_draft(self, units=None):
+        entries = review.load_catalogue(self.root)
+        units = units or review.review_units(self.entry)
+        for unit in units:
+            unit['fingerprint'] = self.fp(unit['aspect'], unit['target'])['digest']
+            unit['question'] = review.question_for(unit, entries, self.root)
+        data = self.session()
+        data.update(session='b' * 12, units=units, review=[])
+        review.save_draft(self.root, data)
+        return data['session']
+
+    def test_checkpoints_confirm_only_new_answers_and_keep_session_resumable(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            for _ in range(2):
+                review.main(['answer', session_id, '--verdict', 'agree'])
+            pending = review.main(['checkpoint', session_id])
+            self.assertTrue(pending['confirmation_required'])
+            self.assertEqual(len(pending['summary']), 2)
+            self.assertFalse((self.root / 'reviews').exists())
+            first = review.main(['checkpoint', session_id, '--confirm'])
+            original = (self.root / first['file']).read_bytes()
+            self.assertFalse(first['finalized'])
+            self.assertEqual(first['recorded'], 2)
+            resumed = review.main(['resume', session_id])
+            self.assertEqual(resumed['answered'], 2)
+            self.assertEqual(resumed['recorded'], 2)
+            self.assertEqual(resumed['unrecorded'], 0)
+            again = review.main(['checkpoint', session_id, '--confirm'])
+            self.assertIsNone(again['file'])
+            self.assertEqual(again['review'], [])
+            self.assertEqual(len(list((self.root / 'reviews/human').glob('*/*.toml'))), 1)
+            review.main(['answer', session_id, '--verdict', 'unsure'])
+            final_pending = review.main(['finalize', session_id])
+            self.assertEqual(len(final_pending['summary']), 1)
+            final = review.main(['finalize', session_id, '--confirm'])
+            self.assertTrue(final['finalized'])
+            self.assertEqual(len(final['review']), 1)
+            self.assertEqual(final['recorded'], 3)
+            self.assertEqual(len(final['files']), 2)
+            self.assertEqual(original, (self.root / first['file']).read_bytes())
+            sessions = review.load_reviews(self.root)
+            self.assertEqual(sum(len(s['review']) for s in sessions), 3)
+            targets = [(r['property'], r['aspect'], r['target']) for s in sessions for r in s['review']]
+            self.assertEqual(len(set(targets)), 3)
+            for command in ('answer', 'checkpoint', 'finalize'):
+                argv = [command, session_id]
+                argv += ['--verdict', 'agree'] if command == 'answer' else ['--confirm']
+                with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'finalized'):
+                    review.main(argv)
+
+    def test_finalizing_after_checkpoint_does_not_write_empty_batch(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            review.main(['answer', session_id, '--verdict', 'agree'])
+            checkpoint = review.main(['checkpoint', session_id, '--confirm'])
+            final = review.main(['finalize', session_id, '--confirm'])
+            self.assertIsNone(final['file'])
+            self.assertEqual(final['files'], [checkpoint['file']])
+            self.assertEqual(len(list((self.root / 'reviews/human').glob('*/*.toml'))), 1)
+            self.assertTrue(final['finalized'])
+
+    def test_checkpoint_retry_after_interrupted_draft_save_reuses_identical_batch(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            review.main(['answer', session_id, '--verdict', 'agree'])
+            with patch.object(review, 'save_draft', side_effect=OSError('Interrupted after file write')):
+                with self.assertRaises(OSError):
+                    review.main(['checkpoint', session_id, '--confirm'])
+            files = list((self.root / 'reviews/human').glob('*/*.toml'))
+            self.assertEqual(len(files), 1)
+            original = files[0].read_bytes()
+            retry = review.main(['checkpoint', session_id, '--confirm'])
+            self.assertEqual(retry['recorded'], 1)
+            self.assertEqual(len(list((self.root / 'reviews/human').glob('*/*.toml'))), 1)
+            self.assertEqual(original, files[0].read_bytes())
+
+    def test_checkpoint_preserves_original_source_scope_after_sources_change(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        unit = [u for u in review.review_units(self.entry) if u['target'] == 'Good']
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft(unit)
+            review.main(['answer', session_id, '--verdict', 'agree'])
+            original_fp = self.fp('specification', 'Good')['digest']
+            path = self.root / 'formal/spec/Helper.tla'
+            path.write_text(path.read_text().replace('x \\in xs', 'x \\notin xs'))
+            checkpoint = review.main(['checkpoint', session_id, '--confirm'])
+            record = tomllib.loads((self.root / checkpoint['file']).read_text())
+            self.assertEqual(record['revision'], 'a' * 40)
+            self.assertEqual(record['review'][0]['fingerprint'], original_fp)
+            self.assertEqual(record['review'][0]['question_digest'], review.digest(unit[0]['question']))
+            self.assertEqual(review.load_reviews(self.root)[0]['review'][0]['freshness'], 'stale')
+
+    def test_checkpoint_recommendation_after_five_answers(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            for _ in range(5):
+                progress = review.main(['answer', session_id, '--verdict', 'agree'])
+            self.assertTrue(progress['checkpoint_recommended'])
+            self.assertEqual(progress['unrecorded'], 5)
+            review.main(['checkpoint', session_id, '--confirm'])
+            progress = review.main(['resume', session_id])
+            self.assertFalse(progress['checkpoint_recommended'])
+            self.assertEqual(progress['unrecorded'], 0)
+
+    def test_checkpoint_without_answers_is_a_noop(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            result = review.main(['checkpoint', session_id, '--confirm'])
+            self.assertIsNone(result['file'])
+            self.assertEqual(result['files'], [])
+            self.assertEqual(result['recorded'], 0)
+            self.assertFalse((self.root / 'reviews').exists())
+            self.assertFalse(review.main(['resume', session_id])['complete'])
+
+    def test_incomplete_checkpoint_file_is_preserved_and_retry_fails_closed(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder):
+            session_id = self.batch_draft()
+            review.main(['answer', session_id, '--verdict', 'agree'])
+            with patch.object(review, 'save_draft', side_effect=OSError('Interrupted')):
+                with self.assertRaises(OSError):
+                    review.main(['checkpoint', session_id, '--confirm'])
+            path = next((self.root / 'reviews/human').glob('*/*.toml'))
+            path.write_text('version = [')
+            with self.assertRaises(tomllib.TOMLDecodeError):
+                review.main(['checkpoint', session_id, '--confirm'])
+            self.assertEqual(path.read_text(), 'version = [')
+            draft = json.loads(review.draft_path(self.root, session_id).read_text())
+            self.assertEqual(draft.get('published_count', 0), 0)
+
     def test_draft_paths_reject_traversal(self):
         with self.assertRaises(ValueError):
             review.draft_path(self.root, '../escape')

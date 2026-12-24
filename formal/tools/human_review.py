@@ -433,9 +433,12 @@ def save_draft(root, session):
 
 def next_question(session, entries, root):
     answered = {(r['property'], r['aspect'], r.get('target', '')) for r in session['review']}
+    unrecorded = len(session['review']) - session.get('published_count', 0)
+    progress = dict(recorded=session.get('published_count', 0), unrecorded=unrecorded,
+                    checkpoint_recommended=unrecorded >= 5)
     unit = next((u for u in session['units'] if (u['property'], u['aspect'], u['target']) not in answered), None)
     if unit is None:
-        return dict(session=session['session'], complete=True, answered=len(answered), total=len(session['units']))
+        return dict(session=session['session'], complete=True, answered=len(answered), total=len(session['units']), **progress)
     if 'question' not in unit:
         raise ValueError('This draft predates pinned question snapshots. Start a new session.')
     entry = entries[unit['property']]
@@ -450,7 +453,7 @@ def next_question(session, entries, root):
                                 if c['id'] == unit['target'])
         content['artifacts'] = entry['artifacts']
     return dict(session=session['session'], complete=False, answered=len(answered), total=len(session['units']),
-                unit=unit, question=unit['question'], content=content)
+                unit=unit, question=unit['question'], content=content, **progress)
 
 
 def render_toml(session):
@@ -468,6 +471,37 @@ def render_toml(session):
             if key in row:
                 output.append(f'{key} = {scalar(row[key])}')
     return '\n'.join(output) + '\n'
+
+
+def publish_batch(root, session, entries):
+    """Write only confirmed, unrecorded answers and recover safely after an interrupted save."""
+    start = session.get('published_count', 0)
+    end = len(session['review'])
+    if not isinstance(start, int) or not 0 <= start <= end:
+        raise ValueError('Invalid draft publication boundary')
+    pending = session['review'][start:]
+    if not pending:
+        return None
+    batch = dict(session, completed=datetime.now(timezone.utc).isoformat(), review=pending)
+    validate_session(batch, entries)
+    name = datetime.fromisoformat(session['started']).strftime('%Y%m%dT%H%M%SZ')
+    folder = root / 'reviews/human' / valid_reviewer(session['reviewer'])
+    folder.mkdir(parents=True, exist_ok=True)
+    # The same pending answers always address the same file, including after a crash.
+    filename = f"{name}-{session['revision'][:12]}-{session['session']}-{start:06d}-{end:06d}-{digest(pending)[:12]}.toml"
+    path = folder / filename
+    if path.exists():
+        previous = validate_session(tomllib.loads(path.read_text()), entries)
+        fields = ('version', 'reviewer', 'started', 'revision', 'book_tree', 'mode', 'origin', 'seed', 'session', 'review')
+        if any(previous.get(key) != batch.get(key) for key in fields):
+            raise ValueError('Existing checkpoint differs from the pending review batch')
+    else:
+        with path.open('x') as out:
+            out.write(render_toml(batch))
+    relative = str(path.relative_to(root))
+    session.setdefault('checkpoint_files', []).append(relative)
+    session['published_count'] = end
+    return relative
 
 
 def require_committed_inputs(root, units, entries):
@@ -493,7 +527,7 @@ def main(argv=None):
         p.add_argument('--topic', default='')
         p.add_argument('--seed', type=int, help='Reproduce a selection using an explicit seed')
         p.add_argument('--aspect', choices=ASPECTS, action='append')
-    for name in ('next', 'resume', 'answer', 'finalize'):
+    for name in ('next', 'resume', 'answer', 'checkpoint', 'finalize'):
         p = commands.add_parser(name)
         p.add_argument('session', nargs='?' if name == 'resume' else None)
         if name == 'answer':
@@ -501,7 +535,7 @@ def main(argv=None):
             p.add_argument('--note', default='')
             p.add_argument('--answer', default='')
             p.add_argument('--question-id', default='')
-        if name == 'finalize':
+        if name in ('checkpoint', 'finalize'):
             p.add_argument('--confirm', action='store_true', help='Use only after the human confirms the review summary')
     commands.add_parser('check')
     commands.add_parser('export')
@@ -533,10 +567,10 @@ def main(argv=None):
         return next_question(session, entries, root)
     if args.command == 'resume' and args.session is None:
         return [dict(session=p.stem, **{k: v for k, v in json.loads(p.read_text()).items()
-                                       if k in ('reviewer', 'started', 'mode', 'published')})
+                                       if k in ('reviewer', 'started', 'mode', 'published', 'published_count', 'checkpoint_files')})
                 for p in sorted(draft_dir(root).glob('*.json'))]
     session = json.loads(draft_path(root, args.session).read_text())
-    if session.get('published') and args.command in ('answer', 'finalize'):
+    if session.get('published') and args.command in ('answer', 'checkpoint', 'finalize'):
         raise ValueError('This session was finalized. Start a new session for another judgement.')
     if args.command == 'answer':
         current = next_question(session, entries, root)
@@ -558,23 +592,24 @@ def main(argv=None):
         session['review'].append(row)
         validate_session(dict(session, completed=datetime.now(timezone.utc).isoformat()), entries)
         save_draft(root, session)
-    elif args.command == 'finalize':
+    elif args.command in ('checkpoint', 'finalize'):
+        first = session.get('published_count', 0)
+        if not isinstance(first, int) or not 0 <= first <= len(session['review']):
+            raise ValueError('Invalid draft publication boundary')
+        pending = session['review'][first:]
         if not args.confirm:
-            return dict(confirmation_required=True, summary=session['review'], revision=session['revision'])
-        if not session['review']:
+            return dict(confirmation_required=True, summary=pending, revision=session['revision'],
+                        recorded=first, answered=len(session['review']))
+        if not session['review'] and args.command == 'finalize':
             raise ValueError('Cannot finalize an empty review')
-        session['completed'] = datetime.now(timezone.utc).isoformat()
-        validate_session(session, entries)
-        name = datetime.fromisoformat(session['started']).strftime('%Y%m%dT%H%M%SZ')
-        folder = root / 'reviews/human' / session['reviewer']
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{name}-{session['revision'][:12]}-{session['session']}.toml"
-        # Exclusive creation preserves existing human decisions.
-        with path.open('x') as out:
-            out.write(render_toml(session))
-        session['published'] = str(path.relative_to(root))
+        path = publish_batch(root, session, entries)
+        if args.command == 'finalize':
+            session['completed'] = datetime.now(timezone.utc).isoformat()
+            session['published'] = path or session['checkpoint_files'][-1]
         save_draft(root, session)
-        return dict(file=session['published'], review=session['review'], revision=session['revision'])
+        return dict(file=path, review=pending, revision=session['revision'],
+                    recorded=session.get('published_count', 0), answered=len(session['review']),
+                    finalized=args.command == 'finalize', files=session.get('checkpoint_files', []))
     return next_question(session, entries, root)
 
 

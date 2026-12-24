@@ -1,6 +1,6 @@
 # Human reviews
 
-Review sessions live in `<github-username>/<UTC-time>-<commit>-<session>.toml`.
+Review batches live in `<github-username>/<UTC-time>-<commit>-<session>-<range>-<digest>.toml`.
 The property catalogue defines what can be reviewed. Each judgement covers one of
 intent, ZIP alignment, a named formal statement or a named correspondence claim.
 A reviewer can disagree, ask a question, give a custom answer, say they are unsure
@@ -20,11 +20,25 @@ python3 -B formal/tools/human_review.py start --reviewer YOUR_GITHUB_USERNAME --
 python3 -B formal/tools/human_review.py resume
 python3 -B formal/tools/human_review.py next SESSION
 python3 -B formal/tools/human_review.py answer SESSION --verdict unsure --note 'Need to inspect the quorum assumptions'
+python3 -B formal/tools/human_review.py checkpoint SESSION
 python3 -B formal/tools/human_review.py finalize SESSION
 ```
 
-The last command shows the summary. After the human confirms it, repeat with
-`--confirm`. This creates an immutable session file for committing to `dev`.
+`checkpoint` shows the new answers awaiting confirmation. After the human confirms
+that batch, repeat with `--confirm` to create an immutable review file. The active
+draft keeps the full answer history and resumes at the next question. The CLI
+recommends a checkpoint after five unrecorded answers. The agent can use a different
+cadence when the reviewer requests it. It validates, commits and pushes only the
+confirmed batch to `dev`, then updates the site and reports its status and link.
+The CLI itself never commits, pushes or deploys.
+
+`finalize` shows only the remaining unrecorded answers. After confirmation,
+`finalize --confirm` records that remainder and closes the session. If every answer
+was already checkpointed, it closes without creating an empty file. Repeating a
+checkpoint with no new answers creates no duplicate file. After a file is written,
+a retry can recover the same batch if the draft save was interrupted. A partial or
+conflicting existing file is preserved and reported for investigation.
+
 Drafts resume from `~/.cache/crosslink-review/`, independently of Git. Finalized
 records are append-only. Re-review in a new session and retain the old record.
 Agents must never invent human confirmation or infer general approval from a
