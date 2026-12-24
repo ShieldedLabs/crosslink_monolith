@@ -3672,12 +3672,24 @@ rebuilds the padded 32-level trees and ZIP 244 outer hash from production traces
 The unmodified trace must pass before mutation controls corrupt a root, a signature
 digest and the outer commitment. Restore checks bind the count, root and exact
 last certificate to the recorded branch or explicit empty genesis anchor.
-Each node scenario is a separate registered check with its own existing deadline."""
+The checker also rejects null or regressing PoW citations, changed certificates at
+the same cited height, skipped BFT predecessors and a predecessor at the wrong
+height, even when the supplied Merkle roots are internally consistent. Exact
+repeated observations and alternative signer sets on sibling branches are allowed.
+Each node scenario is a separate registered check with its own existing deadline.
+The node wrapper additionally requires scenario witnesses: alternative sibling
+certificates, the BFT successor, restore and a new descendant after restore;
+genesis-to-height-two skipping with restart; or two exact repeated citations.
+Mutation controls require this coverage on the unmodified capture too."""
 limitation = """
 The bitmap is checked against
 the ordered voting roster in Rust. The trace records signer fingerprints and
 digests but does not independently verify signatures. The post-quantum signature
-format and proof opening are pending protocol decisions."""
+format and proof opening are pending protocol decisions. Unrecorded ancestors
+before commitment tracing starts are assumed to have empty histories. Scenario
+witnesses reject known truncated captures but do not establish every probe's
+completeness, ordering or transparency. End-to-end instrumentation fidelity
+remains open under P-110."""
 
 [property.human_review]
 spec = "formal/consensus/spec/PointerHistory.tla"

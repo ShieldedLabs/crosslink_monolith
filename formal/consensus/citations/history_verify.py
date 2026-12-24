@@ -34,15 +34,82 @@ def capture_history(name):
     print("Captured", name, trace.name, flush=True)
     return rows
 
+class IncompleteEvidence(ValueError):
+    """The capture does not show the required scenario observations."""
+
+
+def coverage(rows, name):
+    """Require scenario witnesses in addition to checking every recorded root."""
+    parents, histories, siblings = {}, {}, {}
+    observed, restored = set(), None
+    facts = set()
+    for line in rows.splitlines():
+        f = line.split()
+        if not f:
+            continue
+        if f[0] == "BFT" and int(f[1]) >= 2:
+            facts.add("BFT successor")
+        elif f[0] == "Restore" and f[1] in observed:
+            facts.add("restore of observed branch")
+            if int(f[2]) > 0:
+                facts.add("nonempty restore")
+                restored = f[1]
+        elif f[0] == "PoW":
+            block, parent, leaf = f[2], f[3], f[9]
+            history = histories.get(parent, ())
+            if leaf != "-":
+                key = (parent, leaf[:80])
+                group = siblings.setdefault(key, {})
+                if any(other != block and other_leaf != leaf
+                       for other, other_leaf in group.items()):
+                    facts.add("alternative sibling certificates")
+                group[block] = leaf
+                if not history or history[-1] != leaf:
+                    history += (leaf,)
+                heights = [int.from_bytes(bytes.fromhex(item)[32:40], "little")
+                           for item in history]
+                if heights == [0, 2]:
+                    facts.add("PoW skips an uncited TFC")
+                if parent in parents:
+                    grandparent = parents[parent]
+                    if (histories.get(parent) == history
+                            and histories.get(grandparent) == history):
+                        facts.add("two exact repeats")
+            if restored is not None and block not in observed:
+                ancestor, visited = parent, set()
+                while ancestor not in visited:
+                    if ancestor == restored:
+                        facts.add("new descendant after restore")
+                        break
+                    visited.add(ancestor)
+                    if ancestor not in parents:
+                        break
+                    ancestor = parents[ancestor]
+            parents[block], histories[block] = parent, history
+            observed.add(block)
+    required = {
+        SCENES[0]: {"alternative sibling certificates", "BFT successor",
+                    "nonempty restore", "new descendant after restore"},
+        SCENES[1]: {"PoW skips an uncited TFC", "BFT successor",
+                    "restore of observed branch"},
+        SCENES[2]: {"two exact repeats"},
+    }[name]
+    missing = required - facts
+    if missing:
+        raise IncompleteEvidence("incomplete " + name + ": " + ", ".join(sorted(missing)))
+    return facts
+
 def nodes(selected_scene=None):
     for name in (SCENES if selected_scene is None else (selected_scene,)):
         rows = capture_history(name)
         n = check(rows, genesis=REGTEST_GENESIS)
+        coverage(rows, name)
         print(name, n, "accepted or restored observations", flush=True)
 
 def controls():
     rows = capture_history(SCENES[0])
     check(rows, genesis=REGTEST_GENESIS)
+    coverage(rows, SCENES[0])
     lines = rows.splitlines()
     item = next(i for i, line in enumerate(lines) if line.startswith("PoW ") and line.split()[8] == "1")
     parts = lines[item].split()
