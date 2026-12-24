@@ -88,4 +88,17 @@ seed admission: this model does not bound ordinary service during pressure.
 It does not model total connection accounting, concurrent replenishment,
 per-key rotation, an inbound class, actual byte sizes or a transport session.
 
+`SeedRotation.tla` isolates the separate **per-key selection** premise. In a
+synthetic two-key schedule with continuously eligible A and B, an available
+selection slot starts both by the second completed selection (`RotationAvailable`).
+Each pending or connected key is skipped; an outstanding A does not consume
+B's next selection. An intervening failed attempt consumes a decision and
+refutes that two-*opportunity* bound (`RotationInterrupted`). With B initially
+connected, failure of A leaves B connected in `RotationIsolated`; the
+`RotationResetOthers` control deliberately clears all sessions and violates
+that isolation property. Pending keys are a set, so one attempt per key is a
+**representation premise**, not a proof about the transport's internal
+handshake attempts. There is no actual dial capacity, packet emission,
+handshake outcome, session identity proof, or failure-time limit here.
+
 Run `python3 -B formal/consensus/admission/check.py` from the repository root.

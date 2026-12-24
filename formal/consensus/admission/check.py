@@ -39,6 +39,14 @@ def main():
         expect(tlc(pressure, HERE / f"Pressure{name}.cfg"),
                f"variable-size pressure {name}", violation=violation)
 
+    rotation = HERE / "SeedRotation.tla"
+    for name, violation in (("Available", None),
+                            ("Interrupted", "BothStartedByTwo"),
+                            ("Isolated", None),
+                            ("ResetOthers", "OtherSessionRetained")):
+        expect(tlc(rotation, HERE / f"Rotation{name}.cfg"),
+               f"seed key rotation {name}", violation=violation)
+
 
 if __name__ == "__main__":
     main()
