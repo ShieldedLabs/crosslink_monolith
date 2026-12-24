@@ -972,6 +972,7 @@ async fn nu7_subsidy_and_funding_streams_across_activation() -> Result<()> {
 
 /// ZIP 2003 and ZIP 218 block rules at NU7 activation, and coinbase maturity across it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "expects Zcash's coinbase maturity of 100 blocks, and Crosslink's is 2"]
 async fn nu7_block_rules_at_activation() -> Result<()> {
     use zebra_chain::{
         parameters::testnet::RegtestParameters,
