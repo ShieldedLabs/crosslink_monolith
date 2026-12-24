@@ -8468,7 +8468,9 @@ fn crosslink_load_pos_refuses_a_certificate_with_a_bad_signature() {
 
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr });
     tf.push_instr_load_pos(&data, SHOULD_FAIL);
-    tf.push_instr_expect_rejection_reason("does not verify", 0);
+    // Every import is held to the quorum, whose check verifies each signature it counts, so a
+    // bad signature is refused there, before the separate signature check.
+    tf.push_instr_expect_rejection_reason("the fat pointer is not a valid certificate for BFT height 1", 0);
     tf.push_instr_expect_pos_chain_length(1, 0);
     test_bytes(tf.write_to_bytes());
 }
@@ -9157,7 +9159,7 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
     if !control {
         let new_30 = scene_certificate_with_hot_key(&scene, block_30, *height_30, rotated, &hot);
         push_scene_decision(&mut tf, &(*height_30, block_30.clone(), new_30), SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("the fat pointer for BFT height 30 carries a signature that does not verify", 0);
+        tf.push_instr_expect_rejection_reason("the fat pointer is not a valid certificate for BFT height 30", 0);
         tf.push_instr_expect_pos_chain_length(30, 0);
     }
     push_scene_decision(&mut tf, &(*height_30, block_30.clone(), old_30.clone()), 0);
@@ -9170,7 +9172,7 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
         tf.push_instr_expect_pos_chain_length(32, 0);
     } else {
         push_scene_decision(&mut tf, &(*height_31, block_31.clone(), old_31.clone()), SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("the fat pointer for BFT height 31 carries a signature that does not verify", 0);
+        tf.push_instr_expect_rejection_reason("the fat pointer is not a valid certificate for BFT height 31", 0);
         tf.push_instr_expect_pos_chain_length(31, 0);
     }
     tf.push_instr_expect_node_alive(0);
