@@ -35,7 +35,8 @@ def main():
     for name, violation in (("Reserved", None), ("BorrowRecall", None),
                             ("BorrowNoRecall", "SeedWithinSix"),
                             ("Unreserved", "SeedWithinSix"),
-                            ("RecallFive", "SeedWithinFive")):
+                            ("RecallFive", "SeedWithinFive"),
+                            ("Oversize", "SeedWithinSix")):
         expect(tlc(pressure, HERE / f"Pressure{name}.cfg"),
                f"variable-size pressure {name}", violation=violation)
 

@@ -83,9 +83,14 @@ TLC checks outbound seed placement within six opportunities and service of
 one retained ordinary pending record by the seventh. Reclaiming two size-one
 records at each stage can use all six, as `PressureRecallFive.cfg` witnesses.
 The no-recall and no-reservation controls fail the six-opportunity property.
-These are conditional alternatives, not an agreed class-minimum, borrowing
-or eviction rule. The ordinary service turn is explicitly scheduled *after*
-seed admission: this model does not bound ordinary service during pressure.
+`PressureOversize.cfg` requests four units for one seed while preserving one
+ordinary unit in a four-unit stage. TLC reaches a full pending stage, recalls
+one whole record, then waits: no legal further recall can free four units.
+Even mandatory bounded recall cannot satisfy incompatible class minima and
+record size. These are conditional alternatives, not an agreed class minimum,
+borrowing or eviction rule. The ordinary service turn is explicitly scheduled
+*after* seed admission: this model does not bound ordinary service during
+pressure.
 It does not model total connection accounting, concurrent replenishment,
 per-key rotation, an inbound class, actual byte sizes or a transport session.
 

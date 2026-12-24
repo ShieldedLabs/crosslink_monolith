@@ -3,19 +3,20 @@ EXTENDS Naturals, Sequences
 
 \* Conditional capacity schedule, not a transport policy. Two independent
 \* synthetic stages each hold four size units. One continuously requested
-\* seed needs two units at each stage. Whole ordinary records have size 1 or
+\* seed needs SeedUnits at each stage. Whole ordinary records have size 1 or
 \* 2. A class minimum preserves one ordinary unit before ordinary service.
 \* A decision either admits, reclaims one whole tail, waits, or (after seed
 \* admission) serves one ordinary record. No arrivals or handshakes occur.
-CONSTANTS Reserve, Borrow, Recall
-ASSUME /\ Reserve \in BOOLEAN
+CONSTANTS Reserve, Borrow, Recall, SeedUnits
+ASSUME /\ SeedUnits \in 1..4
+       /\ Reserve \in BOOLEAN
        /\ Borrow \in BOOLEAN
        /\ Recall \in BOOLEAN
        /\ Borrow => Reserve
        /\ Recall => Borrow
 
 Capacity == 4
-SeedSize == 2
+SeedSize == SeedUnits
 OrdinaryMin == 1
 SeedBound == 6
 OrdinaryBound == 7
@@ -52,15 +53,19 @@ AdmitSeed ==
     /\ opportunities' = opportunities + 1
     /\ UNCHANGED <<ordinary, ordinaryServed>>
 
+\* A whole-tail recall cannot violate the ordinary minimum. In particular,
+\* a four-unit seed cannot coexist with one retained ordinary unit.
+CanRecall(s) ==
+    IF Len(ordinary[s]) = 0 THEN FALSE
+    ELSE Units(ordinary[s]) - ordinary[s][Len(ordinary[s])] >= OrdinaryMin
+
 \* One opportunity to remove one entire tail, never below the ordinary floor.
 RecallOne ==
     /\ opportunities < OrdinaryBound
     /\ ~outboundSeed
     /\ Recall
     /\ Free(Active) < SeedSize
-    /\ Len(ordinary[Active]) > 0
-    /\ Units(ordinary[Active]) - ordinary[Active][Len(ordinary[Active])]
-         >= OrdinaryMin
+    /\ CanRecall(Active)
     /\ ordinary' = [ordinary EXCEPT ![Active] = SubSeq(@, 1, Len(@) - 1)]
     /\ opportunities' = opportunities + 1
     /\ UNCHANGED <<pendingSeed, outboundSeed, ordinaryServed>>
@@ -69,7 +74,7 @@ Wait ==
     /\ opportunities < OrdinaryBound
     /\ ~outboundSeed
     /\ Free(Active) < SeedSize
-    /\ ~Recall
+    /\ (~Recall \/ ~CanRecall(Active))
     /\ opportunities' = opportunities + 1
     /\ UNCHANGED <<ordinary, pendingSeed, outboundSeed, ordinaryServed>>
 
