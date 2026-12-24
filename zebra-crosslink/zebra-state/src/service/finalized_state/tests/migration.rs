@@ -50,7 +50,19 @@ use crate::{
             RawBytes, TransactionLocation,
         },
         zebra_db::{
+            bft::{
+                BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
+                BFT_CONFLICTING_CERTIFICATES, BFT_FAT_POINTER_BY_HEIGHT,
+                BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT, CROSSLINK_BFT_DROPPED,
+            },
+            bond::{
+                BOND_BY_KEY, BOND_STATUS_BY_KEY, FINALIZER_ADDRESS_BY_KEY, FINALIZER_HOT_KEY_BY_ID,
+                FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION, FINALIZER_LAST_CONVERSION_BY_KEY,
+                FINALIZER_REWARD_BY_KEY,
+            },
             chain::{BLOCK_INFO, CHAIN_VALUE_POOLS},
+            fin::CROSSLINK_FIN,
+            flyclient::FLYCLIENT_NODE_BY_END_HEIGHT,
             transparent::BALANCE_BY_PQ_KEY,
         },
         FinalizedState, ZebraDb, STATE_COLUMN_FAMILIES_IN_CODE,
@@ -797,6 +809,314 @@ fn state_column_families_are_unique_registered_and_exercised() {
     );
 
     exercise_state.db.shutdown(true);
+}
+
+/// Crosslink's column families, which `EMPTY_AFTER_GENESIS_BLOCKS_CFS` does not list: empty
+/// after the genesis blocks, and written here through their production writers.
+const CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS: &[&str] = &[
+    BOND_BY_KEY,
+    BOND_STATUS_BY_KEY,
+    FINALIZER_REWARD_BY_KEY,
+    FINALIZER_ADDRESS_BY_KEY,
+    FINALIZER_HOT_KEY_BY_ID,
+    FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION,
+    BFT_BLOCK_BY_HEIGHT,
+    BFT_FAT_POINTER_BY_HEIGHT,
+    BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
+    BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
+    BFT_CONFLICTING_CERTIFICATES,
+    CROSSLINK_BFT_DROPPED,
+    CROSSLINK_FIN,
+    FLYCLIENT_NODE_BY_END_HEIGHT,
+    FINALIZER_LAST_CONVERSION_BY_KEY,
+];
+
+/// As `state_column_families_are_unique_registered_and_exercised`, with Crosslink's column
+/// families too: every family in `STATE_COLUMN_FAMILIES_IN_CODE` is registered once, and is
+/// either populated by the genesis blocks or written and read back through its production writer,
+/// Crosslink's 15 among them.
+#[test]
+fn crosslink_column_families_are_registered_and_exercised() {
+    let _init_guard = zebra_test::init();
+    let network = Network::Mainnet;
+
+    let registered_in_code = assert_unique_column_families();
+    let mut covered_cfs =
+        column_families_populated_by_genesis_blocks(&network, &registered_in_code);
+
+    let mut exercise_state = open_column_family_exercise_state(&network);
+    let block_0 = load_block(&network, 0);
+    let block_1 = load_block(&network, 1);
+    exercise_state
+        .commit_finalized_direct(block_0.clone().into(), None, "exercise fixture block 0")
+        .expect("committing block 0 to exercise db should succeed");
+    exercise_state
+        .commit_finalized_direct(block_1.clone().into(), None, "exercise fixture block 1")
+        .expect("committing block 1 to exercise db should succeed");
+
+    let db = &exercise_state.db;
+    exercise_history_tree(db, &network);
+    exercise_nullifier_columns(db);
+    exercise_note_commitment_subtree_columns(db);
+    exercise_pq_key_balance_column(db);
+    exercise_bond_columns(db, &network, &block_1);
+    exercise_bft_columns(db);
+    exercise_fin_columns(db, &block_1);
+    exercise_flyclient_column(db, &network);
+    #[cfg(feature = "indexer")]
+    exercise_spent_output_column(db, &network, &block_0, &block_1);
+    #[cfg(not(feature = "indexer"))]
+    exercise_spent_output_column(db);
+
+    for &cf_name in EMPTY_AFTER_GENESIS_BLOCKS_CFS.iter().chain(CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS) {
+        assert!(
+            !dump_column_family(db, cf_name).is_empty(),
+            "CF `{cf_name}` must be non-empty after typed production write"
+        );
+        covered_cfs.insert(cf_name);
+    }
+
+    assert_eq!(
+        covered_cfs, registered_in_code,
+        "every CF in STATE_COLUMN_FAMILIES_IN_CODE must be populated by blocks 0..=2 or explicitly exercised"
+    );
+
+    exercise_state.db.shutdown(true);
+}
+
+/// One block with a bond `Create` and a hot key publication, committed with a finalizer's
+/// commission, through the writer a finalized block's staking actions go through.
+fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
+    use zcash_primitives::{
+        bft::{
+            hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
+            identity::grind_intent_secret,
+            scheme::{ColdPublicKey, ColdSignature, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
+            BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID,
+        },
+        transaction::StakingAction,
+    };
+    use zebra_chain::{
+        amount::DeferredPoolBalanceChange,
+        parameters::NetworkUpgrade,
+        transaction::{LockTime, Transaction},
+    };
+
+    let chain_id = network.genesis_hash().0;
+    let (_, intent_secret) = grind_intent_secret(&[1; 32], &chain_id, &[1; 32]);
+    let target_finalizer = FinalizerAddress { cold_key_hash: [1; 32], intent_secret };
+    let finalizer = target_finalizer
+        .checked_identity(&chain_id)
+        .expect("a ground intent secret passes the stamp");
+    let bond_key = BondKey([2; 32]);
+    let create = StakingAction::Create {
+        amount_zats: 1000,
+        unique_pubkey: bond_key,
+        bond_salt: BondSalt([3; 32]),
+        target_finalizer,
+        signature: BondSignature::NIL,
+    };
+    // The store reads no signature, so the cold key and its signature are stand-ins.
+    let certificate = HotKeyCertificate {
+        chain_id,
+        key_version: 1,
+        hot_key: SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], 0)
+            .expect("a 32-byte seed derives a hot key")
+            .public_key(),
+        cold_key: ColdPublicKey::Blincs([5; BLINCS_PUBLIC_KEY_BYTES]),
+        intent_commitment: [6; 32],
+        cold_signature: ColdSignature::Blincs(Box::new([7; BLINCS_SIGNATURE_BYTES])),
+    };
+    let identity = PubKeyID(certificate.identity());
+
+    let mut block = block_1.clone();
+    for action in [create, StakingAction::PublishHotKey(Arc::new(certificate.clone()))] {
+        block.transactions.push(Arc::new(Transaction::test_v7_with_staking(
+            NetworkUpgrade::Crosslink,
+            Vec::new(),
+            Vec::new(),
+            LockTime::unlocked(),
+            Height(0),
+            Some(action),
+        )));
+    }
+    let mut finalized = crate::FinalizedBlock::from_checkpoint_verified(
+        crate::CheckpointVerifiedBlock::from(Arc::new(block)),
+        crate::Treestate::default(),
+        DeferredPoolBalanceChange::zero(),
+    );
+    finalized.finalizer_rewards = vec![(finalizer, 7)];
+
+    let mut batch = DiskWriteBatch::new();
+    batch
+        .prepare_bonds_batch(db, &finalized, &Height(1))
+        .expect("a new bond and a first hot key are valid bond operations");
+    db.write_batch(batch)
+        .expect("writing bond batch should succeed");
+
+    let bond = db.bond(&bond_key).expect("bond_by_key must hold the created bond");
+    assert_eq!(bond.target_finalizer, finalizer, "bond_by_key must keep the bond's finalizer");
+    assert!(db.is_bond_active(&bond_key), "bond_status_by_key must hold the new bond as active");
+    assert_eq!(db.finalizer_reward(&finalizer), 7, "finalizer_reward_by_key must hold the commission");
+    assert_eq!(
+        db.finalizer_address(&finalizer),
+        Some(target_finalizer),
+        "finalizer_address_by_key must hold the created bond's target address"
+    );
+    assert_eq!(
+        db.finalizer_hot_key(&identity),
+        Some(certificate.published()),
+        "finalizer_hot_key_by_id must hold the published hot key"
+    );
+    assert_eq!(
+        db.finalizer_hot_key_certificate(identity, 1),
+        Some(certificate),
+        "finalizer_hot_key_certificate_by_id_version must hold the published certificate"
+    );
+
+    // A later block converts part of the commission, which a block's own commission cannot
+    // cover: it is credited after the block's actions.
+    let mut block = block_1.clone();
+    block.transactions.push(Arc::new(Transaction::test_v7_with_staking(
+        NetworkUpgrade::Crosslink,
+        Vec::new(),
+        Vec::new(),
+        LockTime::unlocked(),
+        Height(0),
+        Some(StakingAction::ConvertFinalizerReward {
+            unique_pubkey: BondKey([8; 32]),
+            signature: BondSignature::NIL,
+            bond_salt: BondSalt([9; 32]),
+            this_finalizer: finalizer,
+            amount_zats: 5,
+            last_conversion: zcash_primitives::transaction::TxId::NULL,
+            finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
+        }),
+    )));
+    let converting = Arc::new(block);
+    let conversion_txid = converting.transactions.last().expect("the conversion was pushed").hash();
+    let finalized = crate::FinalizedBlock::from_checkpoint_verified(
+        crate::CheckpointVerifiedBlock::from(converting),
+        crate::Treestate::default(),
+        DeferredPoolBalanceChange::zero(),
+    );
+    let mut batch = DiskWriteBatch::new();
+    batch
+        .prepare_bonds_batch(db, &finalized, &Height(2))
+        .expect("a conversion the bank covers is a valid bond operation");
+    db.write_batch(batch)
+        .expect("writing conversion batch should succeed");
+    assert_eq!(db.finalizer_reward(&finalizer), 2, "finalizer_reward_by_key must hold what the conversion left");
+    assert_eq!(
+        zcash_primitives::transaction::TxId::from_bytes(conversion_txid.0),
+        db.finalizer_last_conversion(&finalizer),
+        "finalizer_last_conversion_by_key must hold the conversion's transaction"
+    );
+}
+
+/// Two decided heights, one with its certificates' signatures and one without, and a
+/// conflicting certificate.
+fn exercise_bft_columns(db: &ZebraDb) {
+    use zcash_primitives::{
+        bft::{
+            scheme::TaggedSignature, BftHeight, BftHeight64, BlockHeight64, Certificate,
+            FatPointerToTFC, TFCHash, TFC,
+        },
+        block::{BlockHash, BlockHeaderData},
+    };
+
+    let header = BlockHeaderData {
+        version: 4,
+        prev_block: BlockHash([1; 32]),
+        merkle_root: [2; 32],
+        final_sapling_root: [3; 32],
+        time: 4,
+        bits: 5,
+        nonce: [6; 32],
+        solution: vec![7; 1344],
+    };
+    let block_at = |height: u32| {
+        crate::new_network::bft::with_parent_certificate(TFC {
+            version: 0,
+            height: BftHeight(height),
+            previous_block_fat_ptr: FatPointerToTFC::null(),
+            fat_pointer_history_root: [0; 32],
+            fat_pointer_history_path: Vec::new(),
+            headers: vec![header.clone(); 3],
+            slashforks: Vec::new(),
+            do_not_include_until_bc_height: BlockHeight64(0),
+        })
+    };
+    let signed = Certificate::from_signers([(0, TaggedSignature::ed25519([8; 64]))])
+        .expect("one signer forms a certificate");
+
+    let with_signatures = block_at(1);
+    let with_signatures_pointer =
+        FatPointerToTFC::from_parts(with_signatures.blake3_hash(), BftHeight64(1), 0, signed.clone());
+    db.write_bft_decision(BftHeight(1), &with_signatures, &with_signatures_pointer)
+        .expect("writing a decision with signatures should succeed");
+
+    let mut without_signatures = block_at(2);
+    without_signatures.previous_block_fat_ptr.certificate =
+        without_signatures.previous_block_fat_ptr.certificate.without_signatures();
+    let without_signatures_pointer = FatPointerToTFC::from_parts(
+        without_signatures.blake3_hash(),
+        BftHeight64(2),
+        0,
+        signed.without_signatures(),
+    );
+    db.write_bft_decision(BftHeight(2), &without_signatures, &without_signatures_pointer)
+        .expect("writing a decision without signatures should succeed");
+
+    db.write_bft_conflicting_certificate(BftHeight(1), TFCHash([9; 32]), &with_signatures_pointer)
+        .expect("writing a conflicting certificate should succeed");
+
+    let decision = db.bft_decision(BftHeight(1)).expect("the decision with signatures reads back");
+    assert!(decision.holds_signatures());
+    assert_eq!(decision.block, with_signatures);
+    let decision = db.bft_decision(BftHeight(2)).expect("the decision without signatures reads back");
+    assert!(!decision.holds_signatures());
+    assert_eq!(decision.block.blake3_hash(), without_signatures.blake3_hash());
+    assert_eq!(
+        db.bft_conflicting_certificates().len(),
+        1,
+        "bft_conflicting_certificates must hold the written certificate"
+    );
+}
+
+fn exercise_fin_columns(db: &ZebraDb, block_1: &Block) {
+    db.write_crosslink_fin(Height(1), block_1.hash())
+        .expect("writing crosslink_fin should succeed");
+    db.write_crosslink_bft_dropped(Height(1), block_1.hash())
+        .expect("writing crosslink_bft_dropped should succeed");
+    assert_eq!(db.crosslink_fin(), Some((Height(1), block_1.hash())));
+    assert_eq!(db.crosslink_bft_dropped(), Some((Height(1), block_1.hash())));
+}
+
+/// The Heartwood activation block is the first leaf of its history tree, so it completes its
+/// own leaf node and needs none to its left.
+fn exercise_flyclient_column(db: &ZebraDb, network: &Network) {
+    let heartwood_block: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_903000_BYTES
+        .zcash_deserialize_into()
+        .expect("Heartwood activation block should deserialize");
+    let mut batch = DiskWriteBatch::new();
+    batch.prepare_flyclient_nodes_batch(
+        db,
+        network,
+        &heartwood_block,
+        BlockCommitmentTreeRoots {
+            sapling: &Default::default(),
+            orchard: &Default::default(),
+            ironwood: &Default::default(),
+        },
+        &HistoryTree::default(),
+    );
+    db.write_batch(batch)
+        .expect("writing flyclient batch should succeed");
+    assert!(
+        db.flyclient_node(Height(903_000), 0).is_some(),
+        "flyclient_node_by_end_height must hold the block's leaf"
+    );
 }
 
 fn assert_unique_column_families() -> BTreeSet<&'static str> {

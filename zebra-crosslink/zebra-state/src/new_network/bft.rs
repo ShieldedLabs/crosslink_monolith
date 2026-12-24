@@ -837,7 +837,7 @@ pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
 /// certificate for the height below, keeping the hash, round and signers it can, and the root is
 /// computed over it and `block`'s history path, cut or filled to the length the height has.
 #[cfg(test)]
-pub(super) fn with_parent_certificate(mut block: TFC) -> TFC {
+pub(crate) fn with_parent_certificate(mut block: TFC) -> TFC {
     use zcash_primitives::bft::{fat_pointer_history::root_from_path, scheme::TaggedSignature};
     let Some(parent) = block.height.0.checked_sub(1) else {
         block.previous_block_fat_ptr = FatPointerToTFC::null();
