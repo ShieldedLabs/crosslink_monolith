@@ -11,6 +11,7 @@ from urllib.parse import quote
 import webbrowser
 
 import verify
+import human_review
 
 
 class Sources:
@@ -194,7 +195,8 @@ def catalogue(report=None, all_reports=False):
     review_links(entries)
     guides = tomllib.loads((verify.ROOT / "formal/explainers.toml").read_text(encoding="utf-8"))
     attach_explainers(entries, sources, guides)
-    return dict(head=head, entries=list(entries.values()), order=order)
+    return dict(head=head, entries=list(entries.values()), order=order,
+                human_reviews=human_review.review_summary(root=verify.ROOT))
 
 
 def render(data):

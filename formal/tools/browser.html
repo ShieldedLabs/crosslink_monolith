@@ -92,12 +92,13 @@ var sub{font-style:normal}
 <input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
 <select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
 <small id="count" aria-live="polite"></small>
+<a href="#human-reviews">Human reviews</a>
 <nav aria-label="Properties"></nav>
 <footer></footer>
 </aside>
 <main><article></article></main>
 <script>
-const {head, entries, order} = /*CATALOGUE*/;
+const {head, entries, order, human_reviews = {}} = /*CATALOGUE*/;
 const rules = new Map(entries.filter(p=>p.impact).map(p=>[p.impact.id, p]));
 const properties = new Map(entries.flatMap(p=>[p, ...(p.obligations || [])]).map(p=>[p.id,p]));
 const $ = selector => document.querySelector(selector);
@@ -352,6 +353,53 @@ function reviewLinks(p) {
     }
   }
 }
+const reviewAspects = {intent:'Intent',zip:'ZIP',specification:'Specification',correspondence:'Correspondence'};
+function humanReviews(parent, p) {
+  const summary = human_reviews[p.id]?.aspects || {};
+  const box = section(parent, 'Human review', false);
+  add(box,'p','Counts show distinct humans with a current substantive judgement. Unsure, skipped and stale answers remain visible separately. Reviewing one statement does not approve the whole property.');
+  const body = tableBody(box,['Aspect','Current reviewers','History']);
+  for (const [aspect,label] of Object.entries(reviewAspects)) {
+    const data = summary[aspect] || {};
+    const row = add(body,'tr');
+    add(row,'td',label);
+    add(row,'td',String(data.count || 0));
+    const cell = add(row,'td');
+    const rows = data.rows || [];
+    if (!rows.length) add(cell,'small','No recorded judgements');
+    for (const record of rows) {
+      const details = section(cell,'@'+record.reviewer+' · '+record.verdict+
+        (record.freshness !== 'current' ? ' · '+record.freshness : '')+
+        (record.target ? ' · '+record.target : ''));
+      if (record.answer) add(details,'p',record.answer);
+      add(details,'p',record.note || 'No note recorded.');
+      add(details,'small',record.completed+' · '+record.origin);
+      if (record.freshness_notes?.length) add(details,'p',record.freshness_notes.join(' '));
+      if (record.revision) sourceLink(details,record.revision.slice(0,10),
+        'https://github.com/ShieldedLabs/crosslink_monolith/tree/'+record.revision);
+    }
+  }
+  add(box,'p','Ask your agent to use the crosslink-review skill from this repository. It presents one question at a time, accepts custom answers and lets you skip or say you are unsure.');
+  sourceLink(box,'Open the review skill',
+    'https://github.com/ShieldedLabs/crosslink_monolith/blob/'+head+'/skills/crosslink-review/SKILL.md');
+}
+function humanReviewOverview() {
+  article.replaceChildren();
+  add(article,'h1','Human reviews');
+  add(article,'p','Review intent, ZIP alignment, formal statements or implementation evidence. Each judgement applies to its recorded revision and scope. Disagreements remain open until explicitly resolved.');
+  const body = tableBody(article,['Property',...Object.values(reviewAspects)],'grid');
+  for (const p of [...entries].sort(compareProperties)) {
+    const row = add(body,'tr');
+    add(add(row,'td'),'a',p.id+' · '+p.title).href = '#'+p.id;
+    for (const aspect of Object.keys(reviewAspects)) {
+      const data = human_reviews[p.id]?.aspects?.[aspect] || {};
+      const cell = add(row,'td',String(data.count || 0));
+      if (data.disagree || data.question) add(cell,'small','Concern recorded');
+      if (data.stale || data.recheck) add(cell,'small','Re-review needed');
+      if (data.unsure) add(cell,'small','Unsure recorded');
+    }
+  }
+}
 function show(p) {
   article.replaceChildren();
   $('main').scrollTop = 0;
@@ -378,6 +426,7 @@ function show(p) {
   }
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
+  humanReviews(article,p);
   explain(p.explainer);
   reviewLinks(p);
   if (p.obligations?.length) {
@@ -513,7 +562,8 @@ function refresh() {
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
-  if (overview) hierarchy(); else show(selected);
+  if (location.hash === '#human-reviews') humanReviewOverview();
+  else if (overview) hierarchy(); else show(selected);
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }

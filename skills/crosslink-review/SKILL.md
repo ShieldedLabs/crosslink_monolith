@@ -1,0 +1,71 @@
+---
+name: crosslink-review
+description: Guide a human through independent reviews of Crosslink properties, ZIP alignment, formal specifications and implementation correspondence. Record their answers and review freshness using the Crosslink review CLI.
+---
+
+Work from the Crosslink monolith repository on `dev`. Read `reviews/human/README.md` and run
+`python3 -B formal/tools/human_review.py --help` for the current CLI. This skill also works
+in agent harnesses that can run Python and Git.
+
+Identify the reviewer by their GitHub username. Use `gh api user --jq .login` when available
+and confirm a different identity if the human is reviewing on someone else's account.
+Fetch `origin/dev`, inspect local changes and incorporate remote updates without overwriting
+any work. Keep the exact reviewed commit in the session. Use `dev` throughout the review.
+Preserve all unrelated edits and stage only the review files when publishing.
+
+Translate the human's request into a short session. `overview` covers high-level outcomes
+across categories. `deep` follows a property or topic into its assumptions, prerequisites,
+formal statements and evidence. `scatter` selects a reproducible random sample. `gaps`,
+`stale` and `disagreements` target the corresponding review needs. Offer a modest default
+of five questions when the human gives no time or scope preference. The reviewer can stop
+at any point. There are no mandatory review counts or approval thresholds.
+
+For example, start with
+
+```sh
+python3 -B formal/tools/human_review.py start --reviewer GITHUB_USERNAME --mode overview --count 5
+```
+
+Use the returned session path with `next`, `answer`, `resume` and `finalize` as described
+by their `--help`. Resume an existing draft when requested. Let the CLI select and
+fingerprint units. Keep a person's response associated with the exact question and
+review aspect they examined.
+
+Present one question at a time. Explain the scenario with ordinary technical language,
+using a small ASCII diagram or Pythonic translation when helpful. Property identifiers
+help locate source material, but the human should never need to remember their meanings.
+Always present substantive multiple-choice answers, an **Other** option accepting custom
+text, **I'm unsure**, and **Skip**. Make source links and optional deeper explanations
+available. Keep other reviewers' answers and the agent's recommendation hidden until the
+human has formed an independent judgement. Afterward, show relevant disagreements and
+explain why an answer differs from the existing requirement without steering the reviewer
+towards agreement.
+
+Review four aspects independently. Intent asks what the protocol should do. ZIP alignment
+compares the requirement with the relevant ZIP passage. Specification review examines
+named formal statements, assumptions and supporting definitions using a passing example
+and a closely related failing example. Correspondence review examines a named claim and
+follows its formal check to the production code, observation probes and tests. Read the
+actual material for the aspect under review. A high-level scenario answer grants only
+the intent coverage it examined. Approval of a derived statement does not approve its
+prerequisites. Passing machine checks do not establish human review.
+
+Record the human's answer faithfully. Keep custom answers verbatim and confirm any
+interpretation before assigning a verdict. Record uncertainty as uncertainty. Skips earn
+no substantive coverage. A disagreement is useful evidence and remains visible until
+explicitly resolved. Do not infer a human's answer from silence or an agent's reasoning.
+Historical intent reviews require explicit previous human decisions and their provenance.
+Ambiguous historical conversations receive no review credit.
+
+Drafts preserve progress between turns. Before finalizing, show a concise summary of
+answers, scope, unresolved questions and the reviewed revision. Ask the human to confirm
+that this accurately records their judgements. Then use the CLI's finalization command.
+Publishing a review does not approve protocol changes or authorize implementing a
+suggested fix. Keep sensitive findings out of public review records and offer private
+reporting when needed. Review notes and identities may appear on the public Rules site.
+
+If `dev` advances, preserve the original reviewed revision and let the freshness checker
+identify affected parts. Incorporate new remote changes through a normal merge when
+needed, validate records, and push only when publishing is authorized. Never force-push
+or rewrite previous reviews. Re-review creates a new session. Report the commit and site
+deployment result after publication, including anything that remains stale or unresolved.

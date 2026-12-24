@@ -147,9 +147,13 @@ such as `Signing predicates#SignOnce` selects an artifact on the parent property
 operator to extract from its TLA+ source. Use `next` for the next guide’s ID. Python
 pseudocode is a reading aid. The TLA+ predicate defines the check.
 
-The [public property browser](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
-mirrors `formal/reports/index.html`. Update and publish both copies together. The Site source
-checkout is `~/crosslink_consensus_site`, with the generated page at `dist/index.html`.
+The [public property browser](https://shieldedlabs.github.io/crosslink_fv_human_reviews/)
+is published by [crosslink_fv_human_reviews](https://github.com/ShieldedLabs/crosslink_fv_human_reviews).
+The catalogue and generator remain on `dev` here. Its refresh script exports a committed
+revision, retains the machine reports with their original provenance and publishes
+`site/index.html` on pushes to that repository's `main`. The existing
+[ChatGPT mirror](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
+uses the same generated HTML.
 
 Click **Crosslink Rules** and select a node to highlight its prerequisites and
 dependents. The overview hides redundant arrows. **Direct links** shows all immediate
@@ -188,6 +192,17 @@ Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.
 
 ## Two human reviews
+
+For a guided session, ask your agent to use
+[crosslink-review](../skills/crosslink-review/SKILL.md). It presents one multiple-choice
+question at a time, accepts a custom answer and supports unsure, skip and resume.
+The records distinguish intent, ZIP alignment, formal specification and implementation
+correspondence. The two walkthroughs below cover the latter two aspects.
+
+Confirmed records live under [reviews/human](../reviews/human/README.md). Each judgement
+names its scope and revision. Independent reviewers can disagree, and a change can
+invalidate one part of a session while leaving the others useful. Reviewer counts have
+no required threshold. Human agreement and machine verification are separate evidence.
 
 ### 1. Does the specification express the intended behaviour?
 
