@@ -67,7 +67,7 @@ def ancestry_rows(text, rule):
 
 
 def contract(text, log):
-    """Match each test instruction to its live gate verdict and any resulting publication."""
+    """Match each instruction to a gate or proven earlier outcome and its publication."""
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
     instructions = re.findall(
         rf"^ +P +(LOAD_POW|LOAD_POS|CHECK_POS) \((?:\d+ - )?({HASH})"
@@ -91,9 +91,42 @@ def contract(text, log):
             parents[child] = parent
         if kind == "Check":
             checks.append((child, parent, args[0], verdict))
-    if actual != expected or len(checks) != 8 or len(gates) < 6:
+    # The commitment check runs before the ancestry gate. Invalid pointer
+    # histories are rejected there, and an unavailable history is held pending
+    # there; neither outcome emits a Gate row. Require explicit, ordered
+    # commitment rejections for this exact negative suffix before accounting
+    # for it. The pending outcome is independently checked by the passing
+    # harness instruction (P), not claimed as an observed gate verdict.
+    early_rejects = re.findall(
+        rf"^ts=[^\n]+ level=WARN event=block\.rejected "
+        rf"target=zebra_state::new_network height=(\d+) hash=({HASH}) "
+        r"phase=commitment reason=InvalidBlockCommitment\(InvalidPointerHistory\)$",
+        log, re.M)
+    pre_gate = bool(early_rejects)
+    if pre_gate:
+        negative = instructions[-3:]
+        rejected = re.findall(
+            rf"^ +P +LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\) \[ SHOULD_FAIL \]$",
+            log, re.M)
+        pending = re.findall(
+            rf"^ +P +LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\) \[ SHOULD_DEFER \]$",
+            log, re.M)
+        if ([(action, flag) for action, _, _, flag in negative]
+                != [("LOAD_POW", "SHOULD_FAIL")] * 2 + [("LOAD_POW", "SHOULD_DEFER")]
+                or early_rejects != [(height, child) for height, child, _ in rejected]
+                or [child for _, child, _ in rejected] != [child for _, child, _, _ in negative[:2]]
+                or len(pending) != 1 or pending[0][1:] != negative[-1][1:3]
+                or any(height != pending[0][0] for height, _ in early_rejects)
+                or len({child for _, child, _, _ in negative}) != 3
+                or any(child in parents for _, child, _, _ in negative)
+                or not gates or any(parent != gates[-1][0] for _, _, parent, _ in negative)
+                or "Test done, shutting down" not in log):
+            raise ValueError("missing independent pre-gate rejection or pending evidence")
+    observed_expected = expected[:-3] if pre_gate else expected
+    if actual != observed_expected or len(checks) != 8 or len(gates) < 6:
         raise ValueError("ancestry observations differ from the harness")
-    blocks = [(child, parent) for action, child, parent, _ in instructions if action == "LOAD_POW"]
+    blocks = [(child, parent) for action, child, parent, _ in
+              (instructions[:-3] if pre_gate else instructions) if action == "LOAD_POW"]
     decisions = [(child, snap) for action, child, snap, _ in instructions if action == "LOAD_POS"]
     if (blocks != [(c, p) for c, p, _, _ in gates]
             or decisions != [(checks[i][0], checks[i][2]) for i in (0, 1, 2, 7)]):
@@ -106,10 +139,19 @@ def contract(text, log):
             or parents.get(sibling[2]) != last[2] or parents.get(other[2]) == second[2]
             or parents.get(parents.get(other[2])) != earlier[2]):
         raise ValueError("missing genesis exception, repeat, regression or competing branch")
-    if ([g[2][-1] for g in gates[-6:]] != [first[0], last[0], last[0], second[0], "-", sibling[0]]
-            or [g[3] for g in gates[-6:]] != ["Accept"] * 3 + ["Reject", "Reject", "Defer"]):
+    final_gates = gates[-3:] if pre_gate else gates[-6:]
+    if ([g[2][-1] for g in final_gates]
+            != ([first[0], last[0], last[0]] if pre_gate else
+                [first[0], last[0], last[0], second[0], "-", sibling[0]])
+            or [g[3] for g in final_gates]
+            != (["Accept"] * 3 if pre_gate else ["Accept"] * 3 + ["Reject", "Reject", "Defer"])):
         raise ValueError("missing pointer skip, repeat, regression, clear or unknown sibling")
-    print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications.")
+    if pre_gate:
+        print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications; "
+              "two pre-gate commitment rejections and one harness-checked pending block "
+              "have no Gate observations.")
+    else:
+        print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications.")
 
 
 if __name__ == "__main__":

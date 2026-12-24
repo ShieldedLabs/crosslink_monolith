@@ -1,0 +1,13 @@
+{"type":"start","t_ns":0,"synthetic":true,"source":"hand-authored ingestion example"}
+{"type":"resource","t_ns":0,"node":"validator-1","cpu_ns":100,"rx_bytes":1000,"tx_bytes":2000,"rss_bytes":4000}
+{"type":"reconnected","t_ns":1000000000}
+{"type":"submitted","t_ns":1000000000,"id":"a"}
+{"type":"submitted","t_ns":2000000000,"id":"b"}
+{"type":"notified","t_ns":3000000000,"id":"a"}
+{"type":"included","t_ns":4000000000,"id":"a"}
+{"type":"resource","t_ns":5000000000,"node":"validator-1","cpu_ns":300,"rx_bytes":1400,"tx_bytes":2700,"rss_bytes":5000}
+{"type":"safe_voting","t_ns":6000000000}
+{"type":"finalized","t_ns":7000000000,"id":"a"}
+{"type":"converged","t_ns":8000000000}
+{"type":"resource","t_ns":9000000000,"node":"validator-1","cpu_ns":600,"rx_bytes":1900,"tx_bytes":3200,"rss_bytes":4500}
+{"type":"end","t_ns":10000000000}

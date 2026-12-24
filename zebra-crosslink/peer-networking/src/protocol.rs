@@ -162,8 +162,8 @@ mod tests {
         peer.receive_hello(&hello[1..]).unwrap();
         assert_eq!(
             peer.capabilities(),
-            0b1101,
-            "Crosslink, FlyClient and certificate proofs"
+            0b1_1101,
+            "Crosslink, FlyClient, certificate proofs and blocks without signatures"
         );
         assert_eq!(
             read_hello(&hello[1..]),

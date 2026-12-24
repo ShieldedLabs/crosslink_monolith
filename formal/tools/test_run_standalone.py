@@ -1,0 +1,94 @@
+"""Offline tests for standalone scheduling, exact identity and subprocess failures."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import run_standalone as runner
+
+
+class StandaloneTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.reports = self.root / "formal/reports"
+        self.reports.mkdir(parents=True)
+        self.patches = [patch.object(runner, "ROOT", self.root),
+                        patch.object(runner, "REPORT", self.reports / "standalone.json"),
+                        patch.object(runner, "LOGS", self.root / "zebra-crosslink/target/formal-standalone-logs")]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_groups_are_explicit_and_separate_from_registered_suites(self):
+        self.assertEqual(list(runner.GROUPS), ["admission", "rotation", "recovery_progress",
+                                               "moving_target", "recovery_safety", "wallet_views",
+                                               "performance", "p108"])
+        self.assertEqual(len(runner.GROUPS["wallet_views"]), 5)
+        self.assertEqual(len(runner.GROUPS["admission"]), 2)
+        self.assertTrue(all("verify.py" not in row["argv"]
+                            for commands in runner.GROUPS.values() for row in commands))
+        for argv in ([], ["--all", "--group", "p108"], ["--group", "not-a-group"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                runner.main(argv)
+
+    def test_exit_code_propagates_continues_and_records_exact_identity(self):
+        commands = [dict(name="failure", cwd=".", argv=["python3", "-B", "-c", "import sys;sys.exit(7)"]),
+                    dict(name="success", cwd=".", argv=["python3", "-B", "-c", "print('ok')"])]
+        with patch.dict(runner.GROUPS, {"admission": commands}), \
+             patch.object(runner.plan_reruns, "source_identity", return_value=("a" * 40, "b" * 64)):
+            code = runner.run(["admission"])
+        self.assertEqual(code, 7)
+        report = json.loads(runner.REPORT.read_text())
+        self.assertEqual((report["head"], report["digest"]), ("a" * 40, "b" * 64))
+        self.assertTrue(report["stable"])
+        self.assertTrue(report["completed"])
+        self.assertFalse(report["passed"])
+        self.assertEqual([row["exit_code"] for row in report["checks"]], [7, 0])
+        self.assertEqual(report["checks"][1]["log"],
+                         "zebra-crosslink/target/formal-standalone-logs/admission-02.log")
+        self.assertIn("ok", (runner.ROOT / report["checks"][1]["log"]).read_text())
+
+    def test_isolated_java_and_python_temporary_files(self):
+        command = dict(name="tmp probe", cwd=".", argv=["python3", "-B", "-c",
+            "import os,pathlib,tempfile; "
+            "p=pathlib.Path(os.environ['TMPDIR']); "
+            "assert p.is_dir() and os.environ['JAVA_TOOL_OPTIONS']=='-Djava.io.tmpdir='+str(p); "
+            "assert tempfile.gettempdir()==str(p); print('isolated')"])
+        with patch.dict(os.environ, {"_JAVA_OPTIONS": "-Djava.io.tmpdir=/tmp",
+                                     "JDK_JAVA_OPTIONS": "-Djava.io.tmpdir=/tmp"}):
+            row = runner.run_step("rotation", 1, command)
+        self.assertTrue(row["ok"])
+        self.assertIn("isolated", (runner.ROOT / row["log"]).read_text())
+
+    def test_changed_source_cannot_be_reported_as_pass(self):
+        commands = [dict(name="pass", cwd=".", argv=["python3", "-B", "-c", "pass"])]
+        with patch.dict(runner.GROUPS, {"rotation": commands}), \
+             patch.object(runner.plan_reruns, "source_identity",
+                          side_effect=[("a" * 40, "b" * 64), ("a" * 40, "c" * 64)]):
+            self.assertEqual(runner.run(["rotation"]), 1)
+        report = json.loads(runner.REPORT.read_text())
+        self.assertTrue(report["completed"])
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["stable"])
+
+    def test_uncommitted_checkout_fails_before_overwriting_report(self):
+        runner.REPORT.write_text("previous report")
+        with patch.object(runner.plan_reruns, "source_identity", side_effect=ValueError("dirty")):
+            with self.assertRaisesRegex(ValueError, "dirty"):
+                runner.run(["p108"])
+        self.assertEqual(runner.REPORT.read_text(), "previous report")
+
+    def test_failed_to_launch_and_timeout_have_nonzero_outcomes(self):
+        missing = dict(name="missing", cwd=".", argv=["/no/such/executable"])
+        self.assertEqual(runner.run_step("admission", 1, missing)["exit_code"], 127)
+        slow = dict(name="timeout", cwd=".", argv=["python3", "-B", "-c", "import time;time.sleep(1)"])
+        self.assertEqual(runner.run_step("admission", 2, slow, timeout=0.02)["exit_code"], 124)
+
+
+if __name__ == "__main__":
+    unittest.main()

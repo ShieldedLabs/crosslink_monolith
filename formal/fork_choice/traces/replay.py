@@ -10,6 +10,11 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def tlc_budget(rule, observations):
+    """Bound long B3/B4 capture replays without changing the checked observation set."""
+    return 600 if rule in ("B3", "B4") and observations >= 2000 else 120
+
+
 def observations(text, allow_undefined=False):
     """Validate raw identities and rebuild paths. Leave membership entirely to TLA+."""
     if not text.endswith("\n") or not text.startswith(("FC-S001 1\n", "ForkChoice 2\n")):
@@ -412,7 +417,8 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
         )
         result = subprocess.run(
             [shutil.which("tlc") or "tlc", "-workers", "1", "-config", config, "Replay.tla"],
-            cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+            cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=tlc_budget(rule, len(rows)),
         )
     if rule == "C3" and result.returncode and "Assumption" in result.stdout:
         print("PoW Prefix Agreement failed. This trace pair cannot establish C3.")

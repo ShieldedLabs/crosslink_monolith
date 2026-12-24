@@ -1,0 +1,178 @@
+# Conditional receive service
+
+`Admission.tla` checks the separate premise that an honest offer reaches a
+queue. `Service.tla` starts later: two peers already have retained records in
+the runtime receive carry. Each has two FIFO classes with depth two. The
+target is second in either peer 1's nonbulk or bulk class. Busy records may
+refill any serviced class, but cannot overtake its FIFO head. Peer selection
+rotates after each processed record; a peer alternates its nonbulk and bulk
+classes when both have work. TLC explores both starting peer positions, both
+starting class preferences per peer, optional busy refills, and gaps of zero,
+one or two synthetic time units between service turns.
+
+Under these premises, the target is popped for receive handling within eight
+completed receive services, hence within 16 synthetic time units **if**
+successive completed services are at most two units apart. This bound is
+reached in the modeled two-peer, two-class, depth-two queue: `ServiceSeven.cfg`
+produces a schedule where seven completed receives leave the nonbulk target in
+place. It does not claim that eight turns are needed for every initial cursor
+or workload.
+`ServiceIdle.cfg` allows a scheduled opportunity to pass without receive
+service (for example, because other work exhausts the tick budget). It finds
+a counterexample to service within eight scheduled opportunities; the
+completed-service count is then smaller than eight. No wall-clock duration is
+assigned to a synthetic unit.
+
+The Rust receive loop in `tenderlink/src/engine/runtime.rs` rotates its peer
+cursor, alternates its two pending classes per peer, pops FIFO heads, and
+limits work by `max_receive_per_tick` (default 32). Cached payload completions
+consume that same budget. Class 0 includes statuses, hellos, and other nonbulk
+records; class 1 contains bulk records. The model's depth two is synthetic:
+the default transport BFT consumer inbox is bounded by 8,192 messages and
+64 MiB globally, and 1,024 messages and 8 MiB per peer. The runtime carry
+uses those same count and byte limits, with class reservations and whole-tail
+evictions. STP's default receive ring has 4,096 slots. None of these limits
+establishes a bound on admission, retained eligibility, continuous processing,
+or time between receive turns. A record can be rejected or evicted before the
+modeled service interval; a processed record can fail validation or have no
+current semantic use. These are separate obligations.
+
+### Checked Rust selection projection
+
+Run `python3 -B formal/consensus/admission/selection_projection.py` from the
+repository root with `rustc` available. It extracts the exact cursor, class
+fallback, preference update and FIFO-pop call from the receive loop in
+`tenderlink/src/engine/runtime.rs`, checks a pinned SHA-256 of that excerpt
+(`3df2548388f274205998dfb8918efe2391f801f45fdba5a572968b828fab8eef`),
+and checks the source queue's `pop(false)`-means-front premise. Any source
+drift fails pending a fresh review; the generated test source and binary live
+only in a temporary directory. This is a checked **source projection**, not a
+call into `Network::receive` or a claim of runtime refinement.
+
+The standalone Rust fixture supplies exactly two stable established peers,
+fixed in-order *already admitted and retained* token records in the same two
+classes, a chosen initial cursor and chosen per-peer preferences. Its
+`ReceiveQueue` substitutes a FIFO of synthetic identifiers for byte records.
+The original four hand-written tests remain: they compare projected Rust's
+`(peer, class, token)` sequence with independently listed orders for a
+nonbulk and a bulk target (queued after **seven completed** receives, popped
+on the eighth), and check a cached-completion budget, empty-class fallback
+and empty-peer skipping.
+
+A fifth test enumerates both target classes, both starting cursors, both
+starting class preferences for each peer, and all 256 eight-bit refill masks:
+4,096 bounded masks in total. A set bit appends **one synthetic Busy record**
+to the *serviced* FIFO tail after that completed turn, only if depth stays at
+most two. Masks need not produce distinct queue traces. The independently
+stated oracle checks that while the second-position target remains retained,
+peer 0 receives at least `floor(t/2)` of the first `t` completed turns and its
+target class at least `floor(v/2)` of its first `v` visits; hence the target
+must pop by the fourth peer-0 visit, no later than completed turn eight. TLC
+checks the model with nondeterministic refills separately. The projection finds
+512 masks reaching turn eight for **each** target class, so the seven/eight
+boundary is not vacuous. Synthetic append is an input premise, not verified
+transport admission; it cannot overtake or evict the target. No decoding,
+authentication, session change or downstream processing is projected.
+
+`check.py` runs TLC with a private Java temporary directory, then calls
+`selection_projection.py`; the latter can also run on its own. The queue stub
+and surrounding scheduler differ from production `Network`; these checks do
+not establish admission, retention under pressure, work per tick, a maximum
+gap between completed receives or a wall-clock deadline.
+
+## Conditional seed-capacity experiment
+
+`SeedCapacity.tla` is a **policy alternative**, not an implementation claim.
+It considers one configured, continuously eligible and requested seed key after
+loss of a session, with two separate stages: a pending-dial place and an
+outbound-session place. Each has two synthetic unit-sized slots; the seed can
+hold at most one attempt/place at a time. Each opportunity performs exactly
+one capacity decision, without competing arrivals or failed attempts. A
+pending attempt remains in place until the outbound decision; the model does
+not send a packet or authenticate a peer. The four opportunities are neither
+seconds nor a NET-S001 deadline.
+
+`SeedReserved.cfg` assumes one slot remains unavailable to ordinary peers in
+**each** stage. The seed reaches outbound within two decisions. In
+`SeedBorrowRecall.cfg`, ordinary peers initially borrow that place in both
+stages, but recall is mandatory at the first full-stage opportunity and frees
+one unit slot in one decision; outbound admission then takes at most four
+opportunities. `SeedBorrowNoRecall.cfg` and `SeedUnreserved.cfg` show that a
+full stage without recall can miss the four-opportunity bound. These finite
+checks do not establish unbounded starvation. No default
+reservation, eviction rule, or recall deadline is chosen here. The positive
+checks rely on the assumed serialized decision cadence; there is no real-time
+bound on a decision or evidence that ordinary peers keep receiving service.
+
+The transport in `tenderlink/src/transport.rs` limits pending dials to 256 and
+outbound slots (including pending local dials) to 32 by default, with per-key
+coalescing and a full STP control ring that can delay handoff. Unlike the
+model's separate stage quotas, pending dials count against outbound admission
+in Rust; neither cap supplies a seed-reserved or borrowed slot. A locally
+queued dial, outbound capacity, an STP-accepted connect command, a fresh
+handshake packet and an authenticated session are distinct events. Thus this finite capacity experiment cannot
+establish the NET-S001 packet deadline, a session guarantee, inbound diversity
+or progress under ongoing ordinary arrivals.
+
+`SeedPressure.tla` tests a separate, larger synthetic schedule: four **unit**
+slots at each independent stage, a seed record of size two, and ordinary
+records of sizes one or two, in the finite initial sequences defined in the
+module. `PressureReserved.cfg` initially leaves two units free at each stage.
+`PressureBorrowRecall.cfg` starts with each stage full of whole ordinary
+records; every full-stage decision recalls **one tail record** without taking
+the ordinary class below one unit. With no new
+arrivals, no failure and one completed capacity decision per opportunity,
+TLC checks outbound seed placement within six opportunities and service of
+one retained ordinary pending record by the seventh. Reclaiming two size-one
+records at each stage can use all six, as `PressureRecallFive.cfg` witnesses.
+The no-recall and no-reservation controls fail the six-opportunity property.
+`PressureOversize.cfg` requests four units for one seed while preserving one
+ordinary unit in a four-unit stage. TLC reaches a full pending stage, recalls
+one whole record, then waits: no legal further recall can free four units.
+Even mandatory bounded recall cannot satisfy incompatible class minima and
+record size. These are conditional alternatives, not an agreed class minimum,
+borrowing or eviction rule. The ordinary service turn is explicitly scheduled
+*after* seed admission: this model does not bound ordinary service during
+pressure.
+It does not model total connection accounting, concurrent replenishment,
+per-key rotation, an inbound class, actual byte sizes or a transport session.
+
+`SeedRotation.tla` isolates the separate **per-key selection** premise. In a
+synthetic two-key schedule with continuously eligible A and B, an available
+selection slot starts both by the second completed selection (`RotationAvailable`).
+Each pending or connected key is skipped; an outstanding A does not consume
+B's next selection. An intervening failed attempt consumes a decision and
+refutes that two-*opportunity* bound (`RotationInterrupted`). With B initially
+connected, failure of A leaves B connected in `RotationIsolated`; the
+`RotationResetOthers` control deliberately clears all sessions and violates
+that isolation property. Pending keys are a set, so one attempt per key is a
+**representation premise**, not a proof about the transport's internal
+handshake attempts. There is no actual dial capacity, packet emission,
+handshake outcome, session identity proof, or failure-time limit here.
+
+## Boundary to conditional catch-up
+
+`formal/properties.toml` states that TL-L001 assumes fair delivery and
+processing of *complete* evidence. Its `Pull.tla` separates `Status`, `Request`,
+`Offer`, `Deliver` and `Process`; the fairness clauses permit arbitrary finite
+delays and provide no finite deadline. The guided-only service argument in
+`tenderlink/PROOF.md` instead requires finite STATUS(S), REQUEST(A) and BARE(V)
+contracts for each correct ordered peer pair: a newly generated status must
+arrive, an outstanding semantic response stream must offer a complete frame
+**and** have it admitted, verified and processed, and current bare votes must
+be processed. It explicitly does not infer REQUEST from a fair selection
+order, an STP acknowledgement or merely having finite queue slots.
+
+The local BFT ZIP describes periodic same-byte retransmission of own votes and
+proposal, plus status hints and a frame in answer to a status/request. Neither
+retransmission nor a request on its own supplies the end-to-end contracts.
+`Admission.tla` assumes successful queue entry; `Service.tla` counts a retained
+record being popped, without proving that it is fresh, complete, verified or
+semantically consumed. The finite receive-turn bound does not prove STATUS(S),
+REQUEST(A), BARE(V), TL-L001's actual transport premise, or any wall-clock
+service constant. Both inbound and outbound diversity and loss of availability
+versus evidence of misconduct remain outside these capacity schedules.
+
+Run `python3 -B formal/consensus/admission/check.py` from the repository root
+with TLC and `rustc` available; it runs both the models and the guarded Rust
+selection fixture.

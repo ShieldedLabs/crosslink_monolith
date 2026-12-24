@@ -1,0 +1,8 @@
+{"type":"start","t_ns":0,"synthetic":true,"source":"hand-authored MovingTargetEqual.cfg arithmetic","build":"toy-no-build","run_id":"equal","expected_epochs":6,"initial_tip":2,"initial_verified":0,"initial_gap":2}
+{"type":"epoch","epoch":1,"t_ns":1,"availability":"available","arrivals":1,"verified_increment":1,"tip":3,"verified":1,"gap":2}
+{"type":"epoch","epoch":2,"t_ns":2,"availability":"available","arrivals":1,"verified_increment":1,"tip":4,"verified":2,"gap":2}
+{"type":"epoch","epoch":3,"t_ns":3,"availability":"available","arrivals":1,"verified_increment":1,"tip":5,"verified":3,"gap":2}
+{"type":"epoch","epoch":4,"t_ns":4,"availability":"available","arrivals":1,"verified_increment":1,"tip":6,"verified":4,"gap":2}
+{"type":"epoch","epoch":5,"t_ns":5,"availability":"available","arrivals":1,"verified_increment":1,"tip":7,"verified":5,"gap":2}
+{"type":"epoch","epoch":6,"t_ns":6,"availability":"available","arrivals":1,"verified_increment":1,"tip":8,"verified":6,"gap":2}
+{"type":"end","t_ns":6}

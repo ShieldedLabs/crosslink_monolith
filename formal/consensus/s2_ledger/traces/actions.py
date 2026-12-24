@@ -104,12 +104,44 @@ def burn_row(ledger, b, parent, targets):
                 after=list(map(rank, b.before.pools)))
 
 
+def after_burn_pools(parent, b, targets):
+    """The activation probe precedes the committed, post-reward NSM transfer."""
+    if b.paid is None or b.before.pools != parent.pools or set(b.before.bonds) != set(parent.bonds):
+        raise ValueError(f"{b.hash}: incomplete or changed pre-burn ledger")
+    burned = [0, 0, 0]
+    for key, bond in parent.bonds.items():
+        after = b.before.bonds[key]
+        if replace(after, status=bond.status) != bond:
+            raise ValueError(f"{b.hash}: burn changed bond metadata")
+        if after.status != bond.status:
+            if after.status != "B" or not (bond.status == "A" or bond.status.startswith("U")):
+                raise ValueError(f"{b.hash}: invalid burn transition")
+            burned[0 if bond.status == "A" else 1] += bond.value
+    for key in parent.banks.keys() | b.before.banks.keys():
+        old, new = parent.banks.get(key, 0), b.before.banks.get(key, 0)
+        if key in targets:
+            if new or (old and key not in b.before.banks):
+                raise ValueError(f"{b.hash}: missing or unburned reward bank")
+            burned[2] += old
+        elif old != new:
+            raise ValueError(f"{b.hash}: burn changed an untargeted reward bank")
+    committed = tuple(value - amount for value, amount in zip(b.paid.pools, burned))
+    if any(value < 0 for value in committed):
+        raise ValueError(f"{b.hash}: burn exceeds the recorded pools")
+    return committed
+
+
 def ledger_rows(ledger):
     rows = []
     burns = []
+    committed_pools = {}
     empty = Balance({}, {}, (0, 0, 0))
     for b in ledger.blocks.values():
         parent = empty if b.height == 1 else ledger.blocks[b.parent].paid
+        if b.height != 1:
+            # A slash activation's Rewards row is before record_slash_burns
+            # transfers its burned value to NSM. Only the pools change.
+            parent = Balance(parent.bonds, parent.banks, committed_pools[b.parent])
         targets = {key for h, key in ledger.rules.burns if h == b.height}
         if targets:
             burns.append(burn_row(ledger, b, parent, targets))
@@ -123,4 +155,6 @@ def ledger_rows(ledger):
                 apply(a, bonds, banks, pools)
         if b.after is not None and not matches(b.after, bonds, banks, pools):
             raise ValueError(f"{b.hash}: wrong post-action balances, bond metadata or pools")
+        if b.paid is not None:
+            committed_pools[b.hash] = (after_burn_pools(parent, b, targets) if targets else b.paid.pools)
     return rows, burns
