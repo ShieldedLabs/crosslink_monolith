@@ -43,7 +43,7 @@ private theorem le32 (a : Std.Array U8 4#usize) :
   simp only [low, core.num.U32.from_le_bytes, UScalar.val, BitVec.toNat_cast]
   exact congrArg (fun xs => (BitVec.fromLEBytes xs).toNat) (takenBits a).symm
 
-private theorem le64 (a : Std.Array U8 8#usize) :
+theorem le64 (a : Std.Array U8 8#usize) :
     (core.num.U64.from_le_bytes a).val = low 8 (bytes a.to_slice) := by
   simp only [low, core.num.U64.from_le_bytes, UScalar.val, BitVec.toNat_cast]
   exact congrArg (fun xs => (BitVec.fromLEBytes xs).toNat) (takenBits a).symm

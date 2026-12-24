@@ -40,6 +40,8 @@ def assemble(out: Path) -> None:
     for source in HERE.glob("*.lean"):
         shutil.copyfile(source, out / source.name)
 
+    shutil.copytree(HERE / "RustInstance", out / "RustInstance")
+
     config = out / "lakefile.toml"
     existing = config.read_text()
     settings = existing.split("[leanOptions]", 1)[1].split("[[require]]", 1)[0]
@@ -49,7 +51,8 @@ def assemble(out: Path) -> None:
     modules = sorted({p.stem for p in out.glob("*.lean")} - {"NamedRosterAudit"})
     libraries = "".join(f'\n[[lean_lib]]\nname = "{name}"\n' for name in modules)
     config.write_text('name = "NamedRoster"\ndefaultTargets = ["NamedRoster"]\n\n'
-                      + "[leanOptions]" + settings + requirements + libraries)
+                      + "[leanOptions]" + settings + requirements + libraries
+                      + '\n[[lean_lib]]\nname = "RustInstance"\nglobs = ["RustInstance.+"]\n')
 
 
 if __name__ == "__main__":

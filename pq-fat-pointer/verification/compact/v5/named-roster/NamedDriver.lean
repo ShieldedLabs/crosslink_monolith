@@ -52,6 +52,33 @@ structure BackendAgrees {K T E : Type} (native : RustRoster.Kernel K T) (lean : 
     native.equations st rows hints tape ⦃ out =>
       out = lean.equations (bytes st) (bytes rows) (bytes hints) (mapTape tape) ⦄
 
+/-- Callbacks only need to agree when reached by the portable verifier.
+    The second pass also receives evidence that the first pass returned its tape. -/
+structure ReachedBackend {K T E : Type} (native : RustRoster.Kernel K T) (lean : Backend E) where
+  mapTape : T → E
+  read (st rows hints tail : Slice U8) (n : Usize) (key : Root)
+      (admitted : Read.parts (bytes st) (bytes rows ++ bytes hints ++ bytes tail) =
+        some (bytes rows, bytes hints, bytes tail))
+      (root : (bytes st).drop 206 = Tree.digest (bytes rows))
+      (count : n.val = (bytes hints).length / 80)
+      (seeded : seed (bytes st) (bytes rows) (bytes hints) = some (rootBytes key)) :
+    native.read n key tail ⦃ out => out.map mapTape = lean.read n.val (rootBytes key) (bytes tail) ⦄
+  equations (st rows hints tail : Slice U8) (n : Usize) (key : Root) (tape : T)
+      (admitted : Read.parts (bytes st) (bytes rows ++ bytes hints ++ bytes tail) =
+        some (bytes rows, bytes hints, bytes tail))
+      (root : (bytes st).drop 206 = Tree.digest (bytes rows))
+      (count : n.val = (bytes hints).length / 80)
+      (seeded : seed (bytes st) (bytes rows) (bytes hints) = some (rootBytes key))
+      (walked : native.read n key tail = ok (some tape)) :
+    native.equations st rows hints tape ⦃ out =>
+      out = lean.equations (bytes st) (bytes rows) (bytes hints) (mapTape tape) ⦄
+
+def BackendAgrees.reached {K T E : Type} {native : RustRoster.Kernel K T} {lean : Backend E}
+    (laws : BackendAgrees native lean) : ReachedBackend native lean where
+  mapTape := laws.mapTape
+  read _ _ _ tail n key _ _ _ _ := laws.read n key tail
+  equations st rows hints _ _ _ tape _ _ _ _ _ := laws.equations st rows hints tape
+
 theorem seed_checked (statement rows hints : Slice U8) :
     RustRoster.statement_hash statement rows hints ⦃ out =>
       out.map rootBytes = seed (bytes statement) (bytes rows) (bytes hints) ⦄ := by
@@ -85,8 +112,17 @@ private def nativeFinish {K T : Type} (k : RustRoster.Kernel K T)
       | some events => k.equations st rows hints events
   else ok false
 
+theorem returns {A : Type} {x : Result A} {P : A → Prop}
+    (h : x ⦃ P ⦄) : ∃ a, x = ok a ∧ P a := by
+  cases x using Result.cases with
+  | ret a => exact ⟨a, rfl, (spec_ok _).mp h⟩
+  | vis => simp at h
+  | div => simp at h
+
 private theorem finish_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
-    (laws : BackendAgrees k backend) (st rows hints tail : Slice U8) (size : st.val.length = 238) :
+    (laws : ReachedBackend k backend) (st rows hints tail : Slice U8) (size : st.val.length = 238)
+    (admitted : Read.parts (bytes st) (bytes rows ++ bytes hints ++ bytes tail) =
+      some (bytes rows, bytes hints, bytes tail)) :
     nativeFinish k st rows hints tail ⦃ out =>
       out = finish backend (bytes st) (bytes rows) (bytes hints) (bytes tail) ⦄ := by
   unfold nativeFinish finish
@@ -108,17 +144,22 @@ private theorem finish_checked {K T E : Type} {k : RustRoster.Kernel K T} {backe
     | none => simp [spec_ok]
     | some key =>
       step as ⟨n, count⟩
-      apply spec_bind (laws.read n key tail)
-      intro events reads
       have signerCount : n.val = (bytes hints).length / 80 := by rw [bytes_length]; scalar_tac
+      have seeded := hs.symm
+      simp only [Option.map_some] at seeded
+      have readSpec := laws.read st rows hints tail n key admitted sameRoot signerCount seeded
+      obtain ⟨out, walked, reads⟩ := returns readSpec
+      rw [walked, bind_ok]
+
       simp only [Option.map_some]
       rw [← signerCount, ← reads]
-      cases events with
+      cases out with
       | none => simp [spec_ok]
-      | some events => exact laws.equations st rows hints events
+      | some events =>
+        exact laws.equations st rows hints tail n key events admitted sameRoot signerCount seeded walked
 
 private theorem after_frame {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
-    (laws : BackendAgrees k backend) (st packet : Slice U8) (size : st.val.length = 238) :
+    (laws : ReachedBackend k backend) (st packet : Slice U8) (size : st.val.length = 238) :
     (do
       let decoded ← RustRoster.payload packet
       match decoded with
@@ -146,10 +187,14 @@ private theorem after_frame {K T E : Type} {k : RustRoster.Kernel K T} {backend 
     rw [← partitioned]
     rcases parts with _ | ⟨rows, hints, tail⟩
     · simp [readParts, spec_ok]
-    · exact finish_checked laws st rows hints tail size
+    · have accepted : Read.parts (bytes st) (bytes body) = some (bytes rows, bytes hints, bytes tail) :=
+        partitioned.symm
+      have assembled := (Read.parts_layout accepted).2.2.2
+      rw [assembled] at accepted
+      exact finish_checked laws st rows hints tail size accepted
 
-theorem verify_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
-    (laws : BackendAgrees k backend) (version profile : Usize) (params st packet : Slice U8) :
+theorem verify_reached {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
+    (laws : ReachedBackend k backend) (version profile : Usize) (params st packet : Slice U8) :
     RustRoster.verify k version profile params st packet ⦃ out =>
       out = verify backend version.val profile.val (bytes params) (bytes st) (bytes packet) ⦄ := by
   unfold RustRoster.verify verify
@@ -175,8 +220,8 @@ private theorem pin_iff (expected statement : Bytes) (pin : Bool) :
     Compact.Portable.CallerCheck.Pinned expected pin statement := by
   cases pin <;> simp [Compact.Portable.CallerCheck.Pinned]
 
-theorem verify_for_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
-    (laws : BackendAgrees k backend) (version profile : Usize) (params expected : Slice U8)
+theorem verify_for_reached {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
+    (laws : ReachedBackend k backend) (version profile : Usize) (params expected : Slice U8)
     (pin : Bool) (st packet : Slice U8) :
     RustRoster.verify_for k version profile params expected pin st packet ⦃ out =>
       out = verifyFor backend version.val profile.val (bytes params) (bytes expected) pin
@@ -195,7 +240,7 @@ theorem verify_for_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend :
       simp [spec_ok]
     · have yes := checked.mp rfl
       rw [ite_eq_left yes]
-      exact verify_checked laws version profile params st packet
+      exact verify_reached laws version profile params st packet
   · rename_i bad
     have no : Frame.lengths (bytes st).length (bytes packet).length = false := by
       simpa using Bool.eq_false_of_not_eq_true bad
@@ -204,5 +249,19 @@ theorem verify_for_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend :
       rw [no]
       rfl
     simp only [failVerify, ite_self, spec_ok]
+
+theorem verify_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
+    (laws : BackendAgrees k backend) (version profile : Usize) (params st packet : Slice U8) :
+    RustRoster.verify k version profile params st packet ⦃ out =>
+      out = verify backend version.val profile.val (bytes params) (bytes st) (bytes packet) ⦄ :=
+  verify_reached laws.reached version profile params st packet
+
+theorem verify_for_checked {K T E : Type} {k : RustRoster.Kernel K T} {backend : Backend E}
+    (laws : BackendAgrees k backend) (version profile : Usize) (params expected : Slice U8)
+    (pin : Bool) (st packet : Slice U8) :
+    RustRoster.verify_for k version profile params expected pin st packet ⦃ out =>
+      out = verifyFor backend version.val profile.val (bytes params) (bytes expected) pin
+        (bytes st) (bytes packet) ⦄ :=
+  verify_for_reached laws.reached version profile params expected pin st packet
 
 end NamedRoster.Driver
