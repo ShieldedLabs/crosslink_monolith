@@ -9,7 +9,6 @@ import hashlib
 import importlib.util
 import json
 import platform
-import resource
 import statistics
 import subprocess
 import sys
@@ -61,6 +60,7 @@ def child_measurement(passes=PASSES):
     """One fresh interpreter; elapsed/CPU bracket only the repeated checker calls."""
     if sys.platform != "linux":
         raise RuntimeError("ru_maxrss is reported as KiB only on Linux")
+    import resource  # Only the Linux measurement needs this Unix-only module.
     rows = fixture_rows()  # fixed input: parsing and source loading are outside timers
     checker_digest = checked_checker_hash()
     checker = load_checker()

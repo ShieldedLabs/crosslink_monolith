@@ -1,6 +1,7 @@
 """Fixed offline checker resource command; no node or private input."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ import local_wallet_resources as local
 
 
 class LocalWalletResourceTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux ru_maxrss units")
     def test_real_authored_checker_with_small_in_memory_pass(self):
         rows = local.fixture_rows()
         self.assertEqual(len(rows), 7)

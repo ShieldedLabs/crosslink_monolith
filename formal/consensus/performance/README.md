@@ -46,6 +46,8 @@ node latency, wallet responsiveness, network bandwidth, consensus service
 capacity or production evidence. No result is fed into the toy `measure.py`
 JSONL / `compare.py` path, and no throughput rate is computed.
 
+## Event format for measure.py
+
 Input is UTF-8 JSON Lines. All numeric input fields are unsigned 64-bit
 integers (booleans do not count as integers); per-second rates and
 across-run means are approximate floating-point summaries, never bounds.
