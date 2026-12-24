@@ -289,6 +289,18 @@ Windows, which has no such namespace, its two nodes run on the host network.
 Set `FORMAL_CARGO_PROFILE` to build with a Cargo profile other than the default one. A
 workspace that does not define that profile builds with `release`.
 
+On Linux, optional `ccache` can reuse C/C++ compilation across Cargo feature graphs.
+Use the same build environment for prebuilds and checks, and your intended C/C++ compilers:
+
+```sh
+CCACHE_DIR="$PWD/zebra-crosslink/target/formal-ccache" CCACHE_MAXSIZE=2G \
+CCACHE_COMPILERCHECK=content CCACHE_SLOPPINESS= CC="ccache cc" CXX="ccache c++" \
+FORMAL_CARGO_PROFILE=ci-test python3 -B formal/tools/verify.py --property FC-S011 --strict
+```
+
+Keep compiler checks enabled; do not ignore compiler flags or headers, or manually share
+RocksDB libraries between build graphs. Cached compilation does not replace any checks.
+
 On Windows, `tlc` is a `tlc.cmd` on the `PATH` that starts `tlc2.TLC` from `tla2tools.jar`.
 `pherify.bat`, in the repository root, takes the same options as `verify.py` and runs it with
 the build settings of `phuild.bat`, so the two share one build directory.
