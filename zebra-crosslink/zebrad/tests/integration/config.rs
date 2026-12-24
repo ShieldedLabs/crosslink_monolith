@@ -960,6 +960,69 @@ fn config_nonexistent_file_errors() {
     ZebradConfig::load(Some(nonexistent_path)).expect_err("Should fail to load nonexistent file");
 }
 
+/// A config that copies one of Crosslink's own networks runs the network built into the program, and
+/// a network with a magic of its own, Regtest and the public Testnet are what the config says.
+#[test]
+fn config_old_network_table_is_ignored() {
+    let env = EnvGuard::new();
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let config_path = temp_dir.path().join("zebrad.toml");
+    let built_in = ZebradConfig::crosslink_default().network.network;
+    let load = |text: &str| {
+        fs::write(&config_path, text).expect("write test config");
+        ZebradConfig::load(Some(config_path.clone())).unwrap_or_else(|error| panic!("{error}:\n{text}")).network
+    };
+    let table = |magic: [u8; 4]| {
+        format!(
+            r#"[network.testnet_parameters]
+network_magic = {magic:?}
+slow_start_interval = 0
+[[network.testnet_parameters.funding_streams]]
+height_range = {{ start = 1, end = 99999999 }}
+recipients = [{{ receiver = "MajorGrants", numerator = 20, addresses = ["t27tjLaUJZ53JKqWPkgd1XCTNWF636eLQRg"] }}]
+"#
+        )
+    };
+    let head = "[network]\ninitial_testnet_peers = []\n";
+    let testnet = format!("{head}network = \"Testnet\"\n");
+
+    // No network key: the table was never read.
+    assert_eq!(load("[network]\n").network, built_in);
+    assert_eq!(load(&format!("{head}{}", table(*b"CNi2"))).network, built_in);
+
+    // An old table, by the magic of each network Crosslink has had, and a BLINCS build's.
+    for magic in [*b"CNi0", *b"ClT0", *b"CNi1", *b"ClT1", *b"CNi2", *b"ClT2", [b'C', b'N', b'i', b'2' | 0x80]] {
+        let network = load(&format!("{testnet}{}", table(magic)));
+        assert_eq!(network.network, built_in, "{magic:?}");
+        assert!(network.initial_testnet_peers.is_empty(), "the config's own peers are kept");
+    }
+    // Keys that this release would refuse go with the table.
+    let deleted_keys = "minimum_difficulty_start_height = 1\nactivation_heights = { FeaturenetUpgrade1 = 55296 }\n";
+    assert_eq!(
+        load(&format!("{testnet}[network.testnet_parameters]\nnetwork_magic = [67, 108, 84, 49]\n{deleted_keys}")).network,
+        built_in
+    );
+    // As `zebrad generate` writes it.
+    assert_eq!(
+        load(&format!("{head}[network.network]\nnetwork_magic = [67, 78, 105, 50]\nslow_start_interval = 0\n")).network,
+        built_in
+    );
+
+    // A custom network.
+    let custom = load(&format!("{testnet}{}", table([0; 4]))).network;
+    assert_eq!(custom.magic().0, [0; 4]);
+    assert_ne!(custom, built_in);
+
+    // Regtest with parameters, as the dilated regtest has it, and the public Testnet.
+    let regtest = load("[network]\nnetwork = \"Regtest\"\n[network.testnet_parameters.crosslink]\nstaking_action_delay = 75\n");
+    assert!(regtest.network.is_regtest());
+    assert!(load("[network]\nnetwork = \"Testnet\"\n").network.is_default_testnet());
+
+    // The environment names the network and the file holds the table.
+    env.set_var("ZEBRA_NETWORK__NETWORK", "Testnet");
+    assert_eq!(load(&format!("{head}{}", table(*b"CNi2"))).network, built_in);
+}
+
 // --- Environment variable precedence ---
 
 #[test]

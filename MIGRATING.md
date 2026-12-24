@@ -1,8 +1,8 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
-- **What this is:** a list of everything that tooling built against branch `main` has to change to work with branch `dev`. It is written for a coding agent that has a checkout of this repository.
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = `dev` at `17aab87931c30f1c0856b01270a54ec6fe111236`, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
-- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show 17aab8793:<path>` the new one, and `git diff 21782f00f 17aab8793 -- <path>` the change.
+- **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. The heights and names of the default build are those of the Nightly lines that `dev` has active; the tables give the Featurenet lines beside them.
+- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
+- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show HEAD:<path>` the new one with `dev` checked out, and `git diff 21782f00f HEAD -- <path>` the change.
 
 Conventions:
 
@@ -45,13 +45,13 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
-4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. With the line and the table left in, the node uses the table's rules, and it refuses to start or follows a chain of its own.
+4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written.
 5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one, and a list copied from a `main` node names nodes of the old network.
 6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
 7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone.
 8. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
 9. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
-10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. One entry of 20% means step 4 is not done.
+10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4.
 11. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
 
 ### Finalizer operator
@@ -96,7 +96,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Every Prometheus metric name of `main` exists on `dev`, by a text search of both, so dashboards built on them need no change. `dev` has more, such as `rpc.submitblock.outcomes.total`, `sync.restart.count` and `state.finalized.value_pool.fdldf`.
 5. Drop calls to `zebrad migrate-seed` and `zebrad fixup-db-stake`.
 6. For a faucet, run the wallet app with `[rpc] faucet = true` and send `requestfaucetdonation` to it.
-7. If you use Deploylink (`https://github.com/ShieldedLabs/deploylink`), update to its commit `b9d87fe` or later. It offers the magics `CNi2` and `ClT2`, defaults to `CNi2`, and gives each node its own `seed_file`. At `b9d87fe` it still writes `network = "Testnet"` and a `[network.testnet_parameters]` table with one funding stream of 20%. The build has two streams, of 12% and 8%, so such a node follows a chain of its own. On every node it sets up, delete that line and that table from the node's config file and restart the node, as in step 4 of [Node operator](#node-operator). It writes the config when it creates a node, so updating Deploylink does not change the config of a node that exists. A config that sets `explicit_bft_key_seed` is left as it is by its `vps-file-templates/init.sh`; move that one by hand.
+7. If you use Deploylink (`https://github.com/ShieldedLabs/deploylink`), update to its commit `Config: Run the network each zebrad was built for and drop the network magic choice` or later. The config it writes names no network, so a node joins the one its build was made for, and it gives each node its own `seed_file`. It writes the config when it creates a node. The config of a node that an older Deploylink created keeps `network = "Testnet"` and a `[network.testnet_parameters]` table, which the node ignores with a warning; delete them as in step 4 of [Node operator](#node-operator). A config that sets `explicit_bft_key_seed` is left as it is by its `vps-file-templates/init.sh`; move that one by hand.
 
 ## Networks, chain identity and activation heights
 
@@ -115,7 +115,7 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
 
-Finalizers' hot keys on this network are Ed25519 with ML-DSA-44. That is the feature `expensive-signatures`, on by default in `zebrad`, `crosslink-wallet` and `crosslink-cold-signer`, so `cargo build -p zebrad --release` needs no feature arguments. `--no-default-features` turns it off along with the program's other default features, and hot keys are then BLINCS. To keep the others in `zebrad`, add `--features "release_max_level_debug,progress-bar,internal-miner"`. Such a BLINCS build and a default build refuse each other's blocks, so the magics built into a BLINCS build have the top bit of the last byte set (50 becomes 178). A `network_magic` in the config replaces the built-in one, so a BLINCS network's configs must set 178 themselves. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
+Finalizers' hot keys on this network are Ed25519 with ML-DSA-44. That is the feature `expensive-signatures`, on by default in `zebrad`, `crosslink-wallet` and `crosslink-cold-signer`, so `cargo build -p zebrad --release` needs no feature arguments. `--no-default-features` turns it off along with the program's other default features, and hot keys are then BLINCS. To keep the others in `zebrad`, add `--features "release_max_level_debug,progress-bar,internal-miner"`. Such a BLINCS build and a default build refuse each other's blocks, so the magics built into a BLINCS build have the top bit of the last byte set (50 becomes 178). Leave the network out of a BLINCS network's configs too: each build uses its own magic. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
 
 The wallet app and `crosslink-cold-signer` have no magic. The wallet reaches the network through the node or light wallet server in its config, and the cold signer works offline.
 
@@ -123,11 +123,13 @@ What the config's `[network]` table does to the network the node joins (`load_wi
 
 | In the config | Network the node uses |
 |---|---|
-| No `network` key in `[network]` | The one built into the program. A `[network.testnet_parameters]` table is ignored. This is the right config for almost every node. |
-| `network = "Testnet"` and a `[network.testnet_parameters]` table | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
+| No `network` key in `[network]` | The one built into the program. A `[network.testnet_parameters]` table is not used, but a key in it that `dev` does not know still stops the node. This is the right config for almost every node. |
+| `network = "Testnet"` and a `[network.testnet_parameters]` table whose `network_magic` is `CNi` or `ClT` and any last byte | The one built into the program. The line and the whole table are ignored, with the warning `ignored these config keys`. The same holds for a `[network.network]` table, which is how `zebrad generate` writes them. |
+| `network = "Testnet"` and a `[network.testnet_parameters]` table with another magic | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
 | `network = "Testnet"` alone | The public Zcash testnet |
+| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters |
 
-Write the table only for a network with another magic, such as one of BLINCS builds. It has to state all of the following to have the same rules as the built-in network. Replace the last number of `network_magic` (178 for a BLINCS network on the Nightly magic), and list your network's nodes in `state.network_initial_peers`.
+Write the table only for a private network of your own. It has to state all of the following to have the same rules as the built-in network. Replace `network_magic` with four numbers of your own that do not begin with 67, 78, 105 or 67, 108, 84, and list your network's nodes in `state.network_initial_peers`.
 
 ```toml
 [network]
@@ -135,7 +137,7 @@ network = "Testnet"
 initial_testnet_peers = []
 
 [network.testnet_parameters]
-network_magic = [67, 78, 105, 50]
+network_magic = [77, 121, 78, 49]
 slow_start_interval = 0
 
 [[network.testnet_parameters.funding_streams]]
@@ -256,12 +258,12 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
 | `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Rename the table array to `[[state.slashforks]]`. |
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
-| `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. See [Which network a build joins](#which-network-a-build-joins). |
-| `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. The rows below that name it are for a network that needs the table. |
+| `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored only when an old table is beside it; alone it selects the public Zcash testnet. See [Which network a build joins](#which-network-a-build-joins). |
+| `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. One with a Crosslink magic is ignored with a warning. The rows below that name it are for a network that needs the table. |
 | `network.initial_testnet_peers`, `state.network_initial_peers` | same names, with built-in defaults | Delete both to use the built-in peers. |
 | `state.elasticsearch_url`, `state.elasticsearch_username`, `state.elasticsearch_password` | deleted, with the `elasticsearch` cargo feature | Delete all three. |
-| `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. The node refuses to start with one of them. |
-| `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. The node refuses to start with it. |
+| `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. In a table that is not ignored, one of them stops the node from starting. |
+| `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. In a table that is not ignored, it stops the node from starting. |
 | `network.testnet_parameters.crosslink.bootstrap_staking_height` | `bootstrap_activation_height` in the same table | Move the value. |
 | `network.testnet_parameters.crosslink.bootstrap_roster_height` | `bootstrap_roster_offset` | Write the height less the activation height. |
 | `network.testnet_parameters.crosslink.bootstrap_activation_height` | `bootstrap_finality_offset` | Write the height less the activation height. The old name is kept for the height staking opens at, so a value left in place is read as that. |
@@ -1010,6 +1012,6 @@ This file was written from the source. Its instructions were not carried out ste
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
 7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
-8. **Deploylink.** Read at commit `b9d87fe`: its config template, `seed_file` handling and `init.sh`. A later commit may write another config; check for the `network = "Testnet"` line.
+8. **Deploylink.** Its config template, `seed_file` handling and `init.sh` were read. No server was created with the version that names no network.
 9. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
 10. **The hand-written `[network.testnet_parameters]` table.** It was put together from `crosslink_default` and the config parser. No node was started with it.

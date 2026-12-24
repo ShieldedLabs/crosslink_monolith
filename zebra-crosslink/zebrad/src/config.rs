@@ -38,6 +38,45 @@ fn is_sensitive_leaf_key(leaf_key: &str) -> bool {
         .any(|deny_suffix| key.ends_with(deny_suffix))
 }
 
+/// Removes a Testnet and its parameters from the config if their magic is one that Crosslink's own
+/// networks have had, and returns the names of the removed keys.
+///
+/// Such a table is an old release's copy of the network then built in. A node that kept it would
+/// have rules of its own, or refuse a key that has since been deleted. A custom network has a magic
+/// of its own, and Regtest has none in its config, so both keep their parameters.
+fn ignore_old_network_table(raw_config: &mut config::Config) -> Option<String> {
+    use config::ValueKind;
+
+    let ValueKind::Table(root) = &mut raw_config.cache.kind else {
+        return None;
+    };
+    let ValueKind::Table(network) = &mut root.get_mut("network")?.kind else {
+        return None;
+    };
+    // `zebrad generate` writes the parameters in place of the network's name.
+    let (table_key, table_name) = match &network.get("network")?.kind {
+        ValueKind::String(name) if name == "Testnet" => {
+            ("testnet_parameters", "network.network, network.testnet_parameters")
+        }
+        ValueKind::Table(_) => ("network", "network.network"),
+        _ => return None,
+    };
+    let ValueKind::Table(parameters) = &network.get(table_key)?.kind else {
+        return None;
+    };
+    let magic: Vec<u8> = parameters.get("network_magic")?.clone().try_deserialize().ok()?;
+    if !matches!(magic[..], [b'C', b'N', b'i', _] | [b'C', b'l', b'T', _]) {
+        return None;
+    }
+
+    let mut names: Vec<&str> = parameters.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let keys = format!("{table_name} ({})", names.join(", "));
+    network.remove("network");
+    network.remove("testnet_parameters");
+    Some(keys)
+}
+
 /// Configuration for `zebrad`.
 ///
 /// The `zebrad` config is a TOML-encoded version of this structure. The meaning
@@ -202,7 +241,8 @@ impl ZebradConfig {
         );
 
         // Build the configuration
-        let raw_config = builder.build()?;
+        let mut raw_config = builder.build()?;
+        let ignored_network_keys = ignore_old_network_table(&mut raw_config);
 
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;
@@ -212,12 +252,19 @@ impl ZebradConfig {
         {
             let defaults = Self::crosslink_default();
 
-            match raw_config.get("network.network") {
-                Err(config::ConfigError::NotFound(_)) |
-                    Ok("Testnet") =>
-                    config.network.network = defaults.network.network,
-
-                _ => {}
+            if let Err(config::ConfigError::NotFound(_)) = raw_config.get::<config::Value>("network.network") {
+                config.network.network = defaults.network.network;
+            }
+            if let Some(keys) = ignored_network_keys {
+                let _ = zebra_logging::write_diagnostic(
+                    std::io::stderr(),
+                    tracing::Level::WARN,
+                    "config.old_network_ignored",
+                    &format!(
+                        "ignored these config keys and used the network this program was built for: {keys}. \
+                         Delete them from the config file or the environment"
+                    ),
+                );
             }
 
             if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("network.initial_testnet_peers") {
