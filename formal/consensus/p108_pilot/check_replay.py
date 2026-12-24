@@ -99,8 +99,7 @@ def coverage(data):
             decision_summaries.append((int.from_bytes(payload[:8], "little"),
                                        int.from_bytes(payload[8:16], "little"),
                                        payload[16:48].hex(), signers))
-    # Fixed-script contract: ten snapshots and eight vote rows per snapshot.
-    # These counts intentionally require review when the fixture's effects change.
+    # Review these coverage counts when the fixture changes.
     snapshots = sum(modes.values())
     expected = {0: 1, 0x10: 27, 0x20: 9, 0x21: 9, 0x30: 12, 0x42: 3,
                 0x31: 9, 0x50: 3, 0x51: 3, 0x60: 30, 0x61: 30, 0x62: 240, 0x63: 3, 0x64: 30}
@@ -277,8 +276,7 @@ def run(output):
             child_env.update(CHOICE_TRACE=str(output / "choice.trace"),
                              SIGNING_TRACE=str(output / "signing.trace"))
         elif name == "trace-open-failed":
-            # A directory is not a trace file. Production must continue when
-            # the recorder cannot open either stream.
+            # Directories force trace-open errors to test continued execution.
             for probe in ("unopenable-choice", "unopenable-signing"):
                 (output / probe).mkdir(exist_ok=True)
             child_env.update(CHOICE_TRACE=str(output / "unopenable-choice"),

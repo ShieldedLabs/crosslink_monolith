@@ -79,7 +79,6 @@ def child_measurement(passes=PASSES):
 
 
 def invoke_child():
-    # Fixed executable, script, fixture and checker. No shell or user-selected command.
     result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()),
                              "--internal-child"], cwd=ROOT, capture_output=True,
                             text=True, check=True, timeout=120)
@@ -114,7 +113,6 @@ def collect(invoke=invoke_child):
         if any(type(sample[key]) is not int or sample[key] <= 0 for key in
                ("elapsed_monotonic_ns", "cpu_process_ns", "peak_rss_kib")):
             raise ValueError("invalid child clock or peak RSS result")
-        # Source bytes must remain identical throughout warmup and measurement.
         fixture_rows()
         if checked_checker_hash() != checker_hash or digest(Path(__file__).read_bytes()) != script_hash:
             raise ValueError("checker or measurement script changed during measurement")

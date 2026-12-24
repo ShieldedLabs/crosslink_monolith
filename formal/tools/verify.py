@@ -113,8 +113,7 @@ TENDERLINK = {
     ),
 }
 PYTHON = [sys.executable, "-B"]
-# Names a Cargo profile to build with instead of the default one, so that a run can share the
-# build directory of whatever else builds this checkout.
+# Match other builds' Cargo profile to reuse their artifacts.
 PROFILE = os.environ.get("FORMAL_CARGO_PROFILE")
 
 

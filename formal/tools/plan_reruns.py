@@ -53,7 +53,6 @@ def dependency_graph(properties):
     """Return only executable rule prerequisites (never review_with/prerequisites)."""
     ordered = verify.rule_order(properties)
     owners = {entry["rule"]["id"]: entry["id"] for entry in ordered}
-    # The registry validates the derived entries' references and known ZIP IDs.
     graph = {key: set() for key in properties}
     for entry in properties.values():
         refs = entry["rule"]["depends_on"] if "rule" in entry else entry.get("depends_on", [])
@@ -90,8 +89,7 @@ def plan(properties, reports_dir, head, digest, tier="all"):
     selected = [key for key in order if problems[key] or reasons[key]]
     commands = {key: ["python3", "-B", "formal/tools/verify.py", "--property", key,
                       "--tier", tier, "--strict"] for key in selected}
-    # Statuses are exclusive for a compact overview; all actual problems remain
-    # available per property, including simultaneous failures and stale inputs.
+    # Assign one summary status per property while retaining all failure reasons.
     categories = {}
     for key in order:
         issues = problems[key]

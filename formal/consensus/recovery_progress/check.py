@@ -80,9 +80,8 @@ expect_stalled("NoProposer.cfg", "complete rotation without available honest pro
                verified={"0", "1", "2"})
 
 
-# Each pair differs only in which readiness guard Vote ignores. The safe
-# fixture checks eventual PUBLIC verification and a verified-but-unready state
-# on every fair run, so NoUnsafeVote cannot pass simply because recovery stalls.
+# Each mutant drops one readiness guard. Safe cases reach a verified-but-unready
+# state on every fair run, preventing a vacuous safety pass through stalled recovery.
 for gate, safe, mutant, expected_private in (
     ("roster", "MissingRoster.cfg", "OmitRoster.cfg", True),
     ("locks", "MissingLocks.cfg", "OmitLocks.cfg", True),

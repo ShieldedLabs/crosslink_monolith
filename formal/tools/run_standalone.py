@@ -27,8 +27,7 @@ def step(name, directory, *arguments):
     return dict(name=name, cwd=directory, argv=["python3", "-B", *arguments])
 
 
-# The commands below follow each directory's README. P-108 here runs only its
-# Python completeness tests, not check_replay.py's Cargo build or Rust suites.
+# The P-108 group covers Python unit tests; Rust and replay checks run separately.
 GROUPS = {
     "admission": [step("bounded admission and service", ".", "formal/consensus/admission/check.py", "--models-only"),
                   step("Rust service projection", ".", "formal/consensus/admission/selection_projection.py")],
@@ -72,8 +71,7 @@ def run_step(group, number, command, *, timeout=1200):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="standalone-java-") as private_tmp:
         env = os.environ.copy()
-        # Avoid inherited Java options overriding this explicit tmpdir. Java's
-        # launcher reads JAVA_TOOL_OPTIONS even when a Python test starts TLC.
+        # Inherited JVM options must not override the per-check temporary directory.
         env.pop("_JAVA_OPTIONS", None)
         env.pop("JDK_JAVA_OPTIONS", None)
         env["JAVA_TOOL_OPTIONS"] = f"-Djava.io.tmpdir={private_tmp}"
