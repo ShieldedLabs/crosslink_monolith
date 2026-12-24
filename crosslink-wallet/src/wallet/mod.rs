@@ -7021,7 +7021,7 @@ mod tests {
         let reason = |s: &str| decode_send_address(s).unwrap_err();
         let mut reasons = vec![
             reason(&Address::Transparent(transparent).encode(&TEST_NETWORK)),
-            reason(&Address::Sapling(sapling).encode(&TEST_NETWORK)),
+            reason(&Address::Sapling(Box::new(sapling)).encode(&TEST_NETWORK)),
             reason(&Address::Tex([3; 20]).encode(&TEST_NETWORK)),
             reason(&full_ua.encode(&MAIN_NETWORK)),
             reason(&full_ua.to_zcash_address(NetworkType::Regtest).to_string()),

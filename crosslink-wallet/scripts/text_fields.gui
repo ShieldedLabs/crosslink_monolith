@@ -1,0 +1,134 @@
+# Editing in a text box: keys, words, the clipboard, undo and redo, the pointer, and text longer
+# than the box. What is selected shows in what a copy takes. Ctrl is the key for it all on
+# Windows and Linux; macOS has its own keys, so this script is not for a Mac.
+settle 300
+key ctrl+j
+type 12 345 6789
+expect "12 345 6789"
+key ctrl+a
+key ctrl+c
+expect_clipboard 12 345 6789
+shot field_selected
+
+# A word at a time to the left stops at the same places everywhere.
+key end
+key ctrl+shift+left
+key ctrl+c
+expect_clipboard 6789
+key ctrl+x
+expect_not "6789"
+key ctrl+left
+key ctrl+v
+expect "12 6789345"
+key ctrl+z
+expect_not "6789"
+key ctrl+z
+expect "12 345 6789"
+key ctrl+y
+expect_not "6789"
+key ctrl+shift+z
+expect "12 6789345"
+key ctrl+z
+key ctrl+z
+
+# Typing is undone a word at a time, and a new edit drops what could be redone.
+key end
+type 0 11
+expect "12 345 67890 11"
+key ctrl+z
+expect "12 345 67890"
+expect_not "67890 11"
+type 7
+key ctrl+y
+expect "12 345 67890 7"
+key ctrl+z
+key ctrl+z
+expect_not "67890"
+type 07
+expect "678907"
+key ctrl+backspace
+expect_not "6789"
+key ctrl+z
+key ctrl+z
+key home
+key delete
+key delete
+key delete
+expect "345 6789"
+expect_not "12 345"
+key ctrl+z
+expect "12 345 6789"
+
+# Shift extends from where it began, and a plain arrow leaves the selection at its near side.
+key home
+key right
+key shift+right
+key shift+right
+key shift+right
+key shift+right
+key shift+left
+key ctrl+c
+expect_clipboard 2 3
+key left
+type x
+expect "1x2 345"
+key ctrl+a
+key backspace
+expect "Enter PoW height..."
+
+# A paste of lines comes in as one line, and an accent typed on its own stays with its letter.
+clipboard one two
+key ctrl+v
+key shift+insert
+expect "one twoone two"
+key ctrl+a
+type é👩‍👩‍👧z
+key left
+key backspace
+expect "éz"
+key backspace
+expect "z"
+key ctrl+z
+expect "é👩‍👩‍👧z"
+
+# Longer than the box: the end shows while typing there, the start after Home.
+key ctrl+a
+type u1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqend
+shot field_long_end
+key home
+shot field_long_start
+
+# The pointer: a second press takes the word, a third all of it, a drag from a second press whole
+# words, and Shift extends from where the caret was.
+key ctrl+a
+type alpha beta gamma
+find alpha beta gamma
+click 793 522
+key ctrl+c
+expect_clipboard one two
+key mouse
+key ctrl+c
+expect_clipboard beta
+shot field_word
+key mouse
+key ctrl+c
+expect_clipboard alpha beta gamma
+frame 40
+key mouse
+down mouse
+frame
+move 1100 522
+frame
+up mouse
+frame
+key ctrl+c
+expect_clipboard beta gamma
+key home
+down shift
+click 793 522
+up shift
+key ctrl+x
+expect "ta gamma"
+expect_not "alpha"
+key ctrl+z
+expect "alpha beta gamma"

@@ -101,7 +101,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Nil.** A vote for no value. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
-**Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that the rule needs, and takes no position until it arrives. Defined in [Trailing Finality § Validity of trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
+**Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that a rule needs, and no rule it can already evaluate refuses the item. Defined in [Trailing Finality § Validity of trailing finality certificates](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
 
 **One-third bound.** An assumption about the BFT protocol: for every BFT height, fewer than one third of the voting units are ever cast non-honestly. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 

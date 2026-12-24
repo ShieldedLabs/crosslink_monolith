@@ -11,6 +11,7 @@ use std::net::Shutdown;
 use std::thread::current;
 use std::{hash::Hash};
 use crate::gui::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon};
+use crate::gui::text_edit::{key_action, Action, Motion, TextEdit, TextInput, PLATFORM};
 use clay_layout as clay;
 use clay::{Clay, Declaration};
 use clay::render_commands::RenderCommandConfig;
@@ -190,11 +191,9 @@ pub fn seed_seconds_textbox(textboxes: &mut HashMap<u32, TextboxState>, id: u32,
     if textboxes.contains_key(&id) {
         return;
     }
-    let mut text_buf = Vec::new();
-    if seconds != 0 {
-        text_buf.extend(seconds.to_string().chars());
-    }
-    textboxes.insert(id, TextboxState { text_buf, ..Default::default() });
+    let mut field = TextboxState::default();
+    if seconds != 0 { field.edit.set_text(&seconds.to_string()); }
+    textboxes.insert(id, field);
 }
 
 /// Comfortably above a finalizer address (97 characters on regtest) and a unified address with three receivers.
@@ -286,7 +285,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Corner, Root(f32, f32), Below(f32), Modal, ModalCentre, Tooltip(f32, f32) }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollX(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignY    { #[default] Top, Bottom, Center }
@@ -512,6 +511,7 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
             ClipMode::ClipY        => (false, true,  ),
             ClipMode::Clip         => (true,  true,  ),
             ClipMode::Scroll(_)    => (false, true,  ),
+            ClipMode::ScrollX(_)   => (true,  false, ),
             ClipMode::ScrollBoth(_, _) => (true,  true,  ),
         };
         decl.clip = clay::Clay_ClipElementConfig {
@@ -519,6 +519,7 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
             vertical:   clip_y,
             childOffset: match item.clip {
                 ClipMode::Scroll(y) => clay::Clay_Vector2 { x: 0.0, y },
+                ClipMode::ScrollX(x) => clay::Clay_Vector2 { x, y: 0.0 },
                 ClipMode::ScrollBoth(y, x) => clay::Clay_Vector2 { x, y },
                 _                   => clay::Clay_Vector2 { x: 0.0, y: 0.0 },
             }
@@ -958,13 +959,15 @@ impl Context {
     }
 
     pub fn textbox(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl) -> String {
-        self.textbox_inner(data, id, hint, text_decl, 1)
+        self.textbox_ex(data, id, hint, text_decl, 1, false, |_| true)
     }
 
-    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize) -> String {
-        let child_gap = self.scale(12.0); // @Duplicate :TextBox
-        let padding   = child_gap.dup4(); // @Duplicate :TextBox
-        let radius    = child_gap.dup4(); // @Duplicate :TextBox
+    /// `secret` text can be pasted in, but is not copied out and has no undo history. Characters
+    /// that `accepts` refuses are dropped as they are typed or pasted.
+    fn textbox_ex(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize, secret: bool, accepts: fn(char) -> bool) -> String {
+        let child_gap = self.scale(TEXTBOX_PAD);
+        let padding   = child_gap.dup4();
+        let radius    = child_gap.dup4();
 
         let (activated, colour, text_colour) = self.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Text);
 
@@ -973,140 +976,118 @@ impl Context {
             self.nav_enable = true;
         }
 
+        let input: &InputCtx = unsafe { &*self.input };
+        let draw:  &DrawCtx  = unsafe { &*self.draw };
+        let field = data.textboxes.entry(id.id).or_default();
+        field.h = text_decl.h;
+        field.font = text_decl.font;
+        field.lines = lines;
+        field.edit.secret = secret;
+
         // While a press is held, the frame loop gives the focus to what was pressed, so a
         // request from a control that acts on press waits for the release.
-        let focus_now = self.mouse_pressed_id == Id::default() && self.focus_request.is_some_and(|label| ui::id(label).id == id.id);
-        if focus_now {
+        if self.mouse_pressed_id == Id::default() && self.focus_request.is_some_and(|label| ui::id(label).id == id.id) {
             self.focus_request = None;
             self.nav_id = id.id;
             self.nav_enable = true;
+            field.edit.select_all();
         }
 
-        let text = {
-            let mut textbox_state = &mut data.textboxes.entry(id.id).or_default();
-            if focus_now {
-                textbox_state.selection = (textbox_state.text_buf.len(), 0);
-            }
+        // Where the text shows, on screen: its left and right side as of the last layout.
+        let view = {
+            let e = unsafe { clay::Clay_GetElementData(id.clay().id) };
+            e.found.then(|| (e.boundingBox.x + padding.0, e.boundingBox.x + e.boundingBox.width - padding.1))
+        };
+        let measure = |text: &str| draw.measure_text_line(text_decl.font, text_decl.h, text);
 
-            textbox_state.h = text_decl.h;
-            textbox_state.font = text_decl.font;
-            textbox_state.lines = lines;
+        if !self.is_rendering {
+            let mouse = input.mouse_pos();
+            let pressed = self.mouse_pressed_id == id && input.mouse_pressed(BTN_LEFT);
+            if pressed {
+                let near = self.scale(DOUBLE_CLICK_PX) as isize;
+                let again = !input.mods().shift && input.time - field.clicked_at < DOUBLE_CLICK_S
+                    && (mouse.0 - field.clicked_pos.0).abs() <= near && (mouse.1 - field.clicked_pos.1).abs() <= near;
+                field.clicks = if again { field.clicks + 1 } else { 1 };
+                field.clicked_at = input.time;
+                field.clicked_pos = mouse;
+                let (x, y) = (mouse.0 as f32, mouse.1 as f32);
+                field.pressed_on = if field.clicks > 1 {
+                    field.edit.word_at(field.offset_at(draw, x, y, true))
+                } else if input.mods().shift {
+                    field.edit.anchor.dup2()
+                } else {
+                    field.offset_at(draw, x, y, false).dup2()
+                };
+            }
+            if pressed || self.mouse_pressed_id == id && input.mouse_held(BTN_LEFT) {
+                let (mut x, y) = (mouse.0 as f32, mouse.1 as f32);
+                // Held past the end of the view, the text scrolls: faster the further out.
+                if let Some((left, right)) = view.filter(|(left, right)| lines == 1 && right > left) {
+                    let inside = x.clamp(left, right);
+                    let speed = (8.0 * (x - inside)).clamp(-40.0 * text_decl.h, 40.0 * text_decl.h);
+                    let most = (measure(&field.edit.text) - (right - left)).max(0.0);
+                    let was = field.scroll_x;
+                    field.scroll_x = (was + speed * self.delta.min(0.05)).clamp(0.0, most);
+                    self.text_drag_scrolls |= field.scroll_x != was;
+                    // The offsets are found where the last frame drew the text.
+                    x = inside + field.scroll_x - was;
+                }
+                let (from, to) = (field.edit.snap(field.pressed_on.0), field.edit.snap(field.pressed_on.1));
+                match field.clicks {
+                    0 | 1 => { let at = field.offset_at(draw, x, y, false); field.edit.select(from, at); }
+                    2 => {
+                        let word = field.edit.word_at(field.offset_at(draw, x, y, true));
+                        if word.0 < from { field.edit.select(to, word.0); } else { field.edit.select(from, word.1); }
+                    }
+                    _ => field.edit.select_all(),
+                }
+                field.goal_x = None;
+            }
 
             if self.nav_id == id.id {
-                let mut moved = false;
-
-                let shift = (self.input().key_held(KEY_LEFTSHIFT)   || self.input().key_held(KEY_RIGHTSHIFT));
-                let ctrl  = (self.input().key_held(KEY_LEFTCTRL) || self.input().key_held(KEY_RIGHTCTRL));
-
-                if !shift && textbox_state.selection.1 != textbox_state.selection.0 {
-                    let (min, max) = (textbox_state.selection.0.min(textbox_state.selection.1),
-                                      textbox_state.selection.0.max(textbox_state.selection.1));
-                    if self.input().key_pressed(KEY_RIGHT) { moved = true; textbox_state.selection.0 = max; }
-                    if self.input().key_pressed(KEY_LEFT)  { moved = true; textbox_state.selection.0 = min; }
-                } else {
-                    if self.input().key_pressed(KEY_RIGHT) { moved = true;                                      { textbox_state.selection.0 += 1; }   }
-                    if self.input().key_pressed(KEY_LEFT)  { moved = true; { if (textbox_state.selection.0 > 0) { textbox_state.selection.0 -= 1; } } }
-                }
-
-                if self.input().key_pressed(KEY_HOME)       { moved = true; textbox_state.selection.0 = 0; }
-                if self.input().key_pressed(KEY_UP)    { moved = true; textbox_state.selection.0 = 0; }
-
-                if self.input().key_pressed(KEY_END)        { moved = true; textbox_state.selection.0 = textbox_state.text_buf.len(); }
-                if self.input().key_pressed(KEY_DOWN)  { moved = true; textbox_state.selection.0 = textbox_state.text_buf.len(); }
-
-                textbox_state.selection.0 = textbox_state.selection.0.min(textbox_state.text_buf.len());
-                textbox_state.selection.1 = textbox_state.selection.1.min(textbox_state.text_buf.len());
-
-                if moved && !shift {
-                    textbox_state.selection.1 = textbox_state.selection.0;
-                }
-
-                let has_selection = (textbox_state.selection.1 != textbox_state.selection.0);
-
-                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || activated;
-                let copy       = (ctrl && self.input().key_pressed(KEY_C));
-                let cut        = (ctrl && self.input().key_pressed(KEY_X)) || (shift && self.input().key_pressed(KEY_DELETE));
-
-                let backspace = self.input().key_pressed(KEY_BACKSPACE);
-                let delete    = self.input().key_pressed(KEY_DELETE);
-                let has_input = self.input().text_input.is_some();
-
-                let should_copy = has_selection && (copy || cut);
-                let should_cut  = has_selection && cut;
-
-                if select_all {
-                    textbox_state.selection.1 = 0;
-                    textbox_state.selection.0 = textbox_state.text_buf.len();
-                }
-
-                // Sort selection
-                let (mut min, mut max) = (textbox_state.selection.0.min(textbox_state.selection.1),
-                                          textbox_state.selection.0.max(textbox_state.selection.1));
-
-                if min == max {
-                    if backspace   { min = min.saturating_sub(1); }
-                    else if delete { max = max.saturating_add(1); }
-                }
-
-                min = min.min(textbox_state.text_buf.len());
-                max = max.min(textbox_state.text_buf.len());
-
-                if should_copy {
-                    // Send text at selection to clipboard
-                    let slice = &textbox_state.text_buf[min..max];
-
-                    let mut text = String::with_capacity(slice.len() * 4);
-                    text.extend(slice.iter().copied());
-                    self.input().send_to_clipboard(&text);
-                }
-
-                if (backspace || delete || should_cut || has_input) {
-                    // Replace text at selection with text input
-                    let pre_slice = &textbox_state.text_buf[..min];
-                    let pst_slice = &textbox_state.text_buf[max..];
-
-                    let input_len = if let Some(input) = &self.input().text_input { input.len() } else { 0 };
-
-                    let mut new_buf = Vec::with_capacity(pre_slice.len() + input_len + pst_slice.len());
-                    new_buf.extend_from_slice(pre_slice);
-                    if let Some(input) = &self.input().text_input {
-                        new_buf.extend_from_slice(input);
-                    }
-                    new_buf.extend_from_slice(pst_slice);
-
-                    textbox_state.text_buf = new_buf;
-                    textbox_state.selection.0 = min + input_len;
-
-                    textbox_state.selection.1 = textbox_state.selection.0;
+                for typed in &input.typed { field.take(*typed, input, draw, accepts); }
+                let caret = (id.id, field.edit.caret, field.edit.text.len());
+                if self.caret != caret {
+                    self.caret = caret;
+                    self.caret_since = input.time;
                 }
             }
+        }
 
-            let mut text = String::with_capacity(textbox_state.text_buf.len() * 4);
-            text.extend(textbox_state.text_buf.iter().copied());
+        if lines == 1 && let Some((left, right)) = view {
+            let width = right - left;
+            if self.nav_id == id.id {
+                let caret_x = measure(&field.edit.text[..field.edit.caret]);
+                field.scroll_x = field.scroll_x.min(caret_x).max(caret_x - width);
+            }
+            field.scroll_x = field.scroll_x.min(measure(&field.edit.text) - width).max(0.0);
+        }
 
-            text
-        };
-
-        let str = frame_strf!(data, "{} ", text);
+        let text = field.edit.text.clone();
+        // A long line is clipped where the padding begins, less room for the caret at its ends. It
+        // takes a share of the box's width, so that no dialog widens as its text grows.
+        let caret_room = 2.0 * self.scale.ceil();
+        let (clip, width) = if lines > 1 { (ClipMode::None, grow!()) } else { (ClipMode::ScrollX(-field.scroll_x.floor()), percent!(1.0)) };
 
         if let _ = elem().decl(Decl {
             id,
-            padding, child_gap, radius,
+            padding: (padding.0 - caret_room, padding.1 - caret_room, padding.2, padding.3),
+            child_gap, radius,
             width: grow!(),
-            height: Sizing::Fit(text_decl.h * lines as f32 + padding.1 + padding.3, f32::MAX),
-            clip: if lines > 1 { ClipMode::None } else { ClipX },
+            height: Sizing::Fit(text_decl.h * lines as f32 + padding.2 + padding.3, f32::MAX),
             colour,
             ..Decl
         }) {
-
-            let use_hint  = text.len() <= 0;
-            let str       = if use_hint { hint } else { str };
+            let use_hint = text.is_empty();
+            // A copy of its own even of the hint, since its address tells the renderer whose text it is.
+            let str = frame_strf!(data, "{}", if use_hint { hint } else { &text });
             // Clay emits one text command per wrapped line, borrowing a slice of this string.
             let text_start = str.as_ptr() as usize;
-            let colour    = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
-            let text_decl = TextDecl { colour, ..text_decl };
-
-            self.text(&str, text_decl);
+            let colour = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
+            let wrap = if lines > 1 { text_decl.wrap } else { Wrap::None };
+            if let _ = elem().decl(Decl { padding: (caret_room, caret_room, 0.0, 0.0), width, clip, ..Decl }) {
+                self.text(str, TextDecl { colour, wrap, ..text_decl });
+            }
             data.textboxes.get_mut(&id.id).unwrap().text_start = text_start;
         }
 
@@ -1220,10 +1201,11 @@ impl Context {
             if self.input().key_pressed(KEY_PAGEDOWN) {
                 scroll_container_state.scroll += scroll_container_state.viewport_height / self.scale;
             }
-            if self.input().key_pressed(KEY_HOME) {
+            let typing = data.textboxes.contains_key(&self.nav_id);
+            if self.input().key_pressed(KEY_HOME) && !typing {
                 scroll_container_state.scroll = 0.0;
             }
-            if self.input().key_pressed(KEY_END) {
+            if self.input().key_pressed(KEY_END) && !typing {
                 scroll_container_state.scroll = max;
             }
         }
@@ -1388,15 +1370,99 @@ impl<A: Mul, B: Mul>                 Mul for (A, B)       { #[inline(always)] fn
 impl<A: Mul, B: Mul, C: Mul>         Mul for (A, B, C)    { #[inline(always)] fn mul(self, f: f32) -> Self { (self.0.mul(f), self.1.mul(f), self.2.mul(f)) } }
 impl<A: Mul, B: Mul, C: Mul, D: Mul> Mul for (A, B, C, D) { #[inline(always)] fn mul(self, f: f32) -> Self { (self.0.mul(f), self.1.mul(f), self.2.mul(f), self.3.mul(f)) } }
 
+/// A line of a text box as last drawn: the bytes of the text on it, and its top left corner.
+#[derive(Debug, Copy, Clone, PartialEq, Default)]
+pub struct TextRow {
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextboxState {
-    pub text_buf: Vec<char>,
+    pub edit: TextEdit,
     pub lines: usize,
-    pub text_start: usize,
-    pub selection: (usize, usize),
-    pub bbox: (isize, isize, isize, isize),
     pub h: f32,
     pub font: FontKind,
+    /// How far a one-line box is scrolled, in pixels.
+    pub scroll_x: f32,
+    /// Where the drawn string is in memory; zero between frames.
+    pub text_start: usize,
+    pub rows: Vec<TextRow>,
+    /// The x that Up and Down keep to over shorter lines.
+    pub goal_x: Option<f32>,
+    /// Presses so far in a double or triple click, and the last one's time and place.
+    pub clicks: u32,
+    pub clicked_at: f64,
+    pub clicked_pos: (isize, isize),
+    /// What the press landed on, which a drag extends from: a place, or a word if a double click.
+    pub pressed_on: (usize, usize),
+}
+
+impl TextboxState {
+    /// The place in the text nearest to a point on screen or, if `on`, the start of the character
+    /// the point is on.
+    fn offset_at(&self, draw: &DrawCtx, x: f32, y: f32, on: bool) -> usize {
+        let Some(row) = self.rows.iter().rev().find(|row| row.y <= y).or(self.rows.first()) else { return self.edit.text.len() };
+        let (start, end) = (self.edit.snap(row.start), self.edit.snap(row.end));
+        let mut stops = vec![start];
+        while let Some(&last) = stops.last() && last < end { stops.push(self.edit.next(last)); }
+        let x = x - row.x;
+        let width = |stop: usize| draw.measure_text_line(self.font, self.h, &self.edit.text[start..stop]);
+        let right = stops[1..].partition_point(|stop| width(*stop) <= x) + 1;
+        if on || right == stops.len() || 2.0 * x < width(stops[right - 1]) + width(stops[right]) { stops[right - 1] } else { stops[right] }
+    }
+
+    /// The line the caret is on.
+    fn row(&self) -> usize { self.rows.iter().rposition(|row| row.start <= self.edit.caret).unwrap_or(0) }
+
+    fn take(&mut self, typed: TextInput, input: &InputCtx, draw: &DrawCtx, accepts: fn(char) -> bool) {
+        let action = match typed {
+            TextInput::Char(c) => {
+                if accepts(c) { self.edit.type_char(c); }
+                self.goal_x = None;
+                return;
+            }
+            TextInput::Key(key, mods) => key_action(PLATFORM, key, mods),
+            TextInput::Copy  => Some(Action::Copy),
+            TextInput::Cut   => Some(Action::Cut),
+            TextInput::Paste => Some(Action::Paste),
+        };
+        if let Some(action) = action { self.act(action, input, draw, accepts); }
+    }
+
+    fn act(&mut self, action: Action, input: &InputCtx, draw: &DrawCtx, accepts: fn(char) -> bool) {
+        let goal_x = self.goal_x.take();
+        let row = self.row();
+        let line = self.rows.get(row).filter(|_| self.lines > 1).map_or((0, self.edit.text.len()), |row| (row.start, row.end));
+        match action {
+            Action::Move { to: to @ (Motion::Up | Motion::Down), extend } if self.lines > 1
+                && (if to == Motion::Up { row > 0 } else { row + 1 < self.rows.len() }) => {
+                let x = goal_x.unwrap_or_else(|| {
+                    self.rows[row].x + draw.measure_text_line(self.font, self.h, self.edit.text.get(self.rows[row].start..self.edit.caret).unwrap_or(""))
+                });
+                let next = if to == Motion::Up { row - 1 } else { row + 1 };
+                let at = self.offset_at(draw, x, self.rows[next].y, false);
+                self.edit.select(if extend { self.edit.anchor } else { at }, at);
+                self.goal_x = Some(x);
+            }
+            Action::Move { to, extend } => self.edit.move_caret(to, extend, PLATFORM, line),
+            Action::Delete(to) => self.edit.delete(to, PLATFORM, line),
+            Action::SelectAll => self.edit.select_all(),
+            Action::Copy | Action::Cut => if let Some(text) = self.edit.selected() {
+                input.send_to_clipboard(text);
+                if action == Action::Cut { self.edit.delete(Motion::CharLeft, PLATFORM, line); }
+            },
+            Action::Paste => if let Some(text) = input.get_from_clipboard() {
+                // A phrase copied with its line breaks and indents comes in as words.
+                let text = if self.lines > 1 { text.split_whitespace().collect::<Vec<_>>().join(" ") } else { text };
+                self.edit.paste(&text.chars().filter(|c| accepts(*c)).collect::<String>());
+            },
+            Action::Undo => self.edit.undo(),
+            Action::Redo => self.edit.redo(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2326,14 +2392,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             // New version: TODO: finish
                             let send_address_id = id("Send Address Textbox");
                             if data.send_address.len() != 0 {
-                                let send_address_buf: Vec<char> = data.send_address.chars().collect();
-                                let textbox_state = data.textboxes.entry(send_address_id.id).or_default();
-                                if textbox_state.text_buf != send_address_buf {
-                                    textbox_state.text_buf = send_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(send_address_id.id).or_default().edit.set_text(&data.send_address);
                             }
                             if let _ = elem().decl(Decl {
                                 width: grow!(),
@@ -2350,12 +2409,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             if button(ui, "Paste Address", true) {
                                 if let Some(text) = ui.input().get_from_clipboard() {
                                     data.send_address = pasted_address(&text);
-                                    let send_address_buf: Vec<char> = data.send_address.chars().collect();
-                                    let textbox_state = data.textboxes.entry(send_address_id.id).or_default();
-                                    textbox_state.text_buf = send_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = len;
-                                    textbox_state.selection.1 = len;
+                                    data.textboxes.entry(send_address_id.id).or_default().edit.set_text(&data.send_address);
                                 }
                             }
                         }
@@ -2544,14 +2598,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             } else {
                                 // TODO: finish new version
                                 let recv_address_id = id("Receive Address Textbox");
-                                let recv_address_buf: Vec<char> = ua.chars().collect();
-                                {
-                                    let textbox_state = data.textboxes.entry(recv_address_id.id).or_default();
-                                    textbox_state.text_buf = recv_address_buf.clone();
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(recv_address_id.id).or_default().edit.set_text(ua);
                                 if let _ = elem().decl(Decl {
                                     width: grow!(),
                                     height: fit!(),
@@ -2564,13 +2611,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                         TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
                                     );
                                 }
-                                {
-                                    let textbox_state = data.textboxes.entry(recv_address_id.id).or_default();
-                                    textbox_state.text_buf = recv_address_buf;
-                                    let len = textbox_state.text_buf.len();
-                                    textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                    textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                                }
+                                data.textboxes.entry(recv_address_id.id).or_default().edit.set_text(ua);
                             }
 
                             if button(ui, "Copy Address", true) {
@@ -2653,14 +2694,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         // new version: TODO: finish
                         let stake_address_id = id("Stake Address Textbox");
                         if data.stake_address.len() != 0 {
-                            let stake_address_buf: Vec<char> = data.stake_address.chars().collect();
-                            let textbox_state = data.textboxes.entry(stake_address_id.id).or_default();
-                            if textbox_state.text_buf != stake_address_buf {
-                                textbox_state.text_buf = stake_address_buf;
-                                let len = textbox_state.text_buf.len();
-                                textbox_state.selection.0 = textbox_state.selection.0.min(len);
-                                textbox_state.selection.1 = textbox_state.selection.1.min(len);
-                            }
+                            data.textboxes.entry(stake_address_id.id).or_default().edit.set_text(&data.stake_address);
                         }
                         if let _ = elem().decl(Decl {
                             width: grow!(),
@@ -2677,12 +2711,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         if button(ui, "Paste Identity", true) {
                             if let Some(text) = ui.input().get_from_clipboard() {
                                 data.stake_address = pasted_address(&text);
-                                let stake_address_buf: Vec<char> = data.stake_address.chars().collect();
-                                let textbox_state = data.textboxes.entry(stake_address_id.id).or_default();
-                                textbox_state.text_buf = stake_address_buf;
-                                let len = textbox_state.text_buf.len();
-                                textbox_state.selection.0 = len;
-                                textbox_state.selection.1 = len;
+                                data.textboxes.entry(stake_address_id.id).or_default().edit.set_text(&data.stake_address);
                             }
                         }
                         None
@@ -4259,17 +4288,13 @@ pub fn ui_right_pane(ui: &mut Context,
 
                         let textbox_id = ui::id("Seconds since connected Textbox");
                         seed_seconds_textbox(&mut data.textboxes, textbox_id.id, filters.filter_seconds_since_connected);
-                        let secs_string = ui.textbox(
+                        let secs_string = ui.textbox_ex(
                             data,
                             textbox_id,
                             "∞",
                             TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
+                            1, false, |c| c.is_ascii_digit() || c == '∞',
                         );
-                        let textbox_state = data.textboxes.entry(textbox_id.id).or_default();
-                        textbox_state.text_buf.retain(|c| (*c >= '0' && *c <= '9') || *c == '∞');
-                        let len = textbox_state.text_buf.len();
-                        textbox_state.selection.0 = textbox_state.selection.0.min(len); // @Todo: this is very likely not the best thing to do here
-                        textbox_state.selection.1 = textbox_state.selection.1.min(len); // @Todo: this is very likely not the best thing to do here
                         let secs_str = secs_string.trim();
                         if let Ok(value) = secs_str.parse::<u32>(){
                             filters.filter_seconds_since_connected = value;
@@ -4704,6 +4729,8 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
     let mut result = false;
 
+    ui.is_rendering = is_rendering;
+    if !is_rendering { ui.text_drag_scrolls = false; }
     ui.cursor = CursorIcon::Default;
     if let Some(log) = ui.targets.as_mut() { log.clear(); }
     if let Some(log) = ui.boxes.as_mut() { log.clear(); }
@@ -4743,14 +4770,14 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 ui.text("Set up your wallet", TextDecl { h: ui.scale(TEXT_HEADING), ..TextDecl });
                 let input = id("Private seed phrase");
                 let waiting = matches!(setup, wallet::SeedSetup::Waiting { .. });
-                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.text_buf.iter().all(|c| c.is_whitespace()));
+                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.edit.text.trim().is_empty());
                 let generate = modal_action_button(ui, padding, child_gap, "Generate new wallet", false, waiting && empty);
                 let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(1.0)), colour: BUTTON_GREY, ..Decl });
 
                 ui.text("Or, restore a wallet with its 24-word English seed phrase.", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
                 data.seed_field = Some(input.id);
                 if !data.textboxes.contains_key(&input.id) { ui.nav_id = input.id; ui.nav_enable = true; }
-                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES);
+                let phrase = ui.textbox_ex(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES, true, |_| true);
                 let entropy = wallet::entropy_from_phrase(&phrase);
                 let words = phrase.split_whitespace().count();
                 let status = match entropy {
@@ -5885,10 +5912,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
         ui.nav_id = ui.nav_idx_to_id[idx];
         ui.nav_enable = true;
 
-        if let Some(textbox_state) = data.textboxes.get_mut(&ui.nav_id) {
-            textbox_state.selection.1 = 0;
-            textbox_state.selection.0 = textbox_state.text_buf.len();
-        }
+        if let Some(field) = data.textboxes.get_mut(&ui.nav_id) && field.lines == 1 { field.edit.select_all(); }
     }
 
     // Return the list of render commands of your layout
@@ -5897,6 +5921,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
     {
 
         let mut nav_bbox: Option<(isize, isize, isize, isize)> = None;
+        if is_rendering { ui.caret_flip_at = f64::INFINITY; }
 
         // Clay nests clips, and the draw context holds only one. So each clip is cut to the
         // one it is inside, and its end puts that one back, where clearing would leave the
@@ -6007,36 +6032,35 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 RenderCommandConfig::Text(config) => {
                     let font_kind = match config.font_id { 0 => FontKind::Normal, 1 => FontKind::Mono, 2 => FontKind::Icons, _ => todo!() };
 
-                    // let text = frame_strf!(data, "{} ", command.id);
-                    // ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, text, colour);
+                    let text_at = config.text.as_ptr() as usize;
+                    let field = data.textboxes.iter_mut().find(|(_, field)| field.text_start != 0 && text_at.checked_sub(field.text_start).is_some_and(|start| start <= field.edit.text.len()));
+                    if let Some((id, field)) = field {
+                        let (start, x) = (text_at - field.text_start, x1 as f32);
+                        let (text, caret) = (&field.edit.text, field.edit.caret);
+                        let end = (start + config.text.len()).min(text.len());
+                        field.rows.retain(|row| row.start < start);
+                        field.rows.push(TextRow { start, end, x, y: y1 as f32 });
 
-                    ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
-
-                    if let Some(field) = data.textboxes.get(&ui.nav_id).filter(|field| field.lines > 1) {
-                        let offset = (config.text.as_ptr() as usize).checked_sub(field.text_start);
-                        if let Some(offset) = offset.filter(|offset| *offset <= field.text_buf.iter().map(|c| c.len_utf8()).sum()) {
-                            let start = field.text_buf.iter().scan(0, |bytes, c| { *bytes += c.len_utf8(); Some(*bytes) }).take_while(|bytes| *bytes <= offset).count();
-                            let end = start + config.text.chars().count();
-                            let (head, tail) = field.selection;
-                            let left = head.min(tail).max(start);
-                            let right = head.max(tail).min(end);
-                            let caret = head == tail && head >= start && head <= end;
-                            if caret || left < right {
-                                let x_at = |ui: &mut Context, index: usize| {
-                                    let prefix: String = config.text.chars().take(index - start).collect();
-                                    x1 as f32 + ui.draw().measure_text_line(field.font, field.h, &prefix)
-                                };
-                                if caret {
-                                    let x = x_at(ui, head);
-                                    let t = ui.scale.ceil();
-                                    ui.draw().rectangle(x - t, y1 as f32, x + t, y2 as f32, 0xc0ffffff);
-                                } else {
-                                    let left_x = x_at(ui, left);
-                                    let right_x = x_at(ui, right);
-                                    ui.draw().rectangle(left_x, y1 as f32, right_x, y2 as f32, TEXT_SELECTION);
-                                }
-                            }
+                        let x_of = |ui: &Context, at: usize| x + ui.draw().measure_text_line(field.font, field.h, &text[start..at]);
+                        let (lo, hi) = field.edit.range();
+                        if ui.nav_id == *id && lo.max(start) < hi.min(end) {
+                            ui.draw().rectangle(x_of(ui, lo.max(start)), y1 as f32, x_of(ui, hi.min(end)), y2 as f32, TEXT_SELECTION);
                         }
+
+                        ui.draw().text_line(font_kind, x, y1 as f32, config.font_size as f32, config.text, colour);
+
+                        // Spaces where a line wraps are on no line; the caret among them is after the line before.
+                        let gap_end = text.len() - text[end..].trim_start().len();
+                        let here = caret >= start && (caret <= end || caret < gap_end || gap_end == text.len());
+                        if ui.nav_id == *id && lo == hi && here && caret_shown(ui) {
+                            let (r, g, b, a) = CARET;
+                            let color = (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+                            let t = ui.scale.ceil();
+                            let x = x_of(ui, caret);
+                            ui.draw().rectangle(x - t, y1 as f32 - t, x + t, y2 as f32 + t, color);
+                        }
+                    } else {
+                        ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
                     }
                 }
                 ScissorStart() => {
@@ -6064,51 +6088,9 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                 misc => { todo!("Unsupported clay render command: {:?}", misc) }
             }
 
-            if let Some(textbox_state) = data.textboxes.get_mut(&command.id) && ui.nav_id == command.id {
-                textbox_state.bbox = bbox;
-                if textbox_state.lines > 1 { continue; }
-
-                let h = textbox_state.h;
-
-                let padding = ui.scale(12.0); // @Duplicate :TextBox
-
-                let prefix = |n: usize| {
-                    let n = n.min(textbox_state.text_buf.len());
-                    textbox_state.text_buf[..n].iter().collect::<String>()
-                };
-                let head_str = prefix(textbox_state.selection.0);
-                let tail_str = prefix(textbox_state.selection.1);
-
-                let head_xoff = ui.draw().measure_text_line(textbox_state.font, h, &head_str);
-                let tail_xoff = ui.draw().measure_text_line(textbox_state.font, h, &tail_str);
-                let head_x = x1 + padding as isize + head_xoff as isize;
-                let tail_x = x1 + padding as isize + tail_xoff as isize;
-
-                let y_centre = (y1 + y2) / 2;
-                let y1 = y_centre - (h * 0.5).ceil() as isize;
-                let y2 = y_centre + (h * 0.5).ceil() as isize;
-
-                if textbox_state.selection.1 == textbox_state.selection.0 {
-                    let x1    = head_x;
-                    let (r, g, b, a) = CARET;
-                    let color = (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
-                    let t     = (ui.scale * 1.0).ceil() as isize;
-
-                    ui.draw().rectangle((x1-t) as f32, (y1-t) as f32, (x1+t) as f32, (y2+t) as f32, color);
-                } else {
-                    let (min, max) = (head_x.min(tail_x),
-                                      head_x.max(tail_x));
-
-                    let x1    = min;
-                    let x2    = max;
-                    let color = 0xc00000ff;
-
-                    ui.draw().rectangle(x1 as f32, y1 as f32, x2 as f32, y2 as f32, color);
-                }
-            }
-
             draw_debug_rect(ui);
         }
+        for field in data.textboxes.values_mut() { field.text_start = 0; }
 
         if ui.nav_enable && let Some((x1, y1, x2, y2)) = nav_bbox && !data.textboxes.contains_key(&ui.nav_id) {
             let gap = ui.scale(1.0) as isize;
@@ -6149,6 +6131,14 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
     result
 }
 
+/// Whether the blinking caret shows now. Notes when that changes, for the frame loop to draw then.
+fn caret_shown(ui: &mut Context) -> bool {
+    let blinks = ((ui.input().time - ui.caret_since) / CARET_BLINK_S) as u32;
+    if !ui.real_window || blinks >= CARET_BLINKS { return true; }
+    ui.caret_flip_at = ui.caret_since + (blinks + 1) as f64 * CARET_BLINK_S;
+    blinks % 2 == 0
+}
+
 pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet_state: Arc<Mutex<WalletState>>) -> bool {
     viz.ui_hovered_height = None; // @todo(judah): not sure where to reset this
 
@@ -6166,6 +6156,7 @@ pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut U
         mouse_down: ui.input().mouse_down,
         keys_down1: ui.input().keys_down1,
         keys_down2: ui.input().keys_down2,
+        time: ui.input().time,
 
         ..Default::default()
     };
@@ -6195,6 +6186,17 @@ pub struct Context {
     /// The label of the text field to take the keyboard's focus the next time it is drawn.
     /// A label, not an id: ids come from Clay, which is not ready outside the layout.
     pub focus_request: Option<&'static str>,
+    /// The layout runs twice a frame: once to take the input, once to draw.
+    pub is_rendering: bool,
+    /// A person is at the window. A script's screens have to come to rest, the same every run.
+    pub real_window: bool,
+    /// The focused field, its caret and its length, and since when they have been so.
+    pub caret: (u32, usize, usize),
+    pub caret_since: f64,
+    /// When a blinking caret has to be drawn again.
+    pub caret_flip_at: f64,
+    /// A held selection is scrolling its field, which goes on with the pointer at rest.
+    pub text_drag_scrolls: bool,
     /// The block inspector's size at zoom 1 once its grip was dragged; zero before then.
     pub block_inspector_size: (f32, f32),
     /// The block inspector's place from its block at zoom 1, kept from the press of its grip
@@ -6435,17 +6437,17 @@ mod finalizer_filter_tests {
         seed_seconds_textbox(&mut textboxes, id, FinalizerFilters::default().filter_seconds_since_connected);
         // What ui.textbox does with the entry on its first call.
         let state = textboxes.entry(id).or_default();
-        assert_eq!(state.text_buf, vec!['1', '5']);
+        assert_eq!(state.edit.text, "15");
 
         // Later passes must not overwrite what the user typed.
-        state.text_buf = vec!['3'];
+        state.edit.set_text("3");
         seed_seconds_textbox(&mut textboxes, id, 15);
-        assert_eq!(textboxes[&id].text_buf, vec!['3']);
+        assert_eq!(textboxes[&id].edit.text, "3");
 
         // A stored "no time filter" opens as the empty box, which parses back to 0.
         let mut textboxes: HashMap<u32, TextboxState> = HashMap::new();
         seed_seconds_textbox(&mut textboxes, id, 0);
-        assert!(textboxes[&id].text_buf.is_empty());
+        assert!(textboxes[&id].edit.text.is_empty());
     }
 }
 

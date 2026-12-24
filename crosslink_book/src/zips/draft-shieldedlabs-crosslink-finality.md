@@ -793,15 +793,17 @@ null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P
 
 #### Determinability
 
-A block whose fat pointer names a TFC the node does not hold, or whose snapshot, or whose parent's
-snapshot, the node cannot place on a chain, is not yet determinable. The node holds the block
-without judging it and evaluates it again when the TFC or the block arrives. The decision of a rule
-that depends on the cited TFC is the same for every node that holds it. A block that violates a rule
-from data that is immutable once held, such as Activation, Extension between two pointers that
-resolve, the slash fork activation height or Last Final Snapshot once the snapshot is placed, is
-invalid for good. Last Final Snapshot cannot become true later, because the ancestry of a block is
-fixed by its bytes. The signatures of a fat pointer are checked after every rule that can defer, so
-a block that waits is not verified again each time.
+A block is not yet determinable while its fat pointer names a TFC the node does not hold, or the
+node cannot place its snapshot or its parent's snapshot on a chain, and no rule the node can already
+evaluate refuses it. The node holds such a block, neither accepting nor refusing it, and evaluates
+it again when the TFC or the block arrives. The decision of a rule that depends on the cited TFC is
+the same for every node that holds it. A block that violates a rule from data that is immutable once
+held, such as Activation, the block commitments, Extension between two pointers that resolve,
+Extension and Same Certificate for a fat pointer whose BFT height is not above its parent's, the
+slash fork activation height or Last Final Snapshot once the snapshot is placed, is invalid for
+good. Last Final Snapshot cannot become true later, because the ancestry of a block is fixed by its
+bytes. The signatures of a fat pointer are checked after every rule that can defer, so a block that
+waits is not verified again each time.
 
 The pointer is a certificate and not only a hash: a block whose pointer names a decided TFC but
 whose signatures do not satisfy the quorum rule is invalid.
@@ -1274,7 +1276,7 @@ A TFC carries proof-of-work headers, so embedding the TFC in a block would be re
 signatures that decided a TFC cannot be part of it. A fat pointer names the TFC by hash and carries
 the signatures beside it. A block names one TFC and the TFC determines its own finality, so the
 block needs no further field to say which TFC is final in its context. The price is that a block may
-name a TFC that the node has not yet received, which the node then holds without judging.
+name a TFC that the node has not yet received, and the node cannot accept the block until it arrives.
 
 The headers a TFC carries are the proposer's best chain at proposal time, and proof of work may
 orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when

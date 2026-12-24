@@ -657,13 +657,13 @@ impl ReadStateService {
 
     fn pow_history(
         &self,
-        bft: &crate::new_network::bft::BftChain,
+        source: check::PointerSource<'_>,
         parent: block::Hash,
         pointer: &block::FatPointerToTFC,
     ) -> Result<Arc<block::fat_pointer_history::History>, block::CommitmentError> {
         self.non_finalized_state_receiver.with_watch_data(|state| {
             let held = state.chain_iter().find_map(|chain| chain.block(parent.into()));
-            check::pow_history(&self.db, held, parent, pointer, check::PointerSource::Live(bft))
+            check::pow_history(&self.db, held, parent, pointer, source)
         })
     }
 
@@ -686,10 +686,26 @@ impl ReadStateService {
                 .or_else(|| (self.db.finalized_tip_hash() == parent_hash).then(|| self.db.history_tree()))
         });
         let Some(history_tree) = history_tree else { return Ok(()) };
+        let pointer = &block.fat_pointer_to_tfc;
         let pointer_history = self.pow_history(
-            &crate::new_network::bft::bft_chain().read().unwrap(),
-            parent_hash, &block.fat_pointer_to_tfc,
-        )?;
+            check::PointerSource::Live(&crate::new_network::bft::bft_chain().read().unwrap()),
+            parent_hash, pointer,
+        );
+        let pointer_history = match pointer_history {
+            // The cited TFC is not here yet, or the parent's history is not. A block that waits
+            // for its TFC holds its hash's place in the commit queue, and since #417 anyone can
+            // make a copy of a block whose pointer cites a TFC that will never exist. So check
+            // now what the pointer's own bytes decide: the TFC, once here, can only confirm the
+            // leaf those bytes make or refuse the pointer, so a leaf that cannot extend the
+            // parent's history, or a commitment that does not bind it, fails whichever TFC
+            // arrives. Only a block whose commitment binds its pointer goes on waiting.
+            Err(block::CommitmentError::UnavailablePointerHistory) => {
+                let unchecked = self.pow_history(check::PointerSource::Unchecked, parent_hash, pointer)?;
+                check::block_commitment_matches_unrecorded(block.clone(), &self.network, &history_tree, &unchecked)?;
+                return Err(block::CommitmentError::UnavailablePointerHistory.into());
+            }
+            result => result?,
+        };
         check::block_commitment_is_valid_for_chain_history(
             block.clone(), &self.network, &history_tree, &pointer_history,
         )
@@ -1274,7 +1290,7 @@ impl Service<ReadRequest> for ReadStateService {
                     tip.map(|(_, hash)| hash),
                 ).ok_or("template parent citation unavailable")?;
                 let history_root = match requested {
-                    Some((_, parent)) => Some(state.pow_history(&chain, parent, &pointer)?.root()),
+                    Some((_, parent)) => Some(state.pow_history(check::PointerSource::Live(&chain), parent, &pointer)?.root()),
                     None => None,
                 };
                 Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root })

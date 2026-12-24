@@ -18,8 +18,15 @@ pub const BLUE_DARK: (u8, u8, u8, u8) = (0x2d, 0x4e, 0x9a, 0xff);
 pub const GOLD:      (u8, u8, u8, u8) = (0xff, 0xaf, 0x0e, 0xff);
 pub const GOLD_DARK: (u8, u8, u8, u8) = (0x8a, 0x62, 0x12, 0xff);
 
-/// Translucent selection over editable wrapped text, keeping the selected words readable.
-pub const TEXT_SELECTION: u32 = 0x404c69dc;
+/// The selection in a text box, behind the text.
+pub const TEXT_SELECTION: u32 = 0xa04c69dc;
+/// How long the text cursor stays shown, then hidden. It stays shown while it moves or the text
+/// changes, and for good once left alone for `CARET_BLINKS` of these.
+pub const CARET_BLINK_S: f64 = 0.53;
+pub const CARET_BLINKS: u32 = 18;
+/// Two presses this close in time and place are a double click.
+pub const DOUBLE_CLICK_S: f64 = 0.5;
+pub const DOUBLE_CLICK_PX: f32 = 4.0;
 
 // Text sizes, in unscaled pixels, chosen at scale 1 on a 1080p display. Five, each a clear
 // step from the next; a text that matters less is smaller or dimmer, never both a pixel off.
@@ -41,6 +48,8 @@ pub const ICON_EMPTY: f32 = 40.0;
 // Control sizes, in unscaled pixels.
 /// Reserved lines in seed entry: all 24 English BIP39 words stay visible without scrolling.
 pub const SEED_PHRASE_LINES: usize = 4;
+/// The space round the text in a text box, and the radius of its corners.
+pub const TEXTBOX_PAD: f32 = 12.0;
 /// The height of a button with a text label.
 pub const BUTTON_H: f32 = 32.0;
 /// The widest a tooltip of running prose grows before it wraps, so a sentence reads as a short paragraph.

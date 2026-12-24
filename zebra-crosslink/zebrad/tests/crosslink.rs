@@ -824,10 +824,11 @@ fn crosslink_fat_pointer_on_the_heartwood_activation_block_is_refused_control() 
 }
 
 /// A copy of a mined block that cites a TFC the node does not hold has the mined block's hash,
-/// which leaves the pointer out (#417). The copy cannot resolve its pointer history, so it waits
-/// for the TFC; the mined block, served by another peer afterwards, must still commit. On the
-/// bonded roster, with the BFT genesis decided; the copy cites the TFC after it. The control
-/// serves only the mined block.
+/// which leaves the pointer out (#417). The node cannot check the cited TFC, but the commitment
+/// binds the mined block's pointer, so the copy is refused without it rather than waiting for a
+/// TFC that will never exist in the mined block's place; the mined block, served by another peer
+/// afterwards, must commit. On the bonded roster, with the BFT genesis decided; the copy cites
+/// the TFC after it. The control serves only the mined block.
 fn fat_pointer_copy_citing_an_unknown_tfc_scene(name: &'static str, control: bool) {
     set_test_name(name);
     let mut tf = TF::new(&HARNESS_PARAMETERS);
@@ -855,11 +856,7 @@ fn fat_pointer_copy_citing_an_unknown_tfc_scene(name: &'static str, control: boo
     test_bytes(tf.write_to_bytes());
 }
 
-/// Fails until the node holds a block's copies apart: the commit queue and the block download
-/// both go by block hash, so the deferred copy keeps its place and the mined block is never
-/// requested, and the chain stays at the parent. Run it with `--run-ignored only`.
 #[test]
-#[ignore]
 fn crosslink_fat_pointer_copy_citing_an_unknown_tfc_does_not_hold_back_the_mined_block() {
     fat_pointer_copy_citing_an_unknown_tfc_scene(function_name!(), false);
 }
@@ -867,6 +864,130 @@ fn crosslink_fat_pointer_copy_citing_an_unknown_tfc_does_not_hold_back_the_mined
 #[test]
 fn crosslink_fat_pointer_copy_citing_an_unknown_tfc_does_not_hold_back_the_mined_block_control() {
     fat_pointer_copy_citing_an_unknown_tfc_scene(function_name!(), true);
+}
+
+/// Four peers each serve a copy of the mined block citing a different TFC that will never exist,
+/// before a fifth serves the mined block (#37). Each copy has the mined block's hash (#417), and a
+/// commit queue that let each wait for its TFC would hold the mined block's place for good. Each
+/// is refused on the leaf its own pointer makes, and the mined block commits. The control serves
+/// only the mined block.
+fn fat_pointer_copies_citing_four_unknown_tfcs_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0);
+    push_decided_pos(&mut tf, &bft0, 0);
+    // Four TFCs in a row after the genesis, none of which the node is given.
+    let unknown: Vec<_> = [&pow[2..5], &pow[3..6], &pow[3..6], &pow[3..6]]
+        .into_iter()
+        .map(|blocks| next_signed_pos_at_round(pos_h, fat_ptr, blocks, 0))
+        .collect();
+
+    let mined = gen.next_block(&miner);
+    if !control {
+        for (peer, bft) in unknown.iter().enumerate() {
+            let copy = Arc::new(Block {
+                fat_pointer_to_tfc: bft.0.fat_ptr.clone(),
+                ..mined.as_ref().clone()
+            });
+            assert_eq!(copy.hash(), mined.hash());
+            tf.push_instr_recv_pow(&copy, peer as u64, SHOULD_FAIL);
+            tf.push_instr_expect_rejection_reason("commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment", 0);
+        }
+    }
+    tf.push_instr_recv_pow(&mined, unknown.len() as u64, 0);
+    tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_pow_tip(&mined.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_fat_pointer_copies_citing_four_unknown_tfcs_do_not_hold_back_the_mined_block() {
+    fat_pointer_copies_citing_four_unknown_tfcs_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_fat_pointer_copies_citing_four_unknown_tfcs_do_not_hold_back_the_mined_block_control() {
+    fat_pointer_copies_citing_four_unknown_tfcs_scene(function_name!(), true);
+}
+
+/// The mined block can itself wait for its TFC, and a copy of it with the same hash must not take
+/// its place (#37). On the bonded roster, with the BFT genesis decided, the mined block cites bft2;
+/// the node holds neither bft1 nor bft2. One peer serves `copy` of the mined block, which is
+/// refused at once for `reason`. Another serves the mined block, which waits for bft2, still waits
+/// once bft1 arrives, and commits when bft2 does. The control (`None`) serves only the mined block.
+fn block_waiting_for_its_own_tfc_beside_a_copy_scene(
+    name: &'static str,
+    copy: Option<(fn(&Block, &FatPointerToTFC) -> Block, &str)>,
+) {
+    set_test_name(name);
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0);
+    push_decided_pos(&mut tf, &bft0, 0);
+    let bft1 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+    let bft2 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[3..6], 0);
+
+    gen.next_block(&miner);
+    let mined = point_tip_at_bft(&mut gen, &bft2.0.fat_ptr);
+    let length = 7 + BONDED_SHIFT;
+
+    if let Some((make, reason)) = copy {
+        let copy = make(&mined, &bft1.0.fat_ptr);
+        assert_eq!(copy.hash(), mined.hash());
+        assert_ne!(copy, *mined);
+        tf.push_instr_recv_pow(&copy, 0, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(reason, 0);
+    }
+    tf.push_instr_recv_pow(&mined, 1, SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason("UnavailablePointerHistory", 0);
+    tf.push_instr_expect_pow_chain_length(length, 0);
+    push_decided_pos(&mut tf, &bft1, 0);
+    tf.push_instr_expect_pow_chain_length(length, 0);
+    push_decided_pos(&mut tf, &bft2, 0);
+    tf.push_instr_expect_pow_chain_length(length + 1, 0);
+    tf.push_instr_expect_pow_tip(&mined.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+/// A copy of `mined` citing `other`: its commitment binds `mined`'s pointer instead.
+fn copy_citing(mined: &Block, other: &FatPointerToTFC) -> Block {
+    Block { fat_pointer_to_tfc: other.clone(), ..mined.clone() }
+}
+
+/// A copy of `mined` whose pointer names the same TFC but cannot make a history leaf: the high bit
+/// of its round word, which every leaf sets, is clear.
+fn copy_whose_pointer_makes_no_leaf(mined: &Block, _: &FatPointerToTFC) -> Block {
+    let mut copy = mined.clone();
+    copy.fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key[43] &= 0x7f;
+    copy
+}
+
+#[test]
+fn crosslink_fat_pointer_block_waiting_for_its_own_tfc_is_not_held_back_by_a_copy_citing_another() {
+    block_waiting_for_its_own_tfc_beside_a_copy_scene(
+        function_name!(),
+        Some((copy_citing, "commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment")),
+    );
+}
+
+#[test]
+fn crosslink_fat_pointer_block_waiting_for_its_own_tfc_is_not_held_back_by_a_copy_whose_pointer_makes_no_leaf() {
+    block_waiting_for_its_own_tfc_beside_a_copy_scene(
+        function_name!(),
+        Some((copy_whose_pointer_makes_no_leaf, "commitment: InvalidBlockCommitment(InvalidPointerHistory)")),
+    );
+}
+
+#[test]
+fn crosslink_fat_pointer_block_waiting_for_its_own_tfc_is_not_held_back_by_a_copy_control() {
+    block_waiting_for_its_own_tfc_beside_a_copy_scene(function_name!(), None);
 }
 
 /// Pins block hashes: the regtest genesis, and the ten blocks of finality diagram scene 1, the
@@ -2267,9 +2388,18 @@ fn crosslink_bidirectional_ancestry() {
         bad.next_block(&Address::Transparent(reward));
         tf.push_instr_load_pow(&point_tip_at_bft(&mut bad, citation), SHOULD_FAIL);
     }
-    // This sibling is absent from the node's local index. The gate cannot resolve it.
+    // This sibling is absent from the node's local index, and it is at the BFT height the parent
+    // cites without being the parent's TFC. Its leaf, made from the pointer's own bytes, cannot
+    // extend the parent's pointer history whichever TFC arrives, so it is refused without it.
+    let mut beside = gen.clone();
+    beside.next_block(&Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([4; 20])));
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut beside, &sibling.0.fat_ptr), SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
+    // The next TFC is absent too, but its leaf extends the parent's history: the block waits.
+    let undecided = next_signed_pos(&mut height, &mut ptr, &pow[12..15]);
     gen.next_block(&miner);
-    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &sibling.0.fat_ptr), SHOULD_DEFER);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &undecided.0.fat_ptr), SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason("UnavailablePointerHistory", 0);
     test_bytes(tf.write_to_bytes());
 }
 

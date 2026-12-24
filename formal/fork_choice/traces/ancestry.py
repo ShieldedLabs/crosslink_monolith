@@ -92,8 +92,10 @@ def contract(text, log):
         if kind == "Check":
             checks.append((child, parent, args[0], verdict))
     # The commitment check runs before the ancestry gate. Invalid pointer
-    # histories are rejected there, and an unavailable history is held pending
-    # there; neither outcome emits a Gate row. Require explicit, ordered
+    # histories are rejected there: a regressed citation, a cleared one, and
+    # one naming the unknown sibling, whose leaf cannot extend its parent's
+    # history whichever TFC arrives. A citation of an undecided TFC is held
+    # pending there. None of these emits a Gate row. Require explicit, ordered
     # commitment rejections for this exact negative suffix before accounting
     # for it. The pending outcome is independently checked by the passing
     # harness instruction (P), not claimed as an observed gate verdict.
@@ -104,7 +106,7 @@ def contract(text, log):
         log, re.M)
     pre_gate = bool(early_rejects)
     if pre_gate:
-        negative = instructions[-3:]
+        negative = instructions[-4:]
         rejected = re.findall(
             rf"^ +P +LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\) \[ SHOULD_FAIL \]$",
             log, re.M)
@@ -112,21 +114,21 @@ def contract(text, log):
             rf"^ +P +LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\) \[ SHOULD_DEFER \]$",
             log, re.M)
         if ([(action, flag) for action, _, _, flag in negative]
-                != [("LOAD_POW", "SHOULD_FAIL")] * 2 + [("LOAD_POW", "SHOULD_DEFER")]
+                != [("LOAD_POW", "SHOULD_FAIL")] * 3 + [("LOAD_POW", "SHOULD_DEFER")]
                 or early_rejects != [(height, child) for height, child, _ in rejected]
-                or [child for _, child, _ in rejected] != [child for _, child, _, _ in negative[:2]]
+                or [child for _, child, _ in rejected] != [child for _, child, _, _ in negative[:3]]
                 or len(pending) != 1 or pending[0][1:] != negative[-1][1:3]
                 or any(height != pending[0][0] for height, _ in early_rejects)
-                or len({child for _, child, _, _ in negative}) != 3
+                or len({child for _, child, _, _ in negative}) != 4
                 or any(child in parents for _, child, _, _ in negative)
                 or not gates or any(parent != gates[-1][0] for _, _, parent, _ in negative)
                 or "Test done, shutting down" not in log):
             raise ValueError("missing independent pre-gate rejection or pending evidence")
-    observed_expected = expected[:-3] if pre_gate else expected
+    observed_expected = expected[:-4] if pre_gate else expected
     if actual != observed_expected or len(checks) != 8 or len(gates) < 6:
         raise ValueError("ancestry observations differ from the harness")
     blocks = [(child, parent) for action, child, parent, _ in
-              (instructions[:-3] if pre_gate else instructions) if action == "LOAD_POW"]
+              (instructions[:-4] if pre_gate else instructions) if action == "LOAD_POW"]
     decisions = [(child, snap) for action, child, snap, _ in instructions if action == "LOAD_POS"]
     if (blocks != [(c, p) for c, p, _, _ in gates]
             or decisions != [(checks[i][0], checks[i][2]) for i in (0, 1, 2, 7)]):
@@ -148,7 +150,7 @@ def contract(text, log):
         raise ValueError("missing pointer skip, repeat, regression, clear or unknown sibling")
     if pre_gate:
         print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications; "
-              "two pre-gate commitment rejections and one harness-checked pending block "
+              "three pre-gate commitment rejections and one harness-checked pending block "
               "have no Gate observations.")
     else:
         print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications.")

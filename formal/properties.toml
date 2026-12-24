@@ -1253,8 +1253,9 @@ Extension orders each pair of adjacent citations by ancestry. Transitivity puts
 the full sequence on one path even if other TFCs exist at the same height."""
 limitation = """
 Zebra resolves both hashes on one locally held chain before comparing ranks. A
-sibling absent from the index is deferred. Only the model and synthetic replay
-exercise two locally known TFC branches. This checks safety, not eventual resolution."""
+sibling absent from the index is refused at or below the BFT height the parent
+cites, and deferred above it. Only the model and synthetic replay exercise two
+locally known TFC branches. This checks safety, not eventual resolution."""
 
 [property.rule]
 id = "C1"
@@ -1294,8 +1295,8 @@ kind = "behaviour"
 invariant = "ObservedC1"
 claim = """
 Follow committed PoW parents and reconstruct each cited TFC path from decision
-hashes. Check accepted gates and commits. Match the skip, repeat, two rejections
-and deferred sibling to the harness."""
+hashes. Check accepted gates and commits. Match the skip, repeat, three rejections,
+the sibling's among them, and the deferred citation of an undecided TFC to the harness."""
 inspect = ["Sync#sync", "BFT#admit_fat_pointer", "BFT#apply_decision", "Writer#handle_commit",
            "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
            "Scenario#crosslink_bidirectional_ancestry"]
