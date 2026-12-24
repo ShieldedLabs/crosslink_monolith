@@ -327,3 +327,124 @@ fn fuzz_connection_slots() {
     assert!(finalizer_dials > 1_000 && other_dials > 1_500 && group_dials > 300, "seed {seed}");
     assert!(refused_inbound > 3_000 && refused_outbound > 200 && refused_group > 100, "seed {seed}");
 }
+
+#[path = "../../../formal/consensus/admission/slots.rs"]
+mod slots;
+
+#[test]
+fn slot_decisions_match_finite_relation() {
+    use slots::{Room, Seat};
+    use PeerTier::*;
+    let tiers = [Other, NextRoster, CurrentRoster];
+    let (mut h, _pump) = node(3, 3);
+    let mut rng = ChaCha20Rng::seed_from_u64(342);
+    let a: Vec<_> = [0, 0, 1, 0].map(|g| address(in_group(g, &mut rng), &mut rng)).into();
+    let k: Vec<_> = a.iter().map(STPAddress::connection_key).collect();
+    let start = Instant::now();
+    let now = start + EVICTION_GRACE + Duration::from_secs(2);
+    let mut coverage = [0usize; 6];
+    for n in 0..27 {
+        for mask in 0..8 {
+            for owner in 0..4 {
+                let live: Vec<_> = (0..3).map(|i| Seat {
+                    group: usize::from(i == 2),
+                    role: n / [1, 3, 9][i] % 3,
+                    operator: owner == i,
+                    eligible: mask & (1 << i) != 0,
+                }).collect();
+                for inbound in [false, true] {
+                    for (role, operator) in [(0,false), (1,false), (2,false), (0,true)] {
+                        h.peers.clear();
+                        h.configured.clear();
+                        h.finalizer_addresses.clear();
+                        for (i,p) in live.iter().enumerate() {
+                            if p.operator { h.configured.insert(k[i]); }
+                            h.peers.insert(k[i], PeerState {
+                                address: a[i].clone(), handshake_hash: [1;64],
+                                connected_at: if p.eligible { start + Duration::from_secs(i as u64) } else { now },
+                                admitted_at: start + Duration::from_secs(i as u64),
+                                outboxes: Default::default(), closing: false, inbound,
+                                tier: tiers[p.role], reconnecting: !p.eligible && i != 2,
+                            });
+                            if i == 2 { h.finalizer_addresses.insert(k[i], NextRoster); }
+                        }
+                        if operator { h.configured.insert(k[3]); }
+                        if role > 0 { h.finalizer_addresses.insert(k[3], tiers[role]); }
+                        let held = h.protected(inbound);
+                        for i in 0..3 {
+                            assert_eq!(held.contains(&k[i]), slots::protected(&live, 3, i));
+                        }
+                        let want = slots::room(&live, 3, inbound, role, operator);
+                        if !inbound { h.connecting.insert(k[3], now); }
+                        let accepted = connect(&mut h, &a[3], [2;64], now);
+                        assert_eq!(accepted, want != Room::Refuse, "{live:?} {want:?}");
+                        for i in 0..3 {
+                            assert_eq!(h.peers[&k[i]].closing, want == Room::Replace(i));
+                        }
+                        coverage[match want { Room::Replace(i) => i, Room::Refuse => 3, Room::Free => unreachable!() }] += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Distinct pending key in the candidate prefix. Exercise both sides
+    // of the global cap, total outbound cap and prefix rounding boundary.
+    h.peers.clear();
+    for cap in [1, 2, 8, 9] {
+        h.limits.max_outbound_connections = cap;
+        for bits in 0usize..32 {
+            let flag = |i: usize| bits & (1usize << i) != 0usize;
+            let pending = (true, flag(0), flag(1));
+            h.limits.max_pending_connects = 1 + usize::from(flag(2));
+            h.configured.clear();
+            h.finalizer_addresses.clear();
+            h.connecting.clear();
+            h.pending_connects.clear();
+            for (i, f, c) in [(0, flag(0), flag(1)), (3, flag(3), flag(4))] {
+                if f { h.finalizer_addresses.insert(k[i], CurrentRoster); }
+                if c { h.configured.insert(k[i]); }
+            }
+            h.connecting.insert(k[0], now);
+            let want = slots::dial(&[], cap, h.limits.max_pending_connects, pending, flag(3), flag(4));
+            h.initiate(a[3].clone(), now);
+            h.initiate(a[3].clone(), now);
+            assert_eq!(h.connecting.contains_key(&k[3]), want);
+            assert_eq!(h.pending_connects.len(), usize::from(want));
+            coverage[4 + usize::from(want)] += 1;
+        }
+    }
+    assert_eq!(coverage.iter().sum::<usize>(), 7040);
+    assert!(coverage.iter().all(|&n| n > 0), "{coverage:?}");
+}
+
+#[test]
+fn slot_history_and_session_proof_have_different_lifetimes() {
+    use PeerTier::*;
+    let mut rng = ChaCha20Rng::seed_from_u64(343);
+    let first = address(in_group(0, &mut rng), &mut rng);
+    let next = address(in_group(0, &mut rng), &mut rng);
+    let key = first.connection_key();
+    for advertised in [false, true] {
+        let (mut h, _pump) = node(2, 2);
+        let start = Instant::now();
+        let now = start + EVICTION_GRACE;
+        let addresses = || if advertised { HashMap::from([(key, CurrentRoster)]) } else { HashMap::new() };
+        assert!(connect(&mut h, &first, [1;64], start));
+        h.set_finalizers(&[(key, [1;64], CurrentRoster)], addresses());
+        assert!(h.protected(true).contains(&key));
+        assert!(connect(&mut h, &first, [2;64], now));
+        h.set_finalizers(&[(key, [1;64], CurrentRoster)], addresses());
+        assert!(!h.protected(true).contains(&key));
+        assert_eq!(h.peers[&key].admitted_at, start);
+        assert_eq!(h.peers[&key].connected_at, now);
+        // Same prefix at its limit despite a free total slot. A known
+        // finalizer address gets fresh grace even before a new proof.
+        let expected = slots::room(&[slots::Seat {
+            group: 0, role: 0, operator: false, eligible: !advertised,
+        }], 2, true, 0, false);
+        assert_eq!(connect(&mut h, &next, [3;64], now), expected == slots::Room::Replace(0));
+        assert_eq!(h.peers[&key].closing, !advertised);
+        let closed = if advertised { &next } else { &first };
+        assert!(!connect(&mut h, closed, [4;64], now));
+    }
+}

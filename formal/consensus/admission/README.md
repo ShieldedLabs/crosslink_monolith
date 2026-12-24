@@ -176,3 +176,37 @@ versus evidence of misconduct remain outside these capacity schedules.
 Run `python3 -B formal/consensus/admission/check.py` from the repository root
 with TLC and `rustc` available; it runs both the models and the guarded Rust
 selection fixture.
+
+## Public connection slots (#342)
+
+Run `cargo test --locked --lib transport::eclipse_tests::slot_` in Tenderlink.
+`slots.rs` defines a finite relation over ordered seats. Protection counts
+better-ranked incumbents. Replacement requires absence of a dominating
+competitor. The test adapter supplies public IPv4 /16 and IPv6 /32 groups
+and compares the protected set, acceptance and exact closing keys against
+production. Private addresses and group exemptions remain outside scope.
+
+The 6,912 full-table cases vary three roles per incumbent, eligibility masks,
+operator membership, direction and arrival kind on one three-seat layout.
+128 further cases vary pending classification and limits with one same-group
+pending dial and no live outbound peers. Separate repeated handshakes check
+stale proof rejection, retained admission age, renewed address grace and
+sticky close intent. These are synthetic transitions from constructed
+snapshots, including states that may be unreachable. No network delivery,
+equal-time tie coverage or general refinement proof follows.
+
+Defaults are 64 inbound, 32 outbound and 256 pending. In each direction
+configured peers and the top ceil(slots/2) proved finalizers are protected
+from make_room, current before next, then oldest and lowest key. Reconnecting
+peers occupy slots but cannot be victims. Ordinary inbound arrivals at
+ceil(slots/8) exposed peers in their prefix need a local replacement even
+with total space. Otherwise a full table ranks lower tiers then larger
+groups first. Ordinary arrivals cannot skip a winning rank in grace. Known
+arrivals can. Among eligible ties the newest, then greatest key goes.
+Grace lasts 20 seconds from admission or, for advertised finalizer addresses,
+from connection. A new handshake clears proof without resetting admission.
+
+Outbound group checks happen at initiation. Advertised finalizers use a
+separate share under the common pending cap. A configured ordinary dial
+bypasses the prefix check but still needs total space. Protection from
+eviction reserves neither a pending dial nor an outbound seat for a seed.
