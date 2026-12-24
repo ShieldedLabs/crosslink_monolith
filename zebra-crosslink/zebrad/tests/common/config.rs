@@ -223,6 +223,42 @@ pub fn parse_listen_addr(line: &str, expected_msg: &str) -> Result<SocketAddr> {
     let address = line
         .split_ascii_whitespace()
         .find_map(|field| field.strip_prefix("addr="))
-        .unwrap_or(after_msg);
-    Ok(address.trim().parse()?)
+        .unwrap_or(after_msg)
+        .trim_start();
+    // The P2P listener's line has no `addr=` field of its own, only its span's request for port 0
+    // (`span.0.field.addr=127.0.0.1:0`), so the address is the message's tail, which runs on into
+    // its closing quote and the span fields. It ends at the first character no address holds.
+    let end = address
+        .find(|c: char| !(c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '[' | ']' | '%')))
+        .unwrap_or(address.len());
+    Ok(address[..end].parse()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_listen_addr;
+
+    /// The P2P listener's log line names the bound address only in its message, followed by the
+    /// closing quote and the span's fields, one of which is the configured `addr=` with port 0.
+    #[test]
+    fn listen_addr_parses_from_the_p2p_listener_line() {
+        let line = r#"ts=2026-12-24T14:19:30.587Z level=INFO event=tracing.message target=zebra_network::peer_set::initialize message="Opened Zcash protocol endpoint at 127.0.0.1:56218" span.0.name=open_listener span.0.field.addr=127.0.0.1:0"#;
+        let addr = parse_listen_addr(line, "Opened Zcash protocol endpoint at ").expect("an address");
+        assert_eq!(addr.to_string(), "127.0.0.1:56218");
+    }
+
+    /// As `listen_addr_parses_from_the_p2p_listener_line`, for the RPC listener's line, which
+    /// carries the bound address in an `addr=` field too, for an IPv6 address, and for a caller
+    /// whose expected message stops before the space.
+    #[test]
+    fn listen_addr_parses_from_the_p2p_listener_line_control() {
+        let line = r#"ts=2026-12-24T14:19:30.887Z level=INFO event=rpc.listening target=zebra_rpc::server message="Opened RPC endpoint at 127.0.0.1:56239" addr=127.0.0.1:56239"#;
+        let addr = parse_listen_addr(line, "Opened RPC endpoint at ").expect("an address");
+        assert_eq!(addr.to_string(), "127.0.0.1:56239");
+        let line = r#"message="Opened Zcash protocol endpoint at [::1]:18344" span.0.field.addr=[::1]:0"#;
+        let addr = parse_listen_addr(line, "Opened Zcash protocol endpoint at ").expect("an address");
+        assert_eq!(addr.to_string(), "[::1]:18344");
+        let addr = parse_listen_addr(line, "Opened Zcash protocol endpoint at").expect("an address");
+        assert_eq!(addr.to_string(), "[::1]:18344");
+    }
 }

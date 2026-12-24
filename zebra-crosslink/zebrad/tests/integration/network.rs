@@ -213,7 +213,7 @@ async fn disconnects_from_misbehaving_peers_impl() -> Result<()> {
 
     let (node1_listening_tx, node1_listening_rx) = tokio::sync::oneshot::channel();
 
-    {
+    let node1 = {
         let is_finished = Arc::clone(&is_finished);
         let config = config.clone();
         let (zebrad_failure_messages, zebrad_ignore_messages) = test_type.zebrad_failure_messages();
@@ -243,15 +243,27 @@ async fn disconnects_from_misbehaving_peers_impl() -> Result<()> {
             }
 
             Ok(())
-        });
-    }
+        })
+    };
 
-    // Only let node 2 dial once node 1 is listening.
+    // Only let node 2 dial once node 1 is listening. The channel closes when node 1's task ends
+    // first, and that task's own error says why: a node that failed, or a listener line it could
+    // not read.
     let (node1_listen_addr, rpc_listen_addr) =
-        tokio::time::timeout(Duration::from_secs(60), node1_listening_rx)
+        match tokio::time::timeout(Duration::from_secs(60), node1_listening_rx)
             .await
             .wrap_err("timed out waiting for node 1 to open its listeners")?
-            .wrap_err("node 1 exited before opening its listeners")?;
+        {
+            Ok(addrs) => addrs,
+            Err(_) => {
+                let why = match node1.await {
+                    Ok(Err(error)) => error,
+                    Ok(Ok(())) => eyre!("its task ended without an error"),
+                    Err(join_error) => eyre!(join_error),
+                };
+                return Err(why.wrap_err("node 1 ended before opening its listeners"));
+            }
+        };
 
     // Mining 500 blocks in a single RPC call can exceed the default timeout.
     let rpc_client_1 =
