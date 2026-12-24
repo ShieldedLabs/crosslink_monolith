@@ -4,6 +4,7 @@ EXTENDS Naturals, Sequences
 \* Conditional receive-service model, after transport and runtime admission.
 \* Two established peers, two per-peer classes, FIFO depth two. Target is the
 \* second record of one class for peer 1; all records stay eligible and retained.
+\* "Served" means popped for receive handling, not accepted as valid evidence.
 \* A turn completes one record. The synthetic time gap between turns is at
 \* most MaxGap units; no real-time gap bound is established by this model.
 CONSTANTS MaxGap, AllowIdle, TargetClass

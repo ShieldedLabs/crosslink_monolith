@@ -10,12 +10,13 @@ classes when both have work. TLC explores both starting peer positions, both
 starting class preferences per peer, optional busy refills, and gaps of zero,
 one or two synthetic time units between service turns.
 
-Under these premises, the target is processed within eight completed receive
-services, hence within 16 synthetic time units **if** successive completed
-services are at most two units apart. This bound is reached in the modeled
-two-peer, two-class, depth-two queue: `ServiceSeven.cfg` produces a schedule
-where seven completed receives leave the nonbulk target in place. It does not
-claim that eight turns are needed for every initial cursor or workload.
+Under these premises, the target is popped for receive handling within eight
+completed receive services, hence within 16 synthetic time units **if**
+successive completed services are at most two units apart. This bound is
+reached in the modeled two-peer, two-class, depth-two queue: `ServiceSeven.cfg`
+produces a schedule where seven completed receives leave the nonbulk target in
+place. It does not claim that eight turns are needed for every initial cursor
+or workload.
 `ServiceIdle.cfg` allows a scheduled opportunity to pass without receive
 service (for example, because other work exhausts the tick budget). It finds
 a counterexample to service within eight scheduled opportunities; the
@@ -100,5 +101,28 @@ that isolation property. Pending keys are a set, so one attempt per key is a
 **representation premise**, not a proof about the transport's internal
 handshake attempts. There is no actual dial capacity, packet emission,
 handshake outcome, session identity proof, or failure-time limit here.
+
+## Boundary to conditional catch-up
+
+`formal/properties.toml` states that TL-L001 assumes fair delivery and
+processing of *complete* evidence. Its `Pull.tla` separates `Status`, `Request`,
+`Offer`, `Deliver` and `Process`; the fairness clauses permit arbitrary finite
+delays and provide no finite deadline. The guided-only service argument in
+`tenderlink/PROOF.md` instead requires finite STATUS(S), REQUEST(A) and BARE(V)
+contracts for each correct ordered peer pair: a newly generated status must
+arrive, an outstanding semantic response stream must offer a complete frame
+**and** have it admitted, verified and processed, and current bare votes must
+be processed. It explicitly does not infer REQUEST from a fair selection
+order, an STP acknowledgement or merely having finite queue slots.
+
+The local BFT ZIP describes periodic same-byte retransmission of own votes and
+proposal, plus status hints and a frame in answer to a status/request. Neither
+retransmission nor a request on its own supplies the end-to-end contracts.
+`Admission.tla` assumes successful queue entry; `Service.tla` counts a retained
+record being popped, without proving that it is fresh, complete, verified or
+semantically consumed. The finite receive-turn bound does not prove STATUS(S),
+REQUEST(A), BARE(V), TL-L001's actual transport premise, or any wall-clock
+service constant. Both inbound and outbound diversity and loss of availability
+versus evidence of misconduct remain outside these capacity schedules.
 
 Run `python3 -B formal/consensus/admission/check.py` from the repository root.
