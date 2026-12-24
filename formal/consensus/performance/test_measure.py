@@ -93,6 +93,26 @@ class MeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(node["rx_bytes_per_s_sample_span"], 240 / 9)
         self.assertEqual(node["rss_bytes_peak"], 1100)
 
+    def test_run_metadata_is_explicit_and_validated(self):
+        workload = {"roster_size": 3, "arrival_milli_per_s": 1250,
+                    "outage_ns": 0, "bandwidth_bytes_per_s": 400,
+                    "competing_milli_per_s": 0, "starting_gap_blocks": 0}
+        rows = [record("start", 0, synthetic=True, source="test", run_id="toy-0",
+                       build="synthetic-generator-v1", repeat=0, workload=workload),
+                record("end", 5)]
+        self.assertEqual(summarize(rows)["run"]["workload"], workload)
+        self.assertIsNone(summarize([record("start", 0, synthetic=True, source="test"),
+                                     record("end", 5)])["run"])
+        with self.assertRaisesRegex(ValueError, "line 1:.*bandwidth must be positive"):
+            summarize([record("start", 0, synthetic=True, source="test", run_id="toy-0",
+                              build="synthetic-generator-v1", repeat=0,
+                              workload={**workload, "bandwidth_bytes_per_s": 0}),
+                       record("end", 5)])
+        with self.assertRaisesRegex(ValueError, "line 1:.*documented numeric fields"):
+            summarize([record("start", 0, synthetic=True, source="test", run_id="toy-0",
+                              build="synthetic-generator-v1", repeat=0, workload={}),
+                       record("end", 5)])
+
     def test_resource_single_sample_has_no_rate(self):
         rows = [record("start", 0, synthetic=True, source="test"),
                 record("resource", 1, node="v", cpu_ns=5, rx_bytes=4,

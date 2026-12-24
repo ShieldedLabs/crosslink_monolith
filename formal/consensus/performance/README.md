@@ -3,15 +3,25 @@
 Run from this directory with Python 3 and the standard library:
 
 ```sh
-python3 -m unittest -v test_measure.py
-python3 measure.py synthetic.jsonl
+python3 -B -m unittest discover -s . -p 'test_*.py' -v
+python3 -B measure.py synthetic.jsonl
 ```
 
 Input is UTF-8 JSON Lines. The first record is `start` with integer `t_ns`,
 boolean `synthetic`, and nonempty `source`; the last is `end` with a later
 `t_ns`. Timestamps are nondecreasing nanoseconds on **one monotonic clock**.
 Equal timestamps retain file order. The explicit start and end bound every
-rate and censoring age. Each file represents one observation window.
+rate and censoring age. Each file represents one observation window. To
+compare repeated runs, `start` additionally requires nonempty `run_id` and
+`build`, nonnegative integer `repeat`, and a `workload` object with **exactly**
+`roster_size`, `arrival_milli_per_s`, `outage_ns`,
+`bandwidth_bytes_per_s`, `competing_milli_per_s` and
+`starting_gap_blocks` (nonnegative integers; roster and bandwidth positive).
+A partial set is rejected. These are declared workload **inputs**, not
+measured arrivals or verified network service. `build` must identify the
+actual tested artifact/configuration for observations; synthetic tests use
+an explicit fixture-generator label. Legacy single-file ingestion may omit
+all four fields, but cannot enter comparisons.
 
 Transaction/work records have `type` in `submitted`, `notified`, `included`,
 `reorged`, `finalized`, plus nonempty `id` and `t_ns`. Use opaque synthetic
@@ -69,8 +79,8 @@ guessed from bytes. Grouped traffic and directional totals sum **observed**
 per-node wire bytes; `traffic_by_node` and `traffic_by_class` retain
 independent directional totals. Summing rx and tx double-counts
 inter-validator traffic and lacks coverage guarantees without complete
-instrumentation. Transport
-overhead is the observed difference between wire and payload sizes, not an
+instrumentation. Transport overhead is the observed difference between
+wire and payload sizes, not an
 estimated TCP/IP multiplier. Cumulative resource rx/tx counters and traffic
 events are alternate scopes, **not** additive.
 
@@ -87,10 +97,21 @@ excluded from the grouped sums. `events` counts event records (not the
 The checked-in example is **synthetic**, hand-authored with toy IDs, arbitrary
 small counters and no captured traffic, logs, identities or private traces;
 its `synthetic: true` declaration is not a privacy check for other inputs.
-It tests ingestion arithmetic only.
-No suitable public local fixture in this checkout carries these timestamped
-work and resource events. These numbers are not Crosslink observations or
-production estimates. Uncertainty bounds, workload and build provenance,
-and multi-window comparisons need a subsequent format extension before they
-can be measured honestly. In particular no benchmark target or steady-state
-production guarantee is established here.
+The hand-authored stage and resource fixtures likewise test arithmetic only.
+No suitable public local fixture in this checkout carries timestamped
+Crosslink work and resource observations. These numbers are not Crosslink
+observations or production estimates.
+
+`python3 -B compare.py FILE.jsonl [FILE.jsonl ...]` reads only explicit local
+files with run metadata; it rejects mixed synthetic/observed inputs, duplicate
+run IDs and duplicate repeat IDs within one build/workload. It groups by
+build and workload, records SHA-256 of each raw input for reproducibility,
+and reports per-run and grouped rates, per-run stage medians, observed,
+terminated and right-censored counts. `sample_stddev` is the descriptive
+spread of **run-level** measurements, not a confidence interval, latency
+bound or pooled event distribution. Absent recovery milestones do not become
+zero-duration successes. Even `synthetic: false` means only unverified local
+observations; it is not a production-evidence certificate. Do not commit raw
+local observations without independent privacy, source and coverage review.
+There is no agreed benchmark target, confidence model, service-rate guarantee
+or steady-state production capacity claim.

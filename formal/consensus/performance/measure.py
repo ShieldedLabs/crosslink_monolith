@@ -17,6 +17,9 @@ BLOCK_PAIRS = (("block_seen", "block_decided"), ("block_seen", "block_fin"),
                ("block_decided", "block_fin"))
 COUNTERS = ("cpu_ns", "rx_bytes", "tx_bytes")
 GAUGES = ("rss_bytes",)
+WORKLOAD_FIELDS = ("roster_size", "arrival_milli_per_s", "outage_ns",
+                   "bandwidth_bytes_per_s", "competing_milli_per_s",
+                   "starting_gap_blocks")
 
 
 def integer(row, key):
@@ -31,6 +34,20 @@ def label(row, key):
     if not isinstance(value, str) or not value:
         raise ValueError(f"{key} must be a nonempty string")
     return value
+
+
+def run_metadata(row):
+    keys = ("run_id", "build", "repeat", "workload")
+    if not any(key in row for key in keys):
+        return None  # legacy ingestion example; not eligible for run comparisons
+    workload = row.get("workload")
+    if not isinstance(workload, dict) or set(workload) != set(WORKLOAD_FIELDS):
+        raise ValueError("workload must have exactly the documented numeric fields")
+    values = {key: integer(workload, key) for key in WORKLOAD_FIELDS}
+    if values["roster_size"] == 0 or values["bandwidth_bytes_per_s"] == 0:
+        raise ValueError("roster and bandwidth must be positive")
+    return {"run_id": label(row, "run_id"), "build": label(row, "build"),
+            "repeat": integer(row, "repeat"), "workload": values}
 
 
 def distribution(values):
@@ -89,7 +106,8 @@ def summarize(lines):
             if metadata is None:
                 if kind != "start" or type(row.get("synthetic")) is not bool:
                     raise ValueError("first record must be start with synthetic boolean")
-                metadata = {"synthetic": row["synthetic"], "source": label(row, "source")}
+                metadata = {"synthetic": row["synthetic"], "source": label(row, "source"),
+                            "run": run_metadata(row)}
                 first = t
             elif kind == "start":
                 raise ValueError("duplicate start")
