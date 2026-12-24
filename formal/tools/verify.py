@@ -590,6 +590,35 @@ def execute(tier, property_id="NET-S001"):
         return ok
 
     start = time.monotonic()
+    run_checks(prop, tier, run, out, rows, report)
+
+    report["seconds"] = round(time.monotonic() - start, 3)
+    report["passed"] = all(row["ok"] for row in rows)
+    report["stable"] = report["digest"] == fingerprint()
+    content = json.dumps(report, indent=2) + "\n"
+    (out / "results.json").write_text(content)
+    (REPORTS / "results.json").write_text(content)
+    (REPORTS / f"{property_id}.json").write_text(content)
+    print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
+          f"{REPORTS / 'results.json'}")
+    return report["passed"]
+
+
+def planned_checks(prop, tier):
+    """Return the check rows a fully successful run must contain, in order."""
+    rows = []
+
+    def record(group, name, *_args, **_kwargs):
+        rows.append({"group": group, "name": name, "log": f"{len(rows) + 1:02}.log"})
+        return True
+
+    run_checks(prop, tier, record, Path("formal-plan"), rows, {}, planning=True)
+    return [(row["group"], row["name"]) for row in rows]
+
+
+def run_checks(prop, tier, run, out, rows, report, planning=False):
+    """Schedule a property run; planning records the successful path without I/O."""
+    property_id = prop["id"]
     if property_id in TENDERLINK:
         select = ["--rule", str(NUMBERED_RUNNERS[property_id])] if property_id in NUMBERED_RUNNERS else []
         if property_id in SIGNING:
@@ -605,7 +634,7 @@ def execute(tier, property_id="NET-S001"):
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
         if tier in ("fast", "all"):
-            run_fork_choice(prop, run, out)
+            run_fork_choice(prop, run, out, planning=planning)
         if rule == "L2":
             run_storage_checks(directory, run, out, rows, tier)
         elif rule == "L3":
@@ -651,28 +680,18 @@ def execute(tier, property_id="NET-S001"):
                     PYTHON + [traces / "replay.py", path, "--rule", rule, *extra],
                     require="Model checking completed. No error has been found.")
     else:
-        run_seed(prop, run, out, report, tier)
-
-    report["seconds"] = round(time.monotonic() - start, 3)
-    report["passed"] = all(row["ok"] for row in rows)
-    report["stable"] = report["digest"] == fingerprint()
-    content = json.dumps(report, indent=2) + "\n"
-    (out / "results.json").write_text(content)
-    (REPORTS / "results.json").write_text(content)
-    (REPORTS / f"{property_id}.json").write_text(content)
-    print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
-          f"{REPORTS / 'results.json'}")
-    return report["passed"]
+        run_seed(prop, run, out, report, tier, planning=planning)
 
 
-def run_fork_choice(prop, run, out):
+def run_fork_choice(prop, run, out, planning=False):
     directory = ROOT / prop["directory"]
     group = prop["correspondence"]["model"]
     rule = FORK_RULES[prop["id"]]
     spec = ROOT / prop["human_review"]["spec"]
-    shutil.copyfile(spec, out / spec.name)
-    for file in [group["model"], *group["configs"]]:
-        shutil.copyfile(directory / file, out / Path(file).name)
+    if not planning:
+        shutil.copyfile(spec, out / spec.name)
+        for file in [group["model"], *group["configs"]]:
+            shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
                      "S2": "Compare consensus results with different local markers",
@@ -1023,7 +1042,7 @@ def run_writer_checks(directory, run, out, rows, paired=False):
     return captures
 
 
-def run_seed(prop, run, out, report, tier):
+def run_seed(prop, run, out, report, tier, planning=False):
     seed = ROOT / prop["directory"]
     tools = seed / "scenarios"
     traces = seed / "traces"
@@ -1033,7 +1052,7 @@ def run_seed(prop, run, out, report, tier):
     if tier in ("all", "fast", "extensive"):
         generated = run("Fast", "Model checking and case generation",
                         PYTHON + [tools / "generate.py", out])
-        if generated:
+        if generated and not planning:
             report["tlc"] = (out / "SeedReconnect.log").read_text(encoding="utf-8").splitlines()[0]
             report["coverage"] = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     if tier in ("all", "fast"):
@@ -1071,7 +1090,7 @@ def run_seed(prop, run, out, report, tier):
         run("Extensive", "Disposable Rust mutations",
             PYTHON + [seed / "mutations/run.py", cases, out / "mutations"])
         mutations = out / "mutations/results.json"
-        if mutations.exists():
+        if not planning and mutations.exists():
             report["mutations"] = json.loads(mutations.read_text(encoding="utf-8"))
 
 
