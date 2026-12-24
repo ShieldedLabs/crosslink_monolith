@@ -2039,7 +2039,14 @@ pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::ne
 /// Where block downloads are headed, and whether a proof backs it, for the GUI and for zebrad's
 /// sync status. The sync loop replaces it on each download pass.
 pub static SYNC_SIGNAL: std::sync::Mutex<flyclient::SyncSignal> =
-    std::sync::Mutex::new(flyclient::SyncSignal { peers_with_tips: 0, our_tip_height: 0, target: flyclient::SyncTarget::AtTip, heavier_fork_height: None });
+    std::sync::Mutex::new(flyclient::SyncSignal {
+        peers_with_tips: 0,
+        blocks_behind: 0,
+        asking_for_proof: false,
+        our_tip_height: 0,
+        target: flyclient::SyncTarget::AtTip,
+        heavier_fork_height: None,
+    });
 
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
@@ -2447,8 +2454,9 @@ pub fn sync(
     // requests to the same peer are not queued behind them.
     let mut bulk_packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
     let mut fly_peers: HashMap<ConnectionKey, flyclient::PeerState> = HashMap::new();
-    // Our finalized and best tip heights, and `flyclient::our_work` at that tip.
-    let mut fly_our_work: (u32, u32, Option<u128>) = (u32::MAX, u32::MAX, None);
+    let fly_nodes = flyclient::NodeCache::default();
+    // Our finalized height and best tip, and what our chain weighs there.
+    let mut fly_our_work: (u32, Option<(Height, Hash)>, Option<flyclient::OurWork>) = (u32::MAX, None, None);
     let mut synthetic_peers: Vec<SyntheticPeerLink> = Vec::new();
     // Parse and connect to initial peers
     let mut initial_peer_addresses: Vec<STPAddress> = Vec::new();
@@ -3094,23 +3102,27 @@ pub fn sync(
                 let views: Vec<(ConnectionKey, flyclient::PeerView)> = peers.iter().map(|(key, peer)| (*key, flyclient::PeerView {
                     offers_proofs: peer.protocol.capabilities() & CAPABILITY_FLYCLIENT != 0,
                     tip_height: peer.their_tree.tip_height,
-                    finalized_height: peer.their_tree.finalized_height,
                 })).collect();
+                let our_tip_height = near_tip_chains.tip_height().unwrap_or(our_finalized_height);
                 for (key, view) in &views {
-                    if fly_peers.entry(*key).or_default().ask(view, our_finalized_height, std::time::Instant::now()) {
+                    if fly_peers.entry(*key).or_default().ask(view, our_tip_height, our_finalized_height, std::time::Instant::now()) {
                         packets_to_send.push((*key, vec![PACKET_TYPE_FLY_TIP_REQ]));
                     }
                 }
                 let states: Vec<(Option<&flyclient::PeerState>, flyclient::PeerView)> = views.iter().map(|(key, view)| (fly_peers.get(key), *view)).collect();
                 let sources = flyclient::download_sources(our_finalized_height, &states);
-                let our_tip_height = near_tip_chains.tip_height().unwrap_or(our_finalized_height);
-                if (fly_our_work.0, fly_our_work.1) != (our_finalized_height, our_tip_height) {
-                    fly_our_work = (our_finalized_height, our_tip_height, flyclient::our_work(&block_writer.finalized_state.db, our_tip_height));
+                let our_best_tip = block_writer.non_finalized_state.best_tip();
+                if (fly_our_work.0, fly_our_work.1) != (our_finalized_height, our_best_tip) || fly_our_work.2.is_none_or(|ours| ours.total.is_none()) {
+                    let ours = flyclient::ProofChain::best(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes).weigh();
+                    fly_our_work = (our_finalized_height, our_best_tip, ours);
                 }
+                let (blocks_behind, asking_for_proof) = flyclient::blocks_behind(our_tip_height, fly_our_work.2.as_ref(), &states);
                 *SYNC_SIGNAL.lock().unwrap() = flyclient::SyncSignal {
                     peers_with_tips: peers.values().filter(|peer| peer.their_tree != NearTipBranches::default()).count(),
+                    blocks_behind,
+                    asking_for_proof,
                     our_tip_height,
-                    target: flyclient::sync_target(our_tip_height, our_finalized_height, fly_our_work.2, &states),
+                    target: flyclient::sync_target(our_tip_height, our_finalized_height, fly_our_work.2.and_then(|ours| ours.total), &states),
                     heavier_fork_height: flyclient::heavier_fork_height(&states),
                 };
                 views.iter().zip(sources).filter(|(_, is_source)| !is_source).map(|((key, _), _)| *key).collect()
@@ -3119,7 +3131,7 @@ pub fn sync(
             // Where a proof can stand for them, PoW blocks are asked for without their certificate's
             // signatures. A proof does not show that the digest a block has in their place is
             // theirs, so only of blocks buried past the reorg limit under work the peer has proven.
-            // A proof of work leaves the last `SLACK_BLOCKS` below its tip unchecked.
+            // A proof of work leaves up to the last `SLACK_BLOCKS` below its tip unchecked.
             let blocks_by_proof = proof_threads.verifies() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
             const BURIED_UNDER_PROVEN_WORK: u32 = flyclient::SLACK_BLOCKS + crate::constants::MAX_BLOCK_REORG_HEIGHT;
 
@@ -4318,11 +4330,11 @@ pub fn sync(
                     kill!("Malformed FLY_TIP_REQ");
                     continue 'process_packets;
                 }
-                packets_to_send.push((connection_key, flyclient::serve_tip(&block_writer.finalized_state.db, PACKET_TYPE_FLY_TIP)));
+                packets_to_send.push((connection_key, flyclient::serve_tip(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes, PACKET_TYPE_FLY_TIP)));
 
             } else if packet_type == PACKET_TYPE_FLY_PROOF_REQ {
                 if fly_peers.entry(connection_key).or_default().serve(std::time::Instant::now()) {
-                    let Some(packet) = some_or_kill!(flyclient::serve_proof(&block_writer.finalized_state.db, PACKET_TYPE_FLY_PROOF, msg), "Malformed FLY_PROOF_REQ") else {
+                    let Some(packet) = some_or_kill!(flyclient::serve_proof(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes, PACKET_TYPE_FLY_PROOF, msg), "Malformed FLY_PROOF_REQ") else {
                         continue 'process_packets;
                     };
                     bulk_packets_to_send.push((connection_key, packet));
@@ -4330,7 +4342,9 @@ pub fn sync(
 
             } else if packet_type == PACKET_TYPE_FLY_TIP {
                 let uniform = || rand::RngExt::random::<f64>(&mut rand::rng());
-                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
+                let our_tip_height = block_writer.non_finalized_state.best_tip().map(|(height, _)| height)
+                    .or_else(|| block_writer.finalized_state.db.finalized_tip_height()).map_or(0, |height| height.0);
+                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), our_tip_height, PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
                     Ok(Some(packet)) => packets_to_send.push((connection_key, packet)),
                     Ok(None) => {}
                     Err(reason) => {
@@ -4345,7 +4359,7 @@ pub fn sync(
                     Ok(Some((proven, shown))) => {
                         tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work, bytes = msg.len());
                         if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
-                            let heavier = flyclient::outweighs_ours(&block_writer.finalized_state.db, &proven);
+                            let heavier = flyclient::outweighs_ours(fly_our_work.2.and_then(|ours| ours.total), &proven);
                             let fly_peer = fly_peers.entry(connection_key).or_default();
                             fly_peer.disown();
                             fly_peer.fork = Some(flyclient::Fork { height: fork_height, heavier });

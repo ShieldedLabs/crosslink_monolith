@@ -712,7 +712,7 @@ where
             let signal = *zs::new_network::SYNC_SIGNAL
                 .lock()
                 .expect("the sync loop does not panic while it holds the signal");
-            if let Some(length) = lengths.next(signal, std::time::Instant::now()) {
+            if let Some(length) = lengths.next(signal) {
                 self.recent_syncs.push_obtain_tips_length(length);
             }
 
