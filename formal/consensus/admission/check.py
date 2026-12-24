@@ -19,6 +19,8 @@ def main():
     service = HERE / "Service.tla"
     expect(tlc(service, HERE / "Service.cfg"), "admitted nonbulk service")
     expect(tlc(service, HERE / "ServiceBulk.cfg"), "admitted bulk service")
+    expect(tlc(service, HERE / "ServiceSeven.cfg"),
+           "seven completed receives are insufficient", violation="ServedBySeven")
     expect(tlc(service, HERE / "ServiceIdle.cfg"),
            "missed service opportunity", violation="OpportunityWithinBound")
 

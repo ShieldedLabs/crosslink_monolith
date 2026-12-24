@@ -12,12 +12,15 @@ one or two synthetic time units between service turns.
 
 Under these premises, the target is processed within eight completed receive
 services, hence within 16 synthetic time units **if** successive completed
-services are at most two units apart. This is a conservative bound for the
-modeled two-peer, two-class, depth-two queue. `ServiceIdle.cfg` allows a
-scheduled opportunity to pass without receive service (for example, because
-other work exhausts the tick budget). It finds a counterexample to service
-within eight scheduled opportunities; the completed-service count is then
-smaller than eight. No wall-clock duration is assigned to a synthetic unit.
+services are at most two units apart. This bound is reached in the modeled
+two-peer, two-class, depth-two queue: `ServiceSeven.cfg` produces a schedule
+where seven completed receives leave the nonbulk target in place. It does not
+claim that eight turns are needed for every initial cursor or workload.
+`ServiceIdle.cfg` allows a scheduled opportunity to pass without receive
+service (for example, because other work exhausts the tick budget). It finds
+a counterexample to service within eight scheduled opportunities; the
+completed-service count is then smaller than eight. No wall-clock duration is
+assigned to a synthetic unit.
 
 The Rust receive loop in `tenderlink/src/engine/runtime.rs` rotates its peer
 cursor, alternates its two pending classes per peer, pops FIFO heads, and

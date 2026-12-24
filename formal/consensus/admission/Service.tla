@@ -79,5 +79,7 @@ TypeOK ==
     /\ served \in BOOLEAN
 
 ServiceWithinBound == completed = TurnBound => served
+\* Negative control: with both peers and both classes busy, seven is not enough.
+ServedBySeven == completed = TurnBound - 1 => served
 OpportunityWithinBound == turn = TurnBound => served
 =============================================================================
