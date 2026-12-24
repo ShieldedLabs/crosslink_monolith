@@ -393,3 +393,33 @@ bounds on their conditional probability mass. Counts of keys, groups or
 sources alone supply no such bounds. A common outage can make successive
 misses perfectly correlated. The counterexample checks that marginal rates
 alone do not multiply. This provides no numerical estimate for the node.
+
+### Shared pending and outbound capacity
+
+For a configured key **without** a finalizer address, each grant consumes
+one pending place and one outbound place. Pending advertised finalizers
+count only against the first limit for this test. Live outbound finalizers
+count against the second. The two-independent-stage experiments above
+explore alternatives. [Capacity.lean](Capacity.lean) models this joint
+accounting directly. Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Capacity.lean`.
+
+For k distinct eligible requests, retain all fixed commitments including
+ordinary and finalizer floors. Each limit must cover its own fixed usage
+plus k. When both do, the minimum number of confirmed releases is the
+larger of the two deficits with k added, floored at zero. Release borrowed
+pending ordinary dials first because each frees both resources. Lean proves
+feasibility, minimal total release and minimal live closures. A borrowed
+dial becoming live cannot increase this deficit. If each completed recall
+reduces it and intervening churn does not undo the reduction, capacity
+becomes available within the initial deficit in completed recalls. A refill
+can invalidate that premise. Keeping slots alone gives no class service.
+
+Run the Tenderlink library test `configured_capacity_after_confirmed_release`.
+It compares 3,120 grant decisions to enumeration of possible release sets.
+It retains a live ordinary peer, a current finalizer and an ordinary pending
+dial, varies both limits and optionally includes a pending finalizer.
+It injects terminal events, then calls the production admission path.
+It does not test a production recall scheduler. A local cancellation request
+or local timeout supplies no evidence about STP's internal resource usage.
+To apply the timing theorem, separately bound recall latency, prevent
+refill from reclaiming the places and establish recurring grants.

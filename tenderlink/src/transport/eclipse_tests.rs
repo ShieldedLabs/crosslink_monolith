@@ -663,3 +663,105 @@ fn configured_order_matches_cyclic_scan_for_short_request_lists() {
     }
     assert_eq!(checked, 15_624);
 }
+
+#[test]
+fn configured_capacity_after_confirmed_release() {
+    use shielded_transport_pigeon::pump::ConnectFailure;
+    let (mut h, _pump) = node(8, 8);
+    let mut rng = ChaCha20Rng::seed_from_u64(349);
+    let now = Instant::now();
+    let peers: Vec<_> = (0..11)
+        .map(|g| address(in_group(g, &mut rng), &mut rng))
+        .collect();
+    let keys: Vec<_> = peers.iter().map(STPAddress::connection_key).collect();
+    h.configured = keys[8..].iter().copied().collect();
+    h.finalizer_addresses
+        .insert(keys[1], PeerTier::CurrentRoster);
+    h.finalizer_addresses.insert(keys[7], PeerTier::NextRoster);
+    let mut outcomes = [0; 5];
+    let mut checks = 0;
+    for pending_limit in 1..=6 {
+        for outbound_limit in 3..=8 {
+            for flags in 0..18 {
+                let cap = slots::Capacity {
+                    pending_limit,
+                    outbound_limit,
+                    pending_finalizers: flags % 2,
+                    borrowed_pending: flags / 2 % 3,
+                    borrowed_live: flags / 6,
+                };
+                if !cap.fits(0, 0, 0) {
+                    continue;
+                }
+                h.limits.max_pending_connects = pending_limit;
+                h.limits.max_outbound_connections = outbound_limit;
+                for x in 0..=cap.borrowed_pending {
+                    for y in 0..=cap.borrowed_live {
+                        h.peers.clear();
+                        h.connecting.clear();
+                        h.pending_connects.clear();
+                        for i in 0..2 + cap.borrowed_live {
+                            h.connecting.insert(keys[i], now);
+                            assert!(connect(&mut h, &peers[i], [1; 64], now));
+                        }
+                        h.set_finalizers(
+                            &[(keys[1], [1; 64], PeerTier::CurrentRoster)],
+                            h.finalizer_addresses.clone(),
+                        );
+                        for i in (4..5 + cap.borrowed_pending).chain(7..7 + cap.pending_finalizers)
+                        {
+                            h.connecting.insert(keys[i], now);
+                            h.pending_connects.push_back(peers[i].clone());
+                        }
+                        // External terminal events, never a claim that Rust
+                        // initiates recall or that STP releases on a deadline.
+                        for a in &peers[5..5 + x] {
+                            h.handle_event(
+                                Event::ConnectFailed {
+                                    address: a.clone(),
+                                    reason: ConnectFailure::TimedOut,
+                                },
+                                &mut SessionMessages::new(),
+                                now,
+                            );
+                        }
+                        for &peer in &keys[2..2 + y] {
+                            h.handle_event(
+                                Event::Disconnected {
+                                    peer,
+                                    reason: DisconnectReason::TimedOut,
+                                },
+                                &mut SessionMessages::new(),
+                                now,
+                            );
+                        }
+                        for grants in 1..=3 {
+                            checks += 1;
+                            let i = 7 + grants;
+                            h.initiate(peers[i].clone(), now);
+                            let admitted = h.connecting.contains_key(&keys[i]);
+                            assert_eq!(
+                                admitted,
+                                cap.fits(grants, x, y),
+                                "{cap:?} {x} {y} {grants}"
+                            );
+                            if cap.plan(grants) == Some((x, y)) {
+                                assert!(admitted);
+                                outcomes[usize::from(x > 0) + 2 * usize::from(y > 0)] += 1;
+                            }
+                            if !admitted {
+                                outcomes[4] += 1;
+                            }
+                            assert!(h.is_connected(keys[0]) && h.is_connected(keys[1]));
+                            assert_eq!(h.peers[&keys[1]].tier, PeerTier::CurrentRoster);
+                            assert!(h.connecting.contains_key(&keys[4]));
+                            assert_eq!(h.pending_connects.len(), h.connecting.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checks, 3_120);
+    assert!(outcomes.iter().all(|&n| n > 0), "{outcomes:?}");
+}

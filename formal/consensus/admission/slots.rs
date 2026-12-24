@@ -87,3 +87,32 @@ pub fn dial(
         + usize::from(pending == (true, false, false));
     occupied < capacity && (operator || 8 * prefix < capacity)
 }
+
+/// Same resource accounting as Capacity.lean. The retained cohort includes
+/// one ordinary outbound, one live finalizer and one ordinary pending dial.
+/// A pending advertised finalizer uses global pending room but is not counted
+/// by the ordinary outbound admission predicate.
+#[derive(Clone, Copy, Debug)]
+pub struct Capacity {
+    pub pending_limit: usize,
+    pub outbound_limit: usize,
+    pub pending_finalizers: usize,
+    pub borrowed_pending: usize,
+    pub borrowed_live: usize,
+}
+
+impl Capacity {
+    pub fn fits(self, grants: usize, cancelled: usize, closed: usize) -> bool {
+        let remaining = self.borrowed_pending - cancelled;
+        1 + self.pending_finalizers + remaining + grants <= self.pending_limit
+            && 3 + remaining + (self.borrowed_live - closed) + grants <= self.outbound_limit
+    }
+
+    pub fn plan(self, grants: usize) -> Option<(usize, usize)> {
+        // Search feasible outcomes independently of the max-deficit formula.
+        (0..=self.borrowed_pending)
+            .flat_map(|x| (0..=self.borrowed_live).map(move |y| (x, y)))
+            .filter(|&(x, y)| self.fits(grants, x, y))
+            .min_by_key(|&(x, y)| (x + y, y))
+    }
+}

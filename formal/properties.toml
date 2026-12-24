@@ -4604,6 +4604,7 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Joint capacity and recall proof" = "formal/consensus/admission/Capacity.lean"
 "Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
 "Conditional window risk" = "formal/consensus/admission/RecoveryRisk.lean"

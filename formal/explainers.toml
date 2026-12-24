@@ -1026,6 +1026,12 @@ consumers share a cursor. If A gets the only place, B has the next turn
 when both are eligible again. A full queue or duplicate request cannot
 spend B's turn. With two 60-second turns the wait can exceed 90 seconds.
 Rotation supplies neither the place nor a fresh packet deadline.
+
+An ordinary pending dial already uses outbound room. If the node needs
+one more place in each budget, releasing one borrowed pending dial can
+satisfy both needs. Closing a live ordinary peer alone would still leave
+the pending budget full. This calculation assumes confirmed release and
+preserved class minimums. Automatic recall remains a policy proposal.
 Zebra’s additional selection gives recent addresses first use of two requests.
 A live key can consume a bucket draw without producing a dial. A recent
 selection can mark the responding peer as selected for tip reporting.
