@@ -72,9 +72,7 @@ impl Sink for Output {
         Ok(signed)
     }
     fn send(&mut self, target: Target, frame: Frame<'_>) {
-        // Observe the actual published signature independently of the trace
-        // probe. The replay checker compares its phase and exact digest with
-        // every production Publish record, including retransmissions.
+        // Cross-check Publish probes against every outgoing vote, including retransmissions.
         if let Some(vote) = frame.outer.filter(|v| v.content.kind != VoteKind::Enter) {
             let mut signature = vec![u8::try_from(vote.content.kind.index()).unwrap()];
             signature.extend_from_slice(blake3::hash(vote.signature.as_bytes()).as_bytes());
@@ -121,8 +119,7 @@ impl Sink for Output {
             groups: &[certificate],
         }));
         self.capture.record(0x50, &bytes);
-        // A compact independent observation of the actual callback arguments.
-        // The checker compares this with the decision probe's package fields.
+        // Cross-check the decision probe against the actual callback arguments.
         let mut summary = height.0.to_le_bytes().to_vec();
         summary.extend_from_slice(&proposal.header.content.round.to_le_bytes());
         summary.extend_from_slice(&proposal.header.content.id);

@@ -357,6 +357,20 @@ function reviewLinks(p) {
   }
 }
 const reviewAspects = {intent:'Intent',zip:'ZIP',specification:'Specification',correspondence:'Correspondence'};
+function reviewAnswer(parent, record) {
+  if (record.question_id && record.question_prompt && record.question_options?.length) {
+    const question = section(parent,'Question and choices');
+    add(question,'pre',record.question_prompt);
+    const choices = add(question,'ol');
+    choices.type = 'A';
+    for (const option of record.question_options) add(choices,'li',option);
+  }
+  if (record.answer) {
+    const ambiguous = !record.question_id && /^[a-z][.)]?$/i.test(record.answer.trim());
+    add(parent,'p',record.answer + (ambiguous ? ' (original choices unavailable)' : ''));
+  }
+  if (record.note) add(parent,'p',record.note);
+}
 function humanReviews(parent, p) {
   const summary = human_reviews[p.id]?.aspects || {};
   const box = section(parent, 'Human review', false);
@@ -374,8 +388,7 @@ function humanReviews(parent, p) {
       const details = section(cell,'@'+record.reviewer+' · '+record.verdict+
         (record.freshness !== 'current' ? ' · '+record.freshness : '')+
         (record.target ? ' · '+record.target : ''));
-      if (record.answer) add(details,'p',record.answer);
-      add(details,'p',record.note || 'No note recorded.');
+      reviewAnswer(details,record);
       const metadata = add(details,'small',record.completed+' · '+record.origin);
       if (record.revision) {
         metadata.append(' · ');
@@ -399,8 +412,7 @@ function humanReviews(parent, p) {
         add(detail,'p',reviewAspects[record.aspect]+
           (record.target ? ' · '+record.target : '')+' · '+record.verdict+
           ' · '+record.freshness);
-        if (record.answer) add(detail,'p',record.answer);
-        if (record.note) add(detail,'p',record.note);
+        reviewAnswer(detail,record);
       }
     }
   }
@@ -461,14 +473,14 @@ function show(p) {
   $('main').scrollTop = 0;
   if (!p) return add(article, 'p', 'No matches. Try another search or origin.');
   const obligation = selectedObligation(p);
-  if (obligation?.explainer) {
+  if (obligation) {
     add(article,'a',p.id+' · '+p.title,'meta').href = '#'+p.id;
     add(article,'h1',obligation.title);
     const coverage = obligation.predicate ? 'Checked' : 'Open';
     add(article,'small',[obligation.id,'Supporting obligation',coverage,obligation.origin || p.origin].join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
     humanReviews(article,obligation);
-    explain(obligation.explainer);
+    if (obligation.explainer) explain(obligation.explainer);
     reviewLinks(obligation);
     return;
   }

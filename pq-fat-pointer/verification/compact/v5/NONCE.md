@@ -428,9 +428,9 @@ sequence.
 The standalone host uses extracted counted loops for scalar rounds,
 query positions, inverse, normalizers, and weighted query columns.
 The [domain correspondence](WhirDomain.lean) covers the checked field
-calculation on the translated operations. The complete public verifier
-decision still requires correspondence for the pre-WHIR reduction,
-which includes GKR, packed opening and signature linking.
+calculation on the translated operations. The [named-roster release
+audit](named-roster/README.md) connects these transcript results to the
+pre-WHIR GKR, packed opening and signature-linking checks.
 
 ## Typed WHIR claim storage
 

@@ -4559,6 +4559,64 @@ mod tests {
     }
 
     #[test]
+    fn delayed_validation_cannot_complete_reacquired_decision() {
+        for (emission, misattribute_answer) in [Emission::Reference, Emission::CompactLive, Emission::Guided]
+            .into_iter().flat_map(|mode| [false, true].map(|control| (mode, control)))
+        {
+            let (config, key) = fixture();
+            let c = config.chain_config(&config.initial_roster, config.vote_namespace).unwrap().unwrap();
+            let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
+            let mut events = Events::default();
+            engine.set_emission(emission);
+            engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
+            let packet = decision_packet(&c, &body(1), config.limits());
+            let receive = |engine: &mut Engine<super::super::MemoryStore>, events: &mut Events| {
+                wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
+                    engine.receive(frame, None, events).unwrap()
+                });
+            };
+            receive(&mut engine, &mut events);
+            let (host, release, calls) = blocked_validator();
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let mut work = HostWork::default();
+            work.schedule(&mut engine, &host, &mut events, 0, &config).unwrap();
+            let old = work.validations[0].tag;
+            // Isolate retirement from protocol reachability: release the retained
+            // references, then reacquire the identical signed decision via receive.
+            work.retire();
+            let mut d = engine.d().clone();
+            d.slot = None;
+            d.pending = None;
+            engine.commit(d).unwrap();
+            receive(&mut engine, &mut events);
+            work.schedule(&mut engine, &host, &mut events, 1, &config).unwrap();
+            let new = work.validations[0].tag;
+            assert_eq!(old.header, new.header);
+            assert_ne!(old.generation, new.generation);
+            assert_eq!(work.asker.asked.unwrap().0, Asked::Body(old));
+            assert!(work.validations[0].ready);
+            if misattribute_answer {
+                // Negative control: model loss of the outstanding request's identity.
+                work.asker.asked.as_mut().unwrap().0 = Asked::Body(new);
+            }
+            release.send(()).unwrap();
+            await_validator(&work);
+            rt.block_on(work.poll(&mut engine, &mut events, 1, &config, &host)).unwrap();
+            assert_eq!(engine.view().unwrap().step == Step::Decided, misattribute_answer);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            if !misattribute_answer {
+                work.schedule(&mut engine, &host, &mut events, 2, &config).unwrap();
+                assert_eq!(work.asker.asked.unwrap().0, Asked::Body(new));
+                release.send(()).unwrap();
+                await_validator(&work);
+                rt.block_on(work.poll(&mut engine, &mut events, 2, &config, &host)).unwrap();
+                assert_eq!(engine.view().unwrap().step, Step::Decided);
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            }
+        }
+    }
+
+    #[test]
     fn hello_admission_requires_a_distinct_remote_identity_and_current_session() {
         let local = SigningKey::from([1; 32]);
         let remote = SigningKey::from([2; 32]);

@@ -16,6 +16,11 @@ Reserve 519,552 bytes for unshared child paths and 12 for the flat header. This 
 
 ## Evidence and boundaries
 
+The [named-roster verifier audit](named-roster/README.md) supersedes the flat
+correspondence status in the historical table below. It includes the current
+88-byte roster layout and composes the native transcript, Merkle authentication,
+reduction and WHIR checks through both release verifier entries.
+
 | Layer | Checked result | Scope left open |
 | --- | --- | --- |
 | Specification | The [v5 overlay](width.patch) sets the stake width and profile and connects the translated roster digest and statement hash to the verifier in a separate Lean project. [Size obligations](WideChecks.lean) use exact naturals and the wider Clean comparator. | End-to-end perfect completeness, soundness, honest attribution, profile adoption and quantitative security. |

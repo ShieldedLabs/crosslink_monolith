@@ -12,8 +12,7 @@ pub const PACKET_TYPE_TRY_HOLE_PUNCH: u8 = 0x06;
 /// Packet ID for the version and capabilities announcement.
 pub const PACKET_TYPE_HELLO: u8 = 0x07;
 
-/// This node's protocol version and capabilities, sent once per connection (`HELLO`), so a
-/// peer can tell a message from a newer protocol apart from a malformed one.
+/// Protocol version sent alongside the capability bits in HELLO.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
@@ -34,8 +33,7 @@ fn hello_packet() -> Vec<u8> {
     out
 }
 
-/// A HELLO body: (version, capabilities). A newer version may append fields, so trailing
-/// bytes are allowed.
+/// Read the HELLO version and capabilities, allowing future fields at the end.
 pub(crate) fn read_hello(body: &[u8]) -> Option<(u16, u64)> {
     let version = u16::from_le_bytes(body.get(0..2)?.try_into().ok()?);
     let capabilities = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);

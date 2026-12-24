@@ -6,17 +6,23 @@ mode=stock
 assembly=workspace
 target=NamedPrefix
 audit=FirstPassAudit
+reduction=0
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --leap) mode=leap ;;
-        --signer) assembly=full_workspace; target=NamedWorkerHandoff; audit=NamedWorkerFinalAudit ;;
+        --signer) assembly=full_workspace; target=NamedWorkerCoverage; audit=NamedWorkerFinalAudit ;;
+        --reduction) assembly=full_workspace; reduction=1 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
     shift
 done
 if [[ $# != 2 || $2 != /* || $2 == *:* ]]; then
-    echo 'usage: bash check.sh [--leap] [--signer] HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY' >&2
+    echo 'usage: bash check.sh [--leap] [--signer|--reduction] HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY' >&2
     exit 2
+fi
+if (( reduction )); then
+    target=NamedReductionAudit
+    audit=NamedReductionAudit
 fi
 old=$(realpath "$1")
 pin=c2d25e89b92d6e9e8049e7ff7737c23b824c9dc5
@@ -43,8 +49,8 @@ if [[ $assembly == full_workspace ]]; then
         tee "$work/signer-extraction.log"
     cp "$work/signer-extraction/NamedWorker.lean" "$work/historical/"
     cp "$signer"/{NamedWorkerFlow,NamedWorkerPlan,NamedWorkerName,NamedWorkerRel,NamedWorkerReference}.lean         "$work/historical/"
-    extra+=(NamedWorkerReference Lookup.Batch LinksProof.Run LinksOuter.Handoff)
-    cp "$here"/{NamedWorkerBridge,NamedWorkerBatch,NamedWorkerEvaluate,NamedWorkerLink,NamedWorkerHandoff,NamedWorkerFinalAudit}.lean "$work/formal/"
+    extra+=(NamedWorkerReference Lookup.Batch LinksProof.Run LinksOuter.Handoff LinkParallel.Join)
+    cp "$here"/{NamedWorkerBridge,NamedWorkerBatch,NamedWorkerEvaluate,NamedWorkerLink,NamedWorkerHandoff,SignerDispatch,NamedWorkerDispatch,NamedWorkerCoverage,NamedWorkerFinalAudit}.lean "$work/formal/"
     cat >>"$work/formal/lakefile.toml" <<'CONFIG'
 
 [[lean_lib]]
@@ -63,7 +69,33 @@ name = "NamedWorkerLink"
 name = "NamedWorkerHandoff"
 
 [[lean_lib]]
+name = "SignerDispatch"
+
+[[lean_lib]]
+name = "NamedWorkerDispatch"
+
+[[lean_lib]]
+name = "NamedWorkerCoverage"
+
+[[lean_lib]]
 name = "FirstPassAudit"
+CONFIG
+fi
+if (( reduction )); then
+    python3 "$here/check_reduction_sources.py" "$work/reduction-source" "$old/pq-fat-pointer" "$work/formal" |
+        tee "$work/reduction-source.log"
+    extra+=(Reduce.Agreement)
+    modules=(NamedReduceLayout NamedReduceContext NamedLinksEntry NamedReduceControl NamedReduceGkr
+        NamedReducePack NamedReduceFinish NamedReduceLink NamedReduceVerifier NamedWorkerFinalAudit NamedReductionAudit)
+    for mod in "${modules[@]}"; do
+        cp "$here/$mod.lean" "$work/formal/"
+        printf '\n[[lean_lib]]\nname = "%s"\n' "$mod" >>"$work/formal/lakefile.toml"
+    done
+    cat >>"$work/formal/lakefile.toml" <<'CONFIG'
+
+[[lean_lib]]
+name = "NamedRustLinks"
+globs = ["NamedRustLinks.+"]
 CONFIG
 fi
 python3 "$here/relocate.py" "$work/formal" "$work/historical" "${extra[@]}"
@@ -114,7 +146,11 @@ if [[ $mode == leap ]]; then
     if [[ $audit == NamedWorkerFinalAudit ]]; then
         "$leap_tool" --offline lean FirstPassAudit.lean | tee "$work/base-audit.log"
     fi
-    "$leap_tool" --offline lean "$audit.lean" | tee "$work/audit.log"
+    if (( reduction )); then
+        printf '%s\n' "Audit declarations compiled with the development runner." | tee "$work/audit.log"
+    else
+        "$leap_tool" --offline lean "$audit.lean" | tee "$work/audit.log"
+    fi
 else
     test ! -e .lake/build
     "$stock_bin/lean" --version

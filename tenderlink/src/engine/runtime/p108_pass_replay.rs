@@ -1,6 +1,5 @@
-//! Two deterministic production-loop passes with one ordered, public HELLO.
-//! Only the clock and the local transport handoff are substituted; all receive,
-//! engine, HostWork, checkpoint, snapshot and exchange logic is unchanged.
+//! Scripted runtime passes and checkpoint restarts with one public HELLO.
+//! The test substitutes clock and transport inputs while running the real event loop.
 use super::*;
 use crate::engine::Descriptor;
 use ed25519_zebra::SigningKey;
@@ -51,8 +50,7 @@ impl AtomicBlockStore for Disk {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Result {
-    // These are independent public observations at AccessEngine, not core
-    // snapshots reconstructed from the replay's private Engine instance.
+    // Capture public AccessEngine observations independently of backend descriptors.
     access: Vec<(u64, u64, Step, u64, u64, u64, usize)>,
     image: Vec<Vec<u8>>,
     offered: Vec<(usize, usize, usize, usize, usize)>,
@@ -90,8 +88,7 @@ async fn scripted(
         attempts: Arc::new(Mutex::new(Vec::new())),
         fail_next: Arc::new(Mutex::new(None)),
     };
-    // Decode the *physical* image independently before the real runtime
-    // reopens it. A fresh backend/clock/pull script is made for each run.
+    // Decode the backend independently before the runtime reopens it.
     let start = durable::DurableStore::open_buffered(disk.clone(), limits)
         .unwrap()
         .descriptor()
@@ -100,12 +97,9 @@ async fn scripted(
     let address = super::tests::address(40_001);
     let connection = address.connection_key();
     let handshake = [7; 64];
-    // The *recorded input* is the public packet and connection/session. The
-    // synthetic test signing key is never saved or included in the replay.
+    // Record the public packet and session; keep the synthetic signing key in memory.
     let hello = hello_packet(SigningKey::from([2; 32]), &handshake);
     let script = Arc::new(Mutex::new(PassReplay {
-        // At the first status deadline; the HELLO is consumed before the
-        // second pass offers a status to that authenticated peer.
         times: VecDeque::from(pass_times),
         pulls: VecDeque::from([
             NetworkThreadPull {
@@ -144,8 +138,7 @@ async fn scripted(
             let metrics = metrics.clone();
             let first_image = first_image.clone();
             move |snapshot, _| {
-                // Check the independently installed image *before* observing
-                // the successor state, rather than comparing Engine to itself.
+                // Compare the public snapshot with independently reopened backend bytes.
                 let stored = durable::DurableStore::open_buffered(disk.clone(), limits).unwrap();
                 let d = stored.descriptor().expect("checkpoint before host access");
                 assert_eq!(
@@ -161,8 +154,7 @@ async fn scripted(
                         .expect("old installed image");
                     let prior_writes = disk.writes.lock().unwrap().len();
                     *first_image.lock().unwrap() = Some((old, prior_writes));
-                    // After the first checkpoint, arm precisely the next
-                    // physical replace. A clean first exchange must not use it.
+                    // Fail the next replacement after the boot checkpoint.
                     *disk.fail_next.lock().unwrap() = failure;
                 }
                 let counts = metrics.snapshot();
@@ -313,9 +305,7 @@ async fn one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_second_pass_reopens_retained_or_installed_image_without_publication() {
-    // The first pass at 0 installs the boot image. At 1_000, the real loop
-    // consumes elapsed progress and reaches its due checkpoint before taking
-    // the queued HELLO. No test calls Engine::checkpoint or HostWork itself.
+    // Boot at 0 ms. At 1,000 ms, the due checkpoint precedes the queued HELLO.
     let before_due = scripted(None, [0, 999], None).await;
     assert_eq!(
         before_due.attempts.len(),
@@ -391,9 +381,7 @@ async fn failed_second_pass_reopens_retained_or_installed_image_without_publicat
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_after_both_backend_error_outcomes_matches_each_clean_image_control() {
-    // Derive TWO independent clean controls from physical successful writes.
-    // The old image was installed before the 1,000-ms pass; the newer image
-    // is the first checkpoint write of that pass (not necessarily its last).
+    // Use the image before the 1,000-ms pass and its first checkpoint replacement.
     let success = scripted(None, [0, 1_000], None).await;
     assert_eq!(success.error, "test pass script exhausted");
     let old = success.before.clone();
@@ -405,9 +393,7 @@ async fn restart_after_both_backend_error_outcomes_matches_each_clean_image_cont
         let failed = scripted(Some(failure), [0, 1_000], None).await;
         assert_eq!(failed.error, "tenderlink: Storage");
         assert_eq!(failed.reopened, clean_image, "surviving image: {failure:?}");
-        // These are distinct fresh Runtime/HostWork/transport/host instances;
-        // each control starts from independently successful physical bytes.
-        // Compare WITHIN each image case, never across different countdowns.
+        // Fresh runtimes must agree when started from the same surviving image.
         let recovered = scripted(None, [0, 100], Some(failed.reopened)).await;
         let clean = scripted(None, [0, 100], Some(clean_image)).await;
         assert_eq!(

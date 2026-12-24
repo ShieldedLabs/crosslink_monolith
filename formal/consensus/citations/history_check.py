@@ -1,7 +1,6 @@
 """Check accepted #418 PoW and BFT roots with an independent padded-tree rebuild."""
 from hashlib import blake2b
 from pathlib import Path
-import sys
 
 ZERO = bytes(32)
 def H(tag, *data):
@@ -18,8 +17,10 @@ def root(layer, leaves):
                  for i in range(0, len(nodes), 2)]
     return (nodes or [empty[32]])[0].hex()
 
-def check(rows):
-    pow_tree, bft_tree = {}, []
+def check(rows, *, genesis=None):
+    if genesis is not None and (len(genesis) != 64 or any(c not in "0123456789abcdef" for c in genesis)):
+        raise ValueError("invalid genesis anchor")
+    pow_tree, bft_tree = ({genesis: []} if genesis is not None else {}), []
     checked = 0
     for line in rows.splitlines():
         f = line.split()
@@ -70,8 +71,12 @@ def check(rows):
             checked += 1
         elif f[0] == "Restore":
             _, block, count, leaf, claimed = f
-            if block not in pow_tree or len(pow_tree[block]) != int(count) or root("PoW", pow_tree[block]) != claimed:
-                raise ValueError("wrong restored frontier")
+            if block not in pow_tree:
+                raise ValueError("unknown restored frontier: " + block)
+            leaves = pow_tree[block]
+            if (len(leaves) != int(count) or root("PoW", leaves) != claimed
+                    or leaf != (leaves[-1] if leaves else "-")):
+                raise ValueError("wrong restored frontier: " + block)
             checked += 1
         else:
             raise ValueError("unknown trace row")
@@ -80,5 +85,10 @@ def check(rows):
     return checked
 
 if __name__ == "__main__":
-    for path in map(Path, sys.argv[1:]):
-        print(path, check(path.read_text()))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--genesis", help="independently known genesis block hash with an empty PoW history")
+    parser.add_argument("traces", nargs="+", type=Path)
+    args = parser.parse_args()
+    for path in args.traces:
+        print(path, check(path.read_text(), genesis=args.genesis))

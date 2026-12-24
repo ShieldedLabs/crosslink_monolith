@@ -33,12 +33,10 @@ def adapt_row(row):
     if row["marker"] != "unread":
         observed["service"]["fin"] = row["marker"]
     if row["kind"] == "Tx":
-        # The mined read has a real service confirmation count. A negative
-        # lookup's zero is parser bookkeeping, not an RPC depth response.
+        # Only mined reads have a measured depth; negative lookups use a sentinel zero.
         if row["position"]:
             observed["service"]["depth"] = row["depth"]
-        # These IDs came from Commit's txid list, not the query result. Do
-        # not select a containing block by height, tip or list order.
+        # Preserve writer occurrence IDs without inferring a query's containing block.
         observed["writer"] = {"committed_occurrence_ids": list(row["blocks"])}
     missing = list(MISSING_REPLY + MISSING_WINDOW)
     if row["marker"] == "unread":

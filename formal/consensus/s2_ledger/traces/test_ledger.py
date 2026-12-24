@@ -1,5 +1,6 @@
 """Reject incomplete or mismatched evidence before invoking TLC."""
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import check_aggregates
 from checks import tla
 from traces.actions import after_burn_pools, ledger_rows
-from traces.ledger import Balance, Bond, Ledger
+from traces.ledger import Balance, Bond, Ledger, Block
 from traces.rewards import allocate, reward_row, wide
 
 G, A, B, K, F, T = (x * 64 for x in "123456")
@@ -18,7 +19,7 @@ WRITER = (f"BftFinality 2 99 3\nBoot | {G} - - false false - false false false -
           f"Commit {A} {G} - 1:1 | {A} {TAIL}\n")
 ROSTER = f"BftRoster 4\nBlock {A} 1 {F}:19 {F}:1\n"
 ACTION = f"Action {A} {G} 1 1 {T} Create {K} - {F} 10 - unread true\n"
-TRACE = ("Staking 1\nRules 10 3 4 1 0 1 -\n"
+TRACE = ("Staking 2\nRules 10 3 4 1 0 1 -\n"
          f"Begin {A} {G} 1 - 1:{T} - - 0:0:0\n" + ACTION
          + f"Actions {A} 20 0 10 {K}:10:{F}:1:1:{T}:A {F}:0 10:0:0\n"
          f"Issue {A} 10\nRewards {A} {K}:19:{F}:1:1:{T}:A {F}:1 19:0:1\n")
@@ -48,8 +49,35 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger_rows(Ledger(trace.replace(" 0 - unread true", " 1 - unread true"), WRITER))
 
+    def test_conversion_predecessor_is_reconstructed_from_branch_history(self):
+        ledger = Ledger(TRACE, WRITER)
+        action = ledger.blocks[A].actions[0]
+        ledger.blocks[A].actions[0] = replace(action, kind="ConvertFinalizerReward",
+                                             conversion=("0" * 64, B, True))
+        with self.assertRaisesRegex(ValueError, "branch history"):
+            ledger_rows(ledger)
+
+    def test_conversion_requires_bound_authorization_observation(self):
+        lines = TRACE.splitlines()
+        begin = next(line for line in lines if line.startswith("Begin "))
+        rest = lines[lines.index(begin) + 1:]
+        rest[0] = rest[0].replace(" Create ", " ConvertFinalizerReward ")
+        authorization = f"Conversion {A} {T} {'0' * 64} {'0' * 64} true"
+        def read(rows):
+            block = Block.begin(begin.split()[1:])
+            block.observe(iter(rows))
+            return block
+        block = read([authorization, *rest])
+        self.assertEqual(block.actions[0].conversion, ("0" * 64, "0" * 64, True))
+        for rows in (rest, [authorization.replace(T, B), *rest],
+                     [authorization.replace("true", "unknown"), *rest],
+                     [authorization, authorization, *rest],
+                     [authorization, *lines[lines.index(begin) + 1:]]):
+            with self.subTest(rows=rows[:2]), self.assertRaises(ValueError):
+                read(rows)
+
     def test_framing(self):
-        for broken in (TRACE[:-1], TRACE.replace("Staking 1", "Staking 2"), TRACE.split("Rewards")[0],
+        for broken in (TRACE[:-1], TRACE.replace("Staking 2", "Staking 1"), TRACE.split("Rewards")[0],
                        TRACE.replace(ACTION, ""), TRACE.replace(ACTION, ACTION * 2),
                        TRACE.replace(f"Issue {A}", f"Issue {B}"), TRACE.replace(f"1:{T}", f"0:{T}"),
                        TRACE.replace(" - unread true", " - unread false"),
@@ -109,7 +137,7 @@ class LedgerTests(unittest.TestCase):
 
         activation = block(B, A, burned, "19:0:1")
         child = block(T, B, burned, "0:0:0")
-        trace = (f"Staking 1\nRules 10 3 4 1 0 1 2:{F}\n" + begin + first
+        trace = (f"Staking 2\nRules 10 3 4 1 0 1 2:{F}\n" + begin + first
                  + activation + child)
         ledger = Ledger(trace, writer)
         self.assertEqual(len(ledger_rows(ledger)[1]), 1)

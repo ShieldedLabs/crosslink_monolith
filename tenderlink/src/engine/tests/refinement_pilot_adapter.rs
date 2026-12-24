@@ -1,5 +1,4 @@
-//! Boolean projection for the original one-value test matrix. The voting rules
-//! live only in the separate executable specification, not in this adapter.
+//! Boolean projection of the executable voting reference for the one-value matrix.
 #[path = "../../../../formal/consensus/p108_pilot/spec.rs"]
 pub(crate) mod spec;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,9 +48,7 @@ impl State {
             ),
             Input::Proposal(valid) => spec::Input::Validity(1, 0, valid),
             Input::Vote(signer, yes) => {
-                // The original reference's exploration ignored conflicting
-                // second inputs. Preserve that exploration contract here;
-                // real differential scenarios never equivocate.
+                // This matrix excludes remote equivocation; skip conflicting repeats.
                 if self.core.votes[signer].is_some_and(|old| old != yes.then_some(1)) {
                     return;
                 }

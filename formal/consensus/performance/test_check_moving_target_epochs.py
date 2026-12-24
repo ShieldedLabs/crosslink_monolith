@@ -54,8 +54,7 @@ class MovingTargetEpochTests(unittest.TestCase):
                 for row in report["epochs"]:
                     self.assertLessEqual(row["arrivals"], model["MaxArrival"])
                     demand = row["gap_before"] + row["arrivals"]
-                    # These authored toy rows mirror the cfg's chosen Service;
-                    # the checker NEVER infers or enforces it for arbitrary inputs.
+                    # Fixture service matches the model; observed service is a checker input.
                     self.assertEqual(row["observed_completed_service"],
                                      min(demand, model["Service"] if row["availability"] == "available" else 0))
                     self.assertEqual(row["gap_after"], max(0, demand - row["observed_completed_service"]))

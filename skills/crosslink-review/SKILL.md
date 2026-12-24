@@ -42,7 +42,7 @@ For example, start with
 python3 -B formal/tools/human_review.py start --reviewer GITHUB_USERNAME --mode overview --count 5 --aspect mixed
 ```
 
-Use the returned session path with `next`, `answer`, `resume` and `finalize` as described
+Use the returned session ID with `next`, `answer`, `resume` and `finalize` as described
 by their `--help`. Resume an existing draft when requested. Let the CLI select and
 fingerprint units. Keep a person's response associated with the exact question and
 review aspect they examined.
@@ -63,6 +63,14 @@ remaining-session option without requiring the reviewer to answer completed ques
 Use `replan SESSION --count REMAINING --aspect ...` to preview the correction and
 repeat with `--confirm` to apply the agreed scope. Report the corrected distribution.
 Prefer this recovery over asking the reviewer to discard valid completed answers.
+
+For a generic prompt (empty question ID), pin the actual scenario and ordered choices
+before showing them. Run `present SESSION --prompt TEXT --option FIRST --option SECOND`
+through the review CLI. Repeat `--option` for additional substantive choices. The CLI adds
+Other, unsure and skip. Use the returned question verbatim, in order, including on resume.
+For an existing question ID use its saved text and choices directly. Save the selected
+answer text with `--answer`. If the CLI reports a blocked unit, explain the changed inputs
+and offer to replan or preserve the draft.
 
 Present one question at a time. Explain the scenario with ordinary technical language,
 using a small ASCII diagram or Pythonic translation when helpful. Property identifiers

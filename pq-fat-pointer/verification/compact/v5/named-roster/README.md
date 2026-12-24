@@ -25,7 +25,9 @@ chain context and must verify the compact proof body.
 | The extracted signer worker emits the independent named signature schedule, with all 561 calls and the exact sink updates | [Worker theorem](signer/NamedWorkerPlan.lean) |
 | The release constructor selects the exact path and name used by each worker. Batch evaluation preserves signer order, coefficients and rejection of duplicate destinations. | [Constructor bridge](first-pass/NamedWorkerBridge.lean), [batch theorem](first-pass/NamedWorkerBatch.lean), [coefficient theorem](first-pass/NamedWorkerEvaluate.lean) |
 | The link reader samples selector and column challenges in order and uses the checked named coefficient evaluator. The reference link decision retains the ring challenges in order. | [Challenge handoff](first-pass/NamedWorkerHandoff.lean), [link stage](first-pass/NamedWorkerLink.lean) |
-| The exported verifier agrees with the Lean verifier given correspondence of the native reduction before WHIR | [Release entry](first-pass/PublicVerifier.lean), [WHIR composition](first-pass/ReleaseSuffix.lean) |
+| The extracted link entry passes the exact paths, key, equality table and challenge columns to the coefficient worker | [Link entry correspondence](first-pass/NamedLinksEntry.lean) |
+| Native layout, compression, packing, named link evaluation and ring batching establish the exact target and callable opening basis for WHIR | [Reduction stages and entry](first-pass/NamedReduceVerifier.lean) |
+| The standalone and caller-pinned extracted verifiers agree with the independent Lean byte verifier on every representable statement and packet | [Release verifier theorem](first-pass/NamedReduceVerifier.lean), [audit](first-pass/NamedReductionAudit.lean) |
 
 Charon and Aeneas regenerate the portable driver, statement and path readers,
 two-pass controller, constructor, and read comparison. The constructor model
@@ -38,19 +40,22 @@ The [native replay](first-pass/check.sh) checks the release call sites, walks
 the proof from the admitted signer count and seed, and binds the second pass
 to the original proof bytes and first-pass observation. The WHIR proof
 verifies the openings and suffix checks from the supplied opening state and
-enforces complete consumption. The remaining
-[reduction condition](first-pass/ReleaseSuffix.lean) concerns the native
-pre-WHIR computation. The [named-roster reduction reference](first-pass/NamedPrefix.lean)
-fixes the equations, including the first hash row for each selected name.
-The native reduction must establish the resulting opening state, target,
-and callable basis. The [signer certificate](signer/README.md)
-proves the extracted worker against the independent named schedule. The
-joined audit connects the release constructor, per-signer evaluation,
-checked equality-table windows, and the projected link-round reader. It
-uses a sequential model of batch evaluation. The release parallel
-controller and composition of this stage into the complete native
-reduction remain open, including the transport through the compression,
-packing, and ring stages and the final opening state.
+enforces complete consumption. The [reduction theorem](first-pass/NamedReduceVerifier.lean)
+discharges the pre-WHIR correspondence premise using the source-projected
+Rust controller. It proves agreement on rejection and, on success, the
+exact root, shape, transcript cursor, opening target and basis at every
+point the WHIR verifier can query. The [independent reference](first-pass/NamedPrefix.lean)
+computes the equations from the admitted named roster.
+
+The link callback carries through the original signer ordinal. The
+[parallel dispatch contract](first-pass/NamedWorkerDispatch.lean) covers
+every modeled partition, join, permutation and cancellation. The
+[extracted entry](first-pass/NamedLinksEntry.lean) connects that contract to
+the exact captured paths, key and checked table. The audit relies on the
+source checks and callback contracts for Rayon and native field operations.
+The theorem concerns flat verifier behavior. Prover completeness,
+cryptographic soundness and full recursive circuit enforcement have
+separate proof obligations.
 
 ## Replay
 
@@ -69,3 +74,10 @@ Pass `--signer` to `first-pass/check.sh` for the full joined signer audit.
 It adds the historical worker and arithmetic dependencies, checks the
 release wiring and link reader projections, and independently replays
 `NamedWorkerFinalAudit` with the stock kernel.
+
+Pass `--reduction` to regenerate the release link entry, layout, reduction
+and both packing projections and replay `NamedReductionAudit`. The
+layout check also compares all 1,024 signer counts in Rust. This audit
+includes the historical arithmetic and WHIR proof dependencies, checks
+the unchanged native source fragments it reuses and discharges the
+reduction premise in both public verifier entry theorems.

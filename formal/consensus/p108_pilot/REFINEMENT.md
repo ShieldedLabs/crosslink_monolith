@@ -69,7 +69,13 @@ on its `Validity` input. It rejects an answer for an earlier header or a retired
 of the same header, even when the body bytes match. Two generation mutation controls drop
 matching at retransmission and at answer completion; both are caught. A focused real-engine
 test projects the same-header reacquisition onto the candidate and checks both reject the older
-answer. This is a selected correspondence check, not a proof for all acquisition schedules.
+answer. This is a selected correspondence check, not a proof for all acquisition schedules. The runtime regression
+`delayed_validation_cannot_complete_reacquired_decision` also retains the replacement
+before the old validator answer arrives, in all three emission modes. The real host scheduler and validator channel
+ignore that answer, then admit a fresh check that completes the decision. A mutation
+relabels the outstanding request with the replacement tag and causes premature decision.
+The fixture explicitly removes descriptor references to force same-header reacquisition;
+it does not establish protocol reachability of that retirement schedule.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.

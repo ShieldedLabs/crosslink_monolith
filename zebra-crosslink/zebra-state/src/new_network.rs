@@ -1969,10 +1969,9 @@ fn max_block_bytes(without_signatures: bool) -> u64 {
 
 /// The BLOCK_CHUNK packets that answer a request for `serialized` from `offset` on.
 ///
-/// With STP 1.0 carrying messages up to [`tenderlink::transport::MAX_MESSAGE_SIZE`], every
-/// block fits in one packet: the remainder from `offset` goes out whole. STP delivery is still
-/// best-effort, so the requester keeps the slot, its retry backoff and timeout, and resumes
-/// from its highest contiguous prefix if a (legacy, partial) fragment ever arrives.
+/// A valid block fits in one STP message. Delivery is best effort, so keep the
+/// download slot, backoff and timeout. Resume partial transfers at the end of
+/// the highest contiguous prefix.
 pub fn block_chunk_packets(serialized: &[u8], height: u32, hash: Hash, offset: usize) -> Vec<Vec<u8>> {
     chunk_packets(PACKET_TYPE_BLOCK_CHUNK, serialized, height, hash, offset)
 }
@@ -3225,113 +3224,13 @@ pub fn sync(
                 #[allow(unused_macros)]
                 macro_rules! warning {
                     ($($arg:tt)*) => {{
-                        // let msg = format!("NewNet: Peer {:?}: {}", connection_address, format!($($arg)*));
                         tracing::warn!("{}", format!("NewNet: Peer {:?}: {}", connection_address, format!($($arg)*)).to_string());
                     }};
                 }
 
-                // // rule to push:
-                // //     per each of our chains:
-                // //         find the longest prefix branch they have with the chain
-                // //         send everything after the end of the prefix branch
-                // //     OR
-                // //     per each of our chains:
-                // //         if any of their branches is equal to or an extension of this chain, don't push
-                // //         otherwise push the blocks after the intersection
-
-                // // @Note: With this algorithm, another peer can systematically probe which
-                // //        blocks we have on each branch. This may have implications.
-                // let mut queue_blocks_to_send_unsolicited = || {
-                //     let mut blocks_to_queue = HashSet::new();
-
-                //     // @Note: If the peer is far behind, beam them blocks from farther back in our chain to catch them up.
-                //     // There's surely a (more expensive) Zebra lookup to check if their tip is inside our finalized chain.
-                //     if their_tree.tip_height < near_tip_chains.finalized_height {
-
-                //         for height in their_tree.tip_height..near_tip_chains.finalized_height {
-                //             // TODO: merge in get_bc_hash_at_height
-                //             let res = rt.block_on(async {
-                //                 read_state.clone().oneshot(ReadRequest::BestChainBlockHash(Height(height).into())).await
-                //             });
-                //             match res {
-                //                 Ok(ReadResponse::BlockHash(hash)) => {
-                //                     let Some(hash) = dbg_verify(hash) else {
-                //                         warning!("Couldn't get block for height {height} which should be finalized! What happened?");
-                //                         break;
-                //                     };
-
-                //                     if their_queue.contains(&hash) {
-                //                         if TRACE { tracing::info!("Skipped sending block already in peer's queue. Peer {connection_address:?}. Hash: {hash}"); }
-                //                         continue;
-                //                     }
-
-                //                     if blocks_to_this_peer < MAX_BLOCKS_TO_QUEUE_TO_COMMIT {
-                //                         if blocks_to_queue.insert((hash, height)) {
-                //                             blocks_to_this_peer += 1;
-                //                         }
-                //                     } else {
-                //                         break;
-                //                     }
-                //                 }
-                //                 Err(err) => { panic!("ReadRequest::BestChainBlockHash({height}): Error: {err:?}");              }
-                //                 _        => { panic!("ReadRequest::BestChainBlockHash({height}): Unhandled response: {res:?}"); }
-                //             }
-                //         }
-
-                //     }
-
-                //     for our_chain in &near_tip_chains.chains {
-                //         assert!(our_chain.blocks.len() > 0);
-                //         let our_chain_height_bgn = our_chain.blocks[0].this_height;
-                //         let our_chain_height_end = our_chain.blocks.last().unwrap().this_height + 1;
-                //         let max_height_we_both_share = max_shared_height_with_tree(their_tree, &our_chain.blocks);
-
-                //         let Some(max_height_we_both_share) = max_height_we_both_share else {
-                //             continue; // Nothing on this chain of ours that we can use to extend their branch.
-                //         };
-
-                //         for height in max_height_we_both_share + 1 .. our_chain_height_end {
-                //             let chain_i = (height - our_chain_height_bgn) as usize;
-
-                //             let block_to_queue = &our_chain.blocks[chain_i];
-
-                //             let hash = block_to_queue.this_hash;
-
-                //             if their_queue.contains(&hash) {
-                //                 if TRACE { tracing::info!("Skipped sending block already in peer's queue. Peer {connection_address:?}. Hash: {hash}"); }
-                //                 continue;
-                //             }
-
-                //             // We may submit the same block multiple times (visit >1 of our chains that share a short prefix with their branch), and that's valid
-                //             if blocks_to_this_peer < MAX_BLOCKS_TO_QUEUE_TO_COMMIT {
-                //                 if blocks_to_queue.insert((hash, height)) {
-                //                     blocks_to_this_peer += 1;
-                //                 }
-                //             } else {
-                //                 break;
-                //             }
-                //         }
-                //     }
-
-                //     for (block, height) in blocks_to_queue {
-                //         blocks_to_send.push((*connection_key, block, height, 0));
-                //     }
-                // };
-                // if false {
-                //     queue_blocks_to_send_unsolicited();
-                // }
-
-
-                // rule to pull:
-                // per each of their branches:
-                //     per each of our chains:
-                //         if any of our chains contain all of the branch, then break
-                //         track the maximum height of the intersections
-                //     request everything up from the maximum height all the way to their tip
-                //
+                // Request each peer branch above both the highest shared block and our finalized tip.
+                // Unsolicited pushes based on branch intersections could reveal which forks we hold.
                 let mut queue_blocks_to_request = || {
-                    // If the peer is far ahead, request blocks from farther back in their chain to catch us up.
-
                     for their_branch in &their_tree.branches {
                         let their_branch_height_bgn = their_branch[0].this_height;
                         let their_branch_height_end = their_branch.last().unwrap().this_height + 1;
@@ -3346,8 +3245,6 @@ pub fn sync(
 
 
                             let prefix = chain_intersect_prefix(&their_branch, &our_chain.blocks);
-                            // print_shadow_block_intersection(&their_branch, &our_chain.blocks, 1);
-
 
                             let height_of_match = if !prefix.is_empty() {
                                 prefix.last().unwrap().this_height
@@ -3369,10 +3266,10 @@ pub fn sync(
                         }
 
                         let Some(max_height_we_both_share) = max_height_we_both_share else {
-                            continue; // Nothing on this chain of ours that we can use to extend their branch.
+                            continue;
                         };
 
-                        let bgn_h = near_tip_chains.finalized_height.max(max_height_we_both_share) + 1; // have to do extra check because inverted ranges panic
+                        let bgn_h = near_tip_chains.finalized_height.max(max_height_we_both_share) + 1;
                         if bgn_h < their_branch_height_end {
                             for height in bgn_h .. their_branch_height_end {
                                 if active_block_dls >= max_block_dls {
@@ -3474,10 +3371,9 @@ pub fn sync(
                 if dls_n > 0 {
                     if TRACE { tracing::info!("Sending {} DL requests for peer", dls_n); }
                 }
-                'downloads: for dl_i in 0..peer.block_downloads.slots.len() { // ALT: iterate LSB on flags directly
+                'downloads: for dl_i in 0..peer.block_downloads.slots.len() {
                     if peer.block_downloads.slot_is_used(dl_i) {
-                        // Prevent cycles of receiving a sub-chunk after completing, then re-requesting a block we now have
-                        // TODO: there may be a neater way to achieve the same thing
+                        // A late chunk can restart a download for a block we already committed.
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
                         if hash_or_0 != block::Hash([0;32]) && read_state.known_block(hash_or_0).is_some() {
                             tracing::debug!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
@@ -3508,13 +3404,8 @@ pub fn sync(
 
         peer_manager.expire_selections(clock());
 
-        // @@@ @Todo @@@: We need speculative queueing ASAP!
-        // packets_to_send.shuffle(&mut rand::rng());
-
-        // Synthetic peers are served here instead of by the network thread, which never hears of
-        // them: their packets leave and arrive around it, and they are re-added to the connection
-        // list it hands back each tick until the node kills them.
-        // (Their packets are diverted just before the service call, after every step that sends.)
+        // Synthetic peers bypass STP. Divert their packets just before service and
+        // restore them to the returned connection list until the node drops them.
         synthetic_peers.extend(SYNTHETIC_PEERS_TO_ATTACH.lock().unwrap().drain(..));
 
         // Service STP connections (send/recv). `None` means the network thread
@@ -4149,13 +4040,9 @@ pub fn sync(
                 let _have_parent_in_chains           = read_state.known_block(parent_hash).is_some();
                 let _have_parent_in_blocks_to_commit = blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == parent_hash);
 
-                // @Experimental: Accept non-committable tails by commenting out the skip. This should be vetted for DoS - could an adversary queue nonsense blocks?
-                // if !have_parent_in_chains && !have_parent_in_blocks_to_commit {
-                //     // TODO: we should keep these, but have them easily evictable, for OoO block downloads
-                //     warning!("Block does not link anywhere known, neither to our chains nor to our blocks-to-commit queue! Not queueing; dropping: height {alleged_height} hash {alleged_hash}, parent {parent_hash}");
-                //     continue 'process_packets;
-                // }
-                if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}, valid hash and height"); } // and links somewhere known..."); }
+                // A parent may arrive after its child. TODO: Check whether disconnected
+                // tails can crowd legitimate blocks out of the queue.
+                if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}, valid hash and height"); }
 
                 use zebra_chain::serialization::ZcashDeserializeInto;
                 let block = if without_signatures {
@@ -4167,11 +4054,7 @@ pub fn sync(
                     continue 'process_packets;
                 };
 
-                // @Todo: - safely reorganize checks in block verification that are quite cheap to the top of the function
-                //        - turn that into a function
-                //        - call it at the top of the place where they are currently used
-                //        - call that right here
-
+                // TODO: Share cheap block verification checks with the download path.
                 if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}, deserialized..."); }
 
                 let hash = block.hash();
@@ -4844,10 +4727,8 @@ pub fn sync(
             dl_init_wanted = true;
         }
 
-        // Blocks at or below the finalized height can never commit, so holding them is pure
-        // waste. This replaces a blanket clear() that used to throw away the whole cache --
-        // including blocks that were merely waiting for their parent -- whenever no block
-        // happened to make progress in a tick.
+        // Keep blocks awaiting a parent across idle ticks. Only discard heights
+        // that can no longer commit because the finalized tip has reached them.
         let finalized_height = read_state.finalized_tip().map_or(0, |(h, _)| h.0);
         blocks_to_commit.retain(|(hash, block)| {
             let height = block.coinbase_height().map_or(0, |h| h.0);

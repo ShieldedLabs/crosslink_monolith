@@ -4,19 +4,14 @@
 #![allow(clippy::never_loop)]
 
 #![allow(clippy::eq_op)]
-// Names here keep the protocol's own spelling (Noise_IK, RTT_mean). Renaming them
-// to satisfy the style lint would change every match and every field access.
+// Keep protocol spellings such as Noise_IK and RTT_mean.
 #![allow(non_snake_case, non_upper_case_globals)]
-// Bindings here are often kept for the protocol field they name, even when the
-// current path does not read them. Prefixing all of them would hide the names.
+// Keep field names even on paths that ignore their values.
 #![allow(unused_variables, unused_mut, unused_imports, unused_macros, unused_assignments, unused_unsafe)]
-// rand 0.9 renamed thread_rng to rng. The old name still works; the call sites are
-// not worth a behavior-adjacent rename in this crate.
 #![allow(deprecated)]
 
-/// Whether debug builds stop on dbg_break/dbg_panic/dbg_verify. Tests that feed a node bad peer
-/// data turn this off: there, rejecting the data and killing the peer is the behaviour under
-/// test, and debug builds then behave as release builds do.
+/// Controls dbg_break, dbg_panic and dbg_verify in debug builds.
+/// Bad-peer tests disable traps to exercise release-mode rejection and disconnects.
 pub static DBG_TRAPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[cfg(debug_assertions)] pub fn dbg_break() {
@@ -53,7 +48,6 @@ pub fn verify<T>(t: Option<T>) -> T {
 // STP 2.0 replaced the magic1 selectors (and the Crosslink magic2); peers on the 1.x or
 // 0.x selectors fail closed, so every peer upgrades together.
 pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
-// pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_PLAIN_TEXT;
 
 use std::{collections::{HashMap, HashSet}, net::Ipv6Addr, sync::{Arc, Mutex}};
 use zcash_primitives::bft::{ BftHeight64, FatPointerToTFC, TMSig, PubKeyID, VoteNamespace };

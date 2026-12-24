@@ -117,6 +117,11 @@ Use six threads on the M4 Pro runner. Keep the compiler revision, binary and pro
 
 ## Evidence boundary
 
+The [child-constraint audit](children/README.md) covers the source-projected
+quorum controller, models for repeated-query routing and shared Merkle inputs,
+and the named-roster child byte budget. Its results apply to each child
+independently.
+
 The [full-parent declaration review](REVIEW.md) links nine model questions to REC-10, REC-11 and REC-12. These cover the witness layout, selector weights, alignment, arithmetic packing, signer sharing, correlation, Apple packed rows and matrix projection. The checks cover word placement, fallback, arithmetic coefficients, row addressing and the padded Merkle leaf bytes. They leave translation from the native code, unsafe memory operations and cryptographic soundness open.
 
 Stock Lean checks the private two-child relation, normalization, [recipient framing and caller policies](../../compact/v5/FULL.md#recipient-checks), and conditional correspondence for the portable relay driver. Its [extracted Rust roster digest](../../compact/v5/FULL.md#roster-hash-in-the-relay) agrees with the independent Lean definition on every admitted input. The [translated statement hash](../../compact/v5/FULL.md#statement-hash-in-the-relay) also agrees on all three input slices within the size cap. The native transcript now receives the proved seed, signer count and remaining bytes. Native transcript and algebra correspondence remain open. The new parent circuit, its lowering, the optimized native backend and the parent proof system still need end-to-end correspondence and security proofs. In particular, the batch check for word alignment, sumcheck batching, Fiat–Shamir, commitment, grinding completeness, honest attribution and lifetime budgets in both adversary models remain open. Successful examples and rejection tests do not discharge those obligations. The compiler, platform and available memory are separate assumptions. All technical audits remain pending.

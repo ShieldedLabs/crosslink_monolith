@@ -59,9 +59,7 @@ def main():
     parser.add_argument("--models-only", action="store_true",
                         help="skip the separate Rust projection when run by the standalone runner")
     args = parser.parse_args()
-    # checks.tlc already gives each TLC run its own working directory. Keep
-    # Java's separate system temp path isolated too, without changing other
-    # subprocesses or writing fingerprint/cache files into this checkout.
+    # Isolate Java's temporary files as well as TLC's working directory.
     with tempfile.TemporaryDirectory(prefix="admission-java-") as base:
         java_tmp = Path(base) / "java"
         java_tmp.mkdir()

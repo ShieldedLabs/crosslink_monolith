@@ -1,4 +1,4 @@
-//! Bounded durable tenderlink workspace over one [`AtomicBlockStore`] image.
+//! Bounded Tenderlink workspace backed by one [`AtomicBlockStore`] image.
 //!
 //! `open` preserves eager durability: every successful mutation commits the image.
 //! `open_buffered` explicitly stages mutations in the same bounded working copy;

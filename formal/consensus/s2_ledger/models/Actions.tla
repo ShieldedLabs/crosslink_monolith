@@ -16,7 +16,8 @@ Bond == [state |-> state, target |-> "A", tx |-> "T", value |-> 2,
          created |-> n - age, unbonded |-> n - age]
 Action(k) == [kind |-> k, amount |-> amount, powerOfTen |-> amount \in {1,10},
               source |-> IF fromTarget THEN "A" ELSE "B",
-              spends |-> IF current THEN "T" ELSE "U"]
+              spends |-> IF current THEN "T" ELSE "U",
+              conversionNames |-> "T", conversionExpected |-> "T", conversionSigned |-> TRUE]
 Kinds == {"Create", "ConvertFinalizerReward", "Redelegate", "Unbond", "Withdraw"}
 Allowed == {k \in Kinds : ValidAction(P, n, Bond, bank, Action(k), clear)}
 
@@ -49,4 +50,11 @@ ConversionAfterBurn ==
            /\ ~spend(10, b)
            /\ spend(11, b + 2) = (amount \in {1, 2})
            /\ spend(12, b + 2) = spend(11, b + 2)
+ConversionAuthorization ==
+    LET fresh == [Bond EXCEPT !.state = "Missing"]
+        a == [Action("ConvertFinalizerReward") EXCEPT !.amount = 1]
+    IN \A name \in {"T", "U"}, signed \in BOOLEAN :
+        ValidAction(P, 10, fresh, 2,
+            [a EXCEPT !.conversionNames = name, !.conversionSigned = signed], clear)
+        = (name = "T" /\ signed)
 ==============================================================================

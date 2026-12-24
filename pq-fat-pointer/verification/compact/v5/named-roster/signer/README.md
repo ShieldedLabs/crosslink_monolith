@@ -19,9 +19,9 @@ chain and WOTS adapters for the opaque operations.
   little-endian plan. The theorem states the admitted path representation,
   selected name words and initial sink conditions explicitly.
 
-This result covers a single signer worker. Connecting the release path
-constructor and batched link evaluator to this worker, and proving the
-final native pre-WHIR opening correspondence, remain separate obligations.
+The [release reduction audit](../first-pass/NamedReductionAudit.lean)
+connects this worker to the admitted path constructor, batched link
+evaluator, checked transcript and final WHIR opening.
 
 ## Replay
 

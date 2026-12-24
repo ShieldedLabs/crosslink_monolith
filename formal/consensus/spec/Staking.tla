@@ -41,6 +41,8 @@ ValidAction(p, n, bond, bank, a, pastUnbond) ==
                 /\ StakingDay(p, n)
                 /\ a.powerOfTen
          [] a.kind = "ConvertFinalizerReward" ->
+                /\ a.conversionNames = a.conversionExpected
+                /\ a.conversionSigned
                 /\ bond.state = "Missing"
                 /\ 0 < a.amount /\ a.amount <= bank
          [] a.kind = "Redelegate" ->
