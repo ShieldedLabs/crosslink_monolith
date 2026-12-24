@@ -808,7 +808,13 @@ certificate on the losing PoW sibling. Each tree has its own hash domain.
 The header commitment is H(history root || auth root || crosslink), where
 crosslink is H(PoW fat-pointer history root || ZERO_32). Each leaf hashes
 the TFC digest, height, round, signer bitmap and ordered signature digest.
-A missing citation cannot silently turn into a null citation."""
+A missing citation cannot silently turn into a null citation.
+
+On restart, the PoW frontier must match the branch's count, root and last
+certificate. The initial empty genesis frontier has no earlier PoW observation;
+the checker accepts it only for the independently supplied genesis hash. Unknown
+restore points remain rejected. The unmodified capture must pass before any
+mutation control runs, so an unrelated rejection cannot validate a broken control."""
 example = """
              A cites TFC 1 with signers X
 parent ──────┤

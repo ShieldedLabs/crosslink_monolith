@@ -3660,6 +3660,7 @@ to the exact predecessor certificate carried by that TFC, including its signer s
 The two histories are independent and use separate Merkle node domains."""
 assumptions = [
     "A non-null certificate passes the existing quorum and signature checks.",
+    "The node fixtures start from the independently known standard regtest genesis with an empty PoW history.",
     "An admitted backup record was durably written with its block bytes.",
 ]
 proof = """
@@ -3667,7 +3668,9 @@ TLC checks branch-local append, repeat, skip and BFT predecessor order. Node sce
 exercise valid alternative signer sets, a fork, restart, genesis, skipped TFC
 heights, a repeated certificate and mining from a template. Independent Python
 rebuilds the padded 32-level trees and ZIP 244 outer hash from production traces.
-Mutation controls corrupt a root, a signature digest and the outer commitment."""
+The unmodified trace must pass before mutation controls corrupt a root, a signature
+digest and the outer commitment. Restore checks bind the count, root and exact
+last certificate to the recorded branch or explicit empty genesis anchor."""
 limitation = """
 The bitmap is checked against
 the ordered voting roster in Rust. The trace records signer fingerprints and
@@ -3699,6 +3702,7 @@ inspect = ["Trace checker#check", "PoW tree#extend",
 "Pass conditions" = "formal/consensus/spec/PointerHistory.tla"
 "Model" = "formal/consensus/citations/HistoryModel.tla"
 "Trace checker" = "formal/consensus/citations/history_check.py"
+"Checker regressions" = "formal/consensus/citations/test_history.py"
 "Verification" = "formal/consensus/citations/history_verify.py"
 "Workload" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/citation.rs"
