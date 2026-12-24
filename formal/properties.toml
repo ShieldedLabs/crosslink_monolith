@@ -4156,12 +4156,14 @@ source = "tenderlink/formal/RETENTION.md"
 review_with = ["P-072", "P-073"]
 limitation = """
 A narrow Rust regression now checks that a valid delayed decision does not mark a different
-signed header with identical body bytes valid. General callback ordering and all acquisition
-generations still need independent correspondence checks."""
+signed header with identical body bytes valid. Another test projects a retired same-header
+acquisition onto the P-108 candidate and checks both reject its late answer. General callback
+ordering and arbitrary acquisition schedules still need independent correspondence checks."""
 
 [candidate.artifacts]
 "Exact-header status propagation" = "tenderlink/src/engine/core.rs"
 "Same-body different-header regression" = "tenderlink/src/engine/tests/retention.rs"
+"Same-header reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
 
 [[candidate.obligations]]
 id = "P-079"
@@ -4698,7 +4700,9 @@ source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
 differential checks for selected calls and crash cuts. Validity answers are bound to the
-signed-header identity, but not yet to an acquisition generation. A fixed decision callback
+signed-header identity and acquisition generation. A same-header reacquisition regression
+compares the candidate's rejection with the real engine's stale-tag rejection; two
+generation mutations detect loss of matching. A fixed decision callback
 is compared with the production probe; general admission, all effects and decisions,
 arbitrary rosters and runtime scheduling remain open;
 the candidate still needs human fidelity review."""
@@ -4707,6 +4711,8 @@ the candidate still needs human fidelity review."""
 "Voting candidate" = "formal/consensus/p108_pilot/spec.rs"
 "Pending-effect automaton" = "formal/consensus/p108_pilot/effects.rs"
 "Differential tests" = "tenderlink/src/engine/tests/refinement_pilot_rounds.rs"
+"Reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
+"Candidate mutations" = "formal/consensus/p108_pilot/check_models.py"
 "Crash-cut tests" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
 "Refinement notes" = "formal/consensus/p108_pilot/REFINEMENT.md"
 

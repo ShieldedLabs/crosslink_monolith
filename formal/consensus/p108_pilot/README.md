@@ -41,9 +41,10 @@ it must not become a protocol requirement merely because the current engine emit
 
 - Four weighted seats, one height, two abstract values and earlier locks; selected sequences
   span rounds 0–2. Observer behavior and ordered host approval replies are explicit. The
-  candidate distinguishes exact signed headers; the current Ed25519 production matrix tests
-  exact retransmission, while distinct signed headers with identical content remain a separate
-  correspondence case.
+  candidate distinguishes exact signed headers and acquisition generations. The current
+  Ed25519 production matrix tests exact retransmission, and a focused Rust test projects a
+  retired same-header acquisition onto the candidate. Distinct valid signatures over identical
+  header content remain a separate correspondence case.
 - Differential matrices vary positive weights, strict quorum boundaries, delivery order,
   validity, deadlines and host participation. Large-weight cases approach the engine's
   configured `u64` arithmetic boundary; the reference sums with `u128`.

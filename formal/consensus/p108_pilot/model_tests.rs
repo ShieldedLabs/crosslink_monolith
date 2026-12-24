@@ -41,16 +41,17 @@ fn canonical_two_value_reference_safety() {
                     Input::ProposeExpired,
                     Input::PrevoteExpired,
                     Input::Poll,
-                    Input::Validity(1, false),
-                    Input::Validity(1, true),
-                    Input::Validity(2, false),
-                    Input::Validity(2, true),
+                    Input::Validity(1, 0, false),
+                    Input::Validity(1, 0, true),
+                    Input::Validity(2, 0, false),
+                    Input::Validity(2, 0, true),
                 ];
                 for value in [1, 2] {
                     for validity in [None, Some(false), Some(true)] {
                         inputs.push(Input::Proposal(
                             Proposal {
                                 header: value,
+                                generation: 0,
                                 value,
                                 prior: None,
                                 justified: false,
@@ -63,6 +64,7 @@ fn canonical_two_value_reference_safety() {
                             inputs.push(Input::Proposal(
                                 Proposal {
                                     header: value,
+                                    generation: 0,
                                     value,
                                     prior: Some(prior),
                                     justified,
@@ -555,6 +557,7 @@ fn ordered_replies_are_inputs_and_round_entry_preserves_history() {
     let proposal = Input::Proposal(
         Proposal {
             header: 1,
+            generation: 0,
             value: 1,
             prior: None,
             justified: false,
@@ -624,6 +627,7 @@ fn late_polka_retains_nil_vote_and_earlier_lock() {
         Input::Proposal(
             Proposal {
                 header: 2,
+                generation: 0,
                 value: 2,
                 prior: None,
                 justified: false,
@@ -667,6 +671,7 @@ fn completed_validity_belongs_to_the_exact_signed_header() {
     let mut state = State::new(0, None, None);
     let header = Proposal {
         header: 1,
+        generation: 0,
         value: 1,
         prior: None,
         justified: false,
@@ -704,8 +709,8 @@ fn completed_validity_belongs_to_the_exact_signed_header() {
     );
     let before = state.clone();
     assert_eq!(
-        state.step(Input::Validity(1, true), weights, None, true),
-        Err("validity for stale header")
+        state.step(Input::Validity(1, 0, true), weights, None, true),
+        Err("validity for stale acquisition")
     );
     assert_eq!(state, before, "stale answer changed the candidate state");
     assert_eq!(
@@ -725,4 +730,44 @@ fn completed_validity_belongs_to_the_exact_signed_header() {
         Err("same signed header changed its content")
     );
     assert_eq!(state, before, "invalid input changed the candidate state");
+}
+
+#[test]
+fn reacquiring_the_same_header_requires_a_new_validity_answer() {
+    let weights = [1; 4];
+    let mut state = State::new(0, None, None);
+    let first = Proposal {
+        header: 1,
+        generation: 1,
+        value: 1,
+        prior: None,
+        justified: false,
+    };
+    state
+        .step(Input::Proposal(first, Some(true)), weights, None, true)
+        .unwrap();
+    assert_eq!(state.validity, Some(true));
+    state
+        .step(
+            Input::Proposal(Proposal { generation: 2, ..first }, None),
+            weights,
+            None,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        state.validity,
+        None,
+        "reacquiring the same header reused a completed answer"
+    );
+    let before = state.clone();
+    assert_eq!(
+        state.step(Input::Validity(1, 1, true), weights, None, true),
+        Err("validity for stale acquisition")
+    );
+    assert_eq!(state, before);
+    state
+        .step(Input::Validity(1, 2, true), weights, None, true)
+        .unwrap();
+    assert_eq!(state.validity, Some(true));
 }

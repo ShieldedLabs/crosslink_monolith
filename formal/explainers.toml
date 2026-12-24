@@ -1090,9 +1090,10 @@ reference models one transition at a time toward the full specification. The
 candidate voting reference and pending-effect automaton now check selected
 real-engine transitions, installed signing intents, the retained body's digest
 and restart images. The reference treats an exact signed header as an identity
-of its own: a completed host answer names that header, and the candidate rejects it
-if a different header is selected, even when both name the same body. The candidate
-does not yet tag validity replies by acquisition generation. Full admission and
+of its own: a completed host answer names that header and its acquisition generation.
+The candidate rejects an answer if a different header or later acquisition is selected,
+even when both name the same body. A real-engine stale-answer test checks the same
+generation distinction. Full admission and
 decision refinement remains open."""
 
 [P-109]
