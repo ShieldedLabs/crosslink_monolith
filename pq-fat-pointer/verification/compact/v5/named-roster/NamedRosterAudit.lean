@@ -12,7 +12,8 @@ run_cmd do
     `NamedRosterTree, `NamedRosterRead, `NamedFrame, `CompactCaller, `CompactRoot,
     `SeedReference, `StandardParts, `StandardChunk, `StandardTree, `NamedDriver,
     `RustPaths, `PathCount, `PathWords, `PathReader, `PathCheck, `PathVector,
-    `RustDecode, `NamedDecode, `NamedPathInput, `RustBinding, `NamedTape, `NamedRoster]
+    `RustDecode, `NamedDecode, `NamedPathInput, `RustBinding, `NamedTape, `RustInstance.TypesExternal, `RustInstance.Types,
+    `RustInstance.FunsExternal, `RustInstance.Funs, `NamedInstance, `NamedEncode, `NamedConstruct, `NamedSolver, `RustRead, `NamedReadEquality, `RustMessage, `NamedMessage, `NamedRoster]
   for mod in modules do
     let some index := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
@@ -47,3 +48,17 @@ run_cmd do
 #print axioms NamedRoster.PathInput.from_admission
 #print axioms NamedRoster.Tape.agrees
 #print axioms NamedRoster.Tape.verify_for
+#print axioms NamedRoster.Read.parts_layout
+#print axioms NamedRoster.Driver.verify_for_reached
+#print axioms NamedRoster.Tape.verify_for_reached
+#print axioms NamedRoster.Instance.decoded
+#print axioms NamedRoster.Instance.context
+#print axioms NamedRoster.Instance.canonical_eq
+#print axioms NamedRoster.Instance.identity_words
+#print axioms NamedRoster.Instance.admitted
+#print axioms NamedRoster.Solver.verify_for
+#print axioms NamedRoster.ReadEquality.compare
+#print axioms NamedRoster.ReadEquality.proofBody
+#print axioms NamedRoster.Solver.verify_for_invoked
+#print axioms NamedRoster.Message.named
+#print axioms NamedRoster.Message.finalizer_of_path

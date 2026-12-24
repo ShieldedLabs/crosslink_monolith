@@ -20,30 +20,40 @@ chain context and must verify the compact proof body.
 | The two-pass controller retains exactly the supplied proof suffix and compares both passes’ outputs, given correspondence of its callbacks | [`NamedRoster.Tape.agrees`](NamedTape.lean) |
 | The caller-pinned portable entry agrees on every representable input when the concrete callbacks agree | [`NamedRoster.Tape.verify_for`](NamedTape.lean) |
 
-Charon reads the unmodified Rust source. Aeneas regenerates the models for
-the [portable driver](RustRoster.lean), [statement decoder](RustDecode.lean),
-[signer path reader](RustPaths.lean) and [two-pass controller](../RustBinding.lean).
-The proof project reuses existing header, quorum, BLAKE3 and path lemmas
-over the new extraction.
+| The native constructor re-encodes the submitted bytes, passes vote and bitmap guards, and creates the prescribed vote key, paths and seed | [Decoder and guards](NamedInstance.lean), [encoder](NamedEncode.lean), [constructor](NamedConstruct.lean) |
+| Derived Rust equality compares each recorded scalar and every Merkle opening in order, including repeated queries | [Read equality](NamedReadEquality.lean) |
+| The extracted message prefix consumes four finalizer words from the selected seat with the prescribed 32-byte block, BLAKE3 counter and flags | [Message row](NamedMessage.lean) |
+| The exported verifier agrees with the Lean verifier given correspondence of the native reduction before WHIR | [Release entry](first-pass/PublicVerifier.lean), [WHIR composition](first-pass/ReleaseSuffix.lean) |
 
-The driver theorem takes an explicit [`BackendAgrees`](NamedDriver.lean)
-premise for the transcript reader and equation checker. The two-pass theorem
-reduces it to [`Correspondence`](NamedTape.lean) for the native callbacks.
-That correspondence, including challenge derivation, proof Merkle
-authentication, query positions and arithmetic, remains open. The per-vote
-trace must also pick up the extracted finalizer words at its message-hash
-call. The pinned Aeneas translator currently fails at the FORS loop in that
-signer worker. An isolated borrow scope let the worker translate in a scratch
-copy. Correspondence for the production signer worker remains open.
+Charon and Aeneas regenerate the portable driver, statement and path readers,
+two-pass controller, constructor, and read comparison. The constructor model
+binds the Rust library derive-key call to the independent BLAKE3 model on
+its exact domain and vote bytes. The message projection preserves the
+corresponding native signer worker source. Its sink laws describe the writes
+that the arithmetic backend must implement.
+
+The [native replay](first-pass/check.sh) checks the release call sites, walks
+the proof from the admitted signer count and seed, and binds the second pass
+to the original proof bytes and first-pass observation. The WHIR proof
+verifies the openings and suffix checks from the supplied opening state and
+enforces complete consumption. The remaining
+[reduction condition](first-pass/ReleaseSuffix.lean) concerns the native
+pre-WHIR computation. The [named-roster reduction reference](first-pass/NamedPrefix.lean)
+fixes the equations, including the first hash row for each selected name.
+The native reduction must establish the resulting opening state, target,
+and callable basis. The full signer worker
+remains an open part of that condition. Aeneas still fails to translate the
+full unmodified worker at the FORS loop.
 
 ## Replay
 
-Run `bash check.sh /absolute/new/stock-directory` after installing the
-[pinned Rust and Lean dependencies](../../../rust/README.md) used by the
-v5 verification workspace. `ROSTER_TOOL_HOME` may point to a shared
-installation. The script compares the regenerated model with the tracked
-one, builds with stock Lean, audits the declarations and rechecks the
-entire audit import closure using `leanchecker --fresh`. A development run
-can use `bash check.sh --leap /absolute/new/leap-directory` with `leap` on
-the path or `LEAP_TOOL` set to the Leap executable. Use fresh project
-directories for both runs.
+Set up the [pinned Rust and Lean dependencies](../../../rust/README.md)
+and run `bash pq-fat-pointer/engine/setup.sh` from the release checkout
+to prepare its pinned leanVM sources. Run `bash check.sh NEW_ABSOLUTE_DIRECTORY`
+from this directory for the front-end audit. Run
+`bash first-pass/check.sh HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY`
+for the composed native audit. It uses a clean checkout of historical commit
+`c2d25e89b92d6e9e8049e7ff7737c23b824c9dc5` and that revision's pinned
+formal workspace dependencies. Both scripts compare regenerated source models
+and independently replay the built audit with stock `leanchecker --fresh`.
+Development builds can pass `--leap` first and set `LEAP_TOOL`.

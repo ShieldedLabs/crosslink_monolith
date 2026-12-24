@@ -86,7 +86,7 @@ theorem names (rows hints : Bytes) (indices : List Nat) (start : Nat) :
   rw [← List.map_map, List.zipIdx_map_fst]
 
 /-- Interpreting a complete little-endian field preserves every byte. -/
-private theorem low_injective (a b : Bytes) (width : Nat)
+theorem low_injective (a b : Bytes) (width : Nat)
     (ha : a.length = width) (hb : b.length = width) (eq : low width a = low width b) : a = b := by
   apply List.ext_getElem (ha.trans hb.symm)
   intro i ia ib
@@ -180,7 +180,7 @@ theorem seats (raw : Bytes) (size : raw.length = 238) :
   change (BitVec.fromLEBytes [raw[76]'(by omega) |>.toBitVec, raw[77]'(by omega) |>.toBitVec]).toNat = _
   exact pack _ _
 
-private theorem mark_count (raw : Bytes) (n : Nat) :
+theorem mark_count (raw : Bytes) (n : Nat) :
     ((List.range n).filter fun i => decide (Pilot.selected raw i)).length = Pilot.count raw n := by
   induction n with
   | zero => simp [Pilot.count]
@@ -211,30 +211,17 @@ def markedSeats (statement : Bytes) : List Nat :=
 theorem admitted_layout {statement payload rows hints tail : Bytes}
     (admitted : Read.parts statement payload = some (rows, hints, tail)) :
     expected statement rows hints = some (.ok (model rows hints (markedSeats statement) 0)) := by
-  unfold Read.parts at admitted
-  cases off : Read.offset statement payload with
-  | none => simp [off] at admitted
-  | some used =>
-    simp only [off, Option.bind_some] at admitted
-    obtain ⟨size, _, _, _, pos, cap, _, _, _, quorum, width, fits⟩ :=
-      (Read.offset_iff statement payload used).mp off
-    have usedPos : 0 < used := by omega
-    have rowCount : rows.length = 88 * Pilot.u16 statement 76 := by
-      have eq := congrArg (fun p : Option (Bytes × Bytes × Bytes) => p.map (fun x => x.1.length)) admitted
-      simpa [partition, Nat.ne_of_gt usedPos, Nat.min_eq_left fits, Nat.min_eq_left (by omega : 88 * Pilot.u16 statement 76 ≤ used)] using eq.symm
-    have hintCount : hints.length = 80 * Pilot.count statement (Pilot.u16 statement 76) := by
-      have eq := congrArg (fun p : Option (Bytes × Bytes × Bytes) => p.map (fun x => x.2.1.length)) admitted
-      simp [partition, Nat.ne_of_gt usedPos, Nat.min_eq_left fits] at eq
-      omega
-    have count : (markedSeats statement).length = Pilot.count statement (Pilot.u16 statement 76) :=
-      mark_count _ _
-    have rejected : reject (Pilot.u16 statement 76) rows.length hints.length (markedSeats statement).length = none :=
-      (accepts _ _ _ _).mpr ⟨pos, cap, rowCount, by rw [count]; exact positive_count quorum, by rw [count, hintCount]⟩
-    simp only [expected, size, ↓reduceIte, seats statement size]
-    change some ((match reject _ _ _ (markedSeats statement).length with
-      | none => .ok (model rows hints (markedSeats statement) 0)
-      | some error => .error error) : Decoded) = _
-    rw [rejected]
+  obtain ⟨valid, rowCount, hintCount, _⟩ := Read.parts_layout admitted
+  obtain ⟨size, _, _, _, pos, cap, _, _, _, quorum, _, _⟩ := valid
+  have count : (markedSeats statement).length = Pilot.count statement (Pilot.u16 statement 76) :=
+    mark_count _ _
+  have rejected : reject (Pilot.u16 statement 76) rows.length hints.length (markedSeats statement).length = none :=
+    (accepts _ _ _ _).mpr ⟨pos, cap, rowCount, by rw [count]; exact positive_count quorum, by rw [count, hintCount]⟩
+  simp only [expected, size, ↓reduceIte, seats statement size]
+  change some ((match reject _ _ _ (markedSeats statement).length with
+    | none => .ok (model rows hints (markedSeats statement) 0)
+    | some error => .error error) : Decoded) = _
+  rw [rejected]
 
 /-- Admission and path decoding agree on the required seats and lengths, and
     the reader receives precisely those slices returned by admission. -/
