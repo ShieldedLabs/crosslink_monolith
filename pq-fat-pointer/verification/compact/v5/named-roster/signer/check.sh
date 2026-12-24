@@ -17,7 +17,7 @@ test ! -e "$stock/formal/.lake/leap"
 mkdir -- "$3"
 work=$(realpath "$3")
 python3 "$here/extract.py" "$old/pq-fat-pointer" "$work" | tee "$work/extraction.log"
-cp "$here"/{NamedWorkerFlow,NamedWorkerPlan,NamedWorkerAudit}.lean "$work/"
+cp "$here"/{NamedWorkerFlow,NamedWorkerPlan,NamedWorkerName,NamedWorkerRel,NamedWorkerReference,NamedWorkerAudit}.lean "$work/"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
 export ELAN_TOOLCHAIN LEAN_PATH LEAN_NUM_THREADS=4 LAKE_ARTIFACT_CACHE=false
 ELAN_TOOLCHAIN=$(<"$stock/formal/lean-toolchain")
@@ -29,7 +29,7 @@ if [[ "$deps" == *'/.lake/leap/'* ]]; then
 fi
 export LEAN_PATH="$work:$deps"
 cd "$work"
-for unit in NamedWorker NamedWorkerFlow NamedWorkerPlan NamedWorkerAudit; do
+for unit in NamedWorker NamedWorkerFlow NamedWorkerPlan NamedWorkerName NamedWorkerRel NamedWorkerReference NamedWorkerAudit; do
     "$bin/lean" -t0 -DautoImplicit=false -o "$unit.olean" "$unit.lean"
 done | tee "$work/audit.log"
 "$bin/leanchecker" --fresh -v NamedWorkerAudit 2>&1 | tee "$work/replay.log"
