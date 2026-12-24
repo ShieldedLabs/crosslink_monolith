@@ -15,6 +15,9 @@ struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Opti
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent, authenticated: bool }
 impl Vote {
+    fn verify_noting(&self, c: &Config, _: &KeyWatch) -> bool {
+        self.verify(c)
+    }
     // Authentication is an explicit interface premise, NOT proved by this shim.
     fn verify(&self, c: &Config) -> bool {
         self.authenticated && (self.content.signer as usize) < c.members.len()
@@ -61,16 +64,23 @@ struct Descriptor {
     intents: [Option<VoteContent>; 3],
 }
 trait Sink {}
+// Key-watch policy and authentication are caller premises for these guard slices.
+struct KeyWatch;
+struct HotKeys;
+impl HotKeys {
+    fn watch(&self) -> &KeyWatch { &KeyWatch }
+}
 struct NoopSink;
 impl Sink for NoopSink {}
 #[derive(Clone, Copy)]
 enum Target { All }
 struct Engine {
+    key: HotKeys,
     config: Config, descriptor: Descriptor, header: Header, me: usize,
     pv: Vec<Option<Vote>>, own: [Option<Vote>; 3], selected: Vec<Option<usize>>,
     rx_positions: Vec<usize>, emitted: Vec<VoteContent>, staged: Vec<Vote>,
     // Volatile install-time host check in flight (#521); see `Engine::asking`.
-    asking: [u8; 1],
+    asking: [bool; 1],
 }
 impl Engine {
     fn c(&self) -> &Config { &self.config }
@@ -124,12 +134,13 @@ impl Engine {
 fn header_round_valid(p: ProposalContent) -> bool { @HEADER_ROUND@ }
 fn engine(weights: &[u64], me: usize, round: Round) -> Engine {
     Engine {
+        key: HotKeys,
         config: Config { total: weights.iter().sum(), members: weights.iter().map(|w| Member { weight: *w }).collect() },
         descriptor: Descriptor { height: BftHeight64(7), round, step: Step::Propose, slot: Some(SlotRef { index: 0 }),
             statuses: [Status::Valid], justified: false, locked_round: None, locked_id: None,
             valid_round: None, vc: None, intents: [None; 3] },
         header: Header { content: ProposalContent { round, valid_round: None, id: 1 } },
-        asking: [0],
+        asking: [false],
         me, pv: vec![None; weights.len()], own: [None; 3], selected: vec![None; weights.len()],
         rx_positions: Vec::new(), emitted: Vec::new(), staged: Vec::new(),
     }
@@ -166,7 +177,7 @@ fn check_prevotes() -> (usize, usize, usize) {
     let mut provenance_required = 0;
     for round in 0..=3u64 { for lock in -1..=round as i64 { for lock_id in 1..=2 {
         for id in 1..=2 { for vr in -1..=4 { for justified in [false, true] {
-            for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
+            for (status, asking) in [(Status::Invalid, true), (Status::Invalid, false), (Status::Valid, false)] {
                 for present in [false, true] { for evidence_mask in 0..16u64 {
                     let mut e = engine(&[1; 4], 0, round);
                     e.descriptor.locked_round = (lock >= 0).then_some(lock as u64);
@@ -190,7 +201,7 @@ fn check_prevotes() -> (usize, usize, usize) {
                     }
                     // Independent truth table for ready/choice. Older vr is
                     // intentionally NOT rechecked in choice; Header::verify owns it.
-                    let expected = if !present || asking != 0 ||
+                    let expected = if !present || asking ||
                         (status == Status::Valid && vr >= 0 && !justified) { None }
                     else if status == Status::Invalid { Some(None) }
                     else { Some((lock < 0 || lock_id == id || (vr >= 0 && lock <= vr)).then_some(id)) };
@@ -208,7 +219,7 @@ fn check_precommits() -> (usize, usize, usize) {
     let mut nonnil = 0;
     let mut late = 0;
     for code in 0..81 { for mask in 0..16 { for step in [Step::PreRound, Step::Propose, Step::Prevote, Step::Precommit, Step::Decided] {
-        for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
+        for (status, asking) in [(Status::Invalid, true), (Status::Invalid, false), (Status::Valid, false)] {
             for present in [false, true] { for already_current in [false, true] {
                 let weights = all_weights(code);
                 let mut e = engine(&weights, 0, 2);

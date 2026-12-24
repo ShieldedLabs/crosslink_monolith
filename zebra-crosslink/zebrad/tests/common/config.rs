@@ -110,7 +110,7 @@ pub fn live_peers(network: &Network) -> IndexSet<String> {
 /// checks an ephemeral node's fresh seed against that node's state. A config cloned for a
 /// restart keeps both; a test that sets its own cache directory still sets it.
 ///
-/// Each seed has a directory of its own, as a node keeps its D28 signing image, its lock and its
+/// Each seed has a directory of its own, as a node keeps its Tenderlink signing image, its lock and its
 /// cold key's salt beside the seed. Both directories start empty: a later run whose process
 /// reuses this one's id must not find what this run's node left.
 fn test_node_paths() -> (PathBuf, PathBuf) {

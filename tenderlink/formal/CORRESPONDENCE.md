@@ -45,13 +45,15 @@ compiles with `rustc`, and exhaustively executes the finite loops below. Unique
 markers fail closed if the source no longer matches. This small lexical extractor
 is not a Rust parser or a proof-preserving extraction framework; rustc compiles
 the resulting slices, and the printed hashes make the reviewed inputs explicit.
+The scaffolding uses Boolean outstanding-validity flags. Its `verify_noting` adapter
+uses the supplied authentication premise, with key-watch policy supplied by the caller.
 
 | Check | Finite domain / observed count | Result |
 |---|---|---|
 | Strict threshold predicates | totals `1..64`, weights `0..total+1`, plus seven boundary cases at `u64::MAX/3`: **2,215** cases | PASS against `u128` inequalities |
 | PV ready/choice and kernel implication | rounds `0..3`, absent/present lock through current round, two IDs, absent/`0..4` validRound, all statuses, justified/slot bits, 16 abstract provenance masks: **64,512** | PASS; **1,824** admitted nonnil cases satisfy kernel guard |
 | Missing-premise sensitivity | Same PV table without admission/provenance premises | **732** nonnil choices violate the kernel guard when those premises are omitted; expected abstract negative controls, not reachable Rust states |
-| Nonnil-PC/late-VC branch | Four weights independently `1..3`, every signer subset, all five steps, three statuses, slot bit, already-current VC bit: **77,760** | PASS; **339** nonnil lock/PC transitions and **339** late-VC updates without re-lock/sign |
+| Nonnil-PC/late-VC branch | Four weights independently `1..3`, every signer subset, all five steps, three status/asking combinations, slot bit, already-current VC bit: **77,760** | PASS; **339** nonnil lock/PC transitions and **339** late-VC updates without re-lock/sign |
 | Complete-group metadata guard | Same 81 weight vectors, 16 signer subsets, three vote kinds, three ID choices, three rounds, six certificate shapes, five metadata/authentication mutations: **1,049,760** | PASS |
 | Own-row/current-row guard | Four local indices, four signers, three kinds, three rounds, own-present bit: **288** | PASS |
 | Mixed-round jump choice/ties | 81 weights, four signers each absent or at one of four rounds, four local indices, three current rounds: **607,500** | PASS; excludes self and uses strict distinct-signer witness weight |
