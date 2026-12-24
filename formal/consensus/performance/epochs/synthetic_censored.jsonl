@@ -1,0 +1,5 @@
+{"type":"start","t_ns":0,"synthetic":true,"source":"hand-authored censoring example; not a model run","build":"toy-no-build","run_id":"censored","expected_epochs":3,"initial_tip":2,"initial_verified":0,"initial_gap":2}
+{"type":"epoch","epoch":1,"t_ns":1,"availability":"unavailable","arrivals":1,"verified_increment":0,"tip":3,"verified":0,"gap":3}
+{"type":"epoch","epoch":2,"t_ns":2,"availability":"censored"}
+{"type":"epoch","epoch":3,"t_ns":3,"availability":"censored"}
+{"type":"end","t_ns":3}

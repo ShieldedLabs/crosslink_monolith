@@ -203,3 +203,65 @@ public/authorized instrumented measurements with complete coverage and
 reproducible artifact/configuration provenance, independently review privacy,
 and repeat under controlled load, churn and loss. No such dataset is
 included. Synthetic spread is not statistical or epistemic uncertainty.
+
+## P-099 epoch accounting against MovingTarget (not a service guarantee)
+
+From this directory:
+
+```sh
+python3 -B check_moving_target_epochs.py epochs/synthetic_restored.jsonl
+python3 -B -m unittest -v test_check_moving_target_epochs.py
+```
+
+This is a **separate** JSONL contract from `measure.py` and the real offline
+wallet-checker resource measurement above. No conversion of toy times into
+node measurements is supported. The first record has exactly `type: start`,
+monotonic-clock `t_ns`, boolean `synthetic`, nonempty `source`, `build` and
+`run_id`, positive `expected_epochs`, and nonnegative `initial_tip`,
+`initial_verified`, `initial_gap`, with `initial_gap = initial_tip -
+initial_verified`. Every numbered `epoch` (1 through `expected_epochs`) has
+strictly increasing `t_ns` at its **end boundary**. The final `end` record
+must have that same final boundary time. All numeric inputs are unsigned
+64-bit integers; no missing epoch may be silently skipped.
+
+A complete epoch has `availability` (`available` or `unavailable`), plus
+`arrivals`, `verified_increment`, `tip`, `verified` and `gap`. All counters
+refer to **one coherent selected tip and independently checked verified
+prefix**, not decision/vote counts or a stale checkpoint; an external
+observer must justify that identity and classify full-epoch body/evidence
+availability. The checker requires exact changes in the tip and verified
+counters, `verified <= tip`, and the observed accounting identity
+`gap_after = max(0, gap_before + arrivals - verified_increment)`.
+`unavailable` is an explicit observer-supplied classification for an epoch
+without checked service and requires a measured increment of zero. A zero
+increment alone does **not** establish unavailable bodies or a capacity bound.
+`available` similarly is an observer-supplied premise, not established by
+these counters. Epoch boundaries and completeness must be defined before
+collecting any real data; reorged tips, unverified work, counter resets,
+missing intermediate epochs and mixed clocks are unsupported.
+
+An epoch with `availability: censored` has only `type`, `epoch`, `t_ns` and
+`availability`; its arrivals, completed service and gap after are **unknown**,
+not zero. The first censored epoch retains only its known gap before; later
+censored epochs have no known state. A complete epoch after a censored one
+requires a **new run** with a new independently checked starting state. The
+report keeps available, unavailable and censored counts separate, and sets
+`gap_at_end` to null if any epoch was censored. Per-epoch
+`observed_completed_service` is the actual verified-prefix increment, whereas
+`service_capacity` is **always null**, particularly when `queue_drained` is
+true: a drained queue hides how much more could have been verified.
+
+The referenced `../moving_target/MovingTarget.tla` instead posits a fixed
+`Service` in every epoch whose checked bodies and evidence are available,
+zero checked service otherwise, with `verified' = min(newTip, verified +
+checked)`. These fixtures are **hand-authored arithmetic schedules**, not
+node observations or a proof of that premise. Tests read the existing cfgs:
+continuous (`MovingTarget.cfg`: gap 1,0,0,0,0,0), two-epoch outage then
+restoration (`MovingTargetRestored.cfg`: 3,4,3,2,1,0), equal arrivals/service
+(`MovingTargetEqual.cfg`: gap 2 throughout), and insufficient service
+(`MovingTargetSlow.cfg`: gap 3,4,5,6,7,8). A fifth synthetic example tests
+right censoring. Toy `t_ns` values 0–6 are ordinal test boundaries, not
+seconds or elapsed recovery measurements. Even if sampled completions exceed
+sampled arrivals in one run, no minimum future service, maximum arrivals,
+continuous availability, safe-voting readiness or moving-tip convergence
+follows; phase 3's conditional premises remain unmeasured.
