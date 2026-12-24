@@ -1120,7 +1120,12 @@ and restart images. The reference treats an exact signed header as an identity
 of its own: a completed host answer names that header and its acquisition generation.
 The candidate rejects an answer if a different header or later acquisition is selected,
 even when both name the same body. A real-engine stale-answer test checks the same
-generation distinction. Full admission and
+generation distinction. A runtime test now retains the replacement while the old
+answer is still outstanding. That answer must free the validation channel without
+completing the replacement. Only its fresh check may complete the decision. A
+negative control assigns the old answer the new identity and demonstrates the
+premature decision this protects against. The test forces retirement of retained
+references; general reachability of that schedule remains open. Full admission and
 decision refinement remains open."""
 
 [P-109]
