@@ -30,7 +30,7 @@ def step(name, directory, *arguments):
 # The commands below follow each directory's README. P-108 here runs only its
 # Python completeness tests, not check_replay.py's Cargo build or Rust suites.
 GROUPS = {
-    "admission": [step("bounded admission and service", ".", "formal/consensus/admission/check.py"),
+    "admission": [step("bounded admission and service", ".", "formal/consensus/admission/check.py", "--models-only"),
                   step("Rust service projection", ".", "formal/consensus/admission/selection_projection.py")],
     "rotation": [step("fixed-roster rotation", ".", "formal/consensus/rotation/check.py")],
     "recovery_progress": [step("fixed-target recovery", ".", "formal/consensus/recovery_progress/check.py")],

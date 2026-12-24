@@ -1,4 +1,5 @@
 """P-091: fair processing needs an admission opportunity under sustained pressure."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -54,6 +55,10 @@ def check_models():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--models-only", action="store_true",
+                        help="skip the separate Rust projection when run by the standalone runner")
+    args = parser.parse_args()
     # checks.tlc already gives each TLC run its own working directory. Keep
     # Java's separate system temp path isolated too, without changing other
     # subprocesses or writing fingerprint/cache files into this checkout.
@@ -64,6 +69,8 @@ def main():
         with patch.dict(os.environ, {"JAVA_TOOL_OPTIONS": options}):
             check_models()
 
+    if args.models_only:
+        return
     projected = subprocess.run(
         [sys.executable, "-B", str(HERE / "selection_projection.py")],
         cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
