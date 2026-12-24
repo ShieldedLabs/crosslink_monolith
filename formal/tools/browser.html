@@ -98,7 +98,7 @@ var sub{font-style:normal}
 </aside>
 <main><article></article></main>
 <script>
-const {head, entries, order, human_reviews = {}} = /*CATALOGUE*/;
+const {head, entries, order, human_reviews = {}, human_review_history = []} = /*CATALOGUE*/;
 const rules = new Map(entries.filter(p=>p.impact).map(p=>[p.impact.id, p]));
 const properties = new Map(entries.flatMap(p=>[p, ...(p.obligations || [])]).map(p=>[p.id,p]));
 const $ = selector => document.querySelector(selector);
@@ -382,13 +382,34 @@ function humanReviews(parent, p) {
   add(box,'p','Ask your agent to use the crosslink-review skill from this repository. It presents one question at a time, accepts custom answers and lets you skip or say you are unsure.');
   sourceLink(box,'Open the review skill',
     'https://github.com/ShieldedLabs/crosslink_monolith/blob/'+head+'/skills/crosslink-review/SKILL.md');
+  const sessions = human_review_history.filter(s=>s.review.some(r=>r.property===p.id));
+  if (sessions.length) {
+    const history = section(box,'All review iterations');
+    for (const session of sessions) {
+      const detail = section(history,'@'+session.reviewer+' · '+session.completed);
+      sourceLink(detail,'Recorded session',
+        'https://github.com/ShieldedLabs/crosslink_monolith/blob/'+head+'/'+session.file);
+      for (const record of session.review.filter(r=>r.property===p.id)) {
+        add(detail,'p',reviewAspects[record.aspect]+
+          (record.target ? ' · '+record.target : '')+' · '+record.verdict+
+          ' · '+record.freshness);
+        if (record.answer) add(detail,'p',record.answer);
+        if (record.note) add(detail,'p',record.note);
+      }
+    }
+  }
 }
 function humanReviewOverview() {
   article.replaceChildren();
   add(article,'h1','Human reviews');
   add(article,'p','Review intent, ZIP alignment, formal statements or implementation evidence. Each judgement applies to its recorded revision and scope. Disagreements remain open until explicitly resolved.');
+  const concerns = location.hash === '#human-disagreements';
+  add(article,'a',concerns ? 'Show all properties' : 'Show recorded concerns')
+    .href = concerns ? '#human-reviews' : '#human-disagreements';
   const body = tableBody(article,['Property',...Object.values(reviewAspects)],'grid');
-  for (const p of [...entries].sort(compareProperties)) {
+  for (const p of [...properties.values()].sort(compareProperties)) {
+    if (concerns && !Object.values(human_reviews[p.id]?.aspects || {})
+        .some(a=>a.disagree || a.question)) continue;
     const row = add(body,'tr');
     add(add(row,'td'),'a',p.id+' · '+p.title).href = '#'+p.id;
     for (const aspect of Object.keys(reviewAspects)) {
@@ -411,6 +432,7 @@ function show(p) {
     const coverage = obligation.predicate ? 'Checked' : 'Open';
     add(article,'small',[obligation.id,'Supporting obligation',coverage,obligation.origin || p.origin].join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
+    humanReviews(article,obligation);
     explain(obligation.explainer);
     reviewLinks(obligation);
     return;
@@ -562,7 +584,7 @@ function refresh() {
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
-  if (location.hash === '#human-reviews') humanReviewOverview();
+  if (['#human-reviews','#human-disagreements'].includes(location.hash)) humanReviewOverview();
   else if (overview) hierarchy(); else show(selected);
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});

@@ -249,6 +249,16 @@ def validate_session(session, entries):
             raise ValueError('Invalid review unit')
         if not re.fullmatch(r'[0-9a-f]{64}', row.get('fingerprint', '')):
             raise ValueError('Missing unit fingerprint')
+        question_fields = ('question_prompt', 'question_options', 'question_digest')
+        if any(field in row for field in question_fields):
+            if (not isinstance(row.get('question_id'), str)
+                    or not isinstance(row.get('question_prompt'), str)
+                    or not isinstance(row.get('question_options'), list)
+                    or not all(isinstance(option, str) for option in row['question_options'])):
+                raise ValueError('Question snapshot needs an ID, prompt and options')
+            question = dict(id=row['question_id'], prompt=row['question_prompt'], options=row['question_options'])
+            if row.get('question_digest') != digest(question):
+                raise ValueError('Question snapshot digest differs from recorded prompt and options')
         if row['verdict'] == 'custom' and not row.get('answer', '').strip():
             raise ValueError('A custom answer needs text')
         if row['verdict'] in ('question', 'disagree') and not row.get('note', '').strip():
@@ -325,7 +335,24 @@ def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=No
     if mode not in MODES or count < 1:
         raise ValueError('Choose a valid mode and a positive count')
     pool = list(entries.values())
-    if topic:
+    exact_deep = False
+    aliases = {name.casefold(): entry for entry in pool
+               for name in [entry['id'], *entry.get('aliases', []), entry.get('rule', {}).get('id', '')]
+               if name}
+    if mode == 'deep' and topic.casefold() in aliases:
+        exact_deep = True
+        pending = [aliases[topic.casefold()]]
+        pool, seen = [], set()
+        while pending:
+            entry = pending.pop(0)
+            if entry['id'] in seen:
+                continue
+            seen.add(entry['id'])
+            pool.append(entry)
+            dependencies = [*entry.get('depends_on', []), *entry.get('prerequisites', []),
+                            *entry.get('rule', {}).get('depends_on', [])]
+            pending.extend(aliases[name.casefold()] for name in dependencies if name.casefold() in aliases)
+    elif topic:
         terms = topic.lower().split()
         def matches(entry):
             content = ' '.join(str(entry.get(k, '')) for k in
@@ -337,7 +364,8 @@ def select_units(entries, mode='overview', count=5, topic='', seed=0, aspects=No
     requested = set(aspects or (['intent'] if mode in ('overview', 'scatter', 'gaps') else ASPECTS))
     units = [u for entry in pool for u in review_units(entry) if u['aspect'] in requested]
     rng = random.Random(seed)
-    rng.shuffle(units)
+    if not exact_deep:
+        rng.shuffle(units)
     if mode in ('gaps', 'stale', 'disagreements'):
         summary = review_summary(entries, root)
         def status(unit):
@@ -369,7 +397,13 @@ def question_for(unit, entries, root=ROOT):
     if bank.exists():
         for question in tomllib.loads(bank.read_text()).get('question', []):
             if question['property'] == unit['property'] and question.get('aspect', 'intent') == unit['aspect']:
-                return {key: question[key] for key in ('id', 'prompt', 'options') if key in question}
+                result = {key: question[key] for key in ('id', 'prompt', 'options') if key in question}
+                options = list(result.get('options', []))
+                for label in ('Other — enter an answer', "I'm unsure", 'Skip'):
+                    if label not in options:
+                        options.append(label)
+                result['options'] = options
+                return result
     subjects = dict(intent='Does this requirement describe the behaviour you want?',
                     zip='Does this ZIP passage accurately describe the requirement?',
                     specification='Does this formal statement express the requirement under its assumptions?',
@@ -402,6 +436,8 @@ def next_question(session, entries, root):
     unit = next((u for u in session['units'] if (u['property'], u['aspect'], u['target']) not in answered), None)
     if unit is None:
         return dict(session=session['session'], complete=True, answered=len(answered), total=len(session['units']))
+    if 'question' not in unit:
+        raise ValueError('This draft predates pinned question snapshots. Start a new session.')
     entry = entries[unit['property']]
     content = dict(requirement=entry['requirement'], assumptions=entry.get('assumptions', []))
     if unit['aspect'] == 'specification':
@@ -414,7 +450,7 @@ def next_question(session, entries, root):
                                 if c['id'] == unit['target'])
         content['artifacts'] = entry['artifacts']
     return dict(session=session['session'], complete=False, answered=len(answered), total=len(session['units']),
-                unit=unit, question=question_for(unit, entries, root), content=content)
+                unit=unit, question=unit['question'], content=content)
 
 
 def render_toml(session):
@@ -428,7 +464,7 @@ def render_toml(session):
     for row in session['review']:
         output.extend(['', '[[review]]'])
         for key in ('property', 'aspect', 'target', 'verdict', 'fingerprint', 'question_id',
-                    'answer', 'note', 'source'):
+                    'question_prompt', 'question_options', 'question_digest', 'answer', 'note', 'source'):
             if key in row:
                 output.append(f'{key} = {scalar(row[key])}')
     return '\n'.join(output) + '\n'
@@ -455,7 +491,7 @@ def main(argv=None):
         p.add_argument('--mode', choices=MODES, default='overview')
         p.add_argument('--count', type=int, default=5)
         p.add_argument('--topic', default='')
-        p.add_argument('--seed', type=int, default=0)
+        p.add_argument('--seed', type=int, help='Reproduce a selection using an explicit seed')
         p.add_argument('--aspect', choices=ASPECTS, action='append')
     for name in ('next', 'resume', 'answer', 'finalize'):
         p = commands.add_parser(name)
@@ -476,6 +512,8 @@ def main(argv=None):
         data = load_reviews(root)
         return dict(sessions=len(data), properties=review_summary(entries, root)) if args.command == 'export' else dict(sessions=len(data), valid=True)
     if args.command in ('start', 'select'):
+        if args.seed is None:
+            args.seed = random.SystemRandom().randrange(2 ** 63)
         units = select_units(entries, args.mode, args.count, args.topic, args.seed, args.aspect, root)
         if args.command == 'select':
             return units
@@ -490,6 +528,7 @@ def main(argv=None):
                        units=units, review=[])
         for unit in units:
             unit['fingerprint'] = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)['digest']
+            unit['question'] = question_for(unit, entries, root)
         save_draft(root, session)
         return next_question(session, entries, root)
     if args.command == 'resume' and args.session is None:
@@ -507,9 +546,15 @@ def main(argv=None):
         expected = fingerprint(entries[unit['property']], unit['aspect'], unit['target'], root)
         if expected['digest'] != unit['fingerprint']:
             raise ValueError('This review unit changed during the session. Start a new session on the new revision.')
+        question = unit['question']
+        question_id = question.get('id', '')
+        if args.question_id and args.question_id != question_id:
+            raise ValueError('Question ID differs from the question pinned at session start')
         row = {key: unit[key] for key in ('property', 'aspect', 'target', 'fingerprint')}
+        row.update(question_prompt=question['prompt'], question_options=question['options'],
+                   question_digest=digest(dict(id=question_id, prompt=question['prompt'], options=question['options'])))
         row.update(verdict=args.verdict, answer=args.answer, note=args.note,
-                   question_id=args.question_id or current['question'].get('id', ''))
+                   question_id=question_id)
         session['review'].append(row)
         validate_session(dict(session, completed=datetime.now(timezone.utc).isoformat()), entries)
         save_draft(root, session)

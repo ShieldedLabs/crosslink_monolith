@@ -222,6 +222,7 @@ requirement = "Retry."
         units = review.select_units(entries, 'deep', 1, topic='TEST', aspects=['intent'], root=self.root)
         unit = units[0]
         unit['fingerprint'] = self.fp('intent')['digest']
+        unit['question'] = review.question_for(unit, entries, self.root)
         session = self.session()
         session.update(session='a' * 12, units=units, review=[])
         folder = self.root / 'drafts'
@@ -239,6 +240,103 @@ requirement = "Retry."
             with self.assertRaisesRegex(ValueError, 'finalized'):
                 review.main(['finalize', session['session'], '--confirm'])
             self.assertEqual(original, path.read_bytes())
+
+    def test_deep_exact_property_rule_and_alias_expand_prerequisites_root_first(self):
+        entries = review.load_catalogue(self.root)
+        entries['TEST']['aliases'] = ['P-OLD']
+        entries['TEST']['rule']['depends_on'] = ['OTHER']
+        entries['OTHER']['prerequisites'] = ['THIRD', 'TEST']
+        entries['THIRD'] = dict(id='THIRD', title='Lower contract', category='Safety',
+                                requirement='Maintain the bound.', depends_on=['OTHER'])
+        for topic in ('TEST', 'f1', 'p-old'):
+            with self.subTest(topic=topic):
+                units = review.select_units(entries, 'deep', 100, topic=topic, root=self.root)
+                ids = [u['property'] for u in units]
+                self.assertEqual(list(dict.fromkeys(ids)), ['TEST', 'OTHER', 'THIRD'])
+                self.assertEqual(len(units), len({(u['property'], u['aspect'], u['target']) for u in units}))
+                self.assertEqual(units[0]['aspect'], 'intent')
+                selected = review.select_units(entries, 'deep', 100, topic=topic, aspects=['intent'], root=self.root)
+                self.assertEqual([u['property'] for u in selected], ['TEST', 'OTHER', 'THIRD'])
+
+    def test_cli_omitted_seed_generates_and_saves_new_reproducible_seeds(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        entries = review.load_catalogue(self.root)
+        def fake_git(root, *args):
+            return 'b' * 40 if args[-1] == 'HEAD:crosslink_book' else 'a' * 40
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder), \
+                patch.object(review, 'git', side_effect=fake_git), \
+                patch.object(review, 'require_committed_inputs'), \
+                patch.object(review.random, 'SystemRandom') as entropy:
+            entropy.return_value.randrange.side_effect = [114, 115]
+            first = review.main(['start', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
+            second = review.main(['start', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
+            for response, seed in ((first, 114), (second, 115)):
+                draft = json.loads(review.draft_path(self.root, response['session']).read_text())
+                self.assertEqual(draft['seed'], seed)
+                expected = review.select_units(entries, 'scatter', 2, seed=seed, root=self.root)
+                self.assertEqual([(u['property'], u['aspect'], u['target']) for u in draft['units']],
+                                 [(u['property'], u['aspect'], u['target']) for u in expected])
+            self.assertEqual(entropy.return_value.randrange.call_count, 2)
+            selected = review.main(['select', '--seed', '99', '--mode', 'scatter'])
+            self.assertEqual(selected, review.select_units(entries, 'scatter', seed=99, root=self.root))
+            self.assertEqual(entropy.return_value.randrange.call_count, 2)
+
+    def test_scenario_bank_always_offers_custom_unsure_skip_without_duplicates(self):
+        bank = self.root / 'formal/questions.toml'
+        bank.write_text('''[[question]]
+id = "question-one"
+property = "TEST"
+aspect = "intent"
+prompt = "Which outcome should be allowed?"
+options = ["Keep the prefix.", "Change the prefix.", "Skip"]
+''')
+        unit = review.review_units(self.entry)[0]
+        result = review.question_for(unit, {'TEST': self.entry}, self.root)
+        self.assertEqual(result['id'], 'question-one')
+        self.assertEqual(result['options'][:2], ['Keep the prefix.', 'Change the prefix.'])
+        self.assertIn('Other — enter an answer', result['options'])
+        self.assertIn("I'm unsure", result['options'])
+        self.assertEqual(result['options'].count('Skip'), 1)
+        self.assertFalse(any(key in result for key in ('answer', 'correct', 'verdict')))
+
+    def test_question_is_pinned_across_edits_and_override_is_rejected(self):
+        folder = self.root / 'drafts'
+        folder.mkdir()
+        bank = self.root / 'formal/questions.toml'
+        bank.write_text('''[[question]]
+id = "original"
+property = "TEST"
+aspect = "intent"
+prompt = "Keep the original prefix?"
+options = ["Keep it.", "Change it."]
+''')
+        def fake_git(root, *args):
+            return 'a' * 40
+        with patch.object(review, 'ROOT', self.root), patch.object(review, 'draft_dir', return_value=folder), \
+                patch.object(review, 'git', side_effect=fake_git), patch.object(review, 'require_committed_inputs'):
+            first = review.main(['start', '--reviewer', 'alice', '--topic', 'TEST', '--count', '1'])
+            session_id = first['session']
+            original = deepcopy(first['question'])
+            bank.write_text(bank.read_text().replace('original', 'changed'))
+            resumed = review.main(['resume', session_id])
+            self.assertEqual(resumed['question'], original)
+            with self.assertRaisesRegex(ValueError, 'Question ID differs'):
+                review.main(['answer', session_id, '--verdict', 'agree', '--question-id', 'changed'])
+            draft = json.loads(review.draft_path(self.root, session_id).read_text())
+            self.assertEqual(draft['review'], [])
+            review.main(['answer', session_id, '--verdict', 'agree', '--question-id', 'original', '--answer', 'Keep it.'])
+            done = review.main(['finalize', session_id, '--confirm'])
+            record = tomllib.loads((self.root / done['file']).read_text())['review'][0]
+            self.assertEqual(record['question_id'], original['id'])
+            self.assertEqual(record['question_prompt'], original['prompt'])
+            self.assertEqual(record['question_options'], original['options'])
+            self.assertEqual(record['question_digest'], review.digest(original))
+            record['question_prompt'] = 'A different question'
+            data = self.session()
+            data['review'] = [record]
+            with self.assertRaisesRegex(ValueError, 'snapshot digest'):
+                review.validate_session(data, {})
 
     def test_draft_paths_reject_traversal(self):
         with self.assertRaises(ValueError):

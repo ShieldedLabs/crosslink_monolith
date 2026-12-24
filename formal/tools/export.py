@@ -196,7 +196,8 @@ def catalogue(report=None, all_reports=False):
     guides = tomllib.loads((verify.ROOT / "formal/explainers.toml").read_text(encoding="utf-8"))
     attach_explainers(entries, sources, guides)
     return dict(head=head, entries=list(entries.values()), order=order,
-                human_reviews=human_review.review_summary(root=verify.ROOT))
+                human_reviews=human_review.review_summary(root=verify.ROOT),
+                human_review_history=human_review.load_reviews(root=verify.ROOT))
 
 
 def render(data):
