@@ -376,10 +376,13 @@ function humanReviews(parent, p) {
         (record.target ? ' · '+record.target : ''));
       if (record.answer) add(details,'p',record.answer);
       add(details,'p',record.note || 'No note recorded.');
-      add(details,'small',record.completed+' · '+record.origin);
+      const metadata = add(details,'small',record.completed+' · '+record.origin);
+      if (record.revision) {
+        metadata.append(' · ');
+        sourceLink(metadata,record.revision.slice(0,10),
+          'https://github.com/ShieldedLabs/crosslink_monolith/tree/'+record.revision);
+      }
       if (record.freshness_notes?.length) add(details,'p',record.freshness_notes.join(' '));
-      if (record.revision) sourceLink(details,record.revision.slice(0,10),
-        'https://github.com/ShieldedLabs/crosslink_monolith/tree/'+record.revision);
     }
   }
   add(box,'p','Ask your agent to use the crosslink-review skill from this repository. It presents one question at a time, accepts custom answers and lets you skip or say you are unsure.');
