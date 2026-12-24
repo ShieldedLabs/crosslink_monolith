@@ -555,7 +555,9 @@ fn full_activation_list_contains_all_upgrades() {
     let network = Network::Mainnet;
     let full_list = network.full_activation_list();
 
-    assert_eq!(full_list.len(), NETWORK_UPGRADES_IN_ORDER.len());
+    // Mainnet has no height for the Crosslink upgrade.
+    let expected = NETWORK_UPGRADES_IN_ORDER.iter().filter(|nu| **nu != Crosslink);
+    assert_eq!(full_list.len(), expected.count());
 }
 
 /// Minimum difficulty keeps its historical start gate and strict timestamp boundary through NU7.

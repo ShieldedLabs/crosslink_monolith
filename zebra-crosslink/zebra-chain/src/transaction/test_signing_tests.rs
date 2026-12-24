@@ -18,6 +18,18 @@ use crate::{
 /// ZIP-317 conventional fee for a transaction with two logical actions.
 const TWO_ACTION_FEE: i64 = 10_000;
 
+/// Returns a Regtest that never activates NU7, whose lower marginal fee is a fifth of the one that
+/// [`TWO_ACTION_FEE`] pays, or NU8.
+fn regtest_before_nu7() -> Network {
+    Network::new_regtest(
+        ConfiguredActivationHeights {
+            nu6_3: Some(1),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
 #[test]
 fn signed_transparent_pays_outputs_fee_and_change() {
     let _init_guard = zebra_test::init();
@@ -94,7 +106,7 @@ fn signed_transparent_pays_outputs_fee_and_change() {
 fn signed_transparent_rejects_underfunded_spend() {
     let _init_guard = zebra_test::init();
 
-    let network = Network::new_regtest(Default::default());
+    let network = regtest_before_nu7();
     let key = TransparentSigningKey::random();
     let address = key.address(NetworkKind::Regtest);
 
@@ -124,7 +136,7 @@ fn signed_transparent_rejects_underfunded_spend() {
 fn signed_transparent_rejects_dust_change() {
     let _init_guard = zebra_test::init();
 
-    let network = Network::new_regtest(Default::default());
+    let network = regtest_before_nu7();
     let key = TransparentSigningKey::random();
     let address = key.address(NetworkKind::Regtest);
 
@@ -516,7 +528,7 @@ fn v7_coinbase_reports_what_zcash_primitives_does_not_build() {
     ] {
         // Only the last row needs a network where NU8 is not active at the coinbase's height.
         let network = if expected == "TargetIncompatible" {
-            Network::new_regtest(Default::default())
+            regtest_before_nu7()
         } else {
             network.clone()
         };

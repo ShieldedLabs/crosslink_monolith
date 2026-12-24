@@ -37,6 +37,7 @@ proptest! {
                 ..Default::default()
             }),
             NetworkKind::Testnet => Parameters::build()
+                .with_slow_start_interval(Height::MIN)
                 .with_funding_streams(vec![config])
                 .to_network()?,
             NetworkKind::Mainnet => {
@@ -73,7 +74,10 @@ proptest! {
     ) {
         let _guard = zebra_test::init();
 
-        let network = Parameters::build().with_funding_streams(vec![config]).to_network()?;
+        let network = Parameters::build()
+            .with_slow_start_interval(Height::MIN)
+            .with_funding_streams(vec![config])
+            .to_network()?;
         let height = Height(height);
         let receiver = FundingStreamReceiver::FutureDevAndLegalDefenseFund;
 

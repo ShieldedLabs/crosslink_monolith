@@ -57,6 +57,7 @@ fn funding_stream_p2pkh_recipient_is_matched_exactly() -> Result<(), Report> {
         .collect(),
     );
     let network = Parameters::build()
+        .with_slow_start_interval(Height::MIN)
         .with_funding_streams(vec![(&streams).into()])
         .to_network()?;
     let subsidy = block_subsidy(height, &network)?;
@@ -114,6 +115,7 @@ fn funding_stream_overlaps_are_rejected() {
     };
     assert_eq!(
         Parameters::build()
+            .with_slow_start_interval(Height::MIN)
             .with_funding_streams(streams.clone())
             .to_network()
             .unwrap_err(),
@@ -195,6 +197,7 @@ fn funding_stream_disjoint_and_empty_ranges_are_accepted() -> Result<(), Report>
         })
         .collect();
     let network = Parameters::build()
+        .with_slow_start_interval(Height::MIN)
         .with_funding_streams(streams)
         .to_network()?;
     for (height, numerator) in [(20, 1), (21, 1), (22, 2), (23, 2)] {
@@ -239,6 +242,7 @@ fn funding_stream_tex_recipient_is_rejected() -> Result<(), Report> {
     };
     assert_eq!(
         Parameters::build()
+            .with_slow_start_interval(Height::MIN)
             .with_funding_streams(streams.clone())
             .to_network()
             .unwrap_err(),
@@ -507,12 +511,13 @@ fn check_nsm_block_subsidy_fraction_follows_halving_interval() -> Result<(), Rep
         1375
     );
 
-    // Regtest's short halving interval reissues the balance much faster.
+    // Regtest's short halving interval reissues the balance much faster. NU7 is active from its
+    // first block, which triples the interval.
     let regtest = Network::new_regtest(Default::default());
     assert_eq!(regtest.post_blossom_halving_interval(), 288);
     assert_eq!(
         block_subsidy_fraction_numerator(Height(1), &regtest),
-        LN2_SCALED / 288,
+        LN2_SCALED / (288 * 3),
     );
 
     // The numerator is non-zero for any halving interval up to `Height::MAX`.
@@ -1233,8 +1238,15 @@ fn first_halving_heights_are_unchanged() {
     // §7.10.1 <https://zips.z.cash/protocol/protocol.pdf#zip214fundingstreams>.
     for (network, expected) in [
         (Network::Mainnet, Height(1_046_400)),
-        (Network::new_default_testnet(), Height(1_116_000)),
-        (Network::new_regtest(Default::default()), Height(287)),
+        (test_networks::zcash_testnet(), Height(1_116_000)),
+        (
+            // The default Regtest activates NU7 at height 1, which stretches the first halving.
+            test_networks::with_activations(ConfiguredActivationHeights {
+                nu6_3: Some(1),
+                ..Default::default()
+            }),
+            Height(287),
+        ),
     ] {
         assert_eq!(
             network.height_for_first_halving(),
@@ -1268,7 +1280,14 @@ fn first_halving_follows_the_zip_218_schedule() {
     );
 
     let first_halving = network.height_for_first_halving();
-    let unstretched = Network::new_regtest(Default::default()).height_for_first_halving();
+    let unstretched = Network::new_regtest(
+        ConfiguredActivationHeights {
+            nu6_3: Some(1),
+            ..Default::default()
+        }
+        .into(),
+    )
+    .height_for_first_halving();
 
     assert!(
         first_halving > unstretched,

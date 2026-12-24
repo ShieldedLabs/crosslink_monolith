@@ -216,7 +216,7 @@ fn test_funding_stream_ranges_dont_overlap() -> Result<(), Report> {
 fn nu7_funding_periods_preserve_partial_periods_and_the_third_halving() -> Result<(), Report> {
     let builder = Parameters::build().with_activation_heights(ConfiguredActivationHeights {
         nu7: Some(4_200_000),
-        ..Network::new_default_testnet().activation_list().into()
+        ..test_networks::zcash_testnet_heights()
     })?;
     let network = builder.clone().to_network()?;
     for (height, period) in [
@@ -255,7 +255,7 @@ fn nu7_funding_periods_preserve_partial_periods_and_the_third_halving() -> Resul
             .clone()
             .with_activation_heights(ConfiguredActivationHeights {
                 nu7: activation,
-                ..Network::new_default_testnet().activation_list().into()
+                ..test_networks::zcash_testnet_heights()
             })?
             .to_network()?;
         assert!(network.funding_streams(Height(end).previous()?).is_some());
@@ -286,7 +286,7 @@ fn nu7_funding_periods_preserve_partial_periods_and_the_third_halving() -> Resul
         let network = Parameters::build()
             .with_activation_heights(ConfiguredActivationHeights {
                 nu7: Some(activation),
-                ..Network::new_default_testnet().activation_list().into()
+                ..test_networks::zcash_testnet_heights()
             })?
             .to_network()?;
         assert!(network.funding_streams(Height(activation)).is_none());
@@ -312,7 +312,7 @@ fn nu7_funding_addresses_change_at_the_stretched_period_boundary() -> Result<(),
     let network = Parameters::build()
         .with_activation_heights(ConfiguredActivationHeights {
             nu7: Some(4_200_000),
-            ..Network::new_default_testnet().activation_list().into()
+            ..test_networks::zcash_testnet_heights()
         })?
         .with_funding_streams(vec![(&streams).into()])
         .to_network()?;
@@ -385,15 +385,16 @@ fn cumulative_issuance_stops_at_the_halving_limit_during_slow_start() -> Result<
 #[test]
 fn nsm_reissuance_starts_at_the_first_reference_crossing() -> Result<(), Report> {
     let reserve = Amount::try_from(1u64)?;
+    let zcash_testnet = test_networks::zcash_testnet_heights();
     for (public, activation, expected) in [
-        (Network::Mainnet, 3_543_000, 8_940_474),
-        (Network::new_default_testnet(), 4_200_000, 7_835_274),
-        (Network::new_default_testnet(), 4_465_026, 7_305_222),
+        (Network::Mainnet.activation_list().into(), 3_543_000, 8_940_474),
+        (zcash_testnet, 4_200_000, 7_835_274),
+        (zcash_testnet, 4_465_026, 7_305_222),
     ] {
         let network = Parameters::build()
             .with_activation_heights(ConfiguredActivationHeights {
                 nu7: Some(activation),
-                ..public.activation_list().into()
+                ..public
             })?
             .clear_funding_streams()
             .with_lockbox_disbursements(Vec::new())
@@ -428,7 +429,7 @@ fn nsm_reissuance_starts_at_the_first_reference_crossing() -> Result<(), Report>
     let no_crossing = Parameters::build()
         .with_activation_heights(ConfiguredActivationHeights {
             nu7: Some(20_000_001),
-            ..default_testnet_heights_before(Nu7)
+            ..zcash_testnet_heights_before_nu7()
         })?
         .clear_funding_streams()
         .with_lockbox_disbursements(Vec::new())
@@ -457,7 +458,7 @@ fn nu7_monetary_reference_vectors() -> Result<(), Report> {
     //  ceiling reference NSM subsidy). The Mainnet activation is illustrative, not assigned.
     for (network, third_halving, reissuance, vectors) in [
         (
-            Network::new_default_testnet(),
+            test_networks::zcash_testnet(),
             4_497_948,
             7_305_222,
             [
@@ -549,7 +550,7 @@ fn public_nsm_seeds_match_historical_unclaimed_issuance() -> Result<(), Report> 
             ],
         ),
         (
-            Network::new_default_testnet(),
+            test_networks::zcash_testnet(),
             2_975_999,
             [
                 1_433_024_042_538_559u64,
@@ -568,21 +569,20 @@ fn public_nsm_seeds_match_historical_unclaimed_issuance() -> Result<(), Report> 
     Ok(())
 }
 
-/// Returns the default Testnet activation heights of the upgrades before `upgrade`.
-fn default_testnet_heights_before(upgrade: NetworkUpgrade) -> ConfiguredActivationHeights {
-    Network::new_default_testnet()
-        .activation_list()
-        .into_iter()
-        .filter(|(_, scheduled)| *scheduled < upgrade)
-        .collect::<std::collections::BTreeMap<_, _>>()
-        .into()
+/// Returns Zcash Testnet's activation heights of the upgrades before NU7.
+fn zcash_testnet_heights_before_nu7() -> ConfiguredActivationHeights {
+    ConfiguredActivationHeights {
+        nu7: None,
+        nu8: None,
+        ..test_networks::zcash_testnet_heights()
+    }
 }
 
 #[test]
 fn reissuance_height_requires_nu7_and_a_valid_height() {
     assert_eq!(
         Parameters::build()
-            .with_activation_heights(default_testnet_heights_before(Nu7))
+            .with_activation_heights(zcash_testnet_heights_before_nu7())
             .unwrap()
             .with_funding_streams(Vec::new())
             .with_nsm_reissuance_height(Height(1))
@@ -627,7 +627,9 @@ fn halving_intervals_reject_unserializable_and_unsupported_heights() {
 
 #[test]
 fn funding_streams_require_a_nonzero_address_period() -> Result<(), Report> {
-    let builder = Parameters::build().with_halving_interval(1)?;
+    let builder = Parameters::build()
+        .with_activation_heights(test_networks::zcash_testnet_heights())?
+        .with_halving_interval(1)?;
 
     assert_subsidy_error(
         builder.clone(),
@@ -733,7 +735,10 @@ fn monetary_validation_preserves_valid_schedules() -> Result<(), Report> {
     })?);
     for network in [
         Network::Mainnet,
-        Parameters::build().extend_funding_streams()?.to_network()?,
+        Parameters::build()
+            .with_activation_heights(test_networks::zcash_testnet_heights())?
+            .extend_funding_streams()?
+            .to_network()?,
         Network::new_configured_testnet(Parameters::new_regtest(Default::default())?),
         custom,
         regtest.clone(),
@@ -924,6 +929,7 @@ fn founders_reward_with_slow_start_interval_three() -> Result<(), Report> {
     let _init_guard = zebra_test::init();
     let network = Parameters::build()
         .with_slow_start_interval(Height(3))
+        .with_activation_heights(test_networks::zcash_testnet_heights())?
         .with_funding_streams(Vec::new())
         .to_network()?;
 

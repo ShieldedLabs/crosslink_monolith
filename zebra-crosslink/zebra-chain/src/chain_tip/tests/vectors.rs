@@ -171,13 +171,17 @@ fn height_estimates_match_the_spacing_schedule_in_both_directions() {
         .activation_height(&network)
         .unwrap()
         .0;
+    let nu7 = NetworkUpgrade::Nu7.activation_height(&network).unwrap().0;
     let before = NetworkUpgrade::Sapling.target_spacing().num_seconds();
     let after = NetworkUpgrade::Blossom.target_spacing().num_seconds();
+    let after_nu7 = NetworkUpgrade::Nu7.target_spacing().num_seconds();
     // The interval that ends at the activation block uses the new spacing.
     let last_before = blossom - 1;
+    let last_before_nu7 = nu7 - 1;
     let clock = |height: u32| {
         i64::from(height.min(last_before)) * before
-            + i64::from(height.saturating_sub(last_before)) * after
+            + i64::from(height.min(last_before_nu7).saturating_sub(last_before)) * after
+            + i64::from(height.saturating_sub(last_before_nu7)) * after_nu7
     };
     let heights = [
         0,
@@ -186,6 +190,10 @@ fn height_estimates_match_the_spacing_schedule_in_both_directions() {
         blossom,
         blossom + 1,
         blossom + 3,
+        nu7 - 1,
+        nu7,
+        nu7 + 1,
+        nu7 + 3,
         block::Height::MAX.0,
     ];
     let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -204,7 +212,13 @@ fn height_estimates_match_the_spacing_schedule_in_both_directions() {
             );
         }
         for target in heights {
-            let spacing = if target < last_before { before } else { after };
+            let spacing = if target < last_before {
+                before
+            } else if target < last_before_nu7 {
+                after
+            } else {
+                after_nu7
+            };
             for jitter in [
                 Duration::zero(),
                 -Duration::nanoseconds(1),

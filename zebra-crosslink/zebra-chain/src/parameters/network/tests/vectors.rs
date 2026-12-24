@@ -103,7 +103,7 @@ fn activates_network_upgrades_correctly() {
     let network = testnet::Parameters::build()
         .with_slow_start_interval(Height(0))
         .with_activation_heights(ConfiguredActivationHeights {
-            crosslink: Some(expected_activation_height),
+            nu8: Some(expected_activation_height),
             ..Default::default()
         })
         .expect("failed to set activation heights")
@@ -355,14 +355,12 @@ fn activation_heights_need_a_branch_id() {
 fn implicit_nu7_activation_matches_explicit_nu7() -> Result<(), ParametersBuilderError> {
     let _init_guard = zebra_test::init();
 
-    let nu7 = NetworkUpgrade::Nu7
-        .activation_height(&Network::new_default_testnet())
-        .expect("the default Testnet schedules NU7")
-        .0;
+    let zcash_testnet = test_networks::zcash_testnet_heights();
+    let nu7 = zcash_testnet.nu7.expect("Zcash Testnet schedules NU7");
     let with_nu7_and_nu8 = |nu7, nu8| ConfiguredActivationHeights {
         nu7,
         nu8: Some(nu8),
-        ..(&Network::new_default_testnet().activation_list()).into()
+        ..zcash_testnet
     };
     let funding_stream_ranges = |activation_heights| -> Result<_, ParametersBuilderError> {
         let Network::Testnet(params) = testnet::Parameters::build()
@@ -753,6 +751,8 @@ fn funding_streams_default_values() {
     ];
 
     let network = testnet::Parameters::build()
+        .with_activation_heights(test_networks::zcash_testnet_heights())
+        .expect("Zcash Testnet's activation heights are in order")
         .with_funding_streams(fs)
         .to_network()
         .expect("failed to build configured network");
@@ -831,6 +831,7 @@ fn temporary_orchard_disabling_soft_fork_heights() {
     // A configured Testnet uses its configured height.
     let testnet_height = Height(2_000_000);
     let configured = testnet::Parameters::build()
+        .with_slow_start_interval(Height::MIN)
         .with_temporary_orchard_disabling_soft_fork_height(testnet_height)
         .to_network()
         .expect("failed to build configured network");
@@ -845,6 +846,7 @@ fn temporary_orchard_disabling_soft_fork_heights() {
 
     // A Testnet with the soft fork disabled has no activation height.
     let disabled = testnet::Parameters::build()
+        .with_slow_start_interval(Height::MIN)
         .disable_temporary_orchard_disabling_soft_fork()
         .to_network()
         .expect("failed to build configured network");

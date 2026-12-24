@@ -19,6 +19,7 @@ use crate::{
                 Deferred, Ecc, FutureDevAndLegalDefenseFund, MajorGrants, ZcashFoundation,
             },
         },
+        test_networks,
         testnet::{
             ConfiguredActivationHeights, ConfiguredFundingStreamRecipient,
             ConfiguredFundingStreams, Parameters,
@@ -138,7 +139,7 @@ impl HandoffCase {
         range: Range<u32>,
         receiver: FundingStreamReceiver,
     ) -> ConfiguredFundingStreams {
-        let testnet = Network::new_default_testnet();
+        let testnet = test_networks::zcash_testnet();
         let first_period = funding_stream_address_period(Height(range.start), &testnet)
             - funding_stream_address_period(Height(self.funding_stream_start), &testnet);
         let first_period =
@@ -185,12 +186,12 @@ impl HandoffCase {
             .unwrap()
     }
 
-    /// Overrides the NU7 and NU8 heights on the default Testnet schedule.
+    /// Overrides the NU7 and NU8 heights on Zcash Testnet's schedule.
     fn activation_heights(nu7: u32, nu8: Option<u32>) -> ConfiguredActivationHeights {
         ConfiguredActivationHeights {
             nu7: Some(nu7),
             nu8,
-            ..Network::new_default_testnet().activation_list().into()
+            ..test_networks::zcash_testnet_heights()
         }
     }
 }

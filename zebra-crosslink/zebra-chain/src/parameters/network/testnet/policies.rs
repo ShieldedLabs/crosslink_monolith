@@ -109,6 +109,7 @@ mod tests {
         let configured_testnet = testnet::Parameters::build()
             .with_network_name("ConfiguredTestnet")
             .expect("valid network name")
+            .with_slow_start_interval(crate::block::Height::MIN)
             .to_network()
             .expect("valid configured Testnet");
 
