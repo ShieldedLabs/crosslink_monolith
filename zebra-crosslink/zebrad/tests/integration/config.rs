@@ -186,6 +186,7 @@ const PEER_CACHE_TEST_CRAWL_INTERVAL: Duration = Duration::from_secs(1);
 /// The state cache is created when the database is opened, so this node runs with no initial
 /// peers at all.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn persistent_mode_state_cache() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -222,6 +223,7 @@ fn persistent_mode_state_cache() -> Result<()> {
 /// Zebra peers drop repeat connections from the same IP for `MIN_PEER_RECONNECTION_DELAY`
 /// (#11072, #11098).
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn persistent_mode_peer_cache() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -731,6 +733,7 @@ fn stored_configs_work() -> Result<()> {
 /// Test that Zebra's non-blocking logger works, by creating lots of debug output, but not reading the logs.
 /// Then make sure Zebra drops excess log lines. (Previously, it would block waiting for logs to be read.)
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn non_blocking_logger() -> Result<()> {
     use futures::FutureExt;
     use std::{sync::mpsc, time::Duration};

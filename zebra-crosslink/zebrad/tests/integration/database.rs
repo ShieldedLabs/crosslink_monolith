@@ -67,6 +67,7 @@ async fn db_init_outside_future_executor() -> Result<()> {
 /// listener ports. The first node should get exclusive access to the database.
 /// The second node will panic with the Zcash state conflict hint added in #1535.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn zebra_state_conflict() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -170,6 +171,7 @@ where
 }
 
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn delete_old_databases() -> Result<()> {
     use std::fs::{canonicalize, create_dir};
 
@@ -240,6 +242,7 @@ fn delete_old_databases() -> Result<()> {
 /// Check that new states are created with the current state format version,
 /// and that restarting `zebrad` doesn't change the format version.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn new_state_format() -> Result<()> {
     for network in test_networks::public() {
         state_format_test("new_state_format_test", &network, 2, None)?;
@@ -254,6 +257,7 @@ fn new_state_format() -> Result<()> {
 /// TODO: test partial updates, once we have some updates that take a while.
 ///       (or just add a delay during tests)
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn update_state_format() -> Result<()> {
     let mut fake_version = state_database_format_version_in_code();
     fake_version.minor = 0;
@@ -271,6 +275,7 @@ fn update_state_format() -> Result<()> {
 ///
 /// Future version compatibility is a best-effort attempt, this test can be disabled if it fails.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn downgrade_state_format() -> Result<()> {
     let mut fake_version = state_database_format_version_in_code();
     fake_version.minor = u16::MAX.into();

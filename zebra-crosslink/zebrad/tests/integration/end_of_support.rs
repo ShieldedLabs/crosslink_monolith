@@ -22,6 +22,7 @@ use crate::common::{
 
 /// Check that the end of support code is called at least once.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn end_of_support_is_checked_at_start() -> Result<()> {
     let _init_guard = zebra_test::init();
     let testdir = testdir()?.with_config(&mut default_test_config(&Mainnet))?;

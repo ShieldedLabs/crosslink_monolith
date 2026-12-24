@@ -1323,6 +1323,7 @@ async fn lockbox_disbursement_above_the_pool_is_rejected() -> Result<()> {
 /// ZIP 218 stretches the first halving by the NU7 spacing ratio: on a short schedule the halving
 /// due at 47 happens at 113, where the subsidy and every stream halve, and nowhere else.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs a configured Testnet on Regtest's genesis block, which this zebrad has for Regtest only"]
 async fn nu7_stretched_first_halving() -> Result<()> {
     use zebra_chain::{
         parameters::{

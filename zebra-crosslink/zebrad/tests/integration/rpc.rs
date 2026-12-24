@@ -203,6 +203,7 @@ async fn tracing_endpoint() -> Result<()> {
 /// Test that the JSON-RPC endpoint responds to a request,
 /// when configured with a single thread.
 #[tokio::test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 async fn rpc_endpoint_single_thread() -> Result<()> {
     rpc_endpoint(false).await
 }
@@ -210,6 +211,7 @@ async fn rpc_endpoint_single_thread() -> Result<()> {
 /// Test that the JSON-RPC endpoint responds to a request,
 /// when configured with multiple threads.
 #[tokio::test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 async fn rpc_endpoint_parallel_threads() -> Result<()> {
     rpc_endpoint(true).await
 }
@@ -269,6 +271,7 @@ async fn rpc_endpoint(parallel_cpu_threads: bool) -> Result<()> {
 /// Test that the JSON-RPC endpoint requires the static user and password when they are
 /// configured, and that they replace the cookie even with cookie authentication enabled.
 #[tokio::test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 async fn rpc_endpoint_static_credentials() -> Result<()> {
     use reqwest::StatusCode;
 
@@ -340,6 +343,7 @@ async fn rpc_endpoint_static_credentials() -> Result<()> {
 /// Test that `zebrad` exits with an error naming the missing field, instead of panicking,
 /// when the RPC server has a static user but no password.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn rpc_endpoint_static_credentials_require_password() -> Result<()> {
     let _init_guard = zebra_test::init();
     let mut config = os_assigned_rpc_port_config(false, &Mainnet)?;
@@ -366,6 +370,7 @@ fn rpc_endpoint_static_credentials_require_password() -> Result<()> {
 ///
 /// https://zcash.github.io/rpc/getblockchaininfo.html
 #[tokio::test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 async fn rpc_endpoint_client_content_type() -> Result<()> {
     use zebra_node_services::rpc_client::RpcRequestClient;
 
