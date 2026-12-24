@@ -123,7 +123,7 @@ def actions():
     fault("Ignore previous redelegate", "Redelegate", lambda r: r["action"]["spends"] != r["bond"]["tx"])
     fault("Ignore source", "Redelegate", lambda r: r["action"]["source"] != r["bond"]["target"]
           and r["action"]["spends"] == r["bond"]["tx"])
-    fault("Double withdrawal", "Withdraw", lambda r: r["bond"]["state"] == "Withdrawn")
+    fault("Double withdrawal", "Withdraw", lambda r: r["bond"]["state"] == "Missing")
     fault("Charge a new delay after redelegate", "Unbond", lambda r: r["accepted"])
 
 
@@ -146,7 +146,7 @@ def check_burns(rows):
     if len(rows) != 3 or rows[0] != rows[1] or rows[0] != rows[2]:
         raise ValueError("expected two rejected attempts and a commit with the same burns")
     r = rows[0]
-    if sorted(b["after"] for b in r["bonds"]) != ["A", "B", "B", "B", "B"]:
+    if sorted(b["after"] for b in r["bonds"]) != ["-", "-", "-", "-", "A"]:
         raise ValueError("missing either burn or boundary control")
     for label, condition in (
         ("Burn the left boundary", lambda b: b["after"] == "A"),
@@ -154,7 +154,7 @@ def check_burns(rows):
         ("Miss a same-block visit", lambda b: not any(h["delegated"] for h in b["history"])),
     ):
         b, = [b for b in r["bonds"] if condition(b)]
-        changed = dict(b, after="B" if b["after"] == "A" else b["before"])
+        changed = dict(b, after="-" if b["after"] == "A" else b["before"])
         replay("Burn", [dict(r, bonds=[changed])], label, fault=True)
     bank, = [f for f in r["banks"] if f["targeted"] and f["before"]]
     replay("Burn", [dict(r, banks=[dict(bank, after=bank["before"])])], "Keep finalizer rewards", fault=True)
@@ -207,7 +207,7 @@ def rewards():
 
 
 def models():
-    for name, states in (("Withdrawal", 1080), ("Actions", 6400), ("SlashWindow", 18108)):
+    for name, states in (("Withdrawal", 1080), ("Actions", 3840), ("SlashWindow", 18108)):
         path = HERE / "models" / name
         expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *STAKING), name, states=states)
     path = HERE / "models/Distribution"

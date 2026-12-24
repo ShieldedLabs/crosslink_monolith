@@ -1167,7 +1167,7 @@ where
 }
 
 /// Checks that a staking action of `kind` applies to the bond described by `bond_info` at
-/// `height`: the key is fresh for a new bond, and otherwise the bond has the status the action
+/// `height`: no live bond has a new bond's key, and otherwise the bond has the status the action
 /// needs, the withdrawal amount matches, and the staking action delay has passed.
 ///
 /// Every rule `validate_bonds` applies to a block must be applied here too, or the
@@ -1204,7 +1204,7 @@ fn check_staking_action_bond_state(
             Ok(())
         }
         (StakingActionKind::Create | StakingActionKind::ConvertFinalizerReward, Some(_)) => {
-            invalid("the bond key already exists")
+            invalid("a live bond has this key")
         }
         (_, None) => Err(TransactionError::StakingActionBondNotFound { bond_key }),
         (StakingActionKind::Unbond, Some(info)) => {

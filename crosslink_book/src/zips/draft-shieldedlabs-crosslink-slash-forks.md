@@ -379,9 +379,9 @@ $[A - W, A)$, and its interior is the heights $b$ with $A - W < b < A$ and $b \g
   block $A$, the node computes the burn set $S(r)$ by the steps below, from $E_{A-1}$ and the
   staking actions of the blocks of the interior. A rule burns at its activation height whether or
   not it has a BFT height.
-- **BB2.** Every bond in $S(r)$ becomes burned, with the value it has in $E_{A-1}$, and a bond
-  already burned stays burned.
-- **BB3.** The staking actions and rewards of block $A$ see the bonds of $S(r)$ as burned.
+- **BB2.** Every bond in $S(r)$ is burned, with the value it has in $E_{A-1}$, and its record is
+  removed.
+- **BB3.** The staking actions and rewards of block $A$ see the state without the bonds of $S(r)$.
 - **BB4.** Before the staking actions of block $A$, the node burns the finalizer rewards of every
   finalizer in $F$, setting them to zero. Commission credited in block $A$ or later is held and
   converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-rewards].
@@ -396,13 +396,13 @@ Steps to compute $S(r)$:
 3. For every bond in $E_{A-1}$ that is unbonding with its target in $F$, with its unbond in a block
    at height $u$: if $A - W < u < A$, add it to $S$.
 4. For every redelegate in a block of the interior whose finalizer to move from is in $F$, add the
-   redelegated bond, whatever its state.
+   redelegated bond, active or unbonding, if it has a record in $E_{A-1}$. A bond created after the
+   redelegate under the same bond key is another bond.
 5. Return $S$.
 
-A bond that is withdrawn in $E_{A-1}$ is not added by steps 2 and 3, and no bond of $S(r)$ is
-withdrawn ([W1](#the-slash-window)). A bond that is already burned stays burned. Rules are processed
-in canonical order, each at its own activation height, and a bond burned by one is skipped by the
-next.
+No bond that was delegated to a finalizer in $F$ in the slash window is withdrawn before the burn
+([W1](#the-slash-window)). Rules are processed in canonical order, each at its own activation
+height, and a bond burned by one has no record when the next burns.
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of
 $[A - W, A)$, together with the bonds that a redelegate in a block of the interior moved from a
@@ -410,8 +410,8 @@ finalizer in $F$. The second set reaches bonds that no block end shows on a fina
 created on $T \in F$ and redelegated away in one block, or redelegated onto $T$ and away from it in
 one block, is added by step 4.
 
-A burned bond earns nothing, and no staking action acts on it. Its whole value is burned. The stake
-of every finalizer at a snapshot of height $A$ or more excludes it.
+The whole value of a burned bond is burned. The stake of every finalizer at a snapshot of height $A$
+or more excludes it.
 
 A node MAY cache which finalizer each bond was delegated to in the interior, as long as $S(r)$ is
 the same. A redelegate names the finalizer it leaves, so this is recoverable from the blocks and
@@ -421,7 +421,7 @@ $E_{A-1}$ with no other record.
 
 $S(r)$ is a function of the chain that ends at block $A - 1$. A node computes it from the chain it
 evaluates, and a reorganization that changes any block from $A - W + 1$ to $A - 1$, or any block
-before them, gives the new chain its own $S(r)$ and its own burned states; no burn of the old chain
+before them, gives the new chain its own $S(r)$ and its own burned bonds; no burn of the old chain
 persists. A reorganization above $A$ does not change $S(r)$.
 
 ### Worked example
@@ -446,8 +446,8 @@ to 120,959. Staking day 3 is 72,576 to 76,031, day 4 is 96,768 to 100,223, and d
 - A redelegate is valid in any block and does not reset the staking action delay. A delegator who
   redelegates away from $T$ before the window opens is not burned. A redelegate away inside the
   window is burned (B3), and so is a redelegate onto $T$ (B5).
-- A staking action in block $A$ or later that names a burned bond is invalid, and so is a block that
-  contains one.
+- A redelegate, unbond or withdraw of a burned bond in block $A$ or later is invalid, and so is a
+  block that contains one.
 - A withdrawal needs a BFT-final block after its unbond (see withdrawal finality in Crosslink:
   Staking [^crosslink-staking-withdrawal-finality]). A stall in finality holds back every exit begun
   after finality last advanced, so it does not let a bond leave early.
@@ -503,7 +503,7 @@ of $\beta$ and the adoption of the rule. Those TFCs at $\beta$ or above are inva
 so the operators choose a rule with a higher BFT height and adopt that one; the protocol does not
 choose for them.
 
-On the proof-of-work side the node's blocks from $A$ are judged again under the burned states, and
+On the proof-of-work side the node's blocks from $A$ are judged again after the burn, and
 one that is invalid is dropped with its descendants. A node never moves its local finality back, so
 a node that has treated a block at or above $A$ as final under $\mathcal{S}_0$, and finds it invalid
 under $\mathcal{S}_1$, cannot follow the new chain; AD3 is there to prevent this.

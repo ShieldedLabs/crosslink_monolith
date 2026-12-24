@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 38;
+const DATABASE_FORMAT_VERSION: u64 = 39;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,8 @@ const DATABASE_FORMAT_VERSION: u64 = 38;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 39.0.0: `bond_by_key` holds live bonds only: a withdrawal or a burn deletes the bond's row. Every
+///   row stores the bond's txid. No compatibility code: the node starts a new database under `v39`.
 /// - 38.0.0: a stored finalizer reward conversion names the finalizer's last conversion. Adds the
 ///   `finalizer_last_conversion_by_key` column family. No compatibility code: a 37.x database is
 ///   not opened or converted, and the node starts a new one under `v38`, so it resyncs.

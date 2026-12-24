@@ -1,14 +1,14 @@
 //! Bond validation for contextual checks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use zcash_primitives::bft::{BondKey, PubKeyID};
 use zcash_primitives::transaction::TxId;
 
 use crate::{
     service::{
-        finalized_state::{disk_format::Bond, ZebraDb},
-        non_finalized_state::Chain,
+        finalized_state::{disk_format::{Bond, TransactionLocation}, ZebraDb},
+        non_finalized_state::{BondStatusInChain, Chain},
     },
     SemanticallyVerifiedBlock, ValidateContextError,
 };
@@ -17,7 +17,7 @@ use crate::{
 /// If any of the operations are invalid, return an error.
 ///
 /// This function:
-/// - Validates that Create doesn't create duplicate bonds
+/// - Validates that Create doesn't name a live bond's key
 /// - Validates that Unbond references existing active bonds created at least
 ///   the network's staking action delay earlier
 /// - Validates that Withdraw references existing unbonding bonds unbonded at least
@@ -94,18 +94,11 @@ pub(crate) fn invalid_staking_actions_when_finalized(
 /// unchanged when the action is rejected.
 #[derive(Default)]
 struct InBlockBonds {
-    new_bonds: HashMap<BondKey, Bond>,
-    // bonds that unbonded or withdrew earlier in the block; see `apply`
-    unbonded_or_withdrawn: HashSet<BondKey>,
-    // bond_key -> target after in-block redelegates, so a second redelegate in the
-    // same block validates its `from` against the first one's `to`
-    redelegates: HashMap<BondKey, PubKeyID>,
+    // bond key -> the bond it names after in-block actions, or `None` once it is withdrawn
+    bonds: HashMap<BondKey, Option<(Bond, BondStatusInChain)>>,
     // finalizer -> bank balance after in-block conversions; the block's own
     // commission is paid after its transactions, so it never funds them
     banks: HashMap<PubKeyID, u64>,
-    // bond_key -> bond txid after in-block creates and spends, so an action on a
-    // bond created or spent earlier in the block must name that transaction
-    bond_txids: HashMap<BondKey, TxId>,
     // the extended chain's finalized height, read at the block's first withdrawal
     chain_finalized_height: std::cell::OnceCell<Option<zebra_chain::block::Height>>,
     // identity -> hot key after in-block certificates, so a second certificate for one identity
@@ -126,21 +119,6 @@ pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &Ze
     crate::new_network::fin::chain_candidate(
         &bft, chain, finalized_state, sigma, network_trace::citation::Lookup::Withdrawal,
     ).map(|(height, _)| height)
-}
-
-/// The current txid of `bond`, which `chain` holds if it is given and the finalized state
-/// holds otherwise: the txid of the last action that spent it, or of the transaction that
-/// created it.
-pub(crate) fn bond_txid(bond: &Bond, chain: Option<&Chain>, finalized_state: &ZebraDb) -> TxId {
-    bond.current_bond_txid(|created_at| {
-        TxId::from(
-            chain
-                .and_then(|chain| chain.blocks.get(&created_at.height))
-                .and_then(|block| block.transaction_hashes.get(created_at.index.as_usize()).copied())
-                .or_else(|| finalized_state.transaction_hash(created_at))
-                .expect("a bond's creating transaction is in the chain that holds the bond"),
-        )
-    })
 }
 
 /// The hot key `identity` last published on `chain`, or on the finalized state when `chain` is
@@ -279,27 +257,21 @@ impl InBlockBonds {
     /// created, or one of `non_finalized_chain`'s that it left active, each at its target after
     /// the block's redelegates. The chain carries every bond the finalized state holds.
     fn has_active_bond(&self, identity: &PubKeyID, non_finalized_chain: &Chain) -> bool {
-        let targets = |bond_key: &BondKey, target: PubKeyID| {
-            !self.unbonded_or_withdrawn.contains(bond_key) && self.redelegates.get(bond_key).copied().unwrap_or(target) == *identity
+        let stakes = |(bond, status): &(Bond, BondStatusInChain)| {
+            matches!(status, BondStatusInChain::Active) && bond.target_finalizer == *identity
         };
-        self.new_bonds.iter().any(|(bond_key, bond)| targets(bond_key, bond.target_finalizer))
-            || non_finalized_chain.bonds.iter().any(|(bond_key, (bond, status))| {
-                matches!(status, crate::service::non_finalized_state::BondStatusInChain::Active) && targets(bond_key, bond.target_finalizer)
-            })
+        self.bonds.values().flatten().any(stakes)
+            || non_finalized_chain.bonds.iter().any(|(bond_key, bond)| !self.bonds.contains_key(bond_key) && stakes(bond))
     }
 
-    /// The bond txid an action on `bond_key` must spend, after this block's earlier actions,
-    /// or `None` if there is no such bond.
-    fn current_bond_txid(&self, bond_key: BondKey, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> Option<TxId> {
-        if let Some(bond_txid) = self.bond_txids.get(&bond_key) {
-            return Some(*bond_txid);
+    /// The live bond `bond_key` names after this block's earlier actions. The chain carries every
+    /// live bond the finalized state holds, so a key it lacks names none, even while the finalized
+    /// state still holds a bond the chain has withdrawn or burned.
+    fn bond(&self, bond_key: &BondKey, non_finalized_chain: &Chain) -> Option<(Bond, BondStatusInChain)> {
+        match self.bonds.get(bond_key) {
+            Some(bond) => *bond,
+            None => non_finalized_chain.bonds.get(bond_key).copied(),
         }
-        if let Some((bond, _status)) = non_finalized_chain.bonds.get(&bond_key) {
-            return Some(bond_txid(bond, Some(non_finalized_chain), finalized_state));
-        }
-        finalized_state
-            .bond(&bond_key)
-            .map(|bond| bond_txid(&bond, Some(non_finalized_chain), finalized_state))
     }
 
     /// A hot-key certificate's version must be above the one in force for its identity, after
@@ -338,14 +310,18 @@ impl InBlockBonds {
 
         let bond_key = staking_action.bond_key();
 
+        let current = self.bond(&bond_key, non_finalized_chain);
+        // Nothing reads the index of an action's own block.
+        let location = TransactionLocation::from_usize(height, 0);
+
         // A bond is a single unspent output, and an action on it must spend its current txid.
         if let Some(spends) = staking_action.spends() {
-            match self.current_bond_txid(bond_key, non_finalized_chain, finalized_state) {
-                Some(current_bond_txid) if current_bond_txid == spends => {}
-                Some(current_bond_txid) => {
+            match current {
+                Some((bond, _status)) if bond.bond_txid == spends => {}
+                Some((bond, _status)) => {
                     return Err(ValidateContextError::InvalidBond(format!(
                         "action spends bond txid {:?}, but the bond's current txid is {:?}: {:?}",
-                        spends, current_bond_txid, bond_key
+                        spends, bond.bond_txid, bond_key
                     )));
                 }
                 None => {
@@ -355,20 +331,6 @@ impl InBlockBonds {
                     )));
                 }
             }
-        }
-
-        // Once a bond unbonds or withdraws, no later action on it in the same block can be valid:
-        // redelegate and unbond need an active bond, withdrawal needs STAKING_ACTION_DELAY blocks
-        // after the unbond, and the key already exists for a create. The per-kind checks below
-        // read the chain, which doesn't show this block's earlier actions, so this is checked once
-        // for every kind. Without it, redelegate after unbond was accepted (STAKING_AUDIT S3), and a
-        // second withdrawal of the same bond was accepted and then panicked the commit, which
-        // expects every withdrawal to find its bond unbonding.
-        if self.unbonded_or_withdrawn.contains(&bond_key) {
-            return Err(ValidateContextError::InvalidBond(format!(
-                "bond already unbonded or withdrawn earlier in this block: {:?}",
-                bond_key
-            )));
         }
 
         // A finalizer address names an identity only when its work stamp passes on this chain:
@@ -394,13 +356,8 @@ impl InBlockBonds {
 
         match staking_action.kind() {
             StakingActionKind::Create => {
-                // Check that bond doesn't already exist
-                validate_create(
-                    bond_key,
-                    &self.new_bonds,
-                    non_finalized_chain,
-                    finalized_state,
-                )?;
+                // Check that no live bond has the key
+                validate_create(bond_key, current)?;
 
                 // Track this new bond for subsequent validation in this block
                 let amount =
@@ -415,25 +372,18 @@ impl InBlockBonds {
                 let bond = Bond::new(
                     amount,
                     target_finalizer,
-                    crate::service::finalized_state::disk_format::TransactionLocation::from_usize(
-                        height,
-                        0,
-                    ),
+                    location,
+                    TxId::from(transaction_hash),
                 );
-                self.new_bonds.insert(bond_key, bond);
-                self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
+                self.bonds.insert(bond_key, Some((bond, BondStatusInChain::Active)));
             }
             StakingActionKind::Unbond => {
                 // Check that bond exists and is active
-                validate_bond_for_unbonding(
-                    bond_key,
-                    height,
-                    &self.new_bonds,
-                    non_finalized_chain,
-                    finalized_state,
-                )?;
+                let (bond, status) = current.expect(SPENT_BOND_EXISTS);
+                validate_bond_for_unbonding(bond_key, height, &bond, &status, non_finalized_chain)?;
 
-                self.unbonded_or_withdrawn.insert(bond_key);
+                let bond = Bond { bond_txid: TxId::from(transaction_hash), ..bond };
+                self.bonds.insert(bond_key, Some((bond, BondStatusInChain::Unbonding { unbonded_at: location })));
             }
             StakingActionKind::Withdraw => {
                 // A withdrawal also waits for the chain the block extends to finalize past its
@@ -448,24 +398,23 @@ impl InBlockBonds {
                     });
 
                 // Check that bond exists, is unbonding, and withdrawal amount matches bond amount
+                let (bond, status) = current.expect(SPENT_BOND_EXISTS);
                 validate_bond_for_withdrawal(
                     bond_key,
                     height,
                     staking_action.amount_zats(),
                     finality,
+                    &bond,
+                    &status,
                     non_finalized_chain,
                 )?;
 
-                self.unbonded_or_withdrawn.insert(bond_key);
+                self.bonds.insert(bond_key, None);
             }
             StakingActionKind::Redelegate => {
                 // Check that bond exists and is active
-                validate_bond_for_redelegate(
-                    bond_key,
-                    &self.new_bonds,
-                    non_finalized_chain,
-                    finalized_state,
-                )?;
+                let (bond, status) = current.expect(SPENT_BOND_EXISTS);
+                validate_bond_for_redelegate(bond_key, &status)?;
 
                 // `from_finalizer` must name the bond's actual current
                 // target (in-block redelegates and creates included). This
@@ -475,29 +424,19 @@ impl InBlockBonds {
                     .from_finalizer_address()
                     .expect("redelegate carries from_finalizer")
                     .identity(&chain_id);
-                let current_target = self.redelegates
-                    .get(&bond_key)
-                    .copied()
-                    .or_else(|| self.new_bonds.get(&bond_key).map(|b| b.target_finalizer))
-                    .or_else(|| {
-                        non_finalized_chain
-                            .bonds
-                            .get(&bond_key)
-                            .map(|(b, _status)| b.target_finalizer)
-                    })
-                    .or_else(|| {
-                        finalized_state
-                            .bond(&bond_key)
-                            .map(|b| b.target_finalizer)
-                    })
-                    .expect("bond exists: validate_bond_for_redelegate passed");
+                let current_target = bond.target_finalizer;
                 if from_pk != current_target {
                     return Err(ValidateContextError::InvalidBond(format!(
                         "redelegate from_finalizer {} does not match bond's current target {}: {:?}",
                         from_pk, current_target, bond_key
                     )));
                 }
-                self.redelegates.insert(bond_key, staking_action.target_finalizer(&chain_id));
+                let bond = Bond {
+                    target_finalizer: staking_action.target_finalizer(&chain_id),
+                    bond_txid: TxId::from(transaction_hash),
+                    ..bond
+                };
+                self.bonds.insert(bond_key, Some((bond, status)));
             }
             StakingActionKind::ConvertFinalizerReward => {
                 // It names the finalizer's last conversion, the finalizer's current hot key
@@ -521,12 +460,7 @@ impl InBlockBonds {
                         published.as_ref(),
                     )?;
                 }
-                validate_create(
-                    bond_key,
-                    &self.new_bonds,
-                    non_finalized_chain,
-                    finalized_state,
-                )?;
+                validate_create(bond_key, current)?;
 
                 let amount_zats = staking_action.amount_zats();
                 if amount_zats == 0 {
@@ -550,53 +484,26 @@ impl InBlockBonds {
                 let bond = Bond::new(
                     amount,
                     finalizer,
-                    crate::service::finalized_state::disk_format::TransactionLocation::from_usize(
-                        height,
-                        0,
-                    ),
+                    location,
+                    TxId::from(transaction_hash),
                 );
-                self.new_bonds.insert(bond_key, bond);
-                self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
+                self.bonds.insert(bond_key, Some((bond, BondStatusInChain::Active)));
             }
             StakingActionKind::Null => {}
             StakingActionKind::PublishHotKey => unreachable!("a certificate returned above"),
-        }
-
-        if staking_action.spends().is_some() {
-            self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
         }
 
         Ok(())
     }
 }
 
-/// Validates Create: ensures the bond key doesn't already exist.
-fn validate_create(
-    bond_key: BondKey,
-    block_new_bonds: &HashMap<BondKey, Bond>,
-    non_finalized_chain: &Chain,
-    finalized_state: &ZebraDb,
-) -> Result<(), ValidateContextError> {
-    // Check if bond was already created in this block
-    if block_new_bonds.contains_key(&bond_key) {
-        return Err(ValidateContextError::InvalidBond(format!(
-            "duplicate bond in block: {:?}",
-            bond_key
-        )));
-    }
+const SPENT_BOND_EXISTS: &str = "an action on a bond spends its current txid, so the bond exists";
 
-    // Check if bond exists in non-finalized state (in any status)
-    if non_finalized_chain.bonds.contains_key(&bond_key) {
+/// Validates Create and ConvertFinalizerReward: ensures no live bond has the bond key.
+fn validate_create(bond_key: BondKey, current: Option<(Bond, BondStatusInChain)>) -> Result<(), ValidateContextError> {
+    if current.is_some() {
         return Err(ValidateContextError::InvalidBond(format!(
-            "bond already exists: {:?}",
-            bond_key
-        )));
-    }
-
-    // Check if bond exists in finalized state
-    if finalized_state.bond(&bond_key).is_some() {
-        return Err(ValidateContextError::InvalidBond(format!(
-            "bond already exists in finalized state: {:?}",
+            "duplicate bond: a live bond has this key: {:?}",
             bond_key
         )));
     }
@@ -623,65 +530,22 @@ fn validate_staking_action_delay(
     Ok(())
 }
 
-/// Validates Unbond: ensures the bond exists, is active, and was created at least
+/// Validates Unbond: ensures the bond is active, and was created at least
 /// the network's staking action delay before `height`.
 fn validate_bond_for_unbonding(
     bond_key: BondKey,
     height: zebra_chain::block::Height,
-    block_new_bonds: &HashMap<BondKey, Bond>,
+    bond: &Bond,
+    status: &BondStatusInChain,
     non_finalized_chain: &Chain,
-    finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
-    if block_new_bonds.contains_key(&bond_key) {
-        return validate_staking_action_delay(bond_key, height, height, non_finalized_chain);
+    match status {
+        BondStatusInChain::Active => validate_staking_action_delay(bond_key, height, bond.created_at.height, non_finalized_chain),
+        BondStatusInChain::Unbonding { .. } => Err(ValidateContextError::InvalidBond(format!(
+            "bond is already unbonding: {:?}",
+            bond_key
+        ))),
     }
-
-    // Check if bond exists in non-finalized state
-    if let Some((bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        match status {
-            BondStatusInChain::Active => {
-                return validate_staking_action_delay(bond_key, height, bond.created_at.height, non_finalized_chain);
-            }
-            BondStatusInChain::Unbonding { .. } => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond is already unbonding: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond is already withdrawn: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond is burned: {:?}",
-                    bond_key
-                )));
-            }
-        }
-    }
-
-    // Check finalized state - bond must exist and be active
-    if let Some(bond) = finalized_state.bond(&bond_key) {
-        if finalized_state.is_bond_active(&bond_key) {
-            return validate_staking_action_delay(bond_key, height, bond.created_at.height, non_finalized_chain);
-        } else {
-            return Err(ValidateContextError::InvalidBond(format!(
-                "bond is not active: {:?}",
-                bond_key
-            )));
-        }
-    }
-
-    // Bond not found anywhere
-    Err(ValidateContextError::InvalidBond(format!(
-        "bond not found: {:?}",
-        bond_key
-    )))
 }
 
 /// The withdrawal finality rule in force and what the chain a block extends has finalized.
@@ -713,7 +577,7 @@ fn validate_withdrawal_finality(
     }
 }
 
-/// Validates Withdraw: ensures the bond exists, is unbonding, was unbonded at least
+/// Validates Withdraw: ensures the bond is unbonding, was unbonded at least
 /// the network's staking action delay before `height`, and the amount matches. With `finality`
 /// given, the chain must also have finalized far enough past the unbonding; see
 /// [`validate_withdrawal_finality`].
@@ -722,118 +586,45 @@ fn validate_bond_for_withdrawal(
     height: zebra_chain::block::Height,
     withdrawal_amount: u64,
     finality: Option<ChainFinality>,
+    bond: &Bond,
+    status: &BondStatusInChain,
     non_finalized_chain: &Chain,
 ) -> Result<(), ValidateContextError> {
-    // Check if bond exists in non-finalized state
-    if let Some((bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
-        use crate::service::non_finalized_state::BondStatusInChain;
+    let BondStatusInChain::Unbonding { unbonded_at } = status else {
+        return Err(ValidateContextError::InvalidBond(format!(
+            "bond must be unbonded before withdrawal: {:?}",
+            bond_key
+        )));
+    };
 
-        match status {
-            BondStatusInChain::Unbonding { unbonded_at } => {
-                // Validate that withdrawal amount matches bond amount
-                let bond_amount: u64 = bond.amount.into();
-                if withdrawal_amount != bond_amount {
-                    return Err(ValidateContextError::InvalidBond(format!(
-                        "withdrawal amount {} does not match bond amount {}: {:?}",
-                        withdrawal_amount, bond_amount, bond_key
-                    )));
-                }
-                validate_staking_action_delay(bond_key, height, unbonded_at.height, non_finalized_chain)?;
-                if let Some(finality) = finality {
-                    validate_withdrawal_finality(bond_key, unbonded_at.height, finality, non_finalized_chain)?;
-                }
-                return Ok(());
-            }
-            BondStatusInChain::Active => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond must be unbonded before withdrawal: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond is already withdrawn: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "bond is burned: {:?}",
-                    bond_key
-                )));
-            }
-        }
+    // Validate that withdrawal amount matches bond amount
+    let bond_amount: u64 = bond.amount.into();
+    if withdrawal_amount != bond_amount {
+        return Err(ValidateContextError::InvalidBond(format!(
+            "withdrawal amount {} does not match bond amount {}: {:?}",
+            withdrawal_amount, bond_amount, bond_key
+        )));
     }
-
-    // Bond not found in non-finalized state
-    Err(ValidateContextError::InvalidBond(format!(
-        "bond not found: {:?}",
-        bond_key
-    )))
+    validate_staking_action_delay(bond_key, height, unbonded_at.height, non_finalized_chain)?;
+    if let Some(finality) = finality {
+        validate_withdrawal_finality(bond_key, unbonded_at.height, finality, non_finalized_chain)?;
+    }
+    Ok(())
 }
 
-/// Validates Redelegate: ensures the bond exists and is active.
-fn validate_bond_for_redelegate(
-    bond_key: BondKey,
-    block_new_bonds: &HashMap<BondKey, Bond>,
-    non_finalized_chain: &Chain,
-    finalized_state: &ZebraDb,
-) -> Result<(), ValidateContextError> {
-    // Check if bond was created in this block (allowed to redelegate immediately)
-    if block_new_bonds.contains_key(&bond_key) {
-        return Ok(());
+/// Validates Redelegate: ensures the bond is active.
+fn validate_bond_for_redelegate(bond_key: BondKey, status: &BondStatusInChain) -> Result<(), ValidateContextError> {
+    match status {
+        BondStatusInChain::Active => Ok(()),
+        BondStatusInChain::Unbonding { .. } => Err(ValidateContextError::InvalidBond(format!(
+            "cannot redelegate unbonding bond: {:?}",
+            bond_key
+        ))),
     }
-
-    // Check if bond exists in non-finalized state
-    if let Some((_bond, status)) = non_finalized_chain.bonds.get(&bond_key) {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        match status {
-            BondStatusInChain::Active => return Ok(()),
-            BondStatusInChain::Unbonding { .. } => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "cannot redelegate unbonding bond: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "cannot redelegate withdrawn bond: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidBond(format!(
-                    "cannot redelegate burned bond: {:?}",
-                    bond_key
-                )));
-            }
-        }
-    }
-
-    // Check finalized state - bond must exist and be active
-    if finalized_state.bond(&bond_key).is_some() {
-        if finalized_state.is_bond_active(&bond_key) {
-            return Ok(());
-        } else {
-            return Err(ValidateContextError::InvalidBond(format!(
-                "cannot redelegate bond that is not active: {:?}",
-                bond_key
-            )));
-        }
-    }
-
-    // Bond not found anywhere
-    Err(ValidateContextError::InvalidBond(format!(
-        "bond not found for redelegate: {:?}",
-        bond_key
-    )))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use zcash_primitives::bft::FinalizerAddress;
     use zcash_primitives::transaction::STAKING_ACTION_DELAY;
     use zebra_chain::{
@@ -844,7 +635,7 @@ mod tests {
     use super::*;
     use crate::{
         service::finalized_state::{
-            disk_format::{BondStatus, TransactionLocation},
+            disk_format::BondStatus,
             FinalizedState,
         },
         Config,
@@ -853,7 +644,7 @@ mod tests {
 
     const KEY: BondKey = BondKey([1; 32]);
     const CREATED: u32 = 100;
-    /// The txid of the last action on [`chain_with`]'s bond.
+    /// The current txid of [`bond`].
     const SPENT: TxId = TxId::from_bytes([9; 32]);
 
     fn loc(height: u32) -> TransactionLocation {
@@ -861,7 +652,7 @@ mod tests {
     }
 
     fn bond() -> Bond {
-        Bond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(CREATED))
+        Bond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(CREATED), SPENT)
     }
 
     fn chain_with(status: BondStatus) -> Chain {
@@ -871,7 +662,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, Bond { bond_txid: Some(SPENT), ..bond() }, status)],
+            [(KEY, bond(), status)],
             std::iter::empty(),
             std::iter::empty(),
         )
@@ -926,13 +717,8 @@ mod tests {
         let network = Network::new_regtest(Default::default());
         let (a, a_id) = address_on(&network, 1);
         let (b, b_id) = address_on(&network, 2);
-        // Spent once already, so its txid is known without the transaction that created it,
-        // which this test's chain doesn't hold.
         let spent = TxId::from(tx_hash(9));
-        let bond = Bond {
-            bond_txid: Some(spent),
-            ..Bond::new(Amount::try_from(1000u64).unwrap(), a_id, loc(CREATED))
-        };
+        let bond = Bond::new(Amount::try_from(1000u64).unwrap(), a_id, loc(CREATED), spent);
         let mut chain = Chain::new(
             &network,
             Height(CREATED),
@@ -973,64 +759,29 @@ mod tests {
         let mut mine = |target: PubKeyID, i| {
             let (bond, _status) = chain.bonds.get_mut(&KEY).unwrap();
             bond.target_finalizer = target;
-            bond.bond_txid = Some(TxId::from(tx_hash(i)));
+            bond.bond_txid = TxId::from(tx_hash(i));
         };
         mine(b_id, 0);
         mine(a_id, 1);
-        assert_eq!(bond_txid(&chain.bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
         assert_eq!(invalid_in_order(&[there], Height(CREATED + 52), &chain, db), vec![0]);
         assert_eq!(invalid_in_order(&[redelegate(a, b, TxId::from(tx_hash(1)))], Height(CREATED + 52), &chain, db), Vec::<usize>::new());
     }
 
-    /// A bond's txid is stored after the rest of the bond only once an action has spent it,
-    /// so a record written before bond txids existed reads back as an unspent bond, whose txid
-    /// is the txid of the transaction at its creation location.
-    #[test]
-    fn bond_txid_round_trips_through_disk_format() {
-        use crate::service::finalized_state::{FromDisk, IntoDisk};
-
-        let unspent = bond();
-        assert_eq!(unspent.as_bytes().len(), 45);
-        assert_eq!(Bond::from_bytes(unspent.as_bytes()), unspent);
-
-        let spent = Bond { bond_txid: Some(TxId::from_bytes([5; 32])), ..bond() };
-        assert_eq!(Bond::from_bytes(spent.as_bytes()), spent);
-        assert_eq!(spent.current_bond_txid(|_| panic!("a spent bond's txid is stored")), TxId::from_bytes([5; 32]));
-        assert_eq!(
-            unspent.current_bond_txid(|created_at| {
-                assert_eq!(created_at, loc(CREATED));
-                TxId::from_bytes([6; 32])
-            }),
-            TxId::from_bytes([6; 32])
-        );
-    }
-
     #[test]
     fn unbonding_waits_for_the_delay_after_creation() {
-        let finalized_state = finalized_state();
         let chain = chain_with(BondStatus::Active);
-        let unbond_at = |height| {
-            validate_bond_for_unbonding(KEY, Height(height), &HashMap::new(), &chain, &finalized_state.db)
-        };
+        let unbond_at = |height| validate_bond_for_unbonding(KEY, Height(height), &bond(), &BondStatusInChain::Active, &chain);
 
         assert!(unbond_at(CREATED + STAKING_ACTION_DELAY - 1).is_err());
         assert!(unbond_at(CREATED + STAKING_ACTION_DELAY).is_ok());
     }
 
     #[test]
-    fn unbonding_a_bond_created_in_the_same_block_is_rejected() {
-        let finalized_state = finalized_state();
-        let chain = chain_with(BondStatus::Active);
-        let block_new_bonds = HashMap::from([(BondKey([2; 32]), bond())]);
-
-        assert!(validate_bond_for_unbonding(BondKey([2; 32]), Height(500), &block_new_bonds, &chain, &finalized_state.db).is_err());
-    }
-
-    #[test]
     fn withdrawal_waits_for_the_delay_after_unbonding() {
         let unbonded = CREATED + 400;
         let chain = chain_with(BondStatus::Unbonding { unbonded_at: loc(unbonded) });
-        let withdraw_at = |height| validate_bond_for_withdrawal(KEY, Height(height), 1000, None, &chain);
+        let status = BondStatusInChain::Unbonding { unbonded_at: loc(unbonded) };
+        let withdraw_at = |height| validate_bond_for_withdrawal(KEY, Height(height), 1000, None, &bond(), &status, &chain);
 
         assert!(withdraw_at(unbonded + STAKING_ACTION_DELAY - 1).is_err());
         assert!(withdraw_at(unbonded + STAKING_ACTION_DELAY).is_ok());
@@ -1065,14 +816,14 @@ mod tests {
 
         let (from, from_id) = address_on(&Network::Mainnet, 1);
         let (to, _) = address_on(&Network::Mainnet, 2);
-        let bond = Bond::new(Amount::try_from(1000u64).unwrap(), from_id, loc(CREATED));
+        let bond = Bond::new(Amount::try_from(1000u64).unwrap(), from_id, loc(CREATED), SPENT);
         let chain = Chain::new(
             &Network::Mainnet,
             Height(CREATED),
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, Bond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
+            [(KEY, bond, BondStatus::Active)],
             std::iter::empty(),
             std::iter::empty(),
         );
@@ -1166,7 +917,7 @@ mod tests {
         let spent = TxId::from(tx_hash(9));
         let redelegated = &mut redelegate_chain.bonds.get_mut(&KEY).unwrap().0;
         redelegated.target_finalizer = honest_id;
-        redelegated.bond_txid = Some(spent);
+        redelegated.bond_txid = spent;
         let redelegate = |from_finalizer, to_finalizer| StakingAction::Redelegate {
             unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: spent,
         };
@@ -1201,7 +952,6 @@ mod tests {
     #[test]
     fn slash_activation_empties_the_slashed_finalizers_bank() {
         use crate::service::finalized_state::zebra_db::bond::aggregate_stakes;
-        use crate::service::non_finalized_state::BondStatusInChain;
         use zcash_primitives::bft::{hot_key::{PublishedHotKey, NODE_HOT_KEY_SCHEME}, scheme::SecretKey, sign_finalizer_reward_conversion};
         use zcash_primitives::transaction::StakingAction;
 
@@ -1250,7 +1000,8 @@ mod tests {
 
         // An activation at height 1 has an empty slash window, so the burn reads no blocks.
         let reverts = chain.apply_slash_burns(&finalized_state.db, &[SLASHED], Height(1));
-        assert_eq!(reverts.bonds, vec![(KEY, BondStatusInChain::Active)]);
+        assert_eq!(reverts.bonds, vec![(KEY, (bond(), BondStatusInChain::Active))]);
+        assert!(chain.bonds.is_empty());
         assert_eq!(reverts.banks, vec![(SLASHED, 1500)]);
 
         // The bank is zero, not missing, so the finalized balance can't show through it.
@@ -1305,7 +1056,7 @@ mod tests {
                 NoteCommitmentTrees::default(),
                 Default::default(),
                 ValueBalance::zero(),
-                [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED)), status)],
+                [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED), SPENT), status)],
                 bank.map(|bank| (identity, bank)),
                 std::iter::empty(),
             )
@@ -1377,7 +1128,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED)), BondStatus::Active)],
+            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED), SPENT), BondStatus::Active)],
             std::iter::empty(),
             std::iter::empty(),
         );
@@ -1413,7 +1164,7 @@ mod tests {
         let mut pools = ValueBalance::zero();
         pools.set_finalizer_rewards_amount(Amount::try_from(1000u64).unwrap());
         // A bond targets the finalizer, so it may publish a certificate.
-        let finalizer_bond = Bond::new(Amount::try_from(1000u64).unwrap(), finalizer, loc(CREATED));
+        let finalizer_bond = Bond::new(Amount::try_from(1000u64).unwrap(), finalizer, loc(CREATED), SPENT);
         let mut chain = Chain::new(
             &Network::Mainnet,
             Height(CREATED),
@@ -1499,14 +1250,14 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain_with_bond = |target: PubKeyID| {
-            let bond = Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED));
+            let bond = Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED), SPENT);
             Chain::new(
                 &network,
                 Height(CREATED),
                 NoteCommitmentTrees::default(),
                 Default::default(),
                 ValueBalance::zero(),
-                [(KEY, Bond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
+                [(KEY, bond, BondStatus::Active)],
                 std::iter::empty(),
                 std::iter::empty(),
             )
@@ -1543,7 +1294,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED)), BondStatus::Active)],
+            [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED), SPENT), BondStatus::Active)],
             [(identity, BANK)],
             std::iter::empty(),
         );

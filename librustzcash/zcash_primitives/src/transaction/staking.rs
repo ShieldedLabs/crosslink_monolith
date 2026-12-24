@@ -613,7 +613,6 @@ impl StakingAction {
     /// The staking pools' value pool deltas in a transaction that carries this action, in bundle
     /// type order: positive for what a pool pays into the transaction, negative for what it takes.
     /// `None` if the amount exceeds the monetary range.
-    // @Todo: Decide whether Unbond, which moves a bond's value from the staked pool to the unstaked one, declares it here.
     pub fn value_pool_deltas(&self) -> Option<Vec<(BundleType, ZatBalance)>> {
         let amount = Zatoshis::from_u64(self.amount_zats()).ok()?;
         Some(match self {

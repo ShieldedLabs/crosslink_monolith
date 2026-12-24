@@ -5225,7 +5225,6 @@ fn withdrawal_parameters() -> zcash_primitives::bft::ZcashCrosslinkParameters {
 fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block() {
     set_test_name(function_name!());
     const AMOUNT: u64 = 10_000_000;
-    const REFUSAL: &str = "already unbonded or withdrawn earlier in this block";
 
     let params = withdrawal_parameters();
     let staking = params.staking;
@@ -5297,7 +5296,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     // Bond C unbonds, then redelegates in the same block. Each is valid on its own here.
     let unbond_c = staking_tx_unbond(upgrade, b"bond-c", &create_c);
     let redelegate_unbonded = staking_tx_redelegate(upgrade, b"bond-c", target, other, &unbond_c);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, redelegate_unbonded]), REFUSAL);
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[unbond_c, redelegate_unbonded]), "cannot redelegate unbonding bond");
     tf.push_instr_expect_pow_chain_length(unbonded_at as usize + 1, 0);
     load(&mut tf, gen.next_block_with_txs(&miner, &[staking_tx_redelegate(upgrade, b"bond-c", target, other, &create_c)]));
 
@@ -5319,7 +5318,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     // Bond A withdrawn twice in one block.
     let withdraw_a = staking_tx_withdraw(upgrade, b"bond-a", holds(b"bond-a"), 0, &unbond_a);
     let again = staking_tx_withdraw(upgrade, b"bond-a", holds(b"bond-a"), 0, &withdraw_a);
-    tf.push_instr_load_pow_rejected(&citing(&mut gen.clone(), &[withdraw_a.clone(), again]), REFUSAL);
+    tf.push_instr_load_pow_rejected(&citing(&mut gen.clone(), &[withdraw_a.clone(), again]), "of a bond that does not exist");
     tf.push_instr_expect_pow_chain_length(withdrawn_at as usize + 1, 0);
     tf.push_instr_load_pow(&citing(&mut gen, &[withdraw_a]), 0);
     tf.push_instr_expect_pow_chain_length(withdrawn_at as usize + 2, 0);
@@ -5667,7 +5666,7 @@ fn crosslink_staking_burns_precede_actions() {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[staking_tx_unbond(upgrade, b"unbond", &unbond)]), 0);
     until(&mut tf, &mut gen, activation);
     tf.push_instr_expect_finalizer_bank(bad.identity(&test_chain_id()).0, 0, SHOULD_FAIL);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active", &active)]), "burned");
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active", &active)]), "of a bond that does not exist");
     // The old balance burned before the first transaction. A new bond's
     // commission arrives after every transaction in the activation block.
     let new = staking_tx_create_bond_funded(&gen, b"new", bad, 100_000_000, &last);
@@ -5678,7 +5677,7 @@ fn crosslink_staking_burns_precede_actions() {
     );
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[new]), 0);
     for seed in seeds {
-        let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_BURNED };
+        let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_ABSENT };
         tf.push_instr_expect_bond(test_finalizer_key(seed).1.0, status, TEST_STAKE_IGNORED, 0);
     }
     tf.push_instr_expect_bond(test_finalizer_key(b"new").1.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);

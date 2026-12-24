@@ -2189,13 +2189,10 @@ pub async fn init_test_services(
 /// - Create: creates new bond
 /// - Unbond: looks up bond from self.bonds, updates status,
 ///   decreases staking_delegated pool, increases staking_undelegated pool
-/// - Withdraw: looks up bond from self.bonds and updates status
-///
-/// expects a non-empty bond_redelegates
+/// - Withdraw: removes the bond from self.bonds
 pub fn update_chain_tip_with_bond(
     chain_value_pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
     bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::Bond, non_finalized_state::BondStatusInChain)>,
-    bond_redelegates: &mut Vec<HashMap<finalized_state::disk_format::BondKey, PubKeyID>>,
     finalizer_rewards: &mut HashMap<PubKeyID, u64>,
     chain_id: &[u8; 32],
     staking_action: &zcash_primitives::transaction::StakingAction,
@@ -2218,6 +2215,7 @@ pub fn update_chain_tip_with_bond(
                 amount,
                 target_finalizer,
                 transaction_location,
+                TxId::from(*transaction_hash),
             );
 
             // Insert as active bond
@@ -2251,15 +2249,12 @@ pub fn update_chain_tip_with_bond(
             chain_value_pools.set_staking_undelegated_amount(new_undelegated);
         }
         StakingActionKind::Withdraw => {
-            let (_bond, status) = bonds.get_mut(&bond_key)
+            let (_bond, status) = bonds.remove(&bond_key)
                 .expect("bond must exist in chain (should have been validated)");
-            let non_finalized_state::BondStatusInChain::Unbonding { unbonded_at } = *status else {
-                panic!("withdrawn bond should have been validated to be unbonding");
-            };
-            *status = non_finalized_state::BondStatusInChain::Withdrawn {
-                withdrawn_at: transaction_location,
-                unbonded_at: Some(unbonded_at),
-            };
+            assert!(
+                matches!(status, non_finalized_state::BondStatusInChain::Unbonding { .. }),
+                "withdrawn bond should have been validated to be unbonding"
+            );
         }
         StakingActionKind::Redelegate => {
             // Get the old target first (immutable borrow)
@@ -2278,12 +2273,6 @@ pub fn update_chain_tip_with_bond(
                 old_target,
                 "redelegate from_finalizer should have been validated against the bond's current target"
             );
-
-            // Record the pre-block target for this bond (only if not already recorded in this block)
-            // This allows us to restore the original target on revert
-            let redelegates_this_block = bond_redelegates.last_mut()
-                .expect("bond_redelegates should have been initialized for this block");
-            redelegates_this_block.entry(bond_key).or_insert(old_target);
 
             // Update only target_finalizer (not created_at or amount)
             let new_target = staking_action.target_finalizer(chain_id);
@@ -2304,7 +2293,7 @@ pub fn update_chain_tip_with_bond(
 
             let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                 .expect("bond amount should have been validated");
-            let bond = finalized_state::disk_format::Bond::new(amount, finalizer, transaction_location);
+            let bond = finalized_state::disk_format::Bond::new(amount, finalizer, transaction_location, TxId::from(*transaction_hash));
             let previous = bonds.insert(bond_key, (bond, non_finalized_state::BondStatusInChain::Active));
             assert!(
                 previous.is_none(),
@@ -2316,9 +2305,10 @@ pub fn update_chain_tip_with_bond(
     }
 
     if staking_action.spends().is_some() {
-        let (bond, _status) = bonds.get_mut(&bond_key)
-            .expect("a spent bond must exist in chain (should have been validated)");
-        bond.bond_txid = Some(TxId::from(*transaction_hash));
+        // A withdrawal removed its bond.
+        if let Some((bond, _status)) = bonds.get_mut(&bond_key) {
+            bond.bond_txid = TxId::from(*transaction_hash);
+        }
     }
 
     Ok(())
@@ -2337,39 +2327,25 @@ fn bond_info_response(
 ) -> BondInfoResponse {
     use finalized_state::disk_format::BondStatus;
     BondInfoResponse {
-        bond_txid: check::bond::bond_txid(&bond, chain, finalized_state),
+        bond_txid: bond.bond_txid,
         amount: bond.amount,
         status,
         last_action_height: match status {
-            BondStatus::Active | BondStatus::Burned => bond.created_at.height,
+            BondStatus::Active => bond.created_at.height,
             BondStatus::Unbonding { unbonded_at } => unbonded_at.height,
-            BondStatus::Withdrawn { withdrawn_at } => withdrawn_at.height,
         },
         target_finalizer: bond.target_finalizer,
         chain_finalized_height: match status {
             BondStatus::Unbonding { .. } => check::bond::chain_finalized_height(chain, finalized_state),
-            BondStatus::Active | BondStatus::Withdrawn { .. } | BondStatus::Burned => None,
+            BondStatus::Active => None,
         },
     }
 }
 
-pub fn burn_bonds(bonds: &mut HashMap<BondKey, (Bond, BondStatusInChain)>, burn_set: &BTreeSet<BondKey>) -> Vec<(BondKey, BondStatusInChain)> {
-    let mut reverts = Vec::new();
-    for bond_key in burn_set {
-        if let Some((_, status)) = bonds.get_mut(bond_key) {
-            // The slash analysis window is sized so that no bond in a burn set can withdraw
-            // before the activation block, on any calendar `StakingParameters::is_valid`
-            // accepts, so a withdrawn one means the window or the staking delays changed
-            // without it.
-            if matches!(status, non_finalized_state::BondStatusInChain::Withdrawn { .. }) {
-                tracing::error!("burning a withdrawn bond: {}", bond_key);
-                debug_assert!(false, "burning a withdrawn bond: {}", bond_key);
-            }
-            reverts.push((*bond_key, *status));
-            *status = non_finalized_state::BondStatusInChain::Burned;
-        }
-    }
-    reverts
+/// Removes every bond of `burn_set`, and returns each as it was, for [`BurnedValue`] and for a
+/// revert to put back.
+pub fn burn_bonds(bonds: &mut HashMap<BondKey, (Bond, BondStatusInChain)>, burn_set: &BTreeSet<BondKey>) -> Vec<(BondKey, (Bond, BondStatusInChain))> {
+    burn_set.iter().filter_map(|bond_key| bonds.remove_entry(bond_key)).collect()
 }
 
 /// Empties the reward bank of every slashed finalizer, so a slash burns the commission it

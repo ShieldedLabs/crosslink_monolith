@@ -20,8 +20,8 @@ ROSTER = f"BftRoster 4\nBlock {A} 1 {F}:19 {F}:1\n"
 ACTION = f"Action {A} {G} 1 1 {T} Create {K} - {F} 10 - unread true\n"
 TRACE = ("Staking 1\nRules 10 3 4 1 0 1 -\n"
          f"Begin {A} {G} 1 - 1:{T} - - 0:0:0\n" + ACTION
-         + f"Actions {A} 20 0 10 {K}:10:{F}:1:1:-:A {F}:0 10:0:0\n"
-         f"Issue {A} 10\nRewards {A} {K}:19:{F}:1:1:-:A {F}:1 19:0:1\n")
+         + f"Actions {A} 20 0 10 {K}:10:{F}:1:1:{T}:A {F}:0 10:0:0\n"
+         f"Issue {A} 10\nRewards {A} {K}:19:{F}:1:1:{T}:A {F}:1 19:0:1\n")
 
 
 class LedgerTests(unittest.TestCase):
@@ -94,9 +94,9 @@ class LedgerTests(unittest.TestCase):
         # its burned value to NSM. Its child begins after that move.
         writer = (WRITER + f"Commit {B} {A} - - | {B} {TAIL}\n"
                   + f"Commit {T} {B} - - | {T} {TAIL}\n")
-        active = f"{K}:10:{F}:1:1:-:A"
-        paid = f"{K}:19:{F}:1:1:-:A"
-        burned = f"{K}:19:{F}:1:1:-:B"
+        active = f"{K}:10:{F}:1:1:{T}:A"
+        paid = f"{K}:19:{F}:1:1:{T}:A"
+        burned = "-"
         begin = f"Begin {A} {G} 1 - 1:{T} - - 0:0:0\n"
         first = (f"Action {A} {G} 1 1 {T} Create {K} - {F} 10 - unread true\n"
                  f"Actions {A} 20 0 10 {active} {F}:0 10:0:0\n"
@@ -116,13 +116,13 @@ class LedgerTests(unittest.TestCase):
         for wrong in (block(T, B, burned, "1:0:0"),
                       block(T, B, burned, "0:0:1"),
                       block(T, B, paid, "0:0:0"),
-                      block(T, B, burned.replace(":19:", ":18:"), "0:0:0")):
+                      block(T, B, paid.replace(":19:", ":18:"), "0:0:0")):
             with self.subTest(wrong=wrong.splitlines()[0][-80:]), self.assertRaises(ValueError):
                 ledger_rows(Ledger(trace.replace(child, wrong), writer))
         # The slash probe must itself supply the exact burn; a child cannot
         # make up a missing transfer, metadata change or untouched bank.
         for wrong in (activation.replace(f"{F}:0", f"{F}:1"),
-                      activation.replace(f"{K}:19:", f"{K}:18:"),
+                      block(B, A, paid.replace(":19:", ":18:"), "19:0:1"),
                       activation.replace("19:0:1", "18:0:1")):
             with self.subTest(activation=wrong.splitlines()[0][-80:]), self.assertRaises(ValueError):
                 ledger_rows(Ledger(trace.replace(activation, wrong), writer))
@@ -130,7 +130,7 @@ class LedgerTests(unittest.TestCase):
     def test_slash_commit_requires_observed_unbonding_and_bank_values(self):
         original = Bond(7, F, 1, 1, T, "U2")
         parent = Balance({K: original}, {F: 5}, (0, 7, 5))
-        before = Balance({K: Bond(7, F, 1, 1, T, "B")}, {F: 0}, parent.pools)
+        before = Balance({}, {F: 0}, parent.pools)
         b = SimpleNamespace(hash=B, before=before, paid=Balance(before.bonds, before.banks, parent.pools))
         self.assertEqual(after_burn_pools(parent, b, {F}), (0, 0, 0))
         for wrong in (Balance(before.bonds, {}, parent.pools),

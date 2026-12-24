@@ -7090,8 +7090,6 @@ mod staking_signature {
         let at_last_action = TransactionLocation::from_index(Height(LAST_ACTION), 0);
         let active = BondStatus::Active;
         let unbonding = BondStatus::Unbonding { unbonded_at: at_last_action };
-        let withdrawn = BondStatus::Withdrawn { withdrawn_at: at_last_action };
-        let burned = BondStatus::Burned;
         let bond = |status| {
             Some(BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
@@ -7124,7 +7122,7 @@ mod staking_signature {
         assert!(check(Withdraw, 500, bond(unbonding), early).is_err());
         assert!(check(Withdraw, 499, bond(unbonding), ready).is_err());
         assert!(check(Withdraw, 500, bond(active), ready).is_err());
-        assert!(check(Withdraw, 500, bond(withdrawn), ready).is_err());
+        assert!(check(Withdraw, 500, None, ready).is_err());
 
         // Under a withdrawal finality rule a withdrawal also needs the chain to have finalized
         // the height the rule requires, and is held while it finalizes nothing.
@@ -7144,7 +7142,7 @@ mod staking_signature {
         assert!(redelegate(Some(TARGET), bond(active), early).is_ok());
         assert!(redelegate(Some(OTHER), bond(active), ready).is_err());
         assert!(redelegate(None, bond(active), ready).is_err());
-        assert!(redelegate(Some(TARGET), bond(burned), ready).is_err());
+        assert!(redelegate(Some(TARGET), None, ready).is_err());
 
         // A conversion must be covered by the finalizer's reward bank, and create a fresh bond.
         assert!(convert(500, 500, None).is_ok());

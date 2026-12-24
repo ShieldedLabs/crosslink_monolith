@@ -18,117 +18,49 @@ use crate::service::{
 
 /// Get a bond from the state (finalized + non-finalized).
 ///
-/// Searches the non-finalized state first, then falls back to finalized state.
-/// Returns the bond data and its status if found.
+/// A chain carries every live bond the finalized state holds, so a key it lacks names none, even
+/// while the finalized state still holds a bond the chain has withdrawn or burned. The finalized
+/// state answers only without a chain. Returns the bond data and its status if found.
 pub fn bond(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
 ) -> Option<(Bond, BondStatus)> {
-    // Check non-finalized state first
     if let Some(chain) = non_finalized_state {
-
-        if let Some((bond, status)) = chain.bonds.get(bond_key) {
-            return Some((*bond, BondStatus::from(*status)));
-        }
+        return chain.bonds.get(bond_key).map(|(bond, status)| (*bond, BondStatus::from(*status)));
     }
 
-    // Fall back to finalized state
-    let bond = finalized_state.bond(bond_key)?;
-    let status = finalized_state.bond_status(bond_key)?;
-    Some((bond, status))
+    finalized_state.bond_with_status(bond_key)
 }
 
-/// Check if a bond exists and is active in the state.
-///
-/// Searches both non-finalized and finalized state.
+/// Check if a bond exists and is active in the state, as [`bond`] reads it.
 #[allow(dead_code)]
 pub fn is_bond_active(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
 ) -> bool {
-    // Check non-finalized state first
-    if let Some(chain) = non_finalized_state {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        if let Some((_, status)) = chain.bonds.get(bond_key) {
-            return *status == BondStatusInChain::Active;
-        }
-    }
-
-    // Fall back to finalized state
-    finalized_state.is_bond_active(bond_key)
+    bond(finalized_state, non_finalized_state, bond_key).is_some_and(|(_bond, status)| status.is_active())
 }
 
-/// Check if a bond exists and is unbonding in the state.
-///
-/// Searches both non-finalized and finalized state.
+/// Check if a bond exists and is unbonding in the state, as [`bond`] reads it.
 #[allow(dead_code)]
 pub fn is_bond_unbonding(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
 ) -> bool {
-    // Check non-finalized state first
-    if let Some(chain) = non_finalized_state {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        if let Some((_, status)) = chain.bonds.get(bond_key) {
-            return matches!(status, BondStatusInChain::Unbonding { .. });
-        }
-    }
-
-    // Fall back to finalized state
-    finalized_state
-        .bond_status(bond_key)
-        .map(|status| status.is_unbonding())
-        .unwrap_or(false)
+    bond(finalized_state, non_finalized_state, bond_key).is_some_and(|(_bond, status)| status.is_unbonding())
 }
 
-/// Check if a bond exists and is withdrawn in the state.
-///
-/// Searches both non-finalized and finalized state.
-#[allow(dead_code)]
-pub fn is_bond_withdrawn(
-    finalized_state: &ZebraDb,
-    non_finalized_state: Option<&Chain>,
-    bond_key: &BondKey,
-) -> bool {
-    // Check non-finalized state first
-    if let Some(chain) = non_finalized_state {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        if let Some((_, status)) = chain.bonds.get(bond_key) {
-            return matches!(status, BondStatusInChain::Withdrawn { .. });
-        }
-    }
-
-    // Fall back to finalized state
-    finalized_state
-        .bond_status(bond_key)
-        .map(|status| status.is_withdrawn())
-        .unwrap_or(false)
-}
-
-/// Check if a bond exists in the state (in any status).
-///
-/// Searches both non-finalized and finalized state.
+/// Check if a live bond exists in the state (in any status), as [`bond`] reads it.
 #[allow(dead_code)]
 pub fn bond_exists(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
 ) -> bool {
-    // Check non-finalized state first
-    if let Some(chain) = non_finalized_state {
-        if chain.bonds.contains_key(bond_key) {
-            return true;
-        }
-    }
-
-    // Fall back to finalized state
-    finalized_state.bond(bond_key).is_some()
+    bond(finalized_state, non_finalized_state, bond_key).is_some()
 }
 
 /// Resolve each identity in `keys` to its [`FinalizerAddress`], in order.

@@ -106,7 +106,7 @@ pub(crate) type SpendingTransactionId = transaction::Hash;
 #[cfg(not(feature = "indexer"))]
 pub(crate) type SpendingTransactionId = ();
 
-/// The status of a bond in the non-finalized chain.
+/// The status of a live bond in the non-finalized chain.
 ///
 /// The bond's `created_at` always stays at its creation; the later actions are dated here.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -118,27 +118,14 @@ pub enum BondStatusInChain {
         /// The transaction location where unbonding began.
         unbonded_at: disk_format::TransactionLocation,
     },
-    /// Bond has been withdrawn (second transaction completed).
-    Withdrawn {
-        /// The transaction location where withdrawal occurred.
-        withdrawn_at: disk_format::TransactionLocation,
-        /// Where unbonding began, so a reverted withdrawal can restore it. `None` only for
-        /// bonds loaded already withdrawn from finalized state, which are never reverted.
-        unbonded_at: Option<disk_format::TransactionLocation>,
-    },
-    /// Bond was burned by a social slashing fork
-    Burned,
 }
 
-/// The status as the finalized state stores it, which keeps no unbonding location for a
-/// withdrawn bond.
+/// The status as the finalized state stores it.
 impl From<BondStatusInChain> for disk_format::BondStatus {
     fn from(status: BondStatusInChain) -> Self {
         match status {
             BondStatusInChain::Active => disk_format::BondStatus::Active,
             BondStatusInChain::Unbonding { unbonded_at } => disk_format::BondStatus::Unbonding { unbonded_at },
-            BondStatusInChain::Withdrawn { withdrawn_at, .. } => disk_format::BondStatus::Withdrawn { withdrawn_at },
-            BondStatusInChain::Burned => disk_format::BondStatus::Burned,
         }
     }
 }
@@ -146,8 +133,8 @@ impl From<BondStatusInChain> for disk_format::BondStatus {
 /// What a slashfork's slash burns took at its activation block, for a revert to restore.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlashBurnReverts {
-    /// Each burned bond's status before the burn.
-    pub bonds: Vec<(disk_format::BondKey, BondStatusInChain)>,
+    /// Each burned bond as it was before the burn.
+    pub bonds: Vec<(disk_format::BondKey, (disk_format::Bond, BondStatusInChain))>,
     /// Each emptied reward bank's balance before the burn.
     pub banks: Vec<(PubKeyID, u64)>,
 }
@@ -224,19 +211,14 @@ pub struct ChainInner {
     /// order, to restore on revert. Indexed by block position in the chain.
     pub(crate) last_conversion_reverts: Vec<Vec<(PubKeyID, Option<TxId>)>>,
 
-    /// Pre-block target finalizers for bonds that were redelegated at each block height.
+    /// The bond each staking action found under its bond key at each block height, in block order,
+    /// or `None` when no live bond had the key, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).
-    /// Stores the target finalizer BEFORE the redelegate, so we can restore it on revert.
-    pub(crate) bond_redelegates: Vec<HashMap<disk_format::BondKey, PubKeyID>>,
+    pub(crate) bond_reverts: Vec<Vec<(disk_format::BondKey, Option<(disk_format::Bond, BondStatusInChain)>)>>,
 
-    /// Pre-block txids of bonds an action spent at each block height.
+    /// The bonds burned at each block height, as they were before the burn, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).
-    /// Stores the stored bond txid BEFORE the block's first spend, so we can restore it on revert.
-    pub(crate) bond_txids: Vec<HashMap<disk_format::BondKey, Option<TxId>>>,
-
-    /// Pre-burn (key, status) per bond burned at each block height, to restore on revert.
-    /// Indexed by block position in the chain (0 = first non-finalized block).
-    pub(crate) bond_burns: Vec<Vec<(disk_format::BondKey, BondStatusInChain)>>,
+    pub(crate) bond_burns: Vec<Vec<(disk_format::BondKey, (disk_format::Bond, BondStatusInChain))>>,
 
     /// Prior balance per slashed finalizer's reward bank emptied at each block height, to
     /// add back on revert. Indexed by block position in the chain (0 = first non-finalized block).
@@ -419,8 +401,6 @@ impl Chain {
                 let chain_status = match status {
                     disk_format::BondStatus::Active => BondStatusInChain::Active,
                     disk_format::BondStatus::Unbonding { unbonded_at } => BondStatusInChain::Unbonding { unbonded_at },
-                    disk_format::BondStatus::Withdrawn { withdrawn_at } => BondStatusInChain::Withdrawn { withdrawn_at, unbonded_at: None },
-                    disk_format::BondStatus::Burned => BondStatusInChain::Burned,
                 };
                 (key, (bond, chain_status))
             })
@@ -440,8 +420,7 @@ impl Chain {
             hot_key_reverts: Vec::new(),
             last_conversions: HashMap::new(),
             last_conversion_reverts: Vec::new(),
-            bond_redelegates: Vec::new(),
-            bond_txids: Vec::new(),
+            bond_reverts: Vec::new(),
             bond_burns: Vec::new(),
             bank_burns: Vec::new(),
             sprout_anchors: MultiSet::new(),
@@ -596,22 +575,20 @@ impl Chain {
             self.last_conversion_reverts.remove(0);
         }
 
-        // Discard bond redelegates for this block (not needed for finalized state)
-        if !self.bond_redelegates.is_empty() {
-            self.bond_redelegates.remove(0);
-        }
-        if !self.bond_txids.is_empty() {
-            self.bond_txids.remove(0);
-        }
+        let bond_reverts = if !self.bond_reverts.is_empty() {
+            self.bond_reverts.remove(0)
+        } else {
+            Vec::new()
+        };
 
         let burned_value = match (self.bond_burns.first(), self.bank_burns.first()) {
-            (Some(bonds), Some(banks)) => self.burned_value(bonds, banks),
+            (Some(bonds), Some(banks)) => Self::burned_value(bonds, banks),
             _ => Default::default(),
         };
 
         // Extract burned bond keys BEFORE revert_chain_with discards them (the burn is now permanent on finalization)
         let bond_burns: Vec<BondKey> = if !self.bond_burns.is_empty() {
-            self.bond_burns.remove(0).into_iter().map(|(bond_key, _prev_status)| bond_key).collect()
+            self.bond_burns.remove(0).into_iter().map(|(bond_key, _bond)| bond_key).collect()
         } else {
             Vec::new()
         };
@@ -624,17 +601,17 @@ impl Chain {
         // Extract full bond amounts for bonds that will be unbonded in this block
         // (needed for finalized state pool accounting)
         use zcash_primitives::transaction::StakingActionKind;
-        let mut unbonding_amounts: Vec<(BondKey, u64)> = Vec::new();
-        for tx in block.block.transactions.iter() {
-            if let Some(staking_action) = tx.staking_action() {
-                if staking_action.kind() == StakingActionKind::Unbond {
-                    let bond_key = staking_action.bond_key();
-                    let (bond, _status) = self.bonds.get(&bond_key)
-                        .expect("bond must exist when unbonding");
-                    unbonding_amounts.push((bond_key, bond.amount.into()));
-                }
-            }
-        }
+        let bond_actions = block.block.transactions.iter()
+            .filter_map(|tx| tx.staking_action())
+            .filter(|staking_action| staking_action.is_bond_signed());
+        let unbonding_amounts: Vec<(BondKey, u64)> = bond_actions
+            .zip(bond_reverts)
+            .filter(|(staking_action, _)| staking_action.kind() == StakingActionKind::Unbond)
+            .map(|(_, (bond_key, before))| {
+                let (bond, _status) = before.expect("bond must exist when unbonding");
+                (bond_key, bond.amount.into())
+            })
+            .collect();
 
         // Update cumulative data members.
         self.revert_chain_with(block.as_ref(), RevertPosition::Root);
@@ -2399,7 +2376,7 @@ impl Chain {
     /// - Create: creates new bond
     /// - Unbond: looks up bond from self.bonds, updates status,
     ///   decreases staking_delegated pool, increases staking_undelegated pool
-    /// - Withdraw: looks up bond from self.bonds and updates status
+    /// - Withdraw: removes the bond from self.bonds
     fn update_chain_tip_with_bond(
         &mut self,
         staking_action: &zcash_primitives::transaction::StakingAction,
@@ -2407,7 +2384,7 @@ impl Chain {
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
         let chain_id = self.network().genesis_hash().0;
-        let ChainInner { chain_value_pools, bonds, bond_redelegates, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, last_conversions, last_conversion_reverts, .. } = &mut self.inner;
+        let ChainInner { chain_value_pools, bonds, bond_reverts, finalizer_rewards, hot_keys, hot_key_reverts, last_conversions, last_conversion_reverts, .. } = &mut self.inner;
         if let Some(certificate) = staking_action.hot_key_certificate() {
             // Unconditional: contextual validation has applied the version rule
             // (`check::check_hot_key_version`) to every block a chain is extended with.
@@ -2426,19 +2403,16 @@ impl Chain {
                 .expect("last_conversion_reverts should have been initialized for this block")
                 .push((finalizer, previous));
         }
-        if staking_action.spends().is_some() {
-            if let Some((bond, _status)) = bonds.get(&staking_action.bond_key()) {
-                bond_txids
-                    .last_mut()
-                    .expect("bond_txids should have been initialized for this block")
-                    .entry(staking_action.bond_key())
-                    .or_insert(bond.bond_txid);
-            }
+        if staking_action.is_bond_signed() {
+            let bond_key = staking_action.bond_key();
+            bond_reverts
+                .last_mut()
+                .expect("bond_reverts should have been initialized for this block")
+                .push((bond_key, bonds.get(&bond_key).copied()));
         }
         crate::service::update_chain_tip_with_bond(
             chain_value_pools,
             bonds,
-            bond_redelegates,
             finalizer_rewards,
             &chain_id,
             staking_action,
@@ -2447,75 +2421,27 @@ impl Chain {
         )
     }
 
-    /// Revert a bond operation when a block is removed from the chain.
-    ///
-    /// This reverses the state changes made by `update_chain_tip_with_bond`:
-    /// - Create: removes bond from bonds
-    /// - Unbond: changes status back from Unbonding to Active
-    /// - Withdraw: changes status back from Withdrawn to Unbonding
-    /// - Redelegate: handled at block level via bond_redelegates, not here
-    fn revert_bond(
-        &mut self,
-        staking_action: &zcash_primitives::transaction::StakingAction,
-        position: RevertPosition,
-    ) {
-        if position == RevertPosition::Root { return; }
-        use zcash_primitives::transaction::StakingActionKind;
-
-        let bond_key = staking_action.bond_key();
-
-        match staking_action.kind() {
-            StakingActionKind::Create => {
-                // Remove the bond that was created
-                assert!(
-                    self.bonds.remove(&bond_key).is_some(),
-                    "bond must be present if it was added to chain"
-                );
-            }
-            StakingActionKind::Unbond => {
-                // Change status back from Unbonding to Active
-                let (bond, status) = self.bonds.get_mut(&bond_key).expect(
-                    "bond must be present if unbonding was added to chain"
-                );
-                assert!(matches!(*status, BondStatusInChain::Unbonding { .. }),
-                    "bond should be unbonding if unbonding was added to chain");
-                *status = BondStatusInChain::Active;
-                let bond_amount = bond.amount;
-
-                // Revert pool balances: move value back from unbonded to bonded
+    /// Undoes the tip block's staking actions, last first: each bond key names again the bond its
+    /// action found, or none, and an unbonded bond's value moves back to the delegated pool. The
+    /// value other actions move reverts through their transactions' value balances.
+    fn revert_bonds(&mut self) {
+        let bond_reverts = self.bond_reverts.pop().expect("bond reverts must exist for tip block");
+        for (bond_key, before) in bond_reverts.into_iter().rev() {
+            let after = match before {
+                Some(before) => self.bonds.insert(bond_key, before),
+                None => self.bonds.remove(&bond_key),
+            };
+            if let (Some((bond, BondStatusInChain::Active)), Some((_, BondStatusInChain::Unbonding { .. }))) = (before, after) {
                 let current_delegated = self.chain_value_pools.staking_delegated_amount();
-                let new_delegated = (current_delegated + bond_amount)
+                let new_delegated = (current_delegated + bond.amount)
                     .expect("reverting unbonding should not overflow delegated pool");
                 self.chain_value_pools.set_staking_delegated_amount(new_delegated);
 
                 let current_undelegated = self.chain_value_pools.staking_undelegated_amount();
-                let new_undelegated = (current_undelegated - bond_amount)
+                let new_undelegated = (current_undelegated - bond.amount)
                     .expect("reverting unbonding should not underflow undelegated pool");
                 self.chain_value_pools.set_staking_undelegated_amount(new_undelegated);
             }
-            StakingActionKind::Withdraw => {
-                // Change status back from Withdrawn to Unbonding
-                let (_bond, status) = self.bonds.get_mut(&bond_key).expect(
-                    "bond must be present if withdrawal was added to chain"
-                );
-                let BondStatusInChain::Withdrawn { unbonded_at: Some(unbonded_at), .. } = *status else {
-                    panic!("bond should be withdrawn, with a known unbonding location, if withdrawal was added to chain");
-                };
-                *status = BondStatusInChain::Unbonding { unbonded_at };
-            }
-            StakingActionKind::ConvertFinalizerReward => {
-                // Remove the bond and refund the bank; pools revert through the
-                // transaction's value balance like every other tx.
-                assert!(
-                    self.bonds.remove(&bond_key).is_some(),
-                    "bond must be present if it was added to chain"
-                );
-                let chain_id = self.network().genesis_hash().0;
-                *self.finalizer_rewards.entry(staking_action.target_finalizer(&chain_id)).or_insert(0)
-                    += staking_action.amount_zats();
-            }
-            // Hot keys are restored at block level, via hot_key_reverts.
-            StakingActionKind::Redelegate | StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
         }
     }
 
@@ -2553,9 +2479,8 @@ impl Chain {
             .expect("work has already been validated");
         self.partial_cumulative_work += block_work;
 
-        // Initialize empty redelegates map for this block (will be populated if any redelegates occur)
-        self.bond_redelegates.push(HashMap::new());
-        self.bond_txids.push(HashMap::new());
+        // Each log holds one entry per block, so a block that changes nothing pushes an empty one.
+        self.bond_reverts.push(Vec::new());
         self.bond_burns.push(Vec::new());
         self.bank_burns.push(Vec::new());
         self.hot_key_reverts.push(Vec::new());
@@ -2770,16 +2695,13 @@ impl Chain {
         SlashBurnReverts { bonds, banks }
     }
 
-    /// The value of `bonds`, burned from the given statuses, and of the emptied `banks`. A burned
-    /// bond earns nothing, so its amount stays what it was when it burned.
-    fn burned_value(&self, bonds: &[(BondKey, BondStatusInChain)], banks: &[(PubKeyID, u64)]) -> crate::service::BurnedValue {
+    /// The value of the burned `bonds` and of the emptied `banks`, each as it was before the burn.
+    fn burned_value(bonds: &[(BondKey, (disk_format::Bond, BondStatusInChain))], banks: &[(PubKeyID, u64)]) -> crate::service::BurnedValue {
         let (mut delegated, mut undelegated) = (0u64, 0u64);
-        for (bond_key, prior_status) in bonds {
-            let amount = u64::from(self.bonds.get(bond_key).expect("a burned bond stays in the chain").0.amount);
-            match prior_status {
-                BondStatusInChain::Active => delegated += amount,
-                BondStatusInChain::Unbonding { .. } => undelegated += amount,
-                BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
+        for (_bond_key, (bond, status)) in bonds {
+            match status {
+                BondStatusInChain::Active => delegated += u64::from(bond.amount),
+                BondStatusInChain::Unbonding { .. } => undelegated += u64::from(bond.amount),
             }
         }
         let zats = |value: u64| Amount::try_from(value).expect("burned value was issued, so it is within the supply");
@@ -2793,7 +2715,7 @@ impl Chain {
     /// Files `reverts` under the activation block, which is the chain's tip, and moves the burned
     /// value to the NSM value balance.
     pub(crate) fn record_slash_burns(&mut self, reverts: SlashBurnReverts) {
-        let burned = self.burned_value(&reverts.bonds, &reverts.banks);
+        let burned = Self::burned_value(&reverts.bonds, &reverts.banks);
         burned.move_to_nsm(&mut self.inner.chain_value_pools);
         let pools = self.inner.chain_value_pools;
         let mut info = self.inner.block_info_by_height.last_entry().expect("the activation block was just pushed");
@@ -2922,7 +2844,7 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             // Block being finalized - rewards already extracted by pop_root, nothing to do here
         } else {
             // The burned value moved to the NSM value balance last, so it moves back first.
-            let burned = self.burned_value(
+            let burned = Self::burned_value(
                 self.bond_burns.last().expect("burns must exist for tip block"),
                 self.bank_burns.last().expect("bank burns must exist for tip block"),
             );
@@ -2977,28 +2899,13 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 self.chain_value_pools.set_finalizer_rewards_amount(reverted);
             }
 
-            // Revert bond redelegates - restore old target_finalizer values
-            let redelegates = self.bond_redelegates.pop().expect("redelegates must exist for tip block");
-            for (bond_key, old_target) in redelegates {
-                let (bond, _status) = self.bonds.get_mut(&bond_key)
-                    .expect("bond must exist if it was redelegated");
-                bond.target_finalizer = old_target;
-            }
+            self.revert_bonds();
 
-            // Revert bond txids - restore the stored bond txid from before the block's spends
-            let bond_txids = self.bond_txids.pop().expect("bond txids must exist for tip block");
-            for (bond_key, old_bond_txid) in bond_txids {
-                let (bond, _status) = self.bonds.get_mut(&bond_key)
-                    .expect("bond must exist if its txid was spent");
-                bond.bond_txid = old_bond_txid;
-            }
-
-            // Revert slash burns - restore each bond's pre-burn status
+            // Revert slash burns - put each burned bond back. The staking actions, undone above,
+            // came after the burn, so a key one of them reused names no bond here.
             let burns = self.bond_burns.pop().expect("burns must exist for tip block");
-            for (bond_key, prev_status) in burns {
-                if let Some((_bond, status)) = self.bonds.get_mut(&bond_key) {
-                    *status = prev_status;
-                }
+            for (bond_key, bond) in burns {
+                self.bonds.insert(bond_key, bond);
             }
 
             // Revert slash bank burns. The commission revert above already took this block's
@@ -3047,9 +2954,15 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             // reset the utxos this consumed
             self.remove_spent_outpoints(transaction);
 
-            // revert bonds if this transaction had a staking action
+            // refund the bank if this transaction converted finalizer rewards
             if let Some(staking_action) = transaction.staking_action() {
-                self.revert_bond(&staking_action, position);
+                if position == RevertPosition::Tip
+                    && staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerReward
+                {
+                    let chain_id = self.network().genesis_hash().0;
+                    *self.finalizer_rewards.entry(staking_action.target_finalizer(&chain_id)).or_insert(0)
+                        += staking_action.amount_zats();
+                }
             }
 
             // TODO: move this to the history tree UpdateWith.revert...()?
@@ -3237,53 +3150,6 @@ impl Chain {
     }
 }
 
-#[cfg(test)]
-mod bond_status_tests {
-    use zcash_primitives::transaction::StakingAction;
-
-    use super::*;
-    use zcash_primitives::bft::BondSignature;
-
-    #[test]
-    fn reverting_bond_actions_restores_their_locations() {
-        let key = BondKey([1; 32]);
-        let loc = |height| disk_format::TransactionLocation::from_usize(Height(height), 1);
-        let bond = disk_format::Bond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(100));
-        let mut pools = ValueBalance::<NonNegative>::zero();
-        pools.set_staking_delegated_amount(bond.amount);
-        let mut chain = Chain::new(
-            &Network::Mainnet,
-            Height(100),
-            NoteCommitmentTrees::default(),
-            Default::default(),
-            pools,
-            [(key, bond, disk_format::BondStatus::Active)],
-            std::iter::empty(),
-            std::iter::empty(),
-        );
-
-        let unbond = StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
-        let withdraw = StakingAction::Withdraw { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
-        let hash = transaction::Hash([0; 32]);
-        // The block that carries the actions restores the bond's txid, so it stays spent below.
-        chain.bond_txids.push(HashMap::new());
-        let spent = disk_format::Bond { bond_txid: Some(TxId::from(hash)), ..bond };
-
-        chain.update_chain_tip_with_bond(&unbond, &hash, loc(200)).unwrap();
-        chain.update_chain_tip_with_bond(&withdraw, &hash, loc(300)).unwrap();
-        assert_eq!(
-            chain.bonds[&key],
-            (spent, BondStatusInChain::Withdrawn { withdrawn_at: loc(300), unbonded_at: Some(loc(200)) })
-        );
-
-        chain.revert_bond(&withdraw, RevertPosition::Tip);
-        assert_eq!(chain.bonds[&key], (spent, BondStatusInChain::Unbonding { unbonded_at: loc(200) }));
-
-        chain.revert_bond(&unbond, RevertPosition::Tip);
-        assert_eq!(chain.bonds[&key], (spent, BondStatusInChain::Active));
-    }
-}
-
 /// Fuzzes the staking value pools against the bonds and banks they back.
 ///
 /// Each run seeds a chain with random bonds and banks, then pushes blocks, pops the tip and
@@ -3307,7 +3173,7 @@ mod staking_pool_fuzz {
     use crate::{
         arbitrary::Prepare,
         request::FinalizedBlock,
-        service::finalized_state::{DiskWriteBatch, FinalizedState, ZebraDb},
+        service::finalized_state::{DiskWriteBatch, FinalizedState},
         Config,
     };
 
@@ -3381,14 +3247,13 @@ mod staking_pool_fuzz {
     }
 
     /// The bonded, unbonded and finalizer reward totals the chain's bonds and banks account
-    /// for. A burned bond's value is in no staking pool.
+    /// for.
     fn backed_pools(chain: &Chain) -> (u64, u64, u64) {
         let (mut bonded, mut unbonded) = (0u64, 0u64);
         for (bond, status) in chain.bonds.values() {
             match status {
                 BondStatusInChain::Active => bonded += u64::from(bond.amount),
                 BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
-                BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
             }
         }
         (bonded, unbonded, chain.finalizer_rewards.values().sum())
@@ -3435,7 +3300,6 @@ mod staking_pool_fuzz {
 
     struct BlockContext<'a> {
         chain: &'a Chain,
-        db: &'a ZebraDb,
         finalizers: &'a [FinalizerAddress],
         keys: Vec<BondKey>,
         active: Vec<BondKey>,
@@ -3445,7 +3309,7 @@ mod staking_pool_fuzz {
     /// One staking action: usually one the chain should accept, sometimes one with a wrong
     /// amount, key, finalizer or bond txid.
     fn candidate(rng: &mut ChaCha20Rng, block: &BlockContext, in_block_txids: &HashMap<BondKey, TxId>) -> StakingAction {
-        let BlockContext { chain, db, finalizers, .. } = *block;
+        let BlockContext { chain, finalizers, .. } = *block;
         let finalizer = |rng: &mut ChaCha20Rng| -> FinalizerAddress {
             let address = *finalizers.choose(rng).expect("every run has a finalizer");
             if rng.random_ratio(1, 25) {
@@ -3464,9 +3328,7 @@ mod staking_pool_fuzz {
             from[rng.random_range(0..=limit)]
         };
         let spends = |rng: &mut ChaCha20Rng, key: BondKey| -> TxId {
-            let current = in_block_txids.get(&key).copied().or_else(|| {
-                chain.bonds.get(&key).map(|(bond, _status)| check::bond::bond_txid(bond, Some(chain), db))
-            });
+            let current = in_block_txids.get(&key).copied().or_else(|| chain.bonds.get(&key).map(|(bond, _status)| bond.bond_txid));
             match current {
                 Some(current) if !rng.random_ratio(1, 25) => current,
                 _ => TxId::from_bytes(random_key(rng).0),
@@ -3607,21 +3469,16 @@ mod staking_pool_fuzz {
                 };
                 let amount = log_uniform(&mut rng, 10u64.pow(13));
                 let target = finalizers.choose(&mut rng).expect("every run has a finalizer").identity(&network.genesis_hash().0);
-                let bond = disk_format::Bond {
-                    bond_txid: Some(TxId::from_bytes(random_key(&mut rng).0)),
-                    ..disk_format::Bond::new(zats(amount), target, past(&mut rng))
-                };
-                let status = match rng.random_range(0..10) {
+                let bond = disk_format::Bond::new(zats(amount), target, past(&mut rng), TxId::from_bytes(random_key(&mut rng).0));
+                let status = match rng.random_range(0..8) {
                     0..=4 => {
                         bonded += amount;
                         disk_format::BondStatus::Active
                     }
-                    5..=7 => {
+                    _ => {
                         unbonded += amount;
                         disk_format::BondStatus::Unbonding { unbonded_at: past(&mut rng) }
                     }
-                    8 => disk_format::BondStatus::Withdrawn { withdrawn_at: past(&mut rng) },
-                    _ => disk_format::BondStatus::Burned,
                 };
                 bonds.push((key, bond, status));
             }
@@ -3726,12 +3583,10 @@ mod staking_pool_fuzz {
                     let mut burns = SlashBurnReverts::default();
                     if rng.random_ratio(1, 25) {
                         let chance = rng.random_range(0.02..0.5);
-                        let burn_set: BTreeSet<BondKey> = bonds_by_age(&chain, |status| {
-                            matches!(status, BondStatusInChain::Active | BondStatusInChain::Unbonding { .. })
-                        })
-                        .into_iter()
-                        .filter(|_| rng.random_bool(chance))
-                        .collect();
+                        let burn_set: BTreeSet<BondKey> = bonds_by_age(&chain, |_| true)
+                            .into_iter()
+                            .filter(|_| rng.random_bool(chance))
+                            .collect();
                         burns.bonds = crate::service::burn_bonds(&mut chain.inner.bonds, &burn_set);
                         let slashed: Vec<PubKeyID> = finalizers
                             .iter()
@@ -3745,7 +3600,6 @@ mod staking_pool_fuzz {
 
                     let block_context = BlockContext {
                         chain: &chain,
-                        db,
                         finalizers: &finalizers,
                         keys: bonds_by_age(&chain, |_| true),
                         active: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Active)),

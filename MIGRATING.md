@@ -353,11 +353,11 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 38 (`38.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 39 (`39.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
 | New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v38`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v39`) and names.
 
 The database can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
 

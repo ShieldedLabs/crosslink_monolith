@@ -5555,7 +5555,7 @@ pub struct GetBondInfoResponse {
     /// The bond amount in zatoshis.
     #[getter(copy)]
     amount: u64,
-    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
+    /// The bond status: 0 = Active, 1 = Unbonding.
     #[getter(copy)]
     status: u8,
     /// The block height of the last staking action on this bond.

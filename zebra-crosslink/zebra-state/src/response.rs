@@ -816,7 +816,7 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::BondInfo`] and [`ReadRequest::BondInfoForBlock`] with bond
     /// value and status.
     ///
-    /// Returns `None` if the bond does not exist.
+    /// Returns `None` if no live bond has the key.
     BondInfo(Option<BondInfoResponse>),
 
     /// Response to [`ReadRequest::FinalizerRewardBalance`]: unconverted commission, in zatoshis.
@@ -880,7 +880,7 @@ pub struct BondInfoResponse {
     /// last action that spent the bond, or of the transaction that created it if none has.
     pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
-    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for a bond in any other status.
+    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for an active bond.
     pub chain_finalized_height: Option<block::Height>,
 }
 

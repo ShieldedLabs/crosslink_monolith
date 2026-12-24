@@ -57,7 +57,7 @@ class Bond:
     target: str
     created: int
     index: int
-    spent: str
+    tx: str
     status: str
 
 
@@ -71,13 +71,11 @@ class Balance:
     def parse(cls, fields):
         entries, amounts, pools = fields
         bonds, banks = {}, {}
-        for key, value, target, created, index, spent, status in items(entries):
-            if key in bonds or not re.fullmatch(r"A|B|[UW][1-9][0-9]*", status):
+        for key, value, target, created, index, tx, status in items(entries):
+            if key in bonds or not re.fullmatch(r"A|U[1-9][0-9]*", status):
                 raise ValueError("duplicate bond or invalid bond state")
-            if spent != "-":
-                identity(spent)
             bonds[identity(key)] = Bond(number(value, 64), identity(target), number(created),
-                                        number(index), spent, status)
+                                        number(index), identity(tx), status)
         for key, value in items(amounts):
             if key in banks:
                 raise ValueError("repeated bank")

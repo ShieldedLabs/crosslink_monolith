@@ -51,7 +51,7 @@ use crate::{
 // No `Default`: a defaulted `slash_analysis_window` of 0 would silently empty every slash window.
 #[derive(Clone, Debug)]
 pub struct StakingReplay {
-    /// Every bond ever created, with its current amount and status.
+    /// Every live bond, with its current amount and status.
     pub bonds: HashMap<BondKey, (Bond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
@@ -72,8 +72,8 @@ pub struct StakingReplay {
 pub struct SlashBurns {
     /// The finalizers the slashfork terminated.
     pub finalizers: BTreeSet<PubKeyID>,
-    /// The bonds burned for delegating to one of them inside the slash window.
-    pub burned: BTreeSet<BondKey>,
+    /// The bonds burned for delegating to one of them inside the slash window, as they were.
+    pub burned: Vec<(BondKey, (Bond, BondStatusInChain))>,
     /// Their reward banks the slash emptied, with the balance each held.
     pub banks: Vec<(PubKeyID, u64)>,
 }
@@ -147,8 +147,6 @@ impl StakingReplay {
         // enough balance that the debit cannot fail and abort the replay.
         let mut pools: ValueBalance<NonNegative> = ValueBalance::zero();
         pools.set_staking_delegated_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
-        // Redelegates are recorded only so a reorg can revert them, and a replay never reverts.
-        let mut redelegates = vec![HashMap::new()];
 
         // As the commit paths do: a certificate takes effect only above the version in force.
         if let Some(certificate) = staking_action.hot_key_certificate() {
@@ -165,7 +163,6 @@ impl StakingReplay {
         update_chain_tip_with_bond(
             &mut pools,
             &mut self.bonds,
-            &mut redelegates,
             &mut self.finalizer_rewards,
             &self.chain_id,
             staking_action,
@@ -221,8 +218,8 @@ impl StakingReplay {
         if finalizers.is_empty() {
             return None;
         }
-        let burned = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
-        burn_bonds(&mut self.bonds, &burned);
+        let burn_set = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
+        let burned = burn_bonds(&mut self.bonds, &burn_set);
         let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
         Some(SlashBurns { finalizers, burned, banks })
     }
