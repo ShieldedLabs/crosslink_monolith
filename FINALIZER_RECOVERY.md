@@ -15,13 +15,19 @@ The WAL is a file in the seed's directory, `tenderlink.wal`. It is not secret, b
 to the key: deleting or rebuilding the state, as a resync does, keeps it, and the node refuses to
 open it for any other key.
 
+A node that starts with slash fork rules other than the ones its records were signed under moves
+those records out of the WAL into `tenderlink.aside`, in the same directory. That file belongs to
+the key as the WAL does: it is how the node knows to sign nothing at those heights if the rules
+are ever changed back.
+
 - Stop the old node before you start another with its seed. The seed's lock refuses a second
   node on the same machine; nothing can refuse one on another machine.
-- To move a node, move its seed and `tenderlink.wal` together, and never start the old one
-  again.
+- To move a node, move its seed, `tenderlink.wal` and, where there is one, `tenderlink.aside`
+  together, and never start the old one again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
   [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its WAL in place.
-- Never delete `tenderlink.wal` to make a node sign: that is how a key signs a height twice.
+- Never delete `tenderlink.wal` or `tenderlink.aside` to make a node sign, and never put back an
+  older copy of either: that is how a key signs a height twice.
 
 ## The node lost chain data but kept its WAL
 
