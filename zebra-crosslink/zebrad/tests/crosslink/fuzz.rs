@@ -2399,6 +2399,28 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     f.tf.write_to_bytes()
 }
 
+/// Every life of a restarting scene runs the input its driver ran. Here each life builds the
+/// scene mined to its own address, so a life that ran the input it built would expect a tip the
+/// life before it never made.
+#[test]
+fn crosslink_fuzz_every_life_runs_the_drivers_input() {
+    set_test_name(function_name!());
+    let mut c = Choices::from_seed(0, 4096);
+    let mut g = FuzzGen::new(&HARNESS_PARAMETERS);
+    if let Some(dir) = zebrad::crosslink::test_format::test_life_dir() {
+        // u32 to u8: a life counts at most the one restart below.
+        let life = zebrad::crosslink::test_format::read_life_carry(&dir).restarts as u8;
+        g.miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([0x40 | life; 20]));
+    }
+    for _ in 0..2 {
+        move_extend(&mut g, &mut c);
+    }
+    g.tf.push_instr_restart(false);
+    g.expect_tip();
+    move_extend(&mut g, &mut c);
+    test_bytes(g.tf.write_to_bytes());
+}
+
 /// One engine input, drawn from the seed like the directed scenarios: whatever order a round's
 /// messages arrive in, a proposal and a quorum of precommits decide the height.
 #[test]
@@ -3429,7 +3451,11 @@ fn directed_choices() -> Choices {
         Ok(seed) => seed.parse().expect("CROSSLINK_FUZZ_SEED is a number"),
         Err(_) => std::collections::hash_map::RandomState::new().build_hasher().finish(),
     };
-    let _ = writeln!(std::io::stderr(), "fuzz seed {seed}: set CROSSLINK_FUZZ_SEED={seed} to run this again");
+    // A life after a RESTART runs its driver's input and discards this one, so only the driver's
+    // seed replays the test.
+    if zebrad::crosslink::test_format::test_life_dir().is_none() {
+        let _ = writeln!(std::io::stderr(), "fuzz seed {seed}: set CROSSLINK_FUZZ_SEED={seed} to run this again");
+    }
     Choices::from_seed(seed, 4096)
 }
 

@@ -80,11 +80,23 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
     {
         // Consensus parameters are fixed when the network is built, so they are read from the test
         // file here, before the node boots.
-        let bytes = {
-            let path = zebrad::crosslink::TEST_INSTR_PATH.lock().unwrap().clone();
-            match path {
-                Some(path) => std::fs::read(path).unwrap_or_default(),
-                None => zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap().clone(),
+        let bytes = match zebrad::crosslink::test_format::test_life_dir() {
+            // A life runs the input its driver ran, not the one the test function built again:
+            // a generator draws a fresh seed in each process, and its input would resume at the
+            // driver's instruction on the driver's state.
+            Some(dir) => {
+                let path = dir.join(zebrad::crosslink::test_format::TEST_LIFE_INPUT_FILE);
+                let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{} reads: {err}", path.display()));
+                *zebrad::crosslink::TEST_INSTR_PATH.lock().unwrap() = None;
+                *zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap() = bytes.clone();
+                bytes
+            }
+            None => {
+                let path = zebrad::crosslink::TEST_INSTR_PATH.lock().unwrap().clone();
+                match path {
+                    Some(path) => std::fs::read(path).unwrap_or_default(),
+                    None => zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap().clone(),
+                }
             }
         };
         if zebrad::crosslink::test_format::bytes_restart(&bytes) && zebrad::crosslink::test_format::test_life_dir().is_none() {
@@ -225,6 +237,8 @@ fn run_lives(bytes: &[u8]) -> ! {
         std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()))
     });
     std::fs::create_dir_all(&dir).expect("the lives directory creates");
+    let input = dir.join(zebrad::crosslink::test_format::TEST_LIFE_INPUT_FILE);
+    std::fs::write(&input, bytes).unwrap_or_else(|err| panic!("{} writes: {err}", input.display()));
     let exe = std::env::current_exe().expect("the test binary path");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let coverage = std::env::var_os("CROSSLINK_FUZZ_COVERAGE").map(PathBuf::from);

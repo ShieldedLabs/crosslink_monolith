@@ -4495,6 +4495,10 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
 /// and what one life hands the next.
 pub const TEST_LIFE_DIR_ENV: &str = "CROSSLINK_TEST_LIFE_DIR";
 
+/// The file in a restarting test's directory that holds the input its driver runs, which every
+/// life runs in turn.
+pub const TEST_LIFE_INPUT_FILE: &str = "input.zeccltf";
+
 /// The exit code of a life that ended at a RESTART by exiting.
 pub const RESTART_EXIT_CODE: i32 = 75;
 
