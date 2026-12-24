@@ -70,4 +70,22 @@ handshake packet and an authenticated session are distinct events. Thus this fin
 establish the NET-S001 packet deadline, a session guarantee, inbound diversity
 or progress under ongoing ordinary arrivals.
 
+`SeedPressure.tla` tests a separate, larger synthetic schedule: four **unit**
+slots at each independent stage, a seed record of size two, and ordinary
+records of sizes one or two, in the finite initial sequences defined in the
+module. `PressureReserved.cfg` initially leaves two units free at each stage.
+`PressureBorrowRecall.cfg` starts with each stage full of whole ordinary
+records; every full-stage decision recalls **one tail record** without taking
+the ordinary class below one unit. With no new
+arrivals, no failure and one completed capacity decision per opportunity,
+TLC checks outbound seed placement within six opportunities and service of
+one retained ordinary pending record by the seventh. Reclaiming two size-one
+records at each stage can use all six, as `PressureRecallFive.cfg` witnesses.
+The no-recall and no-reservation controls fail the six-opportunity property.
+These are conditional alternatives, not an agreed class-minimum, borrowing
+or eviction rule. The ordinary service turn is explicitly scheduled *after*
+seed admission: this model does not bound ordinary service during pressure.
+It does not model total connection accounting, concurrent replenishment,
+per-key rotation, an inbound class, actual byte sizes or a transport session.
+
 Run `python3 -B formal/consensus/admission/check.py` from the repository root.

@@ -31,6 +31,14 @@ def main():
         expect(tlc(capacity, HERE / f"Seed{name}.cfg"),
                f"seed capacity {name}", violation=violation)
 
+    pressure = HERE / "SeedPressure.tla"
+    for name, violation in (("Reserved", None), ("BorrowRecall", None),
+                            ("BorrowNoRecall", "SeedWithinSix"),
+                            ("Unreserved", "SeedWithinSix"),
+                            ("RecallFive", "SeedWithinFive")):
+        expect(tlc(pressure, HERE / f"Pressure{name}.cfg"),
+               f"variable-size pressure {name}", violation=violation)
+
 
 if __name__ == "__main__":
     main()
