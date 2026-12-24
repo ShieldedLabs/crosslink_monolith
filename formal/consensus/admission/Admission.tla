@@ -8,8 +8,9 @@ EXTENDS Naturals
 \* opportunity for the honest source, not behavior proved of the Rust node.
 \* The STP receive ring precedes both Rust inboxes. Its default 4096 slots can
 \* drop the honest packet before the transport/runtime priority rules run.
-\* Thus ReserveHonest includes eventual STP ring admission or a later retry
-\* that passes the ring, as well as admission through the two Rust inboxes.
+\* ReserveHonest is the strong premise that every modeled honest offer passes
+\* the STP ring and both Rust inboxes. A weaker, eventually recurring ring
+\* opportunity is not established by this model or the current Rust checks.
 CONSTANT ReserveHonest
 ASSUME ReserveHonest \in BOOLEAN
 VARIABLES phase, queued, served, beat

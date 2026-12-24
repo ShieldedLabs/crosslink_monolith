@@ -4419,8 +4419,8 @@ limitation = """
 A Rust test covers round-robin peer/class service with a saturated fixed peer set and one
 processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
 that fair service cannot save an honest status repeatedly dropped at admission when busy
-same-class records arrive first. The positive TLA case assumes an honest admission
-opportunity. A default-budget runtime regression and a scaled transport-inbox regression
+same-class records arrive first. The positive TLA case assumes the honest offer is admitted
+on every modeled cycle. A default-budget runtime regression and a scaled transport-inbox regression
 check one such opportunity: a current-roster authenticated finalizer with no queued
 message can reclaim one control tail from an unauthenticated session for a status. A stale
 session, malformed status, or next-roster-only peer does not get transport priority. The
