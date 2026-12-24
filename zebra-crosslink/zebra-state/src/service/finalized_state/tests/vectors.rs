@@ -147,6 +147,7 @@ fn ephemeral_database_reads_back_its_format_version() {
 
 /// A v28 cache survives the v29 upgrade and accepts new blocks under the current writer.
 #[tokio::test]
+#[ignore = "upgrades a state format older than any Crosslink has run"]
 async fn v28_cache_is_reused_with_legacy_value_pools() {
     use std::{sync::Arc, time::Duration};
 

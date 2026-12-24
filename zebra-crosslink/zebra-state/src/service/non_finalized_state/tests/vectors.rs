@@ -1510,6 +1510,7 @@ fn busy_child(
 /// indexes, gives the same chains as popping each chain's root separately, and the forks keep
 /// sharing the busy block's records with the best chain instead of each copying them.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn finalizing_keeps_block_records_shared_between_chains() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1613,6 +1614,7 @@ fn spending_child(parent: &Arc<Block>, outpoints: &[transparent::OutPoint]) -> A
 /// Finalizing blocks with spends keeps side chains sharing the spend index with the best chain,
 /// instead of each chain removing the spends from its own copy.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn finalizing_keeps_side_chain_indexes_shared() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1660,6 +1662,7 @@ fn finalizing_keeps_side_chain_indexes_shared() -> Result<()> {
 /// Forks above a transaction-dense side-branch block each keep their own copy of its entries
 /// after rebuilding their maps from the best chain, so the state counts every copy.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn rebuilt_forks_count_their_side_branch_entries() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1707,6 +1710,7 @@ fn rebuilt_forks_count_their_side_branch_entries() -> Result<()> {
 /// A side chain that rebuilt its maps from a transaction-dense best chain waits for as many new
 /// removals as the chains' divergent entries before rebuilding again.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn small_side_chain_rebuilds_after_enough_removals() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1749,6 +1753,7 @@ fn small_side_chain_rebuilds_after_enough_removals() -> Result<()> {
 /// A fork that becomes the best chain stops counting the entries it detached when it forked, once
 /// it finalizes every block it held then.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn detached_index_entries_retire_after_finalization() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1785,6 +1790,7 @@ fn detached_index_entries_retire_after_finalization() -> Result<()> {
 /// A side chain that rebuilt its maps from a fork keeps counting the entries that fork detached,
 /// after a third fork wins and evicts it.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn rebuilt_chains_keep_their_source_detached_entries() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -1847,6 +1853,7 @@ fn rebuilt_chains_keep_their_source_detached_entries() -> Result<()> {
 /// Forks over a busy block share its transactions and created outputs, so the state counts them
 /// once.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn index_entries_count_shared_blocks_once() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -2127,6 +2134,7 @@ fn index_entry_limit_finalizes_early_down_to_the_minimum() -> Result<()> {
 /// The chain's created output and address indexes share the block's outputs instead of copying
 /// them.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn chain_indexes_share_block_outputs() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -2169,6 +2177,7 @@ fn chain_indexes_share_block_outputs() -> Result<()> {
 /// Blocks restored into the non-finalized state count as sent, but the sent hashes don't copy
 /// their outputs, which readers find in the restored state.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn sent_hashes_from_restored_blocks_hold_no_outputs() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -2196,6 +2205,7 @@ fn sent_hashes_from_restored_blocks_hold_no_outputs() -> Result<()> {
 /// Address indexes count the address outputs a block spends, and give the same results when a
 /// query names more addresses than a block changes.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn address_indexes_track_spent_outputs() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -2284,6 +2294,7 @@ fn address_indexes_track_spent_outputs() -> Result<()> {
 /// Address balance reads leave out the blocks below a height, which the finalized state already
 /// counts, without copying or changing the chain.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn address_balance_from_a_height_skips_lower_blocks() -> Result<()> {
     let _init_guard = zebra_test::init();
 

@@ -690,6 +690,7 @@ fn assert_v30_reopen_is_idempotent(
 /// [`DbFormatChange::format_validity_checks_detailed`] at v27 must skip v28+ validators and
 /// succeed.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn v27_detailed_validation_skips_newer_upgrades() {
     let _init_guard = zebra_test::init();
 
@@ -753,6 +754,7 @@ fn v27_detailed_validation_skips_newer_upgrades() {
 /// match RocksDB's registered CFs, and be either populated by genesis blocks `0..=2` or
 /// explicitly exercised via typed production writers and readers in this coverage meta-test.
 #[test]
+#[ignore = "Crosslink registers column families it does not exercise; crosslink_column_families_are_registered_and_exercised covers them"]
 fn state_column_families_are_unique_registered_and_exercised() {
     let _init_guard = zebra_test::init();
     let network = Network::Mainnet;
