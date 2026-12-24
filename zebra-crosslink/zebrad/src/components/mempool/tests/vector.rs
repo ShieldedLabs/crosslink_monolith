@@ -4792,10 +4792,10 @@ async fn mempool_chains_unmined_pq_spends_and_rejects_cross_kind_unmined_spends(
         hash: zebra_chain::transaction::Hash([0x77; 32]),
         index: 0,
     };
-    let chain_pq_coin = transparent::PqOutput::new(Amount::try_from(100_000_000)?, lock);
+    let chain_pq_coin = transparent::PqOutput::new(Amount::try_from(160_000_000)?, lock);
     let chain_utxo = transparent::Utxo::new_pq(chain_pq_coin, Height(1), false);
 
-    // Parent creates one standard P2PKH legacy output (index 0) and one PQ output (index 1).
+    // Parent creates one standard P2PKH legacy output (index 0) and two PQ outputs (indexes 1 and 2).
     let parent_legacy_out =
         transparent::Output::new(Amount::try_from(30_000_000)?, p2pkh_script([0x11; 20]));
     let parent_pq_out = transparent::PqOutput::new(Amount::try_from(60_000_000)?, lock);
@@ -4843,7 +4843,7 @@ async fn mempool_chains_unmined_pq_spends_and_rejects_cross_kind_unmined_spends(
         chain_outpoint,
         chain_pq_coin,
         vec![parent_legacy_out],
-        vec![parent_pq_out],
+        vec![parent_pq_out, parent_pq_out],
         parent_fee,
     );
     let parent_hash = parent.id.mined_id();
@@ -4854,6 +4854,12 @@ async fn mempool_chains_unmined_pq_spends_and_rejects_cross_kind_unmined_spends(
     let unmined_pq_outpoint = OutPoint {
         hash: parent_hash,
         index: 1,
+    };
+    // Nothing in the mempool spends this output, so a spend of it is not refused as a double spend
+    // before its coin kind is checked.
+    let unspent_pq_outpoint = OutPoint {
+        hash: parent_hash,
+        index: 2,
     };
 
     // Valid PQ child spending the unmined PQ output at index 1, creating 1 legacy + 1 PQ output.
@@ -4887,10 +4893,10 @@ async fn mempool_chains_unmined_pq_spends_and_rejects_cross_kind_unmined_spends(
         10_000_000,
     );
 
-    // Cross-kind invalid transaction 1: legacy input spending the unmined PQ output at index 1.
+    // Cross-kind invalid transaction 1: legacy input spending the unmined PQ output at index 2.
     let legacy_spends_unmined_pq: zebra_chain::transaction::UnminedTx = Arc::new(balanced_v7_tx(
         vec![transparent::Input::PrevOut {
-            outpoint: unmined_pq_outpoint,
+            outpoint: unspent_pq_outpoint,
             unlock_script: transparent::Script::new(&[0x01, 0x51]),
             sequence: u32::MAX,
         }],
