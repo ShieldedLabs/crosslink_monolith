@@ -76,7 +76,15 @@ it must not become a protocol requirement merely because the current engine emit
   must match the public snapshots. The second exchange must retain the session
   and offer one independently decoded status with the expected sequence, height,
   round, step and persisted config. It compares ordered outgoing bytes and complete
-  installed images on a repeated script. No packet is serviced by STP.
+  installed images on a repeated script. A 999 ms control leaves progress buffered;
+  at 1,000 ms, the real due checkpoint attempts a changed image before receiving the queued
+  HELLO. The synthetic backend then reports a single replacement error either
+  while retaining the old image or after installing the new one. Both halt the
+  runtime without a second access, outgoing handoff, retry or status publication.
+  Each failed attempt's bytes match the same attempt in an independent successful
+  run; reopening the physical backend yields the old or new bytes respectively.
+  This checks that one write cut, not recovery, later signing or all crash cuts.
+  No packet is serviced by STP.
 - `tenderlink/tests/p108_runtime_replay.rs` drives **production `runtime::run`** for
   three bounded passes with a single synthetic roster member and no peers or seeds.
   A test driver waits for the end of each real pass before waking the next; the
@@ -135,7 +143,7 @@ Cargo dependencies must already be available for an offline run.
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib refinement_pilot -- --nocapture
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery
 cargo test --offline --manifest-path tenderlink/Cargo.toml --test p108_runtime_replay
-cargo test --offline --manifest-path tenderlink/Cargo.toml --lib one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass
+cargo test --offline --manifest-path tenderlink/Cargo.toml --lib engine::runtime::p108_pass_replay
 python3 -B formal/consensus/p108_pilot/check_models.py
 python3 -B formal/consensus/p108_pilot/check_replay.py
 python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'

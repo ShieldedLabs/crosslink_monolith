@@ -5,11 +5,19 @@ use super::*;
 use ed25519_zebra::SigningKey;
 use std::sync::Mutex;
 
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    RetainOld,
+    InstallNew,
+}
+
 #[derive(Clone)]
 struct Disk {
     size: usize,
     image: Arc<Mutex<Option<Vec<u8>>>>,
     writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    attempts: Arc<Mutex<Vec<Vec<u8>>>>,
+    fail_next: Arc<Mutex<Option<Failure>>>,
 }
 impl AtomicBlockStore for Disk {
     fn block_size(&self) -> usize {
@@ -26,9 +34,17 @@ impl AtomicBlockStore for Disk {
     }
     fn replace(&mut self, bytes: &[u8]) -> super::super::Result<()> {
         assert_eq!(bytes.len(), self.size);
-        *self.image.lock().unwrap() = Some(bytes.to_vec());
-        self.writes.lock().unwrap().push(bytes.to_vec());
-        Ok(())
+        self.attempts.lock().unwrap().push(bytes.to_vec());
+        let failure = self.fail_next.lock().unwrap().take();
+        if !matches!(failure, Some(Failure::RetainOld)) {
+            *self.image.lock().unwrap() = Some(bytes.to_vec());
+            self.writes.lock().unwrap().push(bytes.to_vec());
+        }
+        if failure.is_some() {
+            Err(Error::Storage)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -42,12 +58,17 @@ struct Result {
     outbound: Vec<Vec<Vec<u8>>>,
     statuses: Vec<wire::WireStatus>,
     persisted_config: Id,
+    error: String,
+    before: Vec<u8>,
+    writes_before: usize,
+    attempts: Vec<Vec<u8>>,
+    reopened: Vec<u8>,
     received: u64,
     processed: u64,
     rejected: u64,
 }
 
-async fn scripted() -> Result {
+async fn scripted(failure: Option<Failure>, pass_times: [u64; 2]) -> Result {
     let (mut config, key) = super::tests::fixture();
     config.poll_interval = Duration::from_millis(1);
     config.metrics = Some(Arc::new(RuntimeMetrics::default()));
@@ -60,7 +81,10 @@ async fn scripted() -> Result {
         size: durable::image_size(limits).unwrap(),
         image: Arc::new(Mutex::new(None)),
         writes: Arc::new(Mutex::new(Vec::new())),
+        attempts: Arc::new(Mutex::new(Vec::new())),
+        fail_next: Arc::new(Mutex::new(None)),
     };
+    let first_image = Arc::new(Mutex::new(None));
     let address = super::tests::address(40_001);
     let connection = address.connection_key();
     let handshake = [7; 64];
@@ -70,7 +94,7 @@ async fn scripted() -> Result {
     let script = Arc::new(Mutex::new(PassReplay {
         // At the first status deadline; the HELLO is consumed before the
         // second pass offers a status to that authenticated peer.
-        times: VecDeque::from([0, 100]),
+        times: VecDeque::from(pass_times),
         pulls: VecDeque::from([
             NetworkThreadPull {
                 current_connections: vec![(address.clone(), handshake)],
@@ -106,6 +130,7 @@ async fn scripted() -> Result {
             let script = script.clone();
             let disk = disk.clone();
             let metrics = metrics.clone();
+            let first_image = first_image.clone();
             move |snapshot, _| {
                 // Check the independently installed image *before* observing
                 // the successor state, rather than comparing Engine to itself.
@@ -115,6 +140,19 @@ async fn scripted() -> Result {
                     (d.height, d.round, d.step),
                     (snapshot.height, snapshot.round, snapshot.step)
                 );
+                if first_image.lock().unwrap().is_none() {
+                    let old = disk
+                        .image
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .expect("old installed image");
+                    let prior_writes = disk.writes.lock().unwrap().len();
+                    *first_image.lock().unwrap() = Some((old, prior_writes));
+                    // After the first checkpoint, arm precisely the next
+                    // physical replace. A clean first exchange must not use it.
+                    *disk.fail_next.lock().unwrap() = failure;
+                }
                 let counts = metrics.snapshot();
                 access.lock().unwrap().push((
                     snapshot.height.0,
@@ -132,13 +170,24 @@ async fn scripted() -> Result {
         .await
         .expect("two complete runtime passes")
         .expect_err("script must terminate on exhaustion");
-    assert_eq!(error.to_string(), "test pass script exhausted");
+    let error = error.to_string();
     let script = script.lock().unwrap();
-    assert!(script.times.is_empty() && script.pulls.is_empty());
-    let outbound: Vec<Vec<Vec<u8>>> = script.pushes.iter().map(|push| {
-        push.send_unreliable.iter().map(|(_, bytes)| bytes.clone()).collect()
-    }).collect();
-    let statuses = script.pushes.iter().flat_map(|push| push.send_unreliable.iter())
+    assert!(script.times.is_empty());
+    assert_eq!(script.pulls.len(), usize::from(failure.is_some()));
+    let outbound: Vec<Vec<Vec<u8>>> = script
+        .pushes
+        .iter()
+        .map(|push| {
+            push.send_unreliable
+                .iter()
+                .map(|(_, bytes)| bytes.clone())
+                .collect()
+        })
+        .collect();
+    let statuses = script
+        .pushes
+        .iter()
+        .flat_map(|push| push.send_unreliable.iter())
         .filter(|(_, bytes)| bytes.first() == Some(&wire::STATUS_TAG))
         .map(|(_, bytes)| wire::decode_status(bytes).expect("outgoing status decodes"))
         .collect();
@@ -161,8 +210,14 @@ async fn scripted() -> Result {
         .collect();
     let access = access.lock().unwrap().clone();
     let images = disk.writes.lock().unwrap().clone();
-    let persisted_config = durable::DurableStore::open_buffered(disk, limits).unwrap()
-        .descriptor().expect("installed descriptor").config;
+    let attempted = disk.attempts.lock().unwrap().clone();
+    let reopened = disk.image.lock().unwrap().clone().unwrap();
+    let persisted_config = durable::DurableStore::open_buffered(disk, limits)
+        .unwrap()
+        .descriptor()
+        .expect("installed descriptor")
+        .config;
+    let (before, writes_before) = first_image.lock().unwrap().clone().unwrap();
     let counts = metrics.snapshot();
     Result {
         access,
@@ -171,6 +226,11 @@ async fn scripted() -> Result {
         outbound,
         statuses,
         persisted_config,
+        error,
+        before,
+        writes_before,
+        attempts: attempted,
+        reopened,
         received: counts.received.messages,
         processed: counts.processed.messages,
         rejected: counts.rejected.messages,
@@ -179,7 +239,8 @@ async fn scripted() -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass() {
-    let first = scripted().await;
+    let first = scripted(None, [0, 100]).await;
+    assert_eq!(first.error, "test pass script exhausted");
     assert_eq!(
         first.access,
         [
@@ -195,24 +256,112 @@ async fn one_ordered_public_hello_is_accepted_on_the_next_real_receive_pass() {
         first.offered[1].4, 1,
         "a status is offered only after the HELLO is accepted"
     );
-    let [status] = first.statuses.as_slice() else { panic!("exactly one status was offered") };
+    let [status] = first.statuses.as_slice() else {
+        panic!("exactly one status was offered")
+    };
     assert_eq!(status.sequence, 2);
     assert_eq!(status.request, None);
     assert_eq!(status.snapshot.config, first.persisted_config);
-    assert_eq!((status.snapshot.height.0, status.snapshot.round, status.snapshot.step),
-               (1, 0, Step::Propose));
-    assert_eq!((status.snapshot.proposal, status.snapshot.polka,
-                status.snapshot.prevote_quorum, status.snapshot.justified),
-               (None, None, false, false));
+    assert_eq!(
+        (
+            status.snapshot.height.0,
+            status.snapshot.round,
+            status.snapshot.step
+        ),
+        (1, 0, Step::Propose)
+    );
+    assert_eq!(
+        (
+            status.snapshot.proposal,
+            status.snapshot.polka,
+            status.snapshot.prevote_quorum,
+            status.snapshot.justified
+        ),
+        (None, None, false, false)
+    );
     assert_eq!(first.outbound.len(), 2);
-    assert_eq!(first.outbound[1].iter().filter(|bytes| bytes.first() == Some(&wire::STATUS_TAG)).count(), 1);
+    assert_eq!(
+        first.outbound[1]
+            .iter()
+            .filter(|bytes| bytes.first() == Some(&wire::STATUS_TAG))
+            .count(),
+        1
+    );
     assert!(
         !first.image.is_empty(),
         "real durable boot never installed an image"
     );
-    let again = scripted().await;
+    let again = scripted(None, [0, 100]).await;
     assert_eq!(
         first, again,
         "same public pass clock/pulls must reproduce every observed image and handoff"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_second_pass_reopens_retained_or_installed_image_without_publication() {
+    // The first pass at 0 installs the boot image. At 1_000, the real loop
+    // consumes elapsed progress and reaches its due checkpoint before taking
+    // the queued HELLO. No test calls Engine::checkpoint or HostWork itself.
+    let before_due = scripted(None, [0, 999]).await;
+    assert_eq!(before_due.attempts.len(), before_due.writes_before,
+               "the 999 ms pass should leave countdown dirt buffered");
+    let success = scripted(None, [0, 1_000]).await;
+    assert_eq!(success.error, "test pass script exhausted");
+    assert_eq!(success.access.len(), 2);
+    assert_eq!((success.received, success.processed, success.rejected), (1, 1, 0));
+    assert_eq!(success.offered.len(), 2);
+    assert_eq!(success.statuses.len(), 1, "successful pass publishes the second status");
+    assert_eq!(success.attempts, success.image);
+    let next = success.writes_before;
+    assert!(
+        success.attempts.len() > next,
+        "second pass must attempt a physical write"
+    );
+    assert_ne!(
+        success.before, success.attempts[next],
+        "failure must cut a changed image"
+    );
+    for failure in [Failure::RetainOld, Failure::InstallNew] {
+        let failed = scripted(Some(failure), [0, 1_000]).await;
+        assert_eq!(failed.error, "tenderlink: Storage", "{failure:?}");
+        assert_eq!(
+            failed.access.len(),
+            1,
+            "no access after failed fence: {failure:?}"
+        );
+        assert_eq!(
+            failed.offered.len(),
+            1,
+            "no outgoing handoff after failure: {failure:?}"
+        );
+        assert!(
+            failed.statuses.is_empty(),
+            "no later publication: {failure:?}"
+        );
+        assert_eq!(failed.received, 1, "first pass already pulled the HELLO");
+        assert_eq!(failed.processed, 0, "failed checkpoint precedes receive");
+        assert_eq!(failed.writes_before, next);
+        assert_eq!(failed.before, success.before);
+        assert_eq!(failed.attempts.len(), next + 1, "no retry after error");
+        assert_eq!(failed.attempts[..next], success.attempts[..next]);
+        assert_eq!(
+            failed.attempts[next], success.attempts[next],
+            "same successor attempted as an independent successful run"
+        );
+        let expected = match failure {
+            Failure::RetainOld => &success.before,
+            Failure::InstallNew => &success.attempts[next],
+        };
+        assert_eq!(
+            &failed.reopened, expected,
+            "reopened physical bytes: {failure:?}"
+        );
+        assert_eq!(
+            failed.image.last(),
+            Some(expected),
+            "last installed bytes: {failure:?}"
+        );
+        assert_eq!(failed.persisted_config, success.persisted_config);
+    }
 }
