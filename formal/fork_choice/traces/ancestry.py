@@ -116,7 +116,9 @@ def contract(text, log):
                 or early_rejects != [(height, child) for height, child, _ in rejected]
                 or [child for _, child, _ in rejected] != [child for _, child, _, _ in negative[:2]]
                 or len(pending) != 1 or pending[0][1:] != negative[-1][1:3]
-                or pending[0][0] != early_rejects[0][0]
+                or any(height != pending[0][0] for height, _ in early_rejects)
+                or len({child for _, child, _, _ in negative}) != 3
+                or any(child in parents for _, child, _, _ in negative)
                 or not gates or any(parent != gates[-1][0] for _, _, parent, _ in negative)
                 or "Test done, shutting down" not in log):
             raise ValueError("missing independent pre-gate rejection or pending evidence")

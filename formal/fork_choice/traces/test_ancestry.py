@@ -111,6 +111,10 @@ class ContractTests(unittest.TestCase):
             log.replace(f"hash={P}", f"hash={Z}"),
             log.replace(f"height=6 hash={P}", f"height=7 hash={P}"),
             log.replace(f"hash={P}", f"hash={Q}"),
+            log.replace(Z, Q),
+            log.replace(Z, A),
+            log.replace(f"height=6 hash={Q}", f"height=7 hash={Q}").replace(
+                f"LOAD_POW (6 - {Q}", f"LOAD_POW (7 - {Q}"),
             log.replace("phase=commitment", "phase=crosslink"),
             log.replace("Test done, shutting down", ""),
             log.replace(f"LOAD_POW (6 - {Z}", f"LOAD_POW (7 - {Z}"),
