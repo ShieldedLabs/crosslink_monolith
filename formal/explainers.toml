@@ -558,7 +558,11 @@ explanation = """
 The host checks a proposal asynchronously. Before using the answer, match the
 exact signed header, the BFT height and this acquisition of the body. Several
 retries can belong to one acquisition. An answer for a retired acquisition must
-never update a new one."""
+never update a new one. A Rust regression found that an answer for a delayed
+decision marked a current-round proposal valid when the two signed headers
+named identical body bytes. The engine now applies that answer to the tagged
+acquisition and only shares a directly supplied status with an exact signed
+header already retained. The wider callback state space remains to be checked."""
 python = '''
 def matches(answer, live):
     return (live is not None
@@ -1092,7 +1096,9 @@ cover these agreed requirements. The fixed replay now matches choice and signing
 probe counts against independently captured callbacks and backend writes; TLC
 checks its lock and decision rows. Published probe signature digests and phases
 match the actual wire sends. Dropping one decision, signed-vote or publication
-probe causes a failure. This is evidence for one script, not all production paths."""
+probe causes a failure. The same script produces identical outputs when the
+trace files cannot open. Midstream write failure and all production paths
+remain unchecked."""
 
 [P-115]
 next = "P-116"

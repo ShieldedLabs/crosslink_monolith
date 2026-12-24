@@ -56,8 +56,9 @@ it must not become a protocol requirement merely because the current engine emit
   barriers and outputs. Missing callback replies or trace records are inconclusive.
 - A deterministic component script compares canonical working images and every non-key
   engine field after each public input, the store's pending-write/error flags, installed images,
-  complete wire frames, signing callbacks and host queries in two probe-off processes and one
-  probe-on process, in all three emission modes. Every encoded frame decodes and re-encodes to
+  complete wire frames, signing callbacks and host queries in two probe-off processes, one
+  probe-on process and one process whose trace files cannot open, in all three emission modes.
+  Every encoded frame decodes and re-encodes to
   the same bytes. The choice probe is projected to Rules 7 and 12; the signing probe is checked
   against the actual permit count. Every Publish probe's phase and signature digest must match
   an actual sent vote. Missing decision, signed-vote and publication probes are negative controls.

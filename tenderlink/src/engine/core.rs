@@ -324,7 +324,7 @@ impl<S: Storage> Engine<S> {
         // A verified fresh copy can resolve retained evidence even when its
         // round/header is not eligible to replace the current proposal slot.
         if let Some(p) = f.proposal {
-            self.resolve_id(p.header.content.id, status)?;
+            self.resolve_header(p.header.identity(self.c()), status)?;
         }
         let tally = self.observe_tally(f);
         if self.d().step != Step::PreRound {
@@ -410,7 +410,7 @@ impl<S: Storage> Engine<S> {
                                 self.asking[slot.index] = false;
                             }
                         }
-                        self.resolve_id(id, status)?;
+                        self.resolve_header(p.header.identity(self.c()), status)?;
                     }
                     if p.header.content.valid_round.is_some_and(|vr| {
                         f.groups.iter().enumerate().any(|(i, g)| {
@@ -527,7 +527,7 @@ impl<S: Storage> Engine<S> {
         let identity = p.header.identity(self.c());
         for i in 0..3 {
             if self.slot_referenced(i) && self.store.header(i) == Some(p.header) {
-                self.resolve_id(p.header.content.id, status)?;
+                self.resolve_header(identity, status)?;
                 return Ok(SlotRef {
                     index: i,
                     header: identity,
@@ -555,7 +555,7 @@ impl<S: Storage> Engine<S> {
         status: Option<Status>,
     ) -> Result<()> {
         if self.d().pending.is_some() {
-            self.resolve_id(verified.proposal.header.content.id, status)?;
+            self.resolve_header(verified.proposal.header.identity(self.c()), status)?;
             return Ok(());
         }
         let slot = self.install(verified, status, BodyAllocation::Decision)?;
@@ -567,7 +567,9 @@ impl<S: Storage> Engine<S> {
         });
         self.commit(d)
     }
-    fn resolve_id(&mut self, id: Id, status: Option<Status>) -> Result<()> {
+    /// A host answer is bound to the exact signed header. Equal body IDs alone
+    /// do not authorize another proposal slot or acquisition generation.
+    fn resolve_header(&mut self, header: Id, status: Option<Status>) -> Result<()> {
         if status != Some(Status::Valid) {
             return Ok(());
         }
@@ -581,7 +583,7 @@ impl<S: Storage> Engine<S> {
         .into_iter()
         .flatten()
         {
-            if self.proposal(s).header.content.id == id && d.statuses[s.index] != Status::Valid {
+            if s.header == header && d.statuses[s.index] != Status::Valid {
                 d.statuses[s.index] = Status::Valid;
                 self.asking[s.index] = false;
                 changed = true;
@@ -628,10 +630,6 @@ impl<S: Storage> Engine<S> {
             let mut d = self.d().clone();
             d.statuses[found.index] = status;
             self.commit(d)?;
-        }
-        if status == Status::Valid {
-            let id = self.proposal(found).header.content.id;
-            self.resolve_id(id, Some(status))?;
         }
         self.drive(sink)
     }

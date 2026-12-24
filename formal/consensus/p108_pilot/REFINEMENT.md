@@ -47,6 +47,13 @@ validity; another signed header, even with the same value and prior round, needs
 The header identity is an equality token supplied by the adapter, not a signature verifier.
 The deterministic Ed25519 adapter exercises exact retransmission; it does not yet produce two
 valid distinct signatures over identical header content.
+Reviewing this distinction against Rust exposed a separate `resolve_id` fanout: a valid answer
+for one signed header could mark another retained header valid when both named the same body.
+The P-078 regression now exercises a delayed decision and a current-round proposal with equal
+body bytes and different signed headers; the callback only authorizes its tagged acquisition.
+The voting candidate has no acquisition-generation tag on its `Validity` input. It assumes
+that result belongs to the current selected proposal; stale-result rejection is checked by
+the separate P-078 retention tests, not by this candidate interpreter.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
@@ -108,7 +115,7 @@ signature count so a missing event cannot produce a positive result.
 
 The transparency fixture uses public synthetic input and fixed Ed25519 fixture keys through the
 current hot-key API, in all three emission modes. Two probe-off processes must produce identical
-bytes, and a probe-on process must match them.
+bytes; a probe-on process and a process whose trace files cannot open must match them.
 It records canonical
 working images and all non-key engine fields after each input, actual installed images,
 wire sends, decisions, acquisition/retry requests and host queries. The exhaustive field
@@ -121,8 +128,9 @@ signer effects. Each published probe's phase and signature digest match an indep
 observed wire send. Deleting one decision, completed-signature or publication probe is rejected.
 These checks establish completeness only for this fixed input script, not arbitrary execution paths.
 Equality with tracing on/off is evidence for this fixture, not an overhead measurement or
-universal transparency proof. A production replay must still avoid retaining private keys
-and supply a deterministic signer seam; that refactor is outside this pilot.
+universal transparency proof. The failed-open case tests one recorder failure boundary, not
+midstream write failure or a blocked filesystem. A production replay must still avoid retaining
+private keys and supply a deterministic signer seam; that refactor is outside this pilot.
 
 Remaining gaps include general proposal admission, arbitrary rosters/heights, decisions in
 the abstract interpreter, complete frame refinement, arbitrary round-entry evidence, runtime

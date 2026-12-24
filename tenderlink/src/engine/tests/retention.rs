@@ -183,6 +183,81 @@ fn delayed_decision(candidate: &[u8]) -> Engine<DurableStore<Disk>> {
 }
 
 #[test]
+fn validating_a_decided_header_does_not_authorize_another_header_with_the_same_body() {
+    let c = config([1; 4]);
+    let (mut e, mut out) = engine(&c, 3, 4, 0);
+    let old = header(&c, 0, None, b"same");
+    e.receive(
+        ordinary(
+            None,
+            Some(Proposal {
+                header: &old,
+                body: b"same",
+            }),
+            &[],
+        ),
+        Some(Status::Invalid),
+        &mut out,
+    )
+    .unwrap();
+    let enter = [0, 2].map(|i| vote(&c, i, 1, VoteKind::Enter, None));
+    let jump = [Group {
+        kind: CertKind::Jump { round: 1 },
+        votes: Votes::Dense(&enter),
+    }];
+    e.receive(ordinary(None, None, &jump), None, &mut out)
+        .unwrap();
+    let current = header(&c, 1, None, b"same");
+    e.receive(
+        ordinary(
+            None,
+            Some(Proposal {
+                header: &current,
+                body: b"same",
+            }),
+            &[],
+        ),
+        None,
+        &mut out,
+    )
+    .unwrap();
+    let current_slot = e.d().slot.unwrap();
+    assert_eq!(e.d().statuses[current_slot.index], Status::Invalid);
+    assert_ne!(current.identity(&c), old.identity(&c));
+    let votes = [0, 1, 2].map(|i| vote(&c, i, 0, VoteKind::Precommit, Some(old.content.id)));
+    let proof = [Group {
+        kind: CertKind::Decision {
+            round: 0,
+            id: old.content.id,
+        },
+        votes: Votes::Dense(&votes),
+    }];
+    e.receive(
+        Frame {
+            message: Message::Dec,
+            outer: None,
+            proposal: Some(Proposal {
+                header: &old,
+                body: b"same",
+            }),
+            groups: &proof,
+        },
+        None,
+        &mut out,
+    )
+    .unwrap();
+    let pending = e.d().pending.unwrap().proposal;
+    assert_ne!(pending.header, current_slot.header);
+    e.validity(e.body_tag(pending), Status::Valid, &mut out)
+        .unwrap();
+    assert_eq!(
+        e.d().statuses[current_slot.index],
+        Status::Invalid,
+        "one header's host answer crossed into another acquisition"
+    );
+}
+
+#[test]
 fn paused_proposal_cannot_lend_its_slot_to_an_old_decision() {
     // Even identical bytes need separate storage. Signing the new proposal
     // would replace the old decision's header with a later one.

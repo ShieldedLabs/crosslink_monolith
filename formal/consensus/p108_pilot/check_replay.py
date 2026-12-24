@@ -197,11 +197,18 @@ def run(output):
     binary, = executables
     captures = []
     for name, enabled in (("tracing-off", False), ("tracing-off-repeat", False),
-                          ("tracing-on", True)):
+                          ("tracing-on", True), ("trace-open-failed", False)):
         child_env = dict(env, P108_CAPTURE=str(output / f"{name}.bin"))
         if enabled:
             child_env.update(CHOICE_TRACE=str(output / "choice.trace"),
                              SIGNING_TRACE=str(output / "signing.trace"))
+        elif name == "trace-open-failed":
+            # A directory is not a trace file. Production must continue when
+            # the recorder cannot open either stream.
+            for probe in ("unopenable-choice", "unopenable-signing"):
+                (output / probe).mkdir(exist_ok=True)
+            child_env.update(CHOICE_TRACE=str(output / "unopenable-choice"),
+                             SIGNING_TRACE=str(output / "unopenable-signing"))
         result = subprocess.run([binary, "--exact", TEST, "--test-threads=1", "--nocapture"],
                                 cwd=TENDERLINK, env=child_env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
@@ -210,7 +217,7 @@ def run(output):
             raise ValueError(f"{name} did not execute and pass exactly once")
         captures.append((output / f"{name}.bin").read_bytes())
         coverage(captures[-1])
-    if not captures[0] or captures[0] != captures[1] or captures[0] != captures[2]:
+    if not captures[0] or any(capture != captures[0] for capture in captures[1:]):
         raise ValueError("replay or tracing changed the captured state or ordered effects")
     for trace in ("choice.trace", "signing.trace"):
         if not (output / trace).is_file() or not (output / trace).stat().st_size:

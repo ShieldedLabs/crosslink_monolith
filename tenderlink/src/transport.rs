@@ -2661,8 +2661,7 @@ mod tests {
         for (source, count) in [
             (
                 include_str!("../../zebra-crosslink/zebrad/src/config.rs"),
-                0, // @Nightly
-                // 3, // @Featurenet
+                3, // three active @Nightly peers; commented @Featurenet peers are ignored
             ),
             (
                 include_str!("../../zebra-crosslink/dilated_regtest/node0.toml.in"),
