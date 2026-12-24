@@ -886,9 +886,11 @@ The TLA model confirms an infinite starvation schedule despite fair processing;
 its successful case explicitly assumes a reserved admission opportunity. At
 default limits, one busy peer cannot fill the entire queue, but eight separate
 unauthenticated sessions can. A regression first demonstrated that pressure;
-the transport and runtime inboxes now admit one status from an authenticated finalizer
+the transport and runtime inboxes now admit one status from a current-roster finalizer
 by reclaiming an unauthenticated control tail when the finalizer has no queued message. This
-is a selected recovery opportunity, not a general service bound.
+is a selected recovery opportunity, not a general service bound. STP's earlier receive ring
+can still drop the status before either inbox sees it; periodic status resend does not by
+itself prove delivery under sustained ring saturation.
 Churn, intermittent eligibility and end-to-end wait bounds remain open."""
 
 [P-106]
@@ -931,10 +933,10 @@ Malformed packets can consume a queue reservation before the decoder gets a
 turn. A regression showed that fake status records and an unknown tag could
 occupy a tiny control queue ahead of a valid status. Ingress now rejects
 impossible tags and wrong lengths or versions for fixed-size controls before queueing.
-An authenticated finalizer status can now reclaim one unauthenticated control
+An authenticated current-roster finalizer status can now reclaim one unauthenticated control
 at both transport and runtime inboxes under the bounded queues' default limits.
-Variable-size records and competition
-among authenticated peers still need a fuller admission and fairness argument.
+The earlier STP receive ring remains a best-effort drop point. Variable-size records and
+competition among authenticated peers still need a fuller admission and fairness argument.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup

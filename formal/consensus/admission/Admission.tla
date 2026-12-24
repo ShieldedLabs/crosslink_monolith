@@ -6,6 +6,10 @@ EXTENDS Naturals
 \* continuously useful status, then the scheduler serves the admitted record.
 \* Every processing stage is weakly fair. ReserveHonest represents an admission
 \* opportunity for the honest source, not behavior proved of the Rust node.
+\* The STP receive ring precedes both Rust inboxes. Its default 4096 slots can
+\* drop the honest packet before the transport/runtime priority rules run.
+\* Thus ReserveHonest includes eventual STP ring admission or a later retry
+\* that passes the ring, as well as admission through the two Rust inboxes.
 CONSTANT ReserveHonest
 ASSUME ReserveHonest \in BOOLEAN
 VARIABLES phase, queued, served, beat

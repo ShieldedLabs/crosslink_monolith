@@ -971,12 +971,12 @@ impl Hub {
                 && message.len() == crate::engine::wire::STATUS_BYTES
                 && message.get(1) == Some(&crate::engine::wire::VERSION)
                 && self.handle.peers.get(&peer).is_some_and(|state| {
-                    state.handshake_hash == session && state.tier > PeerTier::Other
+                    state.handshake_hash == session && state.tier == PeerTier::CurrentRoster
                 });
             let peers = &self.handle.peers;
             let to = &mut self.consumers[consumer as usize];
             let (peer_messages, peer_bytes) = to.inbox_by_peer.get(&peer).copied().unwrap_or_default();
-            // Give a proved finalizer one status slot when unauthenticated
+            // Give a proved current-roster finalizer one status slot when unauthenticated
             // traffic has filled the BFT inbox. Only replace a complete
             // lower-tier record; never borrow another finalizer's quota.
             if finalizer_status && to.attached && peer_messages == 0
@@ -3041,11 +3041,12 @@ mod tests {
         let busy = busy_address.connection_key();
         let honest = honest_address.connection_key();
         let now = Instant::now();
-        for (busy_tier, incoming_session, valid_status, admitted) in [
-            (PeerTier::Other, [2; 64], true, true),
-            (PeerTier::CurrentRoster, [2; 64], true, false),
-            (PeerTier::Other, [3; 64], true, false),
-            (PeerTier::Other, [2; 64], false, false),
+        for (busy_tier, incoming_tier, incoming_session, valid_status, admitted) in [
+            (PeerTier::Other, PeerTier::CurrentRoster, [2; 64], true, true),
+            (PeerTier::CurrentRoster, PeerTier::CurrentRoster, [2; 64], true, false),
+            (PeerTier::Other, PeerTier::CurrentRoster, [3; 64], true, false),
+            (PeerTier::Other, PeerTier::CurrentRoster, [2; 64], false, false),
+            (PeerTier::Other, PeerTier::NextRoster, [2; 64], true, false),
         ] {
             let (mut handle, _) = NetworkThreadHandle::new_unstarted(
                 vec![new_keypair_from_connect_magic1(
@@ -3058,7 +3059,7 @@ mod tests {
             );
             for (peer, address, tier) in [
                 (busy, busy_address.clone(), busy_tier),
-                (honest, honest_address.clone(), PeerTier::CurrentRoster),
+                (honest, honest_address.clone(), incoming_tier),
             ] {
                 handle.peers.insert(peer, PeerState {
                     address,
