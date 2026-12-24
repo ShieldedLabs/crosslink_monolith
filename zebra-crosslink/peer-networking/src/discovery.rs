@@ -16,15 +16,13 @@ use crate::protocol::{
     PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH, PACKET_TYPE_WANT_HOLE_PUNCH,
 };
 
-/// STP 2.0 replaced the magic1 selectors: the handshake refuses 1.x (11Q8bpGo) and 0.x (1fgEw5Nx),
-/// and `initial_peer` rewrites config entries that use them. This one prints as -fCmrBqp.
+/// STP 2.0 selector (`-fCmrBqp`). The handshake rejects older selectors,
+/// so `initial_peer` upgrades configured addresses before dialing.
 pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
 
-/// STP connect selectors of earlier releases for the same Noise IK handshake over an X25519 key:
-/// 0.x's `1fgEw5Nx`, which `zebrad generate` of v16 and v17 wrote into every config's
-/// `network_initial_peers`, and 1.0's `11Q8bpGo`. A node's key comes from its seed alone, so it
-/// kept the same key across them, and a peer written with one of them is the same peer under
-/// `CRYPTO_MAGIC`.
+/// Earlier Noise IK selectors for X25519 keys. Zebra v16 and v17 generated
+/// STP 0.x addresses (`1fgEw5Nx`). STP 1.x used `11Q8bpGo`. The seed alone
+/// determines the key, so upgrading the selector preserves peer identity.
 const OLD_CRYPTO_MAGIC1S: [u64; 2] = [0x7193_c304_f8d5, 0xa891_6e3c_54d7];
 
 /// What startup does with one `network_initial_peers` entry.
@@ -32,8 +30,7 @@ const OLD_CRYPTO_MAGIC1S: [u64; 2] = [0x7193_c304_f8d5, 0xa891_6e3c_54d7];
 pub enum InitialPeer {
     /// Dial this address with its current selector.
     Dial(STPAddress),
-    /// Written with an older release's selector for this node's handshake: dialled with the
-    /// current one.
+    /// Dial the same peer with the current handshake selector.
     Updated(STPAddress),
     /// Not dialled, and why.
     Skipped(String),

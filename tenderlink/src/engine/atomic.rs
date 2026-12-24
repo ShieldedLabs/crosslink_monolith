@@ -42,12 +42,10 @@ pub fn validate_regions(block_size: usize, next: &[u8], changed: &[Range<usize>]
 /// image, and reload the committed block before resuming consensus. A failed
 /// write must never be treated as permission to send.
 ///
-/// This is the public physical persistence contract, **not** a WAL request.
-/// [`super::durable::DurableStore`] atomically replaces its bounded image on
-/// every mutation in eager mode, or at explicit signing/publication/checkpoint
-/// barriers in buffered mode. The backend contract is identical in both modes,
-/// including exclusive writer ownership. `MemoryStore` alone remains only a
-/// logical publication/crash model, not durable storage.
+/// [`super::durable::DurableStore`] replaces the whole image on each eager
+/// mutation or at buffered signing, publication and checkpoint barriers.
+/// Both modes require an exclusive writer. `MemoryStore` models publication
+/// and crashes without providing durability.
 pub trait AtomicBlockStore {
     fn block_size(&self) -> usize;
     fn load(&mut self, block: &mut [u8]) -> Result<bool>;

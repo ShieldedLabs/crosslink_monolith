@@ -1,23 +1,18 @@
-//! Status-directed evidence service: a bounded TARGETING building block.
+//! Status-directed delivery of retained evidence.
 //!
-//! A host learns each peer's latest semantic status (an UNTRUSTED hint, never a
-//! vote or certificate), asks [`Engine::serve`] what that peer is missing, and
-//! the engine emits at most ONE complete, already-retained reference frame to
-//! that peer. [`Director`] is the optional host-side scheduler: it keeps O(1)
-//! words per peer, at most `max_grants` (K) outstanding interactions regardless
-//! of the peer count N, and prefers state-changing gaps. There is no sweep:
-//! a peer is only served when its status shows a concrete gap the local node can
-//! fill from retained state.
+//! Peer status is an untrusted hint, never a vote or certificate.
+//! [`Engine::serve`] sends at most one complete retained frame to fill a
+//! specific gap. The optional [`Director`] prefers gaps that change state,
+//! uses O(1) words per peer and limits outstanding interactions across all
+//! peers to `max_grants`.
 //!
-//! Scope. Under `Emission::Guided` this is the only source of complete frames;
-//! otherwise it does not replace the periodic rho replay or `CompactLive`
-//! fallback and nothing here claims liveness for guided-only gossip. Receivers
-//! still validate every frame as a whole through `Engine::receive`; the helper
-//! never fabricates a threshold, copies source votes, or declares an external
-//! commit. It cannot promise a transition when the receiver lacks external
-//! validity of a body. Status and sequencing are volatile (not persisted): a
-//! host restart starts with an empty table, and a fresh transport session must
-//! use a fresh, larger `generation`.
+//! This is the only source of complete frames under `Emission::Guided`.
+//! Other modes retain periodic rho replay or the `CompactLive` fallback.
+//! `Engine::receive` still validates each frame. Delivery alone cannot
+//! guarantee progress when the receiver lacks a body validity result.
+//!
+//! Status and sequencing reset on restart. Each new transport session
+//! requires a larger `generation`.
 use super::*;
 use std::collections::HashMap;
 

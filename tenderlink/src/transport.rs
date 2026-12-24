@@ -1,19 +1,16 @@
-//! Crosslink's owner of the STP 1.0 transport.
+//! Shared STP transport for Crosslink's base and BFT protocols.
 //!
-//! STP 1.0 starts no threads. This module spawns the one network thread that drives the
-//! [`Pump`], and keeps the single-owner [`LockfreeEndpoint`] inside [`NetworkThreadHandle`].
+//! One network thread drives the [`Pump`]. [`NetworkThreadHandle`] owns the
+//! [`LockfreeEndpoint`]. Both protocols share one endpoint, key and port.
 //!
-//! A node runs one STP endpoint, one key and one port for both of its protocols:
-//! [`SharedTransport`] owns the handle, and each protocol's sync loop (new_network's for the
-//! base family, tenderlink's for the BFT family) attaches as a [`Consumer`] and gets a
-//! [`ConsumerHandle`]. Each loop services the transport on its own tick, under a short lock:
-//! whichever services drains STP and sorts what arrived, by the family in its first byte,
-//! into a bounded inbox per consumer, so neither loop's slow tick delays the other's
-//! messages. A connection is shared: it stays open while either consumer wants it, and
-//! either consumer killing it closes it for both (see [`ConsumerHandle::service`]).
+//! Each sync loop attaches to [`SharedTransport`] as a [`Consumer`]. On each
+//! tick it submits connection requests and outgoing messages through its
+//! [`ConsumerHandle`] and receives live connections and incoming messages.
+//! Either loop can drain STP under a short lock. The first byte selects the
+//! protocol's bounded inbox, so neither loop waits for the other's tick.
 //!
-//! Each tick hands over the connections to start, the connections to keep and the messages
-//! to send, and gets back the live connections and the messages received.
+//! A connection stays open while either consumer wants it. Either consumer
+//! can close it for both (see [`ConsumerHandle::service`]).
 //!
 //! Every queue is bounded:
 //! - the three STP rings (send, control, receive) by [`TransportLimits::rings`];
@@ -2269,8 +2266,7 @@ mod tests {
         let pa = a.service(NetworkThreadPush::default()); // nothing wanted any more
         assert!(pa.current_connections.is_empty());
         assert!(!a.is_connected(to_b));
-        // STP 1.0 closes locally without telling the peer, so b still sends for a while;
-        // none of it may resurrect the session on a or reach a's caller.
+        // Late sends from b must neither reopen a's session nor reach a's caller.
         let deadline = Instant::now() + Duration::from_millis(500);
         while Instant::now() < deadline {
             b.service(NetworkThreadPush {

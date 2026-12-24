@@ -1,15 +1,15 @@
 //! Tenderlink's consensus engine: a variant of Tendermint, weighted by stake, in bounded memory.
 //!
-//! This module is deliberately independent of STP. All
-//! time is **online** time. The caller supplies complete borrowed frames and
-//! trimodal validity results; networking, body acquisition, INIT agreement and
-//! the decided archive are outside this core. A storage error poisons the live
-//! engine: recover it before doing anything else. `Storage` describes logical
-//! publication records for the executable reference. The application
-//! persistence contract is `AtomicBlockStore`; its adapter/backend are deferred.
-//! Two bounded CONFIG banks permit trusted roster replacement at higher INIT.
-//! The static-CONFIG proof and the exact memory count cover one roster; they say
-//! nothing about configuration changes.
+//! The engine measures online time. The host supplies complete borrowed frames
+//! and three-way validity results, and handles networking, body acquisition,
+//! INIT agreement and the decided archive.
+//!
+//! `Storage` describes logical records. `durable::DurableStore` persists them
+//! through `AtomicBlockStore`. A storage error poisons the engine. Recover
+//! before reuse.
+//!
+//! Two CONFIG banks allow trusted roster replacement at a higher INIT.
+//! The static-CONFIG proof and exact memory count cover only one roster.
 //!
 //! Workspace has three proposal slots, four certificate regions, three current
 //! OWN rows, one own header, two current raw rows and O(N) reusable scalar
