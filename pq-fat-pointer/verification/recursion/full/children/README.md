@@ -37,8 +37,16 @@ then byte count and flags. The proof covers every supported nonempty
 frame, both output halves, and the BLAKE3 result conditional on the
 underlying compression gate's functional correspondence. That final
 gate premise still needs a link to the emitted constraints.
-The observation, nonce and cache models still need their own Rust
-correspondence. The upper output identity still needs a link to actual
+[Observation correspondence](ObserveCore.lean) verifies the tagged
+slot, cursor and sticky validity flag for the three tape cases. Missing
+data records a rejected witness while count mode uses zero limbs.
+Present words are checked for zero padding above the observation width.
+[Digest, challenge and grinding correspondence](ObserveChallenge.lean)
+checks the two observations for a digest, the cache transition and the
+exact submitted nonce test. It delegates squeeze to the checked reader.
+These proofs start with the normalized three-limb private scalar tape.
+The global order of observations, the binding of that tape to the
+standalone child parser and the actual pack gates remain to be linked. The upper output identity still needs a link to actual
 allocated offsets in the emitted circuit.
 
 The switch, adjacency and budget theorems are Lean models tied to the
@@ -57,7 +65,7 @@ with `--reduction`.
 bash check.sh /absolute/stock-flat-reduction /absolute/new-child-audit
 ```
 
-This regenerates the quorum, squeeze and keyed hash projections with pinned Charon and Aeneas,
+This regenerates the quorum, squeeze, keyed hash and observation projections with pinned Charon and Aeneas,
 rebuilds the local Lean modules, and freshly replays the entire audit
 closure in the official kernel. The production source pins, projected
 modules, source digests and audit log identify what was checked.

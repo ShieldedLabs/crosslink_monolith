@@ -5,6 +5,7 @@ import QuorumEntry
 import ReaderBytes
 import FullUpperBinding
 import KeyedCorrespondence
+import ObserveChallenge
 
 #print axioms NamedRoster.Recursion.Capacity.bound
 #print axioms NamedRoster.Recursion.Capacity.tape_budget
@@ -48,3 +49,11 @@ import KeyedCorrespondence
 #print axioms RustFullKeyed.write_load_key
 #print axioms RustFullKeyed.keyed_agrees
 #print axioms RustFullKeyed.child_squeeze
+
+#print axioms RustFullObserve.suffix_clean
+#print axioms RustFullObserve.observe_exact
+#print axioms RustFullObserve.digest_exact
+#print axioms RustFullObserve.squeeze_challenge_exact
+#print axioms RustFullObserve.challenge_exact
+#print axioms RustFullObserve.packed_prefix
+#print axioms RustFullObserve.grind_exact
