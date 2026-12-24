@@ -110,6 +110,7 @@ def coverage(data):
         raise ValueError("wrong signer or decision callback sequence")
     if [row[0] for row in decision_summaries] != decisions:
         raise ValueError("decision summary differs from callback height")
+    mode_index = snapshots_in_mode = decisions_in_mode = 0
     for i, (kind, _) in enumerate(rows):
         if kind == 0x20 and (i + 1 == len(rows) or rows[i + 1][0] != 0x21):
             raise ValueError("signer call lacks immediate completion")
@@ -117,6 +118,34 @@ def coverage(data):
             group = [row[0] for row in rows[i:i + 11]]
             if group != [0x60, 0x64, 0x61, *([0x62] * 8)]:
                 raise ValueError("incomplete or reordered state snapshot")
+        if kind == 0x61:
+            if mode_index >= 3 or rows[i][1][0] != mode_index:
+                raise ValueError("snapshot belongs to the wrong emission mode")
+            snapshots_in_mode += 1
+        if kind == 0x50:
+            # A decision must be published from the replacement immediately
+            # before the callback; its summary and successor snapshot follow.
+            if (i == 0 or i + 2 >= len(rows)
+                    or [rows[j][0] for j in (i - 1, i + 1, i + 2)]
+                    != [0x10, 0x51, 0x60]
+                    or rows[i - 1][1] != rows[i + 2][1]):
+                raise ValueError("decision precedes persistence or lacks successor state")
+            decisions_in_mode += 1
+        if kind == 0x63:
+            # A footer closes a whole mode, including its decision and all ten
+            # snapshots. The next mode starts with boot persistence.
+            if (mode_index >= 3 or snapshots_in_mode != 10 or decisions_in_mode != 1
+                    or (rows[i + 1][0] if i + 1 < len(rows) else None)
+                    != (0x10 if mode_index < 2 else None)):
+                raise ValueError("final backend image precedes the complete mode script")
+            installed = next((v for k, v in reversed(rows[:i]) if k == 0x10), None)
+            working = next((v for k, v in reversed(rows[:i]) if k == 0x60), None)
+            if rows[i][1] != installed or rows[i][1] != working:
+                raise ValueError("final backend image differs from installed successor")
+            mode_index += 1
+            snapshots_in_mode = decisions_in_mode = 0
+    if mode_index != 3:
+        raise ValueError("missing emission-mode footer")
     return dict(snapshots=snapshots, modes=dict(modes),
                 records={hex(k): v for k, v in sorted(counts.items())},
                 decision_heights=decisions, decision_summaries=decision_summaries,

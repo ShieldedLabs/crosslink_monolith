@@ -10,18 +10,30 @@ def encode(rows):
 
 def rows():
     # Opaque dummy payloads test only framing/counts, never protocol semantics.
-    result = [(0, b"P108 component replay v4: three emission modes")]
+    result = [(0, b"P108 component replay v5: three emission modes")]
     for mode in range(3):
-        for _ in range(10):
-            result += [(0x60, b"image"), (0x64, bytes([1, 0, 0, 0])),
+        image = b"installed"
+        summary = ((4).to_bytes(8, "little") + (0).to_bytes(8, "little")
+                   + bytes(32) + bytes([3])
+                   + b"".join(i.to_bytes(4, "little") for i in range(3)))
+        persist = (0x10, image)
+        send = (0x30, b"frame")
+        def sign(kind):
+            return [(0x20, bytes([kind])), (0x21, b"")]
+        def publish(kind):
+            return [(0x31, bytes([kind]) + bytes(32)), send]
+        # Effects between each actual Engine call's successor snapshot.
+        result += [persist, *sign(0), persist, send]
+        after = [[], [], [], [persist],
+                 [persist, *sign(1), persist, *publish(1), persist, *publish(1)],
+                 [(0x42, b"approval"), persist, *sign(2), persist, *publish(2)],
+                 [], [persist, (0x50, (4).to_bytes(8, "little") + b"frame"),
+                      (0x51, summary)], [], [(0x63, image)]]
+        for step in range(10):
+            result += [(0x60, image), (0x64, bytes([1, 0, 0, 0])),
                        (0x61, bytes([mode, 1, 0, 0]))]
             result += [(0x62, b"vote-row")] * 8
-        result += [(0x10, b"installed")] * 9
-        result += [(0x63, b"final"), (0x50, (4).to_bytes(8, "little") + b"frame"), (0x42, b"approval"),
-                   (0x30, b"frame")]
-        for kind in (0, 1, 2):
-            result += [(0x20, bytes([kind])), (0x21, b""), (0x30, b"frame")]
-            result += [(0x31, bytes([1 if kind == 1 else 2]) + bytes(32))]
+            result += after[step]
     return result
 
 
@@ -30,7 +42,7 @@ class Completeness(unittest.TestCase):
         self.assertEqual(coverage(encode(rows()))["snapshots"], 30)
 
     def test_missing_record(self):
-        for kind in [0, 0x10, 0x20, 0x21, 0x30, 0x31, 0x42, 0x50, 0x60, 0x61, 0x62, 0x63, 0x64]:
+        for kind in [0, 0x10, 0x20, 0x21, 0x30, 0x31, 0x42, 0x50, 0x51, 0x60, 0x61, 0x62, 0x63, 0x64]:
             with self.subTest(kind=hex(kind)):
                 damaged = rows()
                 del damaged[next(i for i, (k, _) in enumerate(damaged) if k == kind)]
@@ -49,7 +61,7 @@ class Completeness(unittest.TestCase):
                 coverage(damaged)
 
     def test_unknown_or_duplicate_version(self):
-        for extra in [(255, b"unknown"), (0, b"P108 component replay v4: three emission modes")]:
+        for extra in [(255, b"unknown"), (0, b"P108 component replay v5: three emission modes")]:
             with self.assertRaises(ValueError):
                 coverage(encode(rows() + [extra]))
 
@@ -74,6 +86,45 @@ class Completeness(unittest.TestCase):
             i = next(i for i, (tag, _) in enumerate(damaged) if tag == kind)
             damaged[i] = (kind, payload)
             with self.subTest(kind=kind), self.assertRaises(ValueError):
+                coverage(encode(damaged))
+
+    def test_decision_requires_installed_image_and_successor(self):
+        for move in ("after callback", "before earlier snapshot"):
+            damaged = rows()
+            i = next(i for i, (k, _) in enumerate(damaged) if k == 0x50)
+            persist = damaged.pop(i - 1)
+            if move == "after callback":
+                damaged.insert(i + 1, persist)
+            else:
+                damaged.insert(i - 12, persist)
+            with self.subTest(move=move), self.assertRaises(ValueError):
+                coverage(encode(damaged))
+
+    def test_decision_image_must_match_successor(self):
+        damaged = rows()
+        i = next(i for i, (k, _) in enumerate(damaged) if k == 0x50)
+        damaged[i - 1] = (0x10, b"different installed image")
+        with self.assertRaises(ValueError):
+            coverage(encode(damaged))
+
+    def test_final_image_must_match_installed_successor(self):
+        damaged = rows()
+        i = next(i for i, (k, _) in enumerate(damaged) if k == 0x63)
+        damaged[i] = (0x63, b"older image")
+        with self.assertRaises(ValueError):
+            coverage(encode(damaged))
+
+    def test_final_image_must_follow_complete_mode_script(self):
+        for before in (0x50, 0x60):
+            damaged = rows()
+            footer = damaged.pop(next(i for i, (k, _) in enumerate(damaged) if k == 0x63))
+            if before == 0x50:
+                position = next(i for i, (k, _) in enumerate(damaged) if k == 0x50)
+            else:
+                position = next(i for i, (k, _) in enumerate(damaged)
+                                if k == 0x60 and sum(tag == 0x60 for tag, _ in damaged[:i]) == 9)
+            damaged.insert(position, footer)
+            with self.subTest(before=hex(before)), self.assertRaises(ValueError):
                 coverage(encode(damaged))
 
 
