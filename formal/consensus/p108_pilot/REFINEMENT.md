@@ -60,8 +60,10 @@ separate production boundary.
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
 The trace-transparency fixture separately compares full encoded frames and state snapshots.
-Every frame is decoded and re-encoded, and the decision callback checks its proposal body,
-height, round, value and distinct precommit votes. It does not establish that every wire byte
+Every frame is decoded and re-encoded. The decision callback checks its proposal body,
+height, round, value and distinct precommit votes. A separate callback summary is compared
+with the production decision probe's height, round, body ID and ordered signers; mutating
+the callback value is a negative control. This does not establish that every wire byte
 refines an abstract protocol effect.
 
 ## Intermediate effects and crashes
@@ -131,7 +133,8 @@ co-signature behavior are separate obligations. Dirty/publication/poison flags a
 The choice probe's lock and decision rows satisfy Rules 7 and 12 in TLC. Its decision heights
 match actual callbacks; choice and signing probe counts match the observed backend, host and
 signer effects. Each published probe's phase and signature digest match an independently
-observed wire send. Deleting one decision, completed-signature or publication probe is rejected.
+observed wire send. Deleting one decision, completed-signature or publication probe, or
+changing the captured decision value, is rejected.
 These checks establish completeness only for this fixed input script, not arbitrary execution paths.
 Equality with tracing on/off is evidence for this fixture, not an overhead measurement or
 universal transparency proof. The failed-open case tests one recorder failure boundary, not

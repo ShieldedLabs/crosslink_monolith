@@ -4668,8 +4668,10 @@ persistence outcomes and randomness, reach identical consensus state and emit id
 ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
 without a live network, private keys or secrets."""
 limitation = """A fixed real-engine component script now compares two probe-off runs with a
-probe-on run, including exact canonical images and wire bytes. It is not a production-runtime
-replay facility and does not cover arbitrary external replies, failures or private-key isolation."""
+probe-on run, including exact canonical images and wire bytes. Actual decision callback
+height, round, value and ordered signers are checked against the production decision probe.
+It is not a production-runtime replay facility and does not cover arbitrary external replies,
+failures or private-key isolation."""
 
 [candidate.artifacts]
 "Fixed component replay" = "tenderlink/src/engine/tests/refinement_pilot_replay.rs"
@@ -4690,9 +4692,9 @@ source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
 differential checks for selected calls and crash cuts. Validity answers are bound to the
-signed-header identity, but not yet to an acquisition generation. General admission, all
-effects and decisions, arbitrary rosters and
-runtime scheduling remain open;
+signed-header identity, but not yet to an acquisition generation. A fixed decision callback
+is compared with the production probe; general admission, all effects and decisions,
+arbitrary rosters and runtime scheduling remain open;
 the candidate still needs human fidelity review."""
 
 [candidate.artifacts]

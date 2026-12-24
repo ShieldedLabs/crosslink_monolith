@@ -1060,7 +1060,9 @@ ordered effects after every step, with canonical bytes compared exactly. Ending
 at the same tip would miss an extra vote signed on the way. A fixed Tenderlink
 component script now matches byte for byte in two probe-off runs and a probe-on
 run, even when the trace files cannot open, and round-trips each encoded frame.
-It covers one synthetic-key scenario.
+Its actual decision callback's height, round, value ID and ordered signers also
+match the decision probe; changing the callback summary is caught. It covers one
+synthetic-key scenario.
 Production replay should be opt-in, disconnected from the live network and free
 of private keys or secrets. That complete facility remains open."""
 python = '''
