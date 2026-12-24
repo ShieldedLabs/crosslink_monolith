@@ -1601,6 +1601,17 @@ mod tests {
 
     #[test]
     fn a_full_image_of_the_longest_records_checkpoints_and_reloads() {
+        // full() signs under BLINCS, which takes more than a test thread's 2 MiB of stack in an
+        // unoptimised build.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(full_image_of_the_longest_records_checkpoints_and_reloads)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn full_image_of_the_longest_records_checkpoints_and_reloads() {
         // 100 is the active roster; 12 the testing one. The bodies are the node's 1 MiB.
         for max_members in [12, 100] {
             let limits = Limits { max_members, max_body: crate::PROPOSAL_MAX_SIZE };
