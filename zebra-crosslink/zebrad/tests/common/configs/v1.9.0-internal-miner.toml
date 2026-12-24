@@ -60,6 +60,7 @@ initial_testnet_peers = [
 listen_addr = "0.0.0.0:8233"
 max_connections_per_ip = 1
 network = "Testnet"
+testnet_parameters = { checkpoints = true }
 peerset_initial_target_size = 25
 
 [rpc]

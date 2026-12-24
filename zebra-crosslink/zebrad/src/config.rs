@@ -243,6 +243,15 @@ impl ZebradConfig {
         // Build the configuration
         let mut raw_config = builder.build()?;
         let ignored_network_keys = ignore_old_network_table(&mut raw_config);
+        if raw_config.get_string("network.network").is_ok_and(|network| network == "Testnet")
+            && raw_config.get::<config::Value>("network.testnet_parameters").is_err()
+        {
+            return Err(config::ConfigError::Message(format!(
+                "the line `network = \"Testnet\"` in `[network]`, or the environment variable \
+                 {env_prefix}_NETWORK__NETWORK, selects the public Zcash testnet, which is not a Crosslink \
+                 network. Delete it, and this program runs the network it was built for, {CHAIN_DIRECTORY}"
+            )));
+        }
 
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;

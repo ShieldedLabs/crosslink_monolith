@@ -200,7 +200,12 @@ where
         }
 
         let config_file = dir.join("zebrad.toml");
-        fs::File::create(config_file)?.write_all(toml::to_string(&config)?.as_bytes())?;
+        let mut text = toml::to_string(&config)?;
+        // zebrad refuses the public Testnet without a table.
+        if config.network.network.is_default_testnet() {
+            text.push_str("\n[network.testnet_parameters]\ncheckpoints = true\n");
+        }
+        fs::File::create(config_file)?.write_all(text.as_bytes())?;
 
         Ok(self)
     }
