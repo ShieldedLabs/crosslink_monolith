@@ -9,7 +9,7 @@ vars == <<image, admitted, recordsLost, signed, conflict, stopped,
 \* Synthetic images: `stale` is internally well-formed but older than the
 \* trusted committed high-water mark (2). Total loss removes trust in that
 \* witness as well; it does not magically authorize an old key to resume.
-Generation(i) == CASE i = "latest" -> 2
+Generation(i) == CASE i \in {"latest", "wrong-scope", "bad-slots"} -> 2
                       [] i = "stale" -> 1
                       [] OTHER -> 0
 ScopeOK(i) == i \in {"latest", "stale", "bad-slots"}
@@ -59,7 +59,7 @@ Restart ==
     /\ signed' = FALSE /\ reportedFin' = "-"
     /\ UNCHANGED <<image, admitted, recordsLost, conflict, stopRecorded, durableFin>>
 CommitMarker ==
-    /\ durableFin = "G" /\ durableFin' = "A"
+    /\ ~conflict /\ durableFin = "G" /\ durableFin' = "A"
     /\ signed' = FALSE /\ reportedFin' = "-"
     /\ UNCHANGED <<image, admitted, recordsLost, conflict, stopped, stopRecorded>>
 ReportMarker ==
