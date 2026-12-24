@@ -10,7 +10,9 @@ vars == <<checkpoint, fin, stamp, now, ready, verifiedAt, reported,
 Best == <<"G", "A", "B">>
 Fresh == /\ stamp <= now + Recency /\ now <= stamp + Recency
 CaughtUp == Position(Best, fin) >= Position(Best, checkpoint)
-Gate == ready /\ verifiedAt = checkpoint /\ CaughtUp /\ Fresh
+Gate ==
+    /\ ready /\ verifiedAt = checkpoint
+    /\ ReadyToReport([best |-> Best, fin |-> fin], checkpoint, stamp, now, Recency)
 \* The observation is available even when initial finality disclosure is gated.
 \* It separates the persisted gate, live freshness, catch-up and WL3 evidence.
 WalletObservation ==
@@ -108,6 +110,7 @@ ObservationSafe ==
     /\ WalletObservation.freshness = Fresh
     /\ WalletObservation.caughtUp = CaughtUp
     /\ WalletObservation.readiness = ready
+    /\ (Gate => WalletObservation.freshness /\ WalletObservation.caughtUp)
 ResetSafe ==
     /\ (last \in {"Restore", "CheckpointChange", "Delete"} => ~ready)
     /\ (last = "Restart" => ready = priorReady)
