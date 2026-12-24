@@ -865,6 +865,12 @@ impl ReadStateService {
         check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)
     }
 
+    /// The txid of the last conversion of `finalizer`'s rewards on the best chain, or
+    /// [`TxId::NULL`] if it has converted none.
+    pub fn last_reward_conversion(&self, finalizer: &zcash_primitives::bft::PubKeyID) -> TxId {
+        check::last_reward_conversion(finalizer, self.latest_best_chain().as_deref(), &self.db)
+    }
+
     /// The chain a block at `height` on the best tip is validated against: the best chain, or
     /// with none, one seeded from the finalized tip, as committing the block would. If a slash
     /// activates at `height`, its burns are applied, because they land before the block's
@@ -1094,6 +1100,7 @@ impl Service<Request> for StateService {
             | Request::FinalizerRewardBalance(_)
             | Request::FinalizerRewardBalances
             | Request::PublishedHotKey(_)
+            | Request::LastRewardConversion(_)
             | Request::IdentityStakedForBlock { .. } => {
                 // Redirect the request to the concurrent ReadStateService
                 let read_service = self.read_service.clone();
@@ -1890,6 +1897,11 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::PublishedHotKey(identity) => {
                 let chain = state.latest_best_chain();
                 Ok(ReadResponse::PublishedHotKey(check::published_hot_key(&identity, chain.as_deref(), &state.db)))
+            }
+
+            ReadRequest::LastRewardConversion(finalizer) => {
+                let chain = state.latest_best_chain();
+                Ok(ReadResponse::LastRewardConversion(check::last_reward_conversion(&finalizer, chain.as_deref(), &state.db)))
             }
 
             // The chain the block extends carries every bond and bank the finalized state holds; an

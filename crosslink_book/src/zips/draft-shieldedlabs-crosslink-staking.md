@@ -72,6 +72,9 @@ Bond state
 Bond's current transaction
 : The transaction that created the bond, or the last transaction that acted on it.
 
+Finalizer's last conversion
+: The transaction that last converted the finalizer's rewards into a bond.
+
 Staking action
 : The part of a transaction that creates, redelegates, unbonds or withdraws a bond, or converts
   finalizer rewards into a bond.
@@ -433,7 +436,8 @@ $\mathsf{bond}(k)$ is the record of bond key $k$, or $\bot$ if none;
 $\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}, \mathsf{Withdrawn}, \mathsf{Burned}\}$;
 $.\mathsf{target}$, $.\mathsf{value}$, $.\mathsf{created}$, $.\mathsf{unbonded}$ and $.\mathsf{tx}$
 are its target finalizer, value, creation height, unbond height and current transaction; $\ell(f)$
-is the finalizer rewards of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
+is the finalizer rewards of finalizer $f$; $\mathsf{last}(f)$ is the identifier of the last
+conversion of $f$, or 32 zero bytes if $f$ has none. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
 $\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff the bond
 signature of $a$ verifies over the signature hash of $T$ (see [Transaction
 digests](#transaction-digests)) under the bond key $k$ of $a$. $\mathsf{MAX\_MONEY}$ is the maximum
@@ -552,16 +556,20 @@ withdrawn and no action acts on it again.
 
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
-- **CV1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
-  under the hot key that $f$ last published, as the chain the block extends holds it after the
+- **CV1.** The finalizer signature verifies over the conversion message for
+  $(f, k, \text{amount}, \text{last conversion})$ under the hot key that $f$ last published, as the chain the block extends holds it after the
   hot-key certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
 - **CV2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
-- **CV3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
-  replayed into a second bond.
+- **CV3.** $\mathsf{bond}(k) = \bot$.
 - **CV4.** There is no staking day condition.
+- **CV5.** The last conversion named in the action is $\mathsf{last}(f)$; afterwards
+  $\mathsf{last}(f) = T$. A transaction is named once, so an authorization funds at most one bond,
+  and at most one of the authorizations that $f$ has signed naming one last conversion can be used.
 
-The finalizer signs offline, so the authorization needs no knowledge of the transaction.
+The finalizer signs without the transaction that will carry the conversion, but has to know its own
+last conversion. That is kept for the life of the chain: neither spending all of the finalizer's
+rewards nor a burn clears it.
 
 Effects: the amount leaves the finalizer's rewards and the finalizer rewards pool, and becomes a new
 active bond targeting that finalizer, with the amount as its value, which need not be a power of
@@ -655,11 +663,12 @@ Convert finalizer reward (kind 5):
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
 | 32 | finalizer | byte[32] | The identity of the finalizer whose rewards are converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
+| 32 | last conversion | byte[32] | The identifier of the finalizer's last conversion, or zeros if it has none. |
 | 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
 The conversion message is the 32-byte hash of the network's genesis block, the 32-byte finalizer
-identity, the 32-byte bond key and the 8-byte amount, signed under the context string
-`Crosslink/reward-conversion/v1`.
+identity, the 32-byte bond key, the 8-byte amount and the 32-byte last conversion, signed under the
+context string `Crosslink/reward-conversion/v1`.
 
 TODO: The scheme tags and the signature length each gives (`librustzcash/zcash_primitives/src/bft/scheme.rs`).
 
@@ -796,7 +805,7 @@ Applied in block order:
 | redelegate | unbond | yes, if the delay is met |
 | unbond | any | no |
 | withdraw | any | no |
-| conversion | conversion of the same finalizer's rewards | yes, up to the balance left by the earlier ones |
+| conversion | conversion of the same finalizer's rewards | yes, if it names the earlier one, up to the balance that one leaves |
 
 The rewards of the block, paid after all its staking actions, go to a bond created in the block, and
 not to one unbonded or withdrawn in it.
@@ -1114,8 +1123,8 @@ A wallet SHOULD proceed as follows.
   that names exactly that value, and send it once the delay since the unbond has passed and the
   chain has a BFT-final block above the unbond (see [Withdrawal finality](#withdrawal-finality)).
 - To convert finalizer rewards, the finalizer's current hot key signs the conversion message for the
-  network, the finalizer, a bond key and an amount, and a wallet sends it with the bond key's own
-  signature.
+  network, the finalizer, a bond key, an amount and the finalizer's last conversion, and a wallet
+  sends it with the bond key's own signature.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
   each action it sends. A second action on the bond in the same block names the first action's
   transaction, as the sequences under [Boundaries and sequences](#boundaries-and-sequences) allow.
@@ -1131,7 +1140,7 @@ longer valid; it SHOULD read the bond's record from the chain again before it se
 
 A node that serves wallets SHOULD return, for a bond key, the bond's record (state, target
 finalizer, value, creation height, unbond height, withdrawal height and current transaction), for a
-finalizer, its finalizer rewards, and for a block, the voting roster and the rewards roster with
+finalizer, its finalizer rewards and its last conversion, and for a block, the voting roster and the rewards roster with
 their stakes. A wallet needs nothing else of the staking state, since every other quantity follows
 from the rules above.
 
@@ -1178,6 +1187,13 @@ transaction that spends no input has nothing in the chain to mark it as used, so
 redelegate from one finalizer to another and back would make the first redelegate valid again. A
 sequence number in the bond's record would close it too, but naming the transaction needs no field
 in the record.
+
+## Rationale for naming the last conversion
+
+A conversion spends part of a balance, and a balance has no identifier that a transaction could name
+as spent. The finalizer's last conversion serves as one: the conversions of a finalizer form a
+chain, each usable once and only after the one before it. A finalizer therefore has one usable
+authorization at a time, and signs its conversions one after another.
 
 ## Rationale for the rosters
 

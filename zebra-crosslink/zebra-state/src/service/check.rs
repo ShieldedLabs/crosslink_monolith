@@ -42,7 +42,7 @@ pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
-pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
+pub use bond::{check_hot_key_staked, check_hot_key_version, check_reward_conversion_authorized, last_reward_conversion, published_hot_key};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]

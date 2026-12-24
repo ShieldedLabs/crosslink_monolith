@@ -3195,6 +3195,13 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
+    for (finalizer, replayed) in &replay.last_conversions {
+        let node = internal_handle.call.read_state_service.last_reward_conversion(finalizer);
+        if node != *replayed {
+            differences.push(format!("last conversion of {finalizer}: replay has {replayed}, node has {node}"));
+        }
+    }
+
     // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
     // no bond or bank backs was minted from nothing.
     let (mut bonded, mut unbonded) = (0u64, 0u64);

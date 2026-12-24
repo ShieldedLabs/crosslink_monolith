@@ -10,7 +10,7 @@ use crosslink_visualizer_link::{ControlCmd, ControlResult, RequestToZebra};
 
 use crate::wallet::config::{self, GrpcEndpoint, SeedSource, WalletConfig};
 use crate::wallet::link::{self, LinkStatus, NodeLink};
-use crate::wallet::{bft, BondKey, FinalizerSigner, WalletEnv, WalletRpcState, WalletState};
+use crate::wallet::{bft, BondKey, FinalizerSigner, TxId, WalletEnv, WalletRpcState, WalletState};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -363,14 +363,15 @@ impl FinalizerSigner for NodeFinalizer {
         }
     }
 
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String> {
         let expected = self.finalizer()?;
         match self.link.control(ControlCmd::SignFinalizerRewardConversion { bond_key: bond_key.0, amount_zats }, CONTROL_TIMEOUT)? {
-            ControlResult::FinalizerRewardConversionSignature { finalizer, signature } => {
+            ControlResult::FinalizerRewardConversionSignature { finalizer, last_conversion, signature } => {
                 if finalizer != expected {
                     return Err("the node signed as a different finalizer than it reported".into());
                 }
                 bft::scheme::TaggedSignature::from_bytes(&signature)
+                    .map(|signature| (TxId::from_bytes(last_conversion), signature))
                     .ok_or_else(|| "the node's conversion signature is no tagged signature".to_string())
             }
             _ => Err("the node answered SignFinalizerRewardConversion with something else".into()),

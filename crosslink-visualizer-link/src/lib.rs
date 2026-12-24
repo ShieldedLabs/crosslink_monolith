@@ -79,7 +79,9 @@ pub use viz::*;
 ///
 /// 2: the visualizer feed is pushed as changes ([delta]): `VizSubscribe`, `VizAck` and
 /// `VizUnsubscribe` replace the polled `Viz` request, and `VizUpdate` its snapshot reply.
-pub const PROTOCOL_VERSION: u32 = 2;
+///
+/// 3: [ControlResult::FinalizerRewardConversionSignature] carries the finalizer's last conversion.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The `max_message_size` both ends give their STP pump. Fits a whole .zeccltf chain
 /// prefix or test file and a block inspection of the largest block.
@@ -216,6 +218,10 @@ pub enum ControlResult {
     FinalizerPubKey(PubKeyID),
     FinalizerRewardConversionSignature {
         finalizer: PubKeyID,
+        /// The txid the signature names as the finalizer's last conversion, which the staking
+        /// action must carry; zero for its first.
+        #[serde(with = "raw::bytes32")]
+        last_conversion: [u8; 32],
         /// The tagged signature (`zcash_primitives::bft::scheme::TaggedSignature`).
         signature: Vec<u8>,
     },

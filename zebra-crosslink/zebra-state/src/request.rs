@@ -1288,6 +1288,12 @@ pub enum Request {
     /// Returns [`Response::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
+    /// The txid of the last conversion of a finalizer's rewards at the best chain tip, which its
+    /// next conversion must name (`check::last_reward_conversion`).
+    ///
+    /// Returns [`Response::LastRewardConversion`].
+    LastRewardConversion(PubKeyID),
+
     /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
     /// as a block at `height` on the best chain would see it: a certificate for it must have some
     /// (`check::check_hot_key_staked`).
@@ -1333,6 +1339,7 @@ impl Request {
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
             Request::PublishedHotKey(_) => "published_hot_key",
+            Request::LastRewardConversion(_) => "last_reward_conversion",
             Request::IdentityStakedForBlock { .. } => "identity_staked_for_block",
             Request::MiningCandidate(_) => "mining_candidate",
         }
@@ -2067,6 +2074,12 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
+    /// The txid of the last conversion of a finalizer's rewards at the best chain tip, which its
+    /// next conversion must name (`check::last_reward_conversion`).
+    ///
+    /// Returns [`ReadResponse::LastRewardConversion`].
+    LastRewardConversion(PubKeyID),
+
     /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
     /// as a block at `height` on the best chain would see it: a certificate for it must have some
     /// (`check::check_hot_key_staked`).
@@ -2211,6 +2224,7 @@ impl ReadRequest {
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
             ReadRequest::PublishedHotKey(_) => "published_hot_key",
+            ReadRequest::LastRewardConversion(_) => "last_reward_conversion",
             ReadRequest::IdentityStakedForBlock { .. } => "identity_staked_for_block",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
@@ -2287,6 +2301,7 @@ impl TryFrom<Request> for ReadRequest {
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
             Request::PublishedHotKey(identity) => Ok(ReadRequest::PublishedHotKey(identity)),
+            Request::LastRewardConversion(finalizer) => Ok(ReadRequest::LastRewardConversion(finalizer)),
             Request::IdentityStakedForBlock { identity, height } => Ok(ReadRequest::IdentityStakedForBlock { identity, height }),
         }
     }

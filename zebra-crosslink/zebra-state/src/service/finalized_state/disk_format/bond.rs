@@ -464,6 +464,20 @@ impl FromDisk for PublishedHotKey {
     }
 }
 
+impl IntoDisk for TxId {
+    type Bytes = [u8; 32];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        *self.as_ref()
+    }
+}
+
+impl FromDisk for TxId {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        TxId::from_bytes(bytes.as_ref().try_into().expect("a txid is 32 bytes"))
+    }
+}
+
 /// An identity and one of its hot-key versions: the key of a stored certificate. On disk, the
 /// identity then the version (u64 big-endian), so an identity's certificates sort by version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]

@@ -112,6 +112,9 @@ struct InBlockBonds {
     // in a block must be above the first, and a conversion after a certificate is authorized by
     // its key
     hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
+    // finalizer -> its last conversion after in-block conversions, so a second conversion of its
+    // rewards in a block must name the first
+    last_conversions: HashMap<PubKeyID, TxId>,
 }
 
 /// The finalized height of the chain `chain` ends, or of the finalized state when `chain` is
@@ -152,6 +155,14 @@ pub fn published_hot_key(
         .or_else(|| finalized_state.finalizer_hot_key(identity))
 }
 
+/// The txid of the last conversion of `finalizer`'s rewards on `chain`, or on the finalized state
+/// when `chain` is `None`; [`TxId::NULL`] if it has converted none.
+pub fn last_reward_conversion(finalizer: &PubKeyID, chain: Option<&Chain>, finalized_state: &ZebraDb) -> TxId {
+    chain
+        .and_then(|chain| chain.last_conversions.get(finalizer).copied())
+        .unwrap_or_else(|| finalized_state.finalizer_last_conversion(finalizer))
+}
+
 /// Refuses a certificate of `key_version` for `identity` unless it supersedes `in_force`, the
 /// version in force ([`zcash_primitives::bft::hot_key::supersedes`], D5). Blocks and templates
 /// apply this through [`validate_bonds`] and [`invalid_staking_actions`], and the
@@ -186,27 +197,34 @@ pub fn has_stake(identity: &PubKeyID, chain: &Chain, finalized_state: &ZebraDb) 
 }
 
 /// Refuses a reward conversion of `amount_zats` from `finalizer`'s bank into the bond `bond_key`
-/// unless `signature` is the authorization ([`zcash_primitives::bft::verify_finalizer_reward_conversion`])
+/// unless `names` is `last_conversion`, `finalizer`'s last conversion where the conversion's block
+/// extends the chain ([`last_reward_conversion`]), and `signature` is the authorization ([`zcash_primitives::bft::verify_finalizer_reward_conversion`])
 /// by `published`, the hot key `finalizer` last published as the chain the conversion's block
 /// extends holds it (`None` when it has published none), on the chain whose genesis block hash is
 /// `chain_id`. A hot key it has replaced, or any other key, authorizes nothing. Blocks and
 /// templates apply this through [`validate_bonds`] and [`invalid_staking_actions`],
-/// after the block's earlier certificates, and the mempool at the tip.
+/// after the block's earlier certificates and conversions, and the mempool at the tip.
+#[allow(clippy::too_many_arguments)]
 pub fn check_reward_conversion_authorized(
     chain_id: &[u8; 32],
     finalizer: PubKeyID,
     bond_key: &zcash_primitives::bft::BondKey,
     amount_zats: u64,
+    names: TxId,
+    last_conversion: TxId,
     signature: &zcash_primitives::bft::scheme::TaggedSignature,
     published: Option<&zcash_primitives::bft::hot_key::PublishedHotKey>,
 ) -> Result<(), ValidateContextError> {
+    if names != last_conversion {
+        return Err(ValidateContextError::UnauthorizedRewardConversion { finalizer, reason: "it does not name the finalizer's last conversion" });
+    }
     let Some(published) = published else {
         return Err(ValidateContextError::UnauthorizedRewardConversion { finalizer, reason: "it has published no hot key" });
     };
-    if !zcash_primitives::bft::verify_finalizer_reward_conversion(&published.hot_key, chain_id, finalizer, bond_key, amount_zats, signature) {
+    if !zcash_primitives::bft::verify_finalizer_reward_conversion(&published.hot_key, chain_id, finalizer, bond_key, amount_zats, names, signature) {
         return Err(ValidateContextError::UnauthorizedRewardConversion {
             finalizer,
-            reason: "the signature is not its current hot key's over this chain, bond key and amount",
+            reason: "the signature is not its current hot key's over this chain, bond key, amount and last conversion",
         });
     }
     Ok(())
@@ -482,10 +500,10 @@ impl InBlockBonds {
                 self.redelegates.insert(bond_key, staking_action.target_finalizer(&chain_id));
             }
             StakingActionKind::ConvertFinalizerReward => {
-                // The finalizer's current hot key authorized it, the new bond key is fresh, and
-                // the bank covers it.
+                // It names the finalizer's last conversion, the finalizer's current hot key
+                // authorized it, the new bond key is fresh, and the bank covers it.
                 if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
-                    this_finalizer, amount_zats, finalizer_signature, ..
+                    this_finalizer, amount_zats, last_conversion, finalizer_signature, ..
                 } = staking_action
                 {
                     let published = self.published_hot_key(this_finalizer, non_finalized_chain, finalized_state);
@@ -494,6 +512,11 @@ impl InBlockBonds {
                         *this_finalizer,
                         &bond_key,
                         *amount_zats,
+                        *last_conversion,
+                        self.last_conversions
+                            .get(this_finalizer)
+                            .copied()
+                            .unwrap_or_else(|| last_reward_conversion(this_finalizer, Some(non_finalized_chain), finalized_state)),
                         finalizer_signature,
                         published.as_ref(),
                     )?;
@@ -523,6 +546,7 @@ impl InBlockBonds {
                 let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                     .map_err(|e| ValidateContextError::InvalidBond(format!("invalid bond amount: {:?}", e)))?;
                 self.banks.insert(finalizer, bank - amount_zats);
+                self.last_conversions.insert(finalizer, TxId::from(transaction_hash));
                 let bond = Bond::new(
                     amount,
                     finalizer,
@@ -1096,7 +1120,7 @@ mod tests {
         // Only a new bond is restricted: a conversion takes whatever the bank holds.
         let convert = StakingAction::ConvertFinalizerReward {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
-            amount_zats: 1500, finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
+            amount_zats: 1500, last_conversion: TxId::NULL, finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
         };
         assert!(convert.amount_is_valid());
     }
@@ -1207,7 +1231,8 @@ mod tests {
         let convert = |finalizer| StakingAction::ConvertFinalizerReward {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
-            finalizer_signature: sign_finalizer_reward_conversion(&hot(finalizer), &chain_id, finalizer, &BondKey([3; 32]), 100).unwrap(),
+            last_conversion: TxId::NULL,
+            finalizer_signature: sign_finalizer_reward_conversion(&hot(finalizer), &chain_id, finalizer, &BondKey([3; 32]), 100, TxId::NULL).unwrap(),
         };
         let height = Height(CREATED + 1);
         let stakes = |chain: &Chain| {
@@ -1365,7 +1390,8 @@ mod tests {
     /// A reward conversion is authorized only by the hot key its finalizer last published: as the
     /// chain the block extends holds it, or as a certificate earlier in the block replaces it.
     /// Not before the finalizer has published any, not by a key a later certificate replaced, not
-    /// by another key, and not for another chain, bond key or amount.
+    /// by another key, and not for another chain, bond key or amount. It must name the finalizer's
+    /// last conversion: the chain's, or one earlier in the block.
     #[test]
     fn a_reward_conversion_is_authorized_only_by_the_current_hot_key() {
         use zcash_primitives::bft::{
@@ -1399,11 +1425,13 @@ mod tests {
             std::iter::empty(),
         );
         let height = Height(CREATED + 1);
-        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| StakingAction::ConvertFinalizerReward {
-            unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
+        let convert_after = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64, bond_key: BondKey, last_conversion: TxId| StakingAction::ConvertFinalizerReward {
+            unique_pubkey: bond_key, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
             amount_zats: 100,
-            finalizer_signature: sign_finalizer_reward_conversion(key, chain_id, finalizer, &BondKey([3; 32]), amount_signed).unwrap(),
+            last_conversion,
+            finalizer_signature: sign_finalizer_reward_conversion(key, chain_id, finalizer, &bond_key, amount_signed, last_conversion).unwrap(),
         };
+        let convert_signed = |key: &SecretKey, chain_id: &[u8; 32], amount_signed: u64| convert_after(key, chain_id, amount_signed, BondKey([3; 32]), TxId::NULL);
         let convert = |key: &SecretKey| convert_signed(key, &chain_id, 100);
         let invalid = |chain: &Chain, actions: &[StakingAction]| invalid_in_order(actions, height, chain, &finalized_state.db);
 
@@ -1417,6 +1445,15 @@ mod tests {
         chain.hot_keys.insert(finalizer, PublishedHotKey { key_version: 1, hot_key: hot(1).public_key() });
         assert_eq!(invalid(&chain, &[convert(&hot(0))]), vec![0], "a replaced hot key");
         assert_eq!(invalid(&chain, &[convert(&hot(1))]), Vec::<usize>::new(), "the new hot key");
+
+        // A conversion names the finalizer's last one: the chain's, then the block's.
+        let chained = |bond_key: u8, last_conversion: TxId| convert_after(&hot(1), &chain_id, 100, BondKey([bond_key; 32]), last_conversion);
+        assert_eq!(invalid(&chain, &[chained(3, TxId::NULL), chained(4, TxId::NULL)]), vec![1], "the first conversion again");
+        assert_eq!(invalid(&chain, &[chained(3, TxId::NULL), chained(4, TxId::from(tx_hash(0)))]), Vec::<usize>::new(), "each names the one before");
+        chain.last_conversions.insert(finalizer, SPENT);
+        assert_eq!(invalid(&chain, &[chained(4, TxId::NULL)]), vec![0], "not the chain's last conversion");
+        assert_eq!(invalid(&chain, &[chained(4, SPENT)]), Vec::<usize>::new(), "the chain's last conversion");
+        chain.last_conversions.remove(&finalizer);
 
         // A certificate earlier in the block replaces the key for the conversions after it.
         let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
@@ -1514,7 +1551,8 @@ mod tests {
         let convert = |amount_zats: u64| StakingAction::ConvertFinalizerReward {
             unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: identity,
             amount_zats,
-            finalizer_signature: sign_finalizer_reward_conversion(&hot_secret(0), &chain_id, identity, &CONVERTED_KEY, amount_zats).unwrap(),
+            last_conversion: TxId::NULL,
+            finalizer_signature: sign_finalizer_reward_conversion(&hot_secret(0), &chain_id, identity, &CONVERTED_KEY, amount_zats, TxId::NULL).unwrap(),
         };
         let redelegate_converted = StakingAction::Redelegate {
             unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, from_finalizer: address, to_finalizer: other, spends: TxId::from(tx_hash(0)),

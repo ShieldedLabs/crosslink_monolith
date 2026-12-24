@@ -221,6 +221,9 @@ pub enum Response {
     /// Response to [`Request::PublishedHotKey`]: `None` when the identity has none.
     PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 
+    /// Response to [`Request::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
+
     /// Response to [`Request::IdentityStakedForBlock`].
     IdentityStaked(bool),
 }
@@ -825,6 +828,9 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
     PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 
+    /// Response to [`ReadRequest::LastRewardConversion`]: `TxId::NULL` when the finalizer has none.
+    LastRewardConversion(zcash_primitives::transaction::TxId),
+
     /// Response to [`ReadRequest::IdentityStakedForBlock`].
     IdentityStaked(bool),
 
@@ -1030,6 +1036,7 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::FinalizerRewardBalance(balance) => Ok(Response::FinalizerRewardBalance(balance)),
             ReadResponse::FinalizerRewardBalances(banks) => Ok(Response::FinalizerRewardBalances(banks)),
             ReadResponse::PublishedHotKey(published) => Ok(Response::PublishedHotKey(published)),
+            ReadResponse::LastRewardConversion(txid) => Ok(Response::LastRewardConversion(txid)),
             ReadResponse::IdentityStaked(staked) => Ok(Response::IdentityStaked(staked)),
         }
     }

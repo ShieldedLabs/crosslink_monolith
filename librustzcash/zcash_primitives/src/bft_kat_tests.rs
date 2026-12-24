@@ -240,19 +240,22 @@ fn kat_finalizer_reward_conversion() {
     const FINALIZER: PubKeyID = PubKeyID([4; 32]);
     const BOND_KEY: BondKey = BondKey([5; 32]);
     const AMOUNT: u64 = 123_456_789;
-    // By hand: the chain id, the identity, the bond key, then 123,456,789 = 0x075bcd15, LE.
-    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&CHAIN, FINALIZER, &BOND_KEY, AMOUNT)), "06060606060606060606060606060606060606060606060606060606060606060404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050515cd5b0700000000");
+    const LAST: zcash_protocol::TxId = zcash_protocol::TxId::from_bytes([7; 32]);
+    // By hand: the chain id, the identity, the bond key, 123,456,789 = 0x075bcd15, LE, then the
+    // last conversion's txid.
+    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST)), "06060606060606060606060606060606060606060606060606060606060606060404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050515cd5b07000000000707070707070707070707070707070707070707070707070707070707070707");
     let key = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &SIGNER_SEED, 0).unwrap();
-    let sig = sign_finalizer_reward_conversion(&key, &CHAIN, FINALIZER, &BOND_KEY, AMOUNT).unwrap();
+    let sig = sign_finalizer_reward_conversion(&key, &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST).unwrap();
     assert_eq!(sig.as_bytes().len(), 1 + scheme::HYBRID_SIGNATURE_BYTES);
     // Recorded from the code: the hybrid signs deterministically.
     assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "9ec98a08998e7f25f298d868fe278a4861d7ca038d8c250eafd45e6cabdd6486");
-    assert!(verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, &sig));
-    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT + 1, &sig));
-    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &[7; 32], FINALIZER, &BOND_KEY, AMOUNT, &sig));
-    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, PubKeyID([3; 32]), &BOND_KEY, AMOUNT, &sig));
+    assert!(verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT + 1, LAST, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, zcash_protocol::TxId::NULL, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &[7; 32], FINALIZER, &BOND_KEY, AMOUNT, LAST, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, PubKeyID([3; 32]), &BOND_KEY, AMOUNT, LAST, &sig));
     let other = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &SIGNER_SEED, 1).unwrap();
-    assert!(!verify_finalizer_reward_conversion(&other.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, &sig));
+    assert!(!verify_finalizer_reward_conversion(&other.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, LAST, &sig));
 }
 
 // K11: the JSON RPC clients, the GUI and stored test fixtures read; a change breaks them silently.

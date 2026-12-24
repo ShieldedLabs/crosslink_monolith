@@ -183,9 +183,10 @@ impl WalletRpcState {
 pub trait FinalizerSigner: Send + Sync {
     /// The finalizer whose reward is converted.
     fn finalizer(&self) -> Result<bft::PubKeyID, String>;
-    /// The signature over (chain, finalizer, bond key, amount) by the hot key the finalizer last
-    /// published, as `bft::sign_finalizer_reward_conversion`.
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String>;
+    /// The finalizer's last conversion, and the signature over (chain, finalizer, bond key,
+    /// amount, last conversion) by the hot key the finalizer last published, as
+    /// `bft::sign_finalizer_reward_conversion`.
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String>;
     /// The certificate the finalizer's cold key signs for its hot key of `key_version`, which
     /// its node co-signs with once the certificate is mined (PoC shortcut S5: the cold key lives
     /// on the node).
@@ -196,7 +197,7 @@ impl FinalizerSigner for SigningKey {
     fn finalizer(&self) -> Result<bft::PubKeyID, String> {
         Ok(bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(self))))
     }
-    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
+    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<(TxId, bft::scheme::TaggedSignature), String> {
         Err("A bare finalizer key holds no hot keys: its node signs reward conversions.".to_string())
     }
     fn sign_hot_key_certificate(&self, _key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
@@ -2660,9 +2661,9 @@ impl ManualWallet {
         let signing_key = bond_key_of(src_usk)?.derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
         let unique_pubkey = BondKey(<[u8; 32]>::from(
             zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
-        // Consensus checks the signature against the finalizer's current hot key, which only the
-        // chain knows.
-        let finalizer_signature = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
+        // Consensus checks the signature against the finalizer's current hot key and last
+        // conversion, which only the chain knows.
+        let (last_conversion, finalizer_signature) = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
@@ -2672,6 +2673,7 @@ impl ManualWallet {
                 bond_salt,
                 this_finalizer: finalizer,
                 amount_zats,
+                last_conversion,
                 finalizer_signature,
             }),
             staking_signing_key: Some(signing_key),

@@ -386,6 +386,7 @@ fn conversion(bond_key: [u8; 32], finalizer: [u8; 32]) -> zcash_primitives::tran
         bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
         this_finalizer: zcash_primitives::bft::PubKeyID(finalizer),
         amount_zats: 100,
+        last_conversion: zcash_primitives::transaction::TxId::NULL,
         finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
     }
 }

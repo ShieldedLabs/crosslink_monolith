@@ -361,11 +361,11 @@ pub enum StakingAction {
     // bond keyed by `unique_pubkey` and targeting `this_finalizer`. Two parties
     // authorize it: the bond key signs the sighash like every other action, and
     // the finalizer's current hot key signs [bft::finalizer_reward_conversion_msg]
-    // over (chain, `this_finalizer`, `unique_pubkey`, `amount_zats`), a standalone
-    // message, so the finalizer node can mint the authorization offline without
-    // seeing the transaction. `finalizer_signature` is tagged with its scheme. The
-    // bond key is single-use (a duplicate bond is rejected), so the authorization
-    // cannot be replayed into a second bond.
+    // over (chain, `this_finalizer`, `unique_pubkey`, `amount_zats`, `last_conversion`),
+    // a standalone message, so the finalizer node can mint the authorization offline
+    // without seeing the transaction. `finalizer_signature` is tagged with its scheme.
+    // Consensus requires `last_conversion` to be the finalizer's last conversion, which
+    // mining this one replaces, so the authorization cannot be used twice.
     ConvertFinalizerReward {
         unique_pubkey: BondKey,
         #[serde(serialize_with = "staking_action_json::array64")]
@@ -374,6 +374,10 @@ pub enum StakingAction {
         bond_salt: BondSalt,
         this_finalizer: PubKeyID,
         amount_zats: u64,
+        /// The txid of the last conversion of `this_finalizer`'s rewards on this chain, or
+        /// [TxId::NULL] for its first.
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        last_conversion: TxId,
         finalizer_signature: crate::bft::scheme::TaggedSignature,
     },
     // A finalizer's cold key names its hot key from a version on (post-quantum plan). The
@@ -651,11 +655,12 @@ impl StakingAction {
                 to_finalizer.write(&mut writer)?;
                 writer.write_all(spends.as_ref())
             }
-            StakingAction::ConvertFinalizerReward { unique_pubkey, bond_salt, this_finalizer, amount_zats, finalizer_signature, signature: _ } => {
+            StakingAction::ConvertFinalizerReward { unique_pubkey, bond_salt, this_finalizer, amount_zats, last_conversion, finalizer_signature, signature: _ } => {
                 writer.write_all(&unique_pubkey.0)?;
                 writer.write_all(&bond_salt.0)?;
                 writer.write_all(&this_finalizer.0)?;
                 writer.write_u64_le(*amount_zats)?;
+                writer.write_all(last_conversion.as_ref())?;
                 writer.write_all(finalizer_signature.as_bytes())
             }
             StakingAction::PublishHotKey(certificate) => certificate.write(writer),
@@ -708,6 +713,7 @@ impl StakingAction {
                 bond_salt: BondSalt(array32(&mut reader)?),
                 this_finalizer: PubKeyID(array32(&mut reader)?),
                 amount_zats: reader.read_u64_le()?,
+                last_conversion: TxId::from_bytes(array32(&mut reader)?),
                 finalizer_signature: read_tagged_signature(&mut reader)?,
                 signature,
             },
@@ -759,13 +765,14 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("to_finalizer", to_finalizer);
                 fmter.field("spends", &Shown(spends));
             }
-            StakingAction::ConvertFinalizerReward { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
+            StakingAction::ConvertFinalizerReward { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, last_conversion, finalizer_signature } => {
                 fmter.field("kind", &"ConvertFinalizerReward");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
                 fmter.field("bond_salt", &Shown(bond_salt));
                 fmter.field("this_finalizer", &Shown(this_finalizer));
                 fmter.field("amount_zats", amount_zats);
+                fmter.field("last_conversion", &Shown(last_conversion));
                 fmter.field("finalizer_signature", finalizer_signature);
             }
             StakingAction::PublishHotKey(certificate) => {

@@ -164,7 +164,7 @@ fn node_messages_roundtrip() {
         ControlResult::Done,
         ControlResult::ChainPrefix(vec![9; 1000]),
         ControlResult::FinalizerPubKey(PubKeyID(h(1))),
-        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: vec![3; 2485] },
+        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), last_conversion: h(3), signature: vec![3; 2485] },
         ControlResult::HotKeyCertificate(vec![4; 8124]),
         ControlResult::ColdSignRequest(vec![5; 2800]),
         ControlResult::ColdSignResponse(vec![6; 6739]),

@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 37;
+const DATABASE_FORMAT_VERSION: u64 = 38;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,9 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 38.0.0: a stored finalizer reward conversion names the finalizer's last conversion. Adds the
+///   `finalizer_last_conversion_by_key` column family. No compatibility code: a 37.x database is
+///   not opened or converted, and the node starts a new one under `v38`, so it resyncs.
 /// - 37.2.0: A `block_header_by_height` row can hold a block's fat pointer without its signatures,
 ///   the 92 bytes with a digest in their place, for a block this node took on a proof. The length
 ///   tells the two apart. No migration. An older version reads such a block as corrupt.
@@ -150,7 +153,7 @@ const DATABASE_FORMAT_VERSION: u64 = 37;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 2;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 0;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

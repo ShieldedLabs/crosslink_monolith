@@ -353,13 +353,13 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 37 (`37.2.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 38 (`38.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v37`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v38`) and names.
 
-Format 37.2.0 can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set. A build with format 37.0.0 or 37.1.0 reads such a block as corrupt, so that node cannot go back to one: to go back, delete the chain directory and sync again. Keep the seed and the signing image.
+The database can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
 
 ### Files beside the seed
 
@@ -781,12 +781,13 @@ The bundle's effecting data is one tag byte, then the body. Fields in order:
 | Unbond | bond key 32 ‖ spends 32 | none | none |
 | Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
 | Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
-| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
 | PublishHotKey | the hot-key certificate | new | none |
 
 The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
 
 - `spends` = the ID of the transaction that created the bond or last acted on it, 32 bytes, always required.
+- `last conversion` = the ID of the transaction that last converted this finalizer's rewards, or 32 zero bytes for its first conversion.
 - A Create amount is a power of 10, in zats.
 - A PublishHotKey has no bond key, no bond signature and no amount. Do not index it as a bond event.
 - An address in an action is K ‖ r. Compute the identity from it to link the bond to a finalizer. In JSON it is 96 hex characters.
@@ -965,7 +966,7 @@ Where: `staking_action_signature` in `zebra-crosslink/zebra-consensus/src/transa
 
 | Item | Old | New |
 |---|---|---|
-| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE (104 bytes) |
+| Message | `Zcash Crosslink Finalizer Reward Conversion v1` ‖ bond key 32 ‖ amount u64 LE | chain ID 32 ‖ finalizer identity 32 ‖ bond key 32 ‖ amount u64 LE ‖ last conversion 32 (136 bytes) |
 | Key | the finalizer's Ed25519 key | the hot key the finalizer last published |
 | Verification | plain Ed25519 | list A, context `Crosslink/reward-conversion/v1` |
 

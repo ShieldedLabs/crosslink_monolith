@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::{StakingAction, TxId}};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
@@ -40,6 +40,14 @@ pub type AggregatedStakesByHashCf<'cf> = TypedColumnFamily<'cf, block::Hash, Agg
 
 /// The type for reading finalizer reward banks from the database.
 pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<NonNegative>>;
+
+/// The name of the last conversion column family: finalizer -> the txid of the last conversion of
+/// its rewards, which its next conversion must name. Only finalizers that have converted have a
+/// row, and a row is never deleted: it outlives an emptied bank.
+pub const FINALIZER_LAST_CONVERSION_BY_KEY: &str = "finalizer_last_conversion_by_key";
+
+/// The type for reading finalizers' last conversions from the database.
+pub type FinalizerLastConversionByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, TxId>;
 
 /// The name of the finalizer address column family: identity -> the first [`FinalizerAddress`]
 /// a committed staking action named it by.
@@ -106,6 +114,15 @@ impl ZebraDb {
     pub(crate) fn finalizer_reward_by_key_cf(&self) -> FinalizerRewardByKeyCf<'_> {
         FinalizerRewardByKeyCf::new(&self.db, FINALIZER_REWARD_BY_KEY)
             .expect("column family was created when database was created")
+    }
+
+    /// The txid of the last conversion of a finalizer's rewards in the finalized state, or
+    /// [`TxId::NULL`] if it has none.
+    pub fn finalizer_last_conversion(&self, finalizer: &PubKeyID) -> TxId {
+        FinalizerLastConversionByKeyCf::new(&self.db, FINALIZER_LAST_CONVERSION_BY_KEY)
+            .expect("column family was created when database was created")
+            .zs_get(finalizer)
+            .unwrap_or(TxId::NULL)
     }
 
     /// Returns a typed handle to the finalizer address by key column family.
@@ -442,6 +459,8 @@ impl DiskWriteBatch {
 
                         let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
                         self.prepare_new_bond(&db.db, bond_key, bond, &mut overlay);
+                        let last_conversion_cf = db.db.cf_handle(FINALIZER_LAST_CONVERSION_BY_KEY).unwrap();
+                        self.zs_insert(&last_conversion_cf, finalizer, TxId::from(transaction.hash()));
                     }
                     StakingActionKind::PublishHotKey => {
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
@@ -961,6 +980,7 @@ mod finalizer_address_tests {
                 StakingAction::ConvertFinalizerReward {
                     this_finalizer: PubKeyID([5; 32]),
                     amount_zats: 1,
+                    last_conversion: zcash_primitives::transaction::TxId::NULL,
                     unique_pubkey: BondKey([3; 32]),
                     bond_salt: BondSalt([4; 32]),
                     finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),

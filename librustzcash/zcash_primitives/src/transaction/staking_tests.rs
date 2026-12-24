@@ -47,7 +47,8 @@ fn actions() -> [StakingAction; 5] {
             bond_salt: BOND_SALT,
             this_finalizer: a.identity(&CHAIN),
             amount_zats: REWARD,
-            finalizer_signature: sign_finalizer_reward_conversion(&hot_a, &[0x15; 32], a.identity(&CHAIN), &BOND_KEY, REWARD).unwrap(),
+            last_conversion: SPENDS,
+            finalizer_signature: sign_finalizer_reward_conversion(&hot_a, &[0x15; 32], a.identity(&CHAIN), &BOND_KEY, REWARD, SPENDS).unwrap(),
         },
         unbond,
         withdraw,
@@ -91,6 +92,7 @@ fn random_action(rng: &mut StdRng, hot_keys: &[scheme::PublicKey], max_zats: u64
                 bond_salt,
                 this_finalizer: PubKeyID(rng.random()),
                 amount_zats,
+                last_conversion: spends,
                 finalizer_signature: TaggedSignature::from_bytes(&bytes).unwrap(),
             }
         }
@@ -324,7 +326,7 @@ fn kat_staking_json() {
             // Its hybrid signature is 2,485 bytes, written as a JSON array: pinned by its fields
             // up to the signature, then by the BLAKE3 hash of the whole.
             let json = json(action);
-            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"finalizer_signature":[3,"#), "{json}");
+            assert!(json.starts_with(r#"{"ConvertFinalizerReward":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"last_conversion":"1414141414141414141414141414141414141414141414141414141414141414","finalizer_signature":[3,"#), "{json}");
             assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "6f004c2e2d1c8da36f3146717e84d0e0166e2e296db132c0103ced9cce7af7b5");
             continue;
         }

@@ -847,17 +847,28 @@ where
             return zs::check::check_hot_key_staked(identity, staked).map_err(TransactionError::from);
         }
         // A reward conversion is the finalizer releasing its own bank value, so the hot key it
-        // last published must have authorized exactly this (bond key, amount) on this chain.
+        // last published must have authorized exactly this (bond key, amount) on this chain, after
+        // the finalizer's last conversion.
         if let zcash_primitives::transaction::StakingAction::ConvertFinalizerReward {
-            unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
+            unique_pubkey, this_finalizer, amount_zats, last_conversion: names, finalizer_signature, ..
         } = &staking_action
         {
             let published = Self::published_hot_key(*this_finalizer, state.clone()).await?;
+            let zs::Response::LastRewardConversion(last_conversion) = state
+                .clone()
+                .oneshot(zs::Request::LastRewardConversion(*this_finalizer))
+                .await
+                .map_err(TransactionError::from)?
+            else {
+                unreachable!("LastRewardConversion request always responds with LastRewardConversion")
+            };
             zs::check::check_reward_conversion_authorized(
                 &network.genesis_hash().0,
                 *this_finalizer,
                 unique_pubkey,
                 *amount_zats,
+                *names,
+                last_conversion,
                 finalizer_signature,
                 published.as_ref(),
             )

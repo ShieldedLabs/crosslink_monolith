@@ -5524,17 +5524,21 @@ fn withdrawal_finality_scene(case: WithdrawalCase) -> Vec<u8> {
     tf.write_to_bytes()
 }
 
-fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats: u64) -> Arc<Transaction> {
+/// A conversion of `amount_zats` of finalizer `bank`'s rewards into the bond `bond`, after `last`, the
+/// finalizer's last conversion.
+fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats: u64, last: Option<&Arc<Transaction>>) -> Arc<Transaction> {
     use zcash_primitives::{bft::{sign_finalizer_reward_conversion, BondSalt}, transaction::StakingAction};
     let this_finalizer = fixture_finalizer(bank).identity(&test_chain_id());
     let key = fixture_hot_secret(bank, 0);
+    let last_conversion = last.map_or(TxId::NULL, |last| TxId::from(last.hash()));
     signed_staking_tx(upgrade, bond, 0, |unique_pubkey, signature| StakingAction::ConvertFinalizerReward {
         unique_pubkey,
         signature,
         bond_salt: BondSalt([0; 32]),
         this_finalizer,
         amount_zats,
-        finalizer_signature: sign_finalizer_reward_conversion(&key, &test_chain_id(), this_finalizer, &unique_pubkey, amount_zats)
+        last_conversion,
+        finalizer_signature: sign_finalizer_reward_conversion(&key, &test_chain_id(), this_finalizer, &unique_pubkey, amount_zats, last_conversion)
             .expect("a hot key signs"),
     })
 }
@@ -5573,14 +5577,15 @@ fn crosslink_staking_actions_follow_their_branch() {
     tf.push_instr_expect_finalizer_bank(b.identity(&test_chain_id()).0, bank, 0);
 
     let mut left = right.clone();
-    let draw = |name: &[u8], amount| convert_reward(upgrade, b"B", name, amount);
-    let one = draw(b"first", 7);
-    let two = draw(b"second", bank - 7);
+    let draw = |name: &[u8], amount, last| convert_reward(upgrade, b"B", name, amount, last);
+    let one = draw(b"first", 7, None);
+    let two = draw(b"second", bank - 7, Some(&one));
     let reject = |tf: &mut TF, g: &BlockGen, txs: &[Arc<Transaction>], why: &str| {
         tf.push_instr_load_pow_rejected(&g.clone().next_block_with_txs(&miner, txs), why);
     };
-    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6)], "cannot cover conversion");
-    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8)], "duplicate bond");
+    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 7, None)], "the finalizer's last conversion");
+    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6, Some(&one))], "cannot cover conversion");
+    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8, Some(&one))], "duplicate bond");
     let second = redelegate(b, c, &first);
     tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[second.clone(), one, two]), 0);
 
@@ -5595,7 +5600,7 @@ fn crosslink_staking_actions_follow_their_branch() {
     while height(&left) % staking.period < staking.day_window {
         tf.push_instr_load_pow(&left.next_block(&miner), 0);
     }
-    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[convert_reward(upgrade, b"C", b"outside-day", 1)]), 0);
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[convert_reward(upgrade, b"C", b"outside-day", 1, None)]), 0);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[sibling.clone()]), 0);
     tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
     tf.push_instr_expect_staking_replay_matches(0);
@@ -5666,7 +5671,7 @@ fn crosslink_staking_burns_precede_actions() {
     // The old balance burned before the first transaction. A new bond's
     // commission arrives after every transaction in the activation block.
     let new = staking_tx_create_bond_funded(&gen, b"new", bad, 100_000_000, &last);
-    let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
+    let draw = convert_reward(upgrade, b"terminated", b"draw", 1, None);
     tf.push_instr_load_pow_rejected(
         &gen.clone().next_block_with_txs(&miner, &[new.clone(), draw.clone()]),
         "reward bank 0 cannot cover conversion",
@@ -8858,12 +8863,14 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             this_finalizer: finalizer.identity(&test_chain_id()),
             amount_zats: AMOUNT,
+            last_conversion: TxId::NULL,
             finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
                 signer,
                 &chain_id,
                 finalizer.identity(&test_chain_id()),
                 &unique_pubkey,
                 AMOUNT,
+                TxId::NULL,
             )
             .expect("a hot key signs"),
         };

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use zcash_primitives::{
     bft::PubKeyID,
-    transaction::{zip248::LockboxId, StakingAction},
+    transaction::{zip248::LockboxId, StakingAction, StakingActionKind, TxId},
 };
 use zebra_chain::{
     amount::{Amount, NonNegative, MAX_MONEY},
@@ -57,6 +57,8 @@ pub struct StakingReplay {
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
     /// Each identity's hot key in force: what its newest published certificate names.
     pub hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
+    /// The txid of each finalizer's last conversion.
+    pub last_conversions: HashMap<PubKeyID, TxId>,
     /// `(activation, terminated finalizers)` for every slashfork rule that slashes.
     slash_rules: Vec<(Height, BTreeSet<PubKeyID>)>,
     /// The network's slash analysis window, in blocks.
@@ -90,7 +92,7 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), last_conversions: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -154,6 +156,10 @@ impl StakingReplay {
             if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, self.hot_keys.get(&identity).map(|key| key.key_version)) {
                 self.hot_keys.insert(identity, certificate.published());
             }
+        }
+
+        if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
+            self.last_conversions.insert(staking_action.target_finalizer(&self.chain_id), TxId::from(*transaction_hash));
         }
 
         update_chain_tip_with_bond(

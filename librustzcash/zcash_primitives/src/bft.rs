@@ -7,6 +7,7 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use ed25519_zebra::{Signature, SigningKey, VerificationKeyBytes, VerificationKey};
 use serde::{Deserialize, Serialize};
+use zcash_protocol::TxId;
 use std::fmt::Debug;
 use std::vec::Vec;
 use crate::block::{ BlockHeaderData as BcBlockHeader, BlockHeader as BcBlockHeaderWrap };
@@ -1096,24 +1097,27 @@ pub const FINALIZER_REWARD_CONVERSION_CONTEXT: &[u8] = b"Crosslink/reward-conver
 
 /// The bytes a finalizer's hot key signs, under [`FINALIZER_REWARD_CONVERSION_CONTEXT`], to
 /// release `amount_zats` of its reward bank into the bond `bond_key`: the chain's genesis block
-/// hash, the finalizer's identity, the bond key and the amount (u64 LE). Standalone on purpose (no
-/// sighash), so the finalizer's node can authorize a conversion without seeing the transaction.
-/// Single-use follows from the bond key: consensus refuses a second bond under the same key, so
-/// one authorization cannot fund two bonds.
-pub fn finalizer_reward_conversion_msg(chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
+/// hash, the finalizer's identity, the bond key, the amount (u64 LE) and the txid of the
+/// finalizer's last conversion ([`TxId::NULL`] for its first). Standalone on purpose (no sighash),
+/// so the finalizer's node can authorize a conversion without seeing the transaction. Single-use
+/// follows from `last_conversion`: consensus requires the finalizer's last conversion there, and
+/// mining a conversion replaces it, so one authorization cannot fund two bonds.
+pub fn finalizer_reward_conversion_msg(chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, last_conversion: TxId) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
     let mut msg = [0u8; FINALIZER_REWARD_CONVERSION_MSG_LEN];
     msg[..32].copy_from_slice(chain_id);
     msg[32..64].copy_from_slice(&finalizer.0);
     msg[64..96].copy_from_slice(&bond_key.0);
-    msg[96..].copy_from_slice(&amount_zats.to_le_bytes());
+    msg[96..104].copy_from_slice(&amount_zats.to_le_bytes());
+    msg[104..].copy_from_slice(last_conversion.as_ref());
     msg
 }
-pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + 32 + 8;
+pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + 32 + 8 + 32;
 
 /// `finalizer`'s authorization, by its hot key `hot_key`, to convert `amount_zats` of its reward
-/// bank into the bond `bond_key` on the chain whose genesis block hash is `chain_id`.
-pub fn sign_finalizer_reward_conversion(hot_key: &scheme::SecretKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> Result<scheme::TaggedSignature, scheme::Error> {
-    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+/// bank into the bond `bond_key` on the chain whose genesis block hash is `chain_id`, as the
+/// conversion after `last_conversion`.
+pub fn sign_finalizer_reward_conversion(hot_key: &scheme::SecretKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, last_conversion: TxId) -> Result<scheme::TaggedSignature, scheme::Error> {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats, last_conversion);
     hot_key.sign(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg).map(|signature| scheme::TaggedSignature::from(&signature))
 }
 
@@ -1121,8 +1125,8 @@ pub fn sign_finalizer_reward_conversion(hot_key: &scheme::SecretKey, chain_id: &
 /// [`sign_finalizer_reward_conversion`] makes. Consensus passes the hot key `finalizer` last
 /// published, as the chain the conversion's block extends holds it: a key it replaced authorizes
 /// nothing.
-pub fn verify_finalizer_reward_conversion(hot_key: &scheme::PublicKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, signature: &scheme::TaggedSignature) -> bool {
-    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+pub fn verify_finalizer_reward_conversion(hot_key: &scheme::PublicKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, last_conversion: TxId, signature: &scheme::TaggedSignature) -> bool {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats, last_conversion);
     hot_key.verify_tagged(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg, signature.as_bytes())
 }
 

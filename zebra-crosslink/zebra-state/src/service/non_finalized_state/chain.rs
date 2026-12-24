@@ -216,6 +216,14 @@ pub struct ChainInner {
     /// on revert. Indexed by block position in the chain (0 = first non-finalized block).
     pub(crate) hot_key_reverts: Vec<Vec<(PubKeyID, Option<PublishedHotKey>)>>,
 
+    /// The txid of each finalizer's last conversion in this chain. A finalizer with no entry has
+    /// the last conversion the finalized state holds for it.
+    pub(crate) last_conversions: HashMap<PubKeyID, TxId>,
+
+    /// The entry each conversion replaced in `last_conversions`, at each block height, in block
+    /// order, to restore on revert. Indexed by block position in the chain.
+    pub(crate) last_conversion_reverts: Vec<Vec<(PubKeyID, Option<TxId>)>>,
+
     /// Pre-block target finalizers for bonds that were redelegated at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
     /// Stores the target finalizer BEFORE the redelegate, so we can restore it on revert.
@@ -430,6 +438,8 @@ impl Chain {
             aggregated_stakes: Vec::new(),
             hot_keys: finalized_hot_keys.into_iter().collect(),
             hot_key_reverts: Vec::new(),
+            last_conversions: HashMap::new(),
+            last_conversion_reverts: Vec::new(),
             bond_redelegates: Vec::new(),
             bond_txids: Vec::new(),
             bond_burns: Vec::new(),
@@ -581,6 +591,9 @@ impl Chain {
         }
         if !self.hot_key_reverts.is_empty() {
             self.hot_key_reverts.remove(0);
+        }
+        if !self.last_conversion_reverts.is_empty() {
+            self.last_conversion_reverts.remove(0);
         }
 
         // Discard bond redelegates for this block (not needed for finalized state)
@@ -2390,11 +2403,11 @@ impl Chain {
     fn update_chain_tip_with_bond(
         &mut self,
         staking_action: &zcash_primitives::transaction::StakingAction,
-        _transaction_hash: &transaction::Hash,
+        transaction_hash: &transaction::Hash,
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
         let chain_id = self.network().genesis_hash().0;
-        let ChainInner { chain_value_pools, bonds, bond_redelegates, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, .. } = &mut self.inner;
+        let ChainInner { chain_value_pools, bonds, bond_redelegates, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, last_conversions, last_conversion_reverts, .. } = &mut self.inner;
         if let Some(certificate) = staking_action.hot_key_certificate() {
             // Unconditional: contextual validation has applied the version rule
             // (`check::check_hot_key_version`) to every block a chain is extended with.
@@ -2404,6 +2417,14 @@ impl Chain {
                 .last_mut()
                 .expect("hot_key_reverts should have been initialized for this block")
                 .push((identity, previous));
+        }
+        if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerReward {
+            let finalizer = staking_action.target_finalizer(&chain_id);
+            let previous = last_conversions.insert(finalizer, TxId::from(*transaction_hash));
+            last_conversion_reverts
+                .last_mut()
+                .expect("last_conversion_reverts should have been initialized for this block")
+                .push((finalizer, previous));
         }
         if staking_action.spends().is_some() {
             if let Some((bond, _status)) = bonds.get(&staking_action.bond_key()) {
@@ -2421,7 +2442,7 @@ impl Chain {
             finalizer_rewards,
             &chain_id,
             staking_action,
-            _transaction_hash,
+            transaction_hash,
             transaction_location
         )
     }
@@ -2538,6 +2559,7 @@ impl Chain {
         self.bond_burns.push(Vec::new());
         self.bank_burns.push(Vec::new());
         self.hot_key_reverts.push(Vec::new());
+        self.last_conversion_reverts.push(Vec::new());
 
         // for each transaction in block
         for (transaction_index, (transaction, transaction_hash)) in block
@@ -2915,6 +2937,15 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 match previous {
                     Some(previous) => self.hot_keys.insert(identity, previous),
                     None => self.hot_keys.remove(&identity),
+                };
+            }
+
+            // Revert last conversions - restore each one a conversion replaced, last first
+            let last_conversion_reverts = self.last_conversion_reverts.pop().expect("last conversion reverts must exist for tip block");
+            for (finalizer, previous) in last_conversion_reverts.into_iter().rev() {
+                match previous {
+                    Some(previous) => self.last_conversions.insert(finalizer, previous),
+                    None => self.last_conversions.remove(&finalizer),
                 };
             }
             let rewards = self.bond_rewards.pop().expect("rewards must exist for tip block");
@@ -3498,6 +3529,7 @@ mod staking_pool_fuzz {
                     bond_salt,
                     this_finalizer,
                     amount_zats,
+                    last_conversion: chain.last_conversions.get(&this_finalizer).copied().unwrap_or(TxId::NULL),
                     finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
                 }
             }
