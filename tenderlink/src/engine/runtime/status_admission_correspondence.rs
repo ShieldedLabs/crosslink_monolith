@@ -200,3 +200,91 @@ fn whole_tail_admission_matches_post_state_relation() {
     assert_eq!(checked, 184_320);
     assert!(outcomes.iter().all(|&n| n > 0), "{outcomes:?}");
 }
+
+#[test]
+fn retained_status_reaches_runtime_within_peer_class_bound() {
+    let (mut config, _, mut engine, mut events, mut network) = tests::metrics_fixture();
+    config.max_receive_per_tick = 1;
+    config.max_connections = 4;
+    let local = config.initial_roster[0].pub_key;
+    let mut checked = 0;
+    let mut tight = 0;
+    let mut tick = 0;
+    for n in 2..=4 {
+        while network.pull.current_connections.len() < n {
+            let mut address = network.pull.current_connections[0].0.clone();
+            address.port = 41000 + n as u16;
+            network
+                .pull
+                .current_connections
+                .push((address, [n as u8; 64]));
+        }
+        network.sessions(&config, tick).unwrap();
+        assert_eq!(network.peers.len(), n);
+        for cursor in 0..n {
+            for rank in 1..=4 {
+                for mask in 0..(1usize << n) {
+                    for prefer_control in [false, true] {
+                        network.discard_inactive_inbox(&config);
+                        network.rx_cursor = cursor;
+                        for i in 0..n {
+                            let peer = &mut network.peers[i];
+                            peer.member = (i == 0).then_some(1);
+                            peer.last_sequence = None;
+                            peer.next_control = prefer_control;
+                            let key = peer.address.connection_key();
+                            for sequence in 1..=rank {
+                                let bytes = wire::encode_status(wire::WireStatus {
+                                    sequence: sequence as u64,
+                                    request: None,
+                                    snapshot: engine.status().unwrap(),
+                                })
+                                .unwrap();
+                                network
+                                    .pull
+                                    .received_unreliable_messages
+                                    .push_back((key, bytes));
+                                if mask & (1 << i) != 0 {
+                                    // As in the saturation regression, invalid bulk
+                                    // consumes a pop but cannot establish delivery.
+                                    let mut bulk = vec![0; 200 + sequence];
+                                    bulk[0] = wire::FRAME_TAG;
+                                    network
+                                        .pull
+                                        .received_unreliable_messages
+                                        .push_back((key, bulk));
+                                }
+                            }
+                        }
+                        let bound = 2 * n * rank;
+                        let mut remaining = network.pull.received_unreliable_messages.len();
+                        let mut hit = None;
+                        for turn in 1..=bound {
+                            tick += 1;
+                            network
+                                .receive(&mut engine, &config, &mut events, local, tick)
+                                .unwrap();
+                            remaining -= 1;
+                            assert_eq!(
+                                network.rx_usage[0].messages + network.rx_usage[1].messages,
+                                remaining
+                            );
+                            assert!(network.pull.received_unreliable_messages.is_empty());
+                            if network.peers[0].last_sequence == Some(rank as u64) {
+                                hit = Some(turn);
+                                break;
+                            }
+                        }
+                        let turn = hit.expect("retained target must be processed");
+                        if cursor == 1 && !prefer_control && mask == (1 << n) - 1 {
+                            assert_eq!(turn, bound);
+                            tight += 1;
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!((checked, tight), (768, 12));
+}

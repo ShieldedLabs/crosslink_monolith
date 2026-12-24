@@ -37,6 +37,24 @@ or time between receive turns. A record can be rejected or evicted before the
 modeled service interval; a processed record can fail validation or have no
 current semantic use. These are separate obligations.
 
+### Conditional bound for arbitrary peer counts
+
+[Rotation.lean](Rotation.lean) proves `peerService` for a stable ring of n
+peers. A retained record at one-based FIFO rank r reaches rank zero within
+2nr pops. While the target waits, skipping its peer decreases cyclic distance.
+Choosing the peer decreases its remaining class turns. This assumes unchanged
+rank and preference on other peers' turns, preference for the opposite class
+after a pop, and no overtaking, eviction or session replacement. A pop may
+reject the packet. Processing success and elapsed time require other premises.
+
+`retained_status_reaches_runtime_within_peer_class_bound` calls the real
+receive loop for 768 schedules over two to four peers and ranks one to four.
+It varies the cursor, initial preference and subsets carrying bulk work.
+The status must update the target member's sequence. Invalid bulk occupies
+turns. The checker observes one pop per call and requires equality in 12
+fully busy boundary schedules. Membership is supplied by the fixture here.
+The HELLO check below covers identity separately.
+
 ### Checked Rust selection projection
 
 Run `python3 -B formal/consensus/admission/selection_projection.py` from the

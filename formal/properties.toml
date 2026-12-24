@@ -4450,8 +4450,9 @@ requirement = """
 For peer service, Guided delivery, validation and sync, state separately when eligible work
 eventually gets a turn and when there is a finite bound on waiting."""
 limitation = """
-A Rust test covers round-robin peer/class service with a saturated fixed peer set and one
-processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
+For a retained FIFO at one-based rank r with n stable peer positions, Lean proves a
+2nr pop bound assuming the cyclic peer scan, class alternation and FIFO rank updates.
+A real runtime test compares 768 small schedules, with one processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
 that fair service cannot save an honest status repeatedly dropped at admission when busy
 same-class records arrive first. The positive TLA case assumes the honest offer is admitted
 on every modeled cycle. A default-budget runtime regression and a scaled transport-inbox regression
@@ -4465,6 +4466,8 @@ admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [candidate.artifacts]
+"Conditional peer and class bound" = "formal/consensus/admission/Rotation.lean"
+"Direct receive checks" = "tenderlink/src/engine/runtime/status_admission_correspondence.rs"
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
 "Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"

@@ -180,4 +180,73 @@ theorem deadline {n : Nat} (target : Fin n)
 -- slow for a 90-unit deadline, even with zero dispatch delay.
 example : ¬ (2 * 60 + 0 ≤ 90) := by decide
 
+-- The same cyclic scan underlies the runtime carry. Count actual FIFO pops,
+-- excluding ticks spent on cached completions. A target at one-based rank r
+-- needs at most 2r turns of its own peer with alternating class preference.
+-- Choosing the target class on fallback can only shorten the wait.
+def turns (rank : Nat) (preferred : Bool) : Nat :=
+  2 * rank - (if preferred then 1 else 0)
+
+theorem peerService {n : Nat} (target : Fin n)
+    (cursor chosen : Nat → Fin n) (rank : Nat → Nat)
+    (preferred takeClass : Nat → Bool)
+    (nearest : ∀ t, 0 < rank t →
+      distance (cursor t) (chosen t) ≤ distance (cursor t) target)
+    (advance : ∀ t, cursor (t + 1) = successor (chosen t))
+    (otherPeer : ∀ t, chosen t ≠ target →
+      rank (t + 1) = rank t ∧ preferred (t + 1) = preferred t)
+    (ownPeer : ∀ t, chosen t = target → 0 < rank t →
+      (preferred t = true → takeClass t = true) ∧
+      preferred (t + 1) = !takeClass t ∧
+      rank (t + 1) = rank t - (if takeClass t then 1 else 0)) :
+    ∃ t, t ≤ 2 * rank 0 * n ∧ rank t = 0 := by
+  let cost := fun t => (turns (rank t) (preferred t) - 1) * n + distance (cursor t) target
+  have distBound : ∀ t, distance (cursor t) target < n := by
+    intro t
+    unfold distance
+    split <;> omega
+  have decreases : ∀ t, 0 < rank t → 0 < rank (t+1) → cost (t+1) < cost t := by
+    intro t waiting still
+    by_cases own : chosen t = target
+    · obtain ⟨force, pref, r⟩ := ownPeer t own waiting
+      have less : turns (rank (t+1)) (preferred (t+1)) - 1 + 1 ≤
+          turns (rank t) (preferred t) - 1 := by
+        cases a : preferred t <;> cases b : takeClass t <;>
+          simp [turns, a, b, pref, r] at * <;> omega
+      have smaller := Nat.mul_le_mul_right n less
+      rw [Nat.add_mul, Nat.one_mul] at smaller
+      have d := distBound (t+1)
+      unfold cost
+      omega
+    · obtain ⟨r, pref⟩ := otherPeer t own
+      have d := closer (cursor t) (chosen t) target own (nearest t waiting)
+      unfold cost
+      rw [r, pref, advance]
+      omega
+  by_cases started : rank 0 = 0
+  · exact ⟨0, by omega, started⟩
+  have initial : cost 0 < 2 * rank 0 * n := by
+    have h : turns (rank 0) (preferred 0) - 1 + 1 ≤ 2 * rank 0 := by
+      unfold turns
+      split <;> omega
+    have limit := Nat.mul_le_mul_right n h
+    rw [Nat.add_mul, Nat.one_mul] at limit
+    have d := distBound 0
+    unfold cost
+    omega
+  have walk : ∀ fuel t, cost t < fuel → ∃ u, u ≤ t + fuel ∧ rank u = 0 := by
+    intro fuel
+    induction fuel with
+    | zero => intro t h; omega
+    | succ fuel ih =>
+      intro t h
+      by_cases here : rank t = 0
+      · exact ⟨t, by omega, here⟩
+      by_cases next : rank (t+1) = 0
+      · exact ⟨t+1, by omega, next⟩
+      have := decreases t (by omega) (by omega)
+      obtain ⟨u, bound, zero⟩ := ih (t+1) (by omega)
+      exact ⟨u, by omega, zero⟩
+  simpa using walk _ 0 initial
+
 end Rotation
