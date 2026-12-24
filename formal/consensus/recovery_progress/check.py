@@ -38,8 +38,11 @@ expect(tlc(module, HERE / "HandoverGap.cfg"),
 prefix = tlc(module, HERE / "PrefixGap.cfg")
 expect(prefix, "previously consumed prefix handover control",
        violation="HistoricalHandover")
-if not re.search(r"/\\ liveOn = FALSE.*?/\\ verified = 1\n"
-                 r"/\\ historicalChecked = \{2\}", prefix.stdout, re.S):
+# TLC can print the fields in different orders. Match a single state, not
+# unrelated observations from different steps in the counterexample.
+retired = {r"/\ liveOn = FALSE", r"/\ verified = 1", r"/\ historicalChecked = {2}"}
+if not any(retired <= {line.strip() for line in state.splitlines()}
+           for state in re.split(r"(?m)^State \d+:", prefix.stdout)[1:]):
     raise SystemExit("prefix control failed to consume the first live body before retiring")
 expect(tlc(module, HERE / "SyncShortcut.cfg"),
        "sync-flag shortcut control", violation="NoUnsafeVote")
