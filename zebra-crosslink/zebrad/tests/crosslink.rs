@@ -5863,11 +5863,13 @@ fn pos_issuance(network: &Network, height: u32) -> u64 {
 }
 
 /// D5 and CM3 go in opposite key directions. Seven tied bonds share one
-/// pool. Only the three largest finalizer keys share the other. Both leave dust.
+/// pool. Only the four largest finalizer keys share the other. Three would
+/// divide the regtest commission exactly, leaving no tie-break to check.
 #[test]
 fn crosslink_reward_remainders_follow_opposite_key_orders() {
     set_test_name(function_name!());
-    let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: 3, ..HARNESS_PARAMETERS };
+    const SEATS: usize = 4;
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: SEATS, ..HARNESS_PARAMETERS };
     let network = regtest_network(&params);
     let mut tf = TF::new(&params);
     let key = TestKey::new(b"crosslink test miner");
@@ -5875,7 +5877,7 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     let coins = bond_coins(&mut tf, &mut gen, 7);
-    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: 3 };
+    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: SEATS };
     let bonds = coins.iter().enumerate().map(|(i, coin)| {
         let target = fixture_finalizer(format!("tie-finalizer-{i}").as_bytes());
         let tx = staking_tx_create_bond_funded(&gen, format!("tie-bond-{i}").as_bytes(), target, 10_000_000, coin);
@@ -5885,7 +5887,7 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
     let issue = pos_issuance(&network, gen.tip.coinbase_height().unwrap().0);
     assert_ne!((issue - issue / 10) % 7, 0);
-    assert_ne!((issue / 10) % 3, 0);
+    assert_ne!((issue / 10) % SEATS as u64, 0);
     model.pay_split(issue);
     model.expect(&mut tf);
     test_bytes(tf.write_to_bytes());
