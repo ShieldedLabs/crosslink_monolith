@@ -3298,6 +3298,28 @@ mod staking_pool_fuzz {
         })
     }
 
+    /// Asserts that `chain`, its tip popped, is the chain `before` that block. Returns whether they
+    /// differ in the one way allowed: undoing a finalizer's first commission leaves it a bank of
+    /// zero, which holds no value, where it had none.
+    fn assert_undone(chain: &Chain, before: &Chain, context: &str) -> bool {
+        if chain.eq_internal_state(before) {
+            return false;
+        }
+        let live_banks = |chain: &Chain| -> BTreeMap<PubKeyID, u64> {
+            chain.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect()
+        };
+        let mut with_banks_before = chain.clone();
+        with_banks_before.finalizer_rewards = before.finalizer_rewards.clone();
+        assert!(
+            live_banks(chain) == live_banks(before) && with_banks_before.eq_internal_state(before),
+            "{context} did not restore the chain: bonds equal {}, banks with value equal {}, pools equal {}",
+            chain.bonds == before.bonds,
+            live_banks(chain) == live_banks(before),
+            chain.chain_value_pools == before.chain_value_pools,
+        );
+        true
+    }
+
     struct BlockContext<'a> {
         chain: &'a Chain,
         finalizers: &'a [FinalizerAddress],
@@ -3552,23 +3574,7 @@ mod staking_pool_fuzz {
                 } else if len >= 2 && !undo.is_empty() && op < 14 {
                     let (before, hash_before) = undo.pop().expect("checked above");
                     chain.pop_tip();
-                    if !chain.eq_internal_state(&before) {
-                        // Undoing a finalizer's first commission leaves it a bank of zero where
-                        // it had none. That holds no value, so it is the one difference allowed.
-                        let live_banks = |chain: &Chain| -> BTreeMap<PubKeyID, u64> {
-                            chain.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect()
-                        };
-                        let mut with_banks_before = chain.clone();
-                        with_banks_before.finalizer_rewards = before.finalizer_rewards.clone();
-                        assert!(
-                            live_banks(&chain) == live_banks(&before) && with_banks_before.eq_internal_state(&before),
-                            "{context}: popping {tip} did not restore the chain: bonds equal {}, banks with value equal {}, pools equal {}",
-                            chain.bonds == before.bonds,
-                            live_banks(&chain) == live_banks(&before),
-                            chain.chain_value_pools == before.chain_value_pools,
-                        );
-                        seen.pops_leaving_an_empty_bank += 1;
-                    }
+                    seen.pops_leaving_an_empty_bank += assert_undone(&chain, &before, &format!("{context}: popping {tip}")) as u32;
                     tip_hash = hash_before;
                     pools_after.remove(&Height(tip));
                     tip -= 1;
@@ -3737,5 +3743,602 @@ mod staking_pool_fuzz {
 
         eprintln!("{seen:?}");
         assert!(seen.creates >= 1, "{seen:?}");
+    }
+
+    /// Fuzzes replays: every staking action a run has made is offered again, in random orders, to
+    /// every later block, across reorganizations and finalization.
+    ///
+    /// The bond keys, finalizers and delays are few and short, so a key comes back after its bond
+    /// is withdrawn or burned and a reorganized chain takes the same actions in another order.
+    mod replays {
+        use zcash_primitives::bft::{
+            hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
+            identity::ColdIdentity,
+            scheme::{ColdSecretKey, SecretKey},
+            sign_finalizer_reward_conversion, StakingParameters,
+        };
+
+        use super::*;
+
+        const RUNS: u32 = 24;
+        const BOND_KEYS: u8 = 5;
+        const HOT_KEYS: u64 = 40;
+
+        /// The thing an action uses up, which exists once on a chain.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        enum Spent {
+            /// The coin a create is paid from, in the place of the Ironwood notes a wallet spends.
+            Coin(transparent::OutPoint),
+            Bond(TxId),
+            Conversion(PubKeyID, TxId),
+            HotKeyVersion(PubKeyID, u64),
+        }
+
+        struct Finalizer {
+            address: FinalizerAddress,
+            identity: PubKeyID,
+            hot_keys: Vec<SecretKey>,
+            certificates: Vec<Arc<HotKeyCertificate>>,
+        }
+
+        /// A transaction the run has made, whether or not a block took it.
+        struct Made {
+            transaction: Arc<Transaction>,
+            hash: transaction::Hash,
+            action: StakingAction,
+            spent: Spent,
+            taken_before: bool,
+        }
+
+        /// The staking state at a chain's tip or in the database.
+        #[derive(Clone, Debug, PartialEq)]
+        struct View {
+            bonds: BTreeMap<BondKey, (disk_format::Bond, disk_format::BondStatus)>,
+            /// The banks that hold value: a bank of zero is the same as none.
+            banks: BTreeMap<PubKeyID, u64>,
+            last_conversions: Vec<TxId>,
+            hot_keys: Vec<Option<PublishedHotKey>>,
+            pools: ValueBalance<NonNegative>,
+        }
+
+        /// A block of the non-finalized chain.
+        struct Step {
+            /// The chain before the block and its burns.
+            before: Chain,
+            parent: block::Hash,
+            block: Arc<Block>,
+            burned_bonds: BTreeSet<BondKey>,
+            burned_banks: Vec<PubKeyID>,
+            made: Vec<usize>,
+            after: View,
+            history_tree: Arc<HistoryTree>,
+        }
+
+        #[derive(Debug, Default)]
+        struct Counts {
+            taken: BTreeMap<String, u32>,
+            replays_refused: BTreeMap<String, u32>,
+            taken_again_after_a_reorg: BTreeMap<String, u32>,
+            keys_used_again: u32,
+            burned_bonds: u32,
+            reorgs: u32,
+            reorgs_to_the_finalized_tip: u32,
+            finalized_blocks: u32,
+            rebuilt_chains: u32,
+        }
+
+        fn network_with(staking: StakingParameters) -> Network {
+            zebra_chain::parameters::testnet::Parameters::build()
+                .with_slow_start_interval(Height::MIN)
+                .with_crosslink_parameters(zcash_primitives::bft::ZcashCrosslinkParameters {
+                    bootstrap: zcash_primitives::bft::BftBootstrap::Supplied,
+                    staking,
+                    ..Network::new_default_testnet().crosslink_parameters()
+                })
+                .expect("the parameters are valid")
+                .to_network()
+                .expect("the network is valid")
+        }
+
+        /// Three finalizers. Each cold key signs one certificate, and the others are that one with
+        /// another key and version: the state never checks the cold signature, which the
+        /// transaction verifier does.
+        fn make_finalizers(chain_id: &[u8; 32]) -> Vec<Finalizer> {
+            (0..3u8)
+                .map(|i| {
+                    let cold_seed = [0x60 + i; 32];
+                    let cold = ColdSecretKey::from_cold_seed(&cold_seed);
+                    let cold_identity = ColdIdentity::derive(&cold_seed, chain_id, &cold.public_key());
+                    let hot_keys: Vec<SecretKey> = (0..HOT_KEYS)
+                        .map(|version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x70 + i; 32], version as u32).expect("the scheme derives"))
+                        .collect();
+                    let salt = std::env::temp_dir().join(format!("zebra-state-replay-fuzz-{}-{i}.salt", std::process::id()));
+                    let signed = HotKeyCertificate::sign(*chain_id, 0, hot_keys[0].public_key(), &cold, cold_identity.intent_commitment, &salt)
+                        .expect("the cold key signs");
+                    let _ = std::fs::remove_file(&salt);
+                    let certificates = hot_keys
+                        .iter()
+                        .zip(0..)
+                        .map(|(hot_key, key_version)| Arc::new(HotKeyCertificate { key_version, hot_key: hot_key.public_key(), ..signed.clone() }))
+                        .collect();
+                    Finalizer {
+                        address: FinalizerAddress { cold_key_hash: cold_identity.cold_key_hash, intent_secret: cold_identity.intent_secret },
+                        identity: PubKeyID(cold_identity.identity),
+                        hot_keys,
+                        certificates,
+                    }
+                })
+                .collect()
+        }
+
+        fn view(chain: &Chain, db: &crate::service::finalized_state::ZebraDb, finalizers: &[Finalizer]) -> View {
+            View {
+                bonds: chain.bonds.iter().map(|(key, (bond, status))| (*key, (*bond, (*status).into()))).collect(),
+                banks: chain.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(key, bank)| (*key, *bank)).collect(),
+                last_conversions: finalizers.iter().map(|f| check::bond::last_reward_conversion(&f.identity, Some(chain), db)).collect(),
+                hot_keys: finalizers.iter().map(|f| check::bond::published_hot_key(&f.identity, Some(chain), db)).collect(),
+                pools: chain.chain_value_pools,
+            }
+        }
+
+        fn finalized_view(db: &crate::service::finalized_state::ZebraDb, finalizers: &[Finalizer]) -> View {
+            View {
+                bonds: db.all_bonds().map(|(key, bond, status)| (key, (bond, status))).collect(),
+                banks: db.all_finalizer_rewards().into_iter().filter(|(_, bank)| *bank != 0).collect(),
+                last_conversions: finalizers.iter().map(|f| check::bond::last_reward_conversion(&f.identity, None, db)).collect(),
+                hot_keys: finalizers.iter().map(|f| check::bond::published_hot_key(&f.identity, None, db)).collect(),
+                pools: db.finalized_value_pool(),
+            }
+        }
+
+        fn burn(chain: &mut Chain, bonds: &BTreeSet<BondKey>, banks: &[PubKeyID]) -> SlashBurnReverts {
+            SlashBurnReverts {
+                bonds: crate::service::burn_bonds(&mut chain.inner.bonds, bonds),
+                banks: crate::service::burn_finalizer_banks(&mut chain.inner.finalizer_rewards, banks),
+            }
+        }
+
+        /// `chain`, which `burns` has been taken from, extended by `block`.
+        fn extend(
+            chain: Chain,
+            block: &Arc<Block>,
+            burns: SlashBurnReverts,
+            coins: &HashMap<transparent::OutPoint, transparent::OrderedUtxo>,
+            context: &str,
+        ) -> Chain {
+            let network = chain.network();
+            let block = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+                block.clone().prepare(),
+                spent_coins(block, coins),
+                DeferredPoolBalanceChange::zero(),
+                &network,
+                chain.chain_value_pools,
+            )
+            .unwrap_or_else(|error| panic!("{context}: the block's pools have no change: {error:?}"));
+            let mut chain = chain
+                .push(block)
+                .unwrap_or_else(|error| panic!("{context}: the chain refused a block its validator accepted: {error:?}"));
+            if burns != SlashBurnReverts::default() {
+                chain.record_slash_burns(burns);
+            }
+            chain
+        }
+
+        /// A transaction carrying `action`, unlike any before it.
+        fn make(action: StakingAction, coin: Option<transparent::OutPoint>, unique: &mut u32) -> Made {
+            *unique += 1;
+            let inputs = coin
+                .iter()
+                .map(|&outpoint| transparent::Input::PrevOut {
+                    outpoint,
+                    unlock_script: transparent::Script::new(&[]),
+                    sequence: u32::MAX,
+                })
+                .collect();
+            let transaction = Arc::new(Transaction::test_v7_with_staking(
+                NetworkUpgrade::Crosslink,
+                inputs,
+                Vec::new(),
+                LockTime::unlocked(),
+                Height(*unique),
+                Some(action.clone()),
+            ));
+            let spent = match &action {
+                StakingAction::Create { .. } => Spent::Coin(coin.expect("a create is paid from a coin")),
+                StakingAction::ConvertFinalizerReward { this_finalizer, last_conversion, .. } => Spent::Conversion(*this_finalizer, *last_conversion),
+                StakingAction::PublishHotKey(certificate) => Spent::HotKeyVersion(PubKeyID(certificate.identity()), certificate.key_version),
+                _ => Spent::Bond(action.spends().expect("an action on a bond spends its txid")),
+            };
+            Made { hash: transaction.hash(), transaction, action, spent, taken_before: false }
+        }
+
+        /// A staking action made for the chain's tip, which it mostly fits.
+        fn fresh(
+            rng: &mut ChaCha20Rng,
+            chain: &Chain,
+            db: &crate::service::finalized_state::ZebraDb,
+            finalizers: &[Finalizer],
+            in_block: &HashMap<BondKey, (TxId, PubKeyID)>,
+            in_block_conversions: &HashMap<PubKeyID, TxId>,
+        ) -> StakingAction {
+            let chain_id = chain.network().genesis_hash().0;
+            let signature = BondSignature::NIL;
+            let bond_salt = BondSalt([0; 32]);
+            let finalizer = &finalizers[rng.random_range(0..finalizers.len())];
+            let any_key = BondKey([rng.random_range(1..=BOND_KEYS); 32]);
+            let live: Vec<BondKey> = (1..=BOND_KEYS)
+                .map(|i| BondKey([i; 32]))
+                .filter(|key| chain.bonds.contains_key(key) || in_block.contains_key(key))
+                .collect();
+            let bond_key = if rng.random_ratio(9, 10) { live.choose(rng).copied().unwrap_or(any_key) } else { any_key };
+            let bond = chain.bonds.get(&bond_key).map(|(bond, _status)| *bond);
+            let (spends, target) = in_block
+                .get(&bond_key)
+                .copied()
+                .or_else(|| bond.map(|bond| (bond.bond_txid, bond.target_finalizer)))
+                .unwrap_or_else(|| (TxId::from_bytes(random_key(rng).0), finalizer.identity));
+
+            match rng.random_range(0..6) {
+                0 => StakingAction::Create {
+                    amount_zats: 10u64.pow(rng.random_range(0..=12)),
+                    unique_pubkey: any_key,
+                    bond_salt,
+                    target_finalizer: finalizer.address,
+                    signature,
+                },
+                1 => StakingAction::Unbond { unique_pubkey: bond_key, signature, spends },
+                2 => StakingAction::Withdraw {
+                    amount_zats: bond.map_or(1, |bond| u64::from(bond.amount)),
+                    unique_pubkey: bond_key,
+                    signature,
+                    spends,
+                },
+                3 => StakingAction::Redelegate {
+                    unique_pubkey: bond_key,
+                    signature,
+                    from_finalizer: finalizers.iter().find(|f| f.identity == target).map_or(finalizer.address, |f| f.address),
+                    to_finalizer: finalizer.address,
+                    spends,
+                },
+                4 => {
+                    let bank = chain.finalizer_rewards.get(&finalizer.identity).copied().unwrap_or(0).max(1);
+                    let amount_zats = if rng.random_bool(0.5) { bank } else { rng.random_range(1..=bank) };
+                    let last_conversion = in_block_conversions
+                        .get(&finalizer.identity)
+                        .copied()
+                        .unwrap_or_else(|| check::bond::last_reward_conversion(&finalizer.identity, Some(chain), db));
+                    let version = check::bond::published_hot_key(&finalizer.identity, Some(chain), db).map_or(0, |published| published.key_version);
+                    let finalizer_signature = sign_finalizer_reward_conversion(
+                        &finalizer.hot_keys[version as usize],
+                        &chain_id,
+                        finalizer.identity,
+                        &any_key,
+                        amount_zats,
+                        last_conversion,
+                    )
+                    .expect("a hot key signs");
+                    StakingAction::ConvertFinalizerReward {
+                        unique_pubkey: any_key,
+                        signature,
+                        bond_salt,
+                        this_finalizer: finalizer.identity,
+                        amount_zats,
+                        last_conversion,
+                        finalizer_signature,
+                    }
+                }
+                _ => {
+                    let next = check::bond::published_hot_key(&finalizer.identity, Some(chain), db).map_or(0, |published| published.key_version + 1);
+                    let version = if rng.random_ratio(9, 10) { next } else { next + rng.random_range(0..3) };
+                    StakingAction::PublishHotKey(finalizer.certificates[version.min(HOT_KEYS - 1) as usize].clone())
+                }
+            }
+        }
+
+        /// No staking action applies twice on one chain, whatever order the actions come in and
+        /// however the chain is reorganized and finalized, and undoing a block restores the chain
+        /// it extended.
+        ///
+        /// Each action uses up one thing (`Spent`), and the test keeps what the chain's blocks have
+        /// used up. The validator is not told, and must refuse every action whose thing is gone.
+        /// The search for a repeated transaction is not called, so nothing but the staking rules
+        /// refuses a replay. A create is the exception: its notes' nullifiers refuse it, which this
+        /// test stands in for with a coin it checks itself.
+        ///
+        /// The database after a finalized block holds the staking state the chain had after it,
+        /// and a chain begun again from the database and given the same blocks reaches the same
+        /// states.
+        ///
+        /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+        #[test]
+        fn no_staking_action_applies_twice_across_reorganizations() {
+            let _init_guard = zebra_test::init();
+
+            let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| rand::rng().next_u64());
+            eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+
+            let template: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
+                .zcash_deserialize_into()
+                .expect("the block vector deserializes");
+            // Every network below has the default Testnet's genesis block, so one chain id.
+            let finalizers = make_finalizers(&Network::new_default_testnet().genesis_hash().0);
+            let mut counts = Counts::default();
+
+            for run in 0..RUNS {
+                let day_window = rng.random_range(1..=3);
+                let network = network_with(StakingParameters {
+                    period: day_window + rng.random_range(0..=3),
+                    day_window,
+                    action_delay: day_window + rng.random_range(1..=4),
+                });
+                assert_eq!(network.genesis_hash(), Network::new_default_testnet().genesis_hash());
+                // The database has no genesis block, which the format checks at shutdown would refuse.
+                let finalized_state = FinalizedState::new_with_debug(&Config::ephemeral(), &network, true, false)
+                    .expect("opening an ephemeral database should succeed");
+                let db = &finalized_state.db;
+
+                let pos_start = network.pos_issuance_start_height().expect("Testnet pays staking issuance").0;
+                let start = rng.random_range(pos_start + 1..pos_start + 1_000_000);
+
+                let mut finalized_pools = ValueBalance::<NonNegative>::zero();
+                finalized_pools.set_transparent_value_balance(ValueBalance::from_transparent_amount(zats(10u64.pow(15))));
+                let trees = NoteCommitmentTrees::default();
+                let mut finalized_tree = Arc::new(
+                    HistoryTree::from_block(
+                        &network,
+                        block_at(&template, Height(start - 1), block::Hash([0; 32]), Vec::new()),
+                        BlockCommitmentTreeRoots { sapling: &trees.sapling.root(), orchard: &trees.orchard.root(), ironwood: &trees.ironwood.root() },
+                    )
+                    .expect("a history tree starts from any block"),
+                );
+                let mut finalized_height = Height(start - 1);
+                // A chain begun at the finalized tip, as the node begins one.
+                let begin = |height: Height, tree: &Arc<HistoryTree>, pools: ValueBalance<NonNegative>| {
+                    Chain::new(
+                        &network,
+                        height,
+                        NoteCommitmentTrees::default(),
+                        tree.clone(),
+                        pools,
+                        db.all_bonds(),
+                        db.all_finalizer_rewards(),
+                        db.all_finalizer_hot_keys(),
+                    )
+                };
+                let mut chain = begin(finalized_height, &finalized_tree, finalized_pools);
+                let mut finalized = view(&chain, db, &finalizers);
+
+                let mut tip = start - 1;
+                let mut tip_hash = block::Hash([0; 32]);
+                let mut steps: Vec<Step> = Vec::new();
+                let mut made: Vec<Made> = Vec::new();
+                let mut undone: Vec<usize> = Vec::new();
+                let mut spent: HashSet<Spent> = HashSet::new();
+                let mut ended_keys: HashSet<BondKey> = HashSet::new();
+                let mut coins: HashMap<transparent::OutPoint, transparent::OrderedUtxo> = HashMap::new();
+                let mut unique = 0u32;
+
+                for step_n in 0..rng.random_range(50..=250) {
+                    let context = format!("seed {seed} run {run} step {step_n} tip {tip}");
+                    let op = rng.random_range(0..100);
+
+                    if steps.len() >= 2 && (op < 12 || steps.len() > 12) {
+                        // Finalize the root. The saved chains lose it too, as side chains do.
+                        let stakes = chain.aggregated_stakes[0].clone();
+                        let (block, treestate, bond_rewards, commissions, burns, bank_burns, burned_value, unbonding_amounts) = chain.pop_root();
+                        let (height, hash) = (block.height, block.hash);
+                        let root = FinalizedBlock::from_contextually_verified(
+                            Arc::unwrap_or_clone(block),
+                            treestate,
+                            DeferredPoolBalanceChange::zero(),
+                            bond_rewards,
+                            commissions,
+                            burns,
+                            bank_burns,
+                            burned_value,
+                            unbonding_amounts,
+                        );
+                        let root_coins = spent_coins(&root.block, &coins).into_iter().map(|(outpoint, coin)| (outpoint, coin.utxo)).collect();
+                        let mut batch = DiskWriteBatch::new();
+                        batch.insert_header_and_transactions(db, &root);
+                        let overlay = batch
+                            .prepare_bonds_batch(db, &root, &height)
+                            .unwrap_or_else(|error| panic!("{context}: the finalized state refused the staking actions of {height:?}: {error:?}"));
+                        batch.prepare_aggregated_stakes_batch(db, hash, height, &overlay);
+                        batch
+                            .prepare_chain_value_pools_batch(db, &root, root_coins, finalized_pools)
+                            .unwrap_or_else(|error| panic!("{context}: the finalized state refused the pools of {height:?}: {error:?}"));
+                        db.write_batch(batch).expect("writing to an ephemeral database should succeed");
+
+                        let step = steps.remove(0);
+                        assert_eq!(finalized_view(db, &finalizers), step.after, "{context}: the database after {height:?} differs from the chain");
+                        let sorted = |mut stakes: disk_format::AggregatedStakes| {
+                            stakes.0.sort();
+                            stakes
+                        };
+                        assert_eq!(
+                            db.aggregated_snapshot(&hash).map(sorted),
+                            Some(sorted(stakes)),
+                            "{context}: the database's stakes after {height:?} differ from the chain's",
+                        );
+                        // The first saved chain would be empty, and an undo to there begins a chain
+                        // from the database.
+                        for later in steps.iter_mut().skip(1) {
+                            later.before.pop_root();
+                        }
+                        finalized_height = height;
+                        finalized_pools = step.after.pools;
+                        finalized_tree = step.history_tree;
+                        finalized = step.after;
+                        counts.finalized_blocks += 1;
+                    } else if !steps.is_empty() && op < 26 {
+                        // Reorganize: undo blocks, whose actions later blocks take in other orders.
+                        let depth = if rng.random_ratio(1, 4) { steps.len() } else { rng.random_range(1..=steps.len()) };
+                        undone.clear();
+                        for _ in 0..depth {
+                            let step = steps.pop().expect("the depth is at most the length");
+                            for &i in &step.made {
+                                assert!(spent.remove(&made[i].spent), "{context}: {:?} was not used up", made[i].spent);
+                            }
+                            undone.extend(&step.made);
+                            if steps.is_empty() {
+                                chain = begin(finalized_height, &finalized_tree, finalized_pools);
+                                counts.reorgs_to_the_finalized_tip += 1;
+                            } else {
+                                chain.pop_tip();
+                                assert_undone(&chain, &step.before, &format!("{context}: popping {tip}"));
+                            }
+                            tip -= 1;
+                            tip_hash = step.parent;
+                            let expected = steps.last().map_or(&finalized, |step| &step.after);
+                            assert_eq!(&view(&chain, db, &finalizers), expected, "{context}: undoing a block did not restore the state at {tip}");
+                        }
+                        counts.reorgs += 1;
+                    } else if !steps.is_empty() && op < 30 {
+                        let mut again = begin(finalized_height, &finalized_tree, finalized_pools);
+                        for step in &steps {
+                            let burns = burn(&mut again, &step.burned_bonds, &step.burned_banks);
+                            again = extend(again, &step.block, burns, &coins, &context);
+                            assert_eq!(view(&again, db, &finalizers), step.after, "{context}: the same blocks reached another state");
+                        }
+                        counts.rebuilt_chains += 1;
+                    } else {
+                        let height = Height(tip + 1);
+                        let before = chain.clone();
+
+                        let (mut burned_bonds, mut burned_banks) = (BTreeSet::new(), Vec::new());
+                        if rng.random_ratio(1, 15) {
+                            burned_bonds = chain.bonds.keys().copied().collect();
+                            burned_bonds.retain(|_| rng.random_bool(0.4));
+                            burned_banks = finalizers.iter().map(|f| f.identity).filter(|_| rng.random_bool(0.4)).collect();
+                        }
+                        let burns = burn(&mut chain, &burned_bonds, &burned_banks);
+                        counts.burned_bonds += burns.bonds.len() as u32;
+                        ended_keys.extend(&burned_bonds);
+
+                        let bft_final = if rng.random_ratio(3, 4) { tip } else { tip.saturating_sub(rng.random_range(0..=12)) };
+                        let bft_final = Some(Height(bft_final));
+                        let mut in_block: HashMap<BondKey, (TxId, PubKeyID)> = HashMap::new();
+                        let mut in_block_conversions: HashMap<PubKeyID, TxId> = HashMap::new();
+                        let mut candidates = Vec::new();
+                        let mut taken: Vec<usize> = Vec::new();
+
+                        for _ in 0..rng.random_range(0..=8) {
+                            let i = match rng.random_range(0..10) {
+                                0..=2 if !undone.is_empty() => undone[rng.random_range(0..undone.len())],
+                                3..=4 if !made.is_empty() => rng.random_range(0..made.len()),
+                                5 if !made.is_empty() => {
+                                    // The same action, or its authorization, in another transaction.
+                                    let old = &made[rng.random_range(0..made.len())];
+                                    let coin = match old.spent {
+                                        Spent::Coin(coin) => Some(coin),
+                                        _ => None,
+                                    };
+                                    let again = make(old.action.clone(), coin, &mut unique);
+                                    made.push(again);
+                                    made.len() - 1
+                                }
+                                _ => {
+                                    let action = fresh(&mut rng, &chain, db, &finalizers, &in_block, &in_block_conversions);
+                                    let mut coin = None;
+                                    if let StakingAction::Create { amount_zats, .. } = &action {
+                                        let mut hash = [0u8; 32];
+                                        hash[..4].copy_from_slice(&(unique + 1).to_le_bytes());
+                                        let outpoint = transparent::OutPoint { hash: transaction::Hash(hash), index: 0 };
+                                        let output = transparent::Output::new(zats(*amount_zats), transparent::Script::new(&[]));
+                                        coins.insert(outpoint, transparent::OrderedUtxo::new(output, Height(1), 1));
+                                        coin = Some(outpoint);
+                                    }
+                                    let new = make(action, coin, &mut unique);
+                                    made.push(new);
+                                    made.len() - 1
+                                }
+                            };
+
+                            let kind = format!("{:?}", made[i].action.kind());
+                            let gone = spent.contains(&made[i].spent);
+                            if gone && matches!(made[i].spent, Spent::Coin(_)) {
+                                *counts.replays_refused.entry(kind).or_default() += 1;
+                                continue;
+                            }
+                            candidates.push((made[i].action.clone(), made[i].hash));
+                            let invalid = check::bond::invalid_staking_actions_when_finalized(&candidates, height, bft_final, &chain, db);
+                            if invalid.contains(&(candidates.len() - 1)) {
+                                *counts.replays_refused.entry(kind).or_default() += u32::from(gone);
+                                // A refused action leaves the ones after it as if it were not there.
+                                candidates.pop();
+                                continue;
+                            }
+                            assert!(spent.insert(made[i].spent), "{context}: {:?} applies twice: {:?}", made[i].spent, made[i].action);
+
+                            let key = made[i].action.bond_key();
+                            let txid = TxId::from(made[i].hash);
+                            match made[i].action.kind() {
+                                StakingActionKind::Create => counts.keys_used_again += u32::from(ended_keys.contains(&key)),
+                                StakingActionKind::ConvertFinalizerReward => {
+                                    counts.keys_used_again += u32::from(ended_keys.contains(&key));
+                                    in_block_conversions.insert(made[i].action.target_finalizer(&network.genesis_hash().0), txid);
+                                }
+                                StakingActionKind::Withdraw => {
+                                    ended_keys.insert(key);
+                                }
+                                _ => {}
+                            }
+                            match made[i].action.kind() {
+                                StakingActionKind::Withdraw => {
+                                    in_block.remove(&key);
+                                }
+                                StakingActionKind::Unbond | StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
+                                _ => {
+                                    in_block.insert(key, (txid, made[i].action.target_finalizer(&network.genesis_hash().0)));
+                                }
+                            }
+                            *counts.taken_again_after_a_reorg.entry(kind.clone()).or_default() += u32::from(made[i].taken_before);
+                            *counts.taken.entry(kind).or_default() += 1;
+                            made[i].taken_before = true;
+                            taken.push(i);
+                        }
+
+                        let transactions = taken.iter().map(|&i| made[i].transaction.clone()).collect();
+                        let block = block_at(&template, height, tip_hash, transactions);
+                        chain = extend(chain, &block, burns, &coins, &context);
+                        tip += 1;
+                        let parent = std::mem::replace(&mut tip_hash, block.hash());
+                        let after = view(&chain, db, &finalizers);
+                        assert_eq!(tracked_pools(&chain.chain_value_pools), backed_pools(&chain), "{context}: the pools differ from the bonds and banks");
+                        steps.push(Step {
+                            before,
+                            parent,
+                            block,
+                            burned_bonds,
+                            burned_banks,
+                            made: taken,
+                            after,
+                            history_tree: chain.history_block_commitment_tree(),
+                        });
+                    }
+
+                    // Every action whose thing the chain has used up is refused at every tip.
+                    for old in &made {
+                        if spent.contains(&old.spent) && !matches!(old.spent, Spent::Coin(_)) {
+                            let action = [(old.action.clone(), old.hash)];
+                            let invalid = check::bond::invalid_staking_actions_when_finalized(&action, Height(tip + 1), Some(Height(tip)), &chain, db);
+                            assert_eq!(invalid, vec![0], "{context}: {:?} would apply twice: {:?}", old.spent, old.action);
+                        }
+                    }
+                }
+            }
+
+            eprintln!("{counts:?}");
+            // Each kind is taken, refused as a replay, and taken again on another branch.
+            for kinds in [&counts.taken, &counts.replays_refused, &counts.taken_again_after_a_reorg] {
+                assert_eq!(kinds.values().filter(|&&n| n > 0).count(), 6, "{counts:?}");
+            }
+            assert!(counts.keys_used_again > 0 && counts.reorgs_to_the_finalized_tip > 0 && counts.rebuilt_chains > 0, "{counts:?}");
+        }
     }
 }
