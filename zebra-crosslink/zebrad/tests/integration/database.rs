@@ -571,8 +571,12 @@ async fn restores_non_finalized_state_and_commits_new_blocks() -> Result<()> {
         checkpoints: Some(configured_checkpoints),
         ..Default::default()
     });
+    // The same node restarts on a new network config, so it keeps its seed: a fresh one beside
+    // its state is refused, as a new identity for an existing node.
+    let seed_file = config.state.seed_file.clone();
     let mut config = os_assigned_rpc_port_config(false, &network)?;
     config.state.ephemeral = false;
+    config.state.seed_file = seed_file;
     let mut child = test_dir
         .with_config(&mut config)?
         .spawn_child(args!["start"])?
