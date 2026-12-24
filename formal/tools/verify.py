@@ -573,7 +573,7 @@ def execute(tier, property_id="NET-S001"):
     if needs_lean(tier, property_id):
         report["lean"] = version("lean", "--version")
     # The checks read and write UTF-8, whatever the system's own text encoding is.
-    env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
+    env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1", FORMAL_EVIDENCE_DIR=str(out))
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
                 "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SIGNING_TRACE",

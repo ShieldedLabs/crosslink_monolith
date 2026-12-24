@@ -62,7 +62,8 @@ def replay(module, rows, label, *, fault=False):
     path = HERE / "traces" / f"{module}Replay"
     deps = (SPEC / "Rewards.tla", HERE / "traces/Wide.tla") if module == "Rewards" else STAKING
     result = tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *deps,
-                 records=list(map(tla, rows)))
+                 records=list(map(tla, rows)),
+                 timeout=300 if module == "Rewards" and len(rows) >= 1000 else 180)
     expect(result, label, states=len(rows), violation=f"Observed{module}" if fault else None)
 
 

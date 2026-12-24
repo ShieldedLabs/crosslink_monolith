@@ -1,5 +1,6 @@
 """Run bounded models and isolated Tenderlink or Zebra captures."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -74,7 +75,7 @@ def engine_capture(cases, *channels):
         return {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
 
 
-def tlc(module, config, *dependencies, records=None, dfid=None):
+def tlc(module, config, *dependencies, records=None, dfid=None, timeout=180):
     """Check a module or its specialization to one sequence of observed records."""
     with tempfile.TemporaryDirectory() as tmp:
         for path in (module, config, *dependencies):
@@ -87,11 +88,31 @@ def tlc(module, config, *dependencies, records=None, dfid=None):
             target = Path(tmp) / "Replay.tla"
             target.write_text(f"---- MODULE Replay ----\nEXTENDS {module.stem}\n"
                               f"Observations == <<\n{data}\n>>\n====\n", encoding="utf-8")
-        return subprocess.run(
-            ["tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
-             "-config", config.name, target.name],
-            cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
-        )
+        command = ["tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
+                   "-config", config.name, target.name]
+        try:
+            return subprocess.run(command, cwd=tmp, text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            try:
+                parent = Path(os.environ.get("FORMAL_EVIDENCE_DIR", ROOT / "zebra-crosslink/target"))
+                parent.mkdir(parents=True, exist_ok=True)
+                saved = Path(tempfile.mkdtemp(prefix="tlc-timeout-", dir=parent))
+                for source in Path(tmp).iterdir():
+                    if source.suffix in (".tla", ".cfg"):
+                        shutil.copyfile(source, saved / source.name)
+                output = error.stdout or ""
+                if isinstance(output, bytes):
+                    output = output.decode("utf-8", errors="replace")
+                (saved / "tlc.log").write_text(output, encoding="utf-8")
+                (saved / "timeout.json").write_text(json.dumps({
+                    "command": command, "timeout_seconds": error.timeout,
+                    "records": len(records) if hasattr(records, "__len__") else None,
+                }, indent=2) + "\n", encoding="utf-8")
+                error.add_note(f"TLC replay inputs and partial output preserved at {saved}")
+            except OSError as save_error:
+                error.add_note(f"Could not preserve TLC replay evidence: {save_error}")
+            raise
 
 
 def expect(result, label, *, violation=None, states=None):

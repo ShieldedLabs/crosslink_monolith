@@ -5,9 +5,11 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check import check_aggregates
+import check
 from checks import tla
 from traces.actions import after_burn_pools, ledger_rows
 from traces.ledger import Balance, Bond, Ledger, Block
@@ -26,6 +28,21 @@ TRACE = ("Staking 2\nRules 10 3 4 1 0 1 -\n"
 
 
 class LedgerTests(unittest.TestCase):
+    def test_long_reward_budget_preserves_complete_input_and_expected_verdict(self):
+        for module, count, seconds in (("Rewards", 999, 180), ("Rewards", 1000, 300),
+                                       ("Rewards", 1410, 300), ("Withdrawal", 1410, 180)):
+            for fault in (False, True):
+                with self.subTest(module=module, count=count, fault=fault):
+                    rows = [{"value": i} for i in range(count)]
+                    result = SimpleNamespace()
+                    with patch.object(check, "tlc", return_value=result) as run, \
+                            patch.object(check, "expect") as expect:
+                        check.replay(module, rows, "complete replay", fault=fault)
+                    self.assertEqual(run.call_args.kwargs["records"], list(map(tla, rows)))
+                    self.assertEqual(run.call_args.kwargs["timeout"], seconds)
+                    expect.assert_called_once_with(result, "complete replay", states=count,
+                                                   violation=f"Observed{module}" if fault else None)
+
     def test_join(self):
         ledger = Ledger(TRACE, WRITER)
         rows, burns = ledger_rows(ledger)
