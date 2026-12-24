@@ -527,9 +527,10 @@ variable $u ⦂ \mathbb{R}$ in $[0, 1)$ the offset is $x \cdot \Lambda$ where $\
 is the total work and $x ⦂ \mathbb{R} = 1 - \theta^{u}$, with $\theta ⦂ \mathbb{R}$ the share of the
 total work that the last $t ⦂ \mathbb{N}$ blocks have, at the tip's difficulty, bounded below by
 $10^{-9}$ and above by $\tfrac{1}{2}$. Here $t$ is a tenth of the number of blocks from the
-verifier's own tip to the peer's, but at least 2 and at most $\mathsf{SLACK\_BLOCKS}$. In addition
-the verifier asks for the first block of each tree after the first, whose header commits to the tree
-before it and so ties the trees to one another.
+verifier's own tip to the peer's, but at least 2 and at most $\mathsf{SLACK\_BLOCKS}$. The verifier
+sets one offset to the work of its own chain, which shows whether the peer's chain extends it. In
+addition the verifier asks for the first block of each tree after the first, whose header commits to
+the tree before it and so ties the trees to one another.
 
 The prover answers with a proof message (type byte 0x46), on the bulk channel:
 
@@ -560,9 +561,10 @@ share (see [Rationale for proofs of chain work](#rationale-for-proofs-of-chain-w
 MAY ask for fewer samples than the most a prover answers.
 
 The difficulty adjustment of the sampled blocks is not checked. The proof only chooses where block
-downloads start and tells a node whether it is too far behind its peers to mine. It never makes a
-block valid: every block is validated fully when it arrives, and a peer whose proof does not verify,
-or whose blocks do not, is dropped.
+downloads start and tells a node whether it is too far behind its peers to mine. A proven lead keeps
+a node from mining only while blocks of the proven chain keep arriving. A proof never makes a block
+valid: every block is validated fully when it arrives, and a peer whose proof does not verify, or
+whose blocks do not, is dropped.
 
 The slack is the work of the last $\mathsf{SLACK\_BLOCKS}$ blocks at the proven tip's difficulty. A
 node SHOULD NOT start block downloads from a peer whose proven work is less than that of another
@@ -710,7 +712,8 @@ does not check difficulty adjustment: a miner with a third of the honest hash po
 work into one block of very high declared difficulty would show more work than the honest chain
 about 28% of the time [^FlyClient]. A sound check needs the blocks before each sample proven against
 the same root, which roughly triples a proof, and buys little since a forged proof only delays a
-node's mining and its downloads from honest peers until the honest chain outgrows the claim.
+node's downloads from honest peers until the honest chain outgrows the claim, and its mining for as
+long as one block may take to download.
 
 ## Rationale for decided TFCs travelling as data
 

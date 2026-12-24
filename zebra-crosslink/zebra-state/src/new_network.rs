@@ -2457,6 +2457,7 @@ pub fn sync(
     let fly_nodes = flyclient::NodeCache::default();
     // Our finalized height and best tip, and what our chain weighs there.
     let mut fly_our_work: (u32, Option<(Height, Hash)>, Option<flyclient::OurWork>) = (u32::MAX, None, None);
+    let mut fly_lead_watch = flyclient::LeadWatch::default();
     let mut synthetic_peers: Vec<SyntheticPeerLink> = Vec::new();
     // Parse and connect to initial peers
     let mut initial_peer_addresses: Vec<STPAddress> = Vec::new();
@@ -3117,6 +3118,9 @@ pub fn sync(
                     fly_our_work = (our_finalized_height, our_best_tip, ours);
                 }
                 let (blocks_behind, asking_for_proof) = flyclient::blocks_behind(our_tip_height, fly_our_work.2.as_ref(), &states);
+                // The deadline of one block download is the longest that a peer we still download
+                // from may take between two blocks.
+                let (blocks_behind, asking_for_proof) = fly_lead_watch.report(blocks_behind, asking_for_proof, block_response_deadline, clock());
                 *SYNC_SIGNAL.lock().unwrap() = flyclient::SyncSignal {
                     peers_with_tips: peers.values().filter(|peer| peer.their_tree != NearTipBranches::default()).count(),
                     blocks_behind,
@@ -4344,7 +4348,7 @@ pub fn sync(
                 let uniform = || rand::RngExt::random::<f64>(&mut rand::rng());
                 let our_tip_height = block_writer.non_finalized_state.best_tip().map(|(height, _)| height)
                     .or_else(|| block_writer.finalized_state.db.finalized_tip_height()).map_or(0, |height| height.0);
-                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), our_tip_height, PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
+                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), our_tip_height, fly_our_work.2.as_ref(), PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
                     Ok(Some(packet)) => packets_to_send.push((connection_key, packet)),
                     Ok(None) => {}
                     Err(reason) => {
@@ -4355,7 +4359,7 @@ pub fn sync(
 
             } else if packet_type == PACKET_TYPE_FLY_PROOF {
                 // @Speed: Verified here on the sync loop: one Equihash check per sample.
-                match fly_peers.entry(connection_key).or_default().on_proof(&read_state.network(), msg) {
+                match fly_peers.entry(connection_key).or_default().on_proof(&read_state.network(), msg, zebra_debug_time::now_unix_time()) {
                     Ok(Some((proven, shown))) => {
                         tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work, bytes = msg.len());
                         if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
@@ -4520,6 +4524,7 @@ pub fn sync(
         let commit_start = std::time::Instant::now();
         let mut commit_head: Option<CommitHead> = None;
         let mut committed_this_tick = 0u64;
+        let mut committed_blocks: Vec<(u32, Hash, i64)> = Vec::new();
         let mut waits_for_a_proof: Option<Hash> = None;
         blocks_to_commit.retain(|(hash, block_arc)| {
             if zebra_chain::shutdown::is_shutting_down() { return true; }
@@ -4756,6 +4761,7 @@ pub fn sync(
             let failed = matches!(outcome, IngestOutcome::Failed { .. });
             if res.is_ok() {
                 committed_this_tick += 1;
+                committed_blocks.push((height, hash, block_arc.header.time.timestamp()));
             }
             commit_head.get_or_insert(if failed { CommitHead::Failed } else { CommitHead::Committed });
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
@@ -4787,6 +4793,15 @@ pub fn sync(
             }
             false // remove
         });
+
+        let our_tip_height = fly_our_work.1.map_or(fly_our_work.0, |(height, _)| height.0);
+        let ours = fly_our_work.2.as_ref();
+        if committed_blocks.iter().any(|&(height, hash, mined_at)| {
+            let chain = flyclient::ProofChain::holding(&block_writer.finalized_state.db, &block_writer.non_finalized_state, &fly_nodes, hash);
+            fly_peers.values().any(|peer| peer.delivered(our_tip_height, ours, height, mined_at, |at| chain.hash(at)))
+        }) {
+            fly_lead_watch.delivered();
+        }
 
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
         sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());

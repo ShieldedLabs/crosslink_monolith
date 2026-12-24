@@ -32,11 +32,11 @@
 //! sent it. So the most a forged proof can do is keep lighter peers out for a time, and `download_sources` and `fork_below_finality`
 //! bound that: never the peers near this node's own tip, and never by a chain that differs from
 //! what this node has finalized. What is left is a node far behind the tip, held up by a forger
-//! that proves its work and then serves nothing, until the honest chain outgrows the claim. Such a
-//! peer also keeps a node from mining, and it has to mine a lead of about `BEHIND_BLOCKS` for it.
+//! that proves its work and then serves nothing, until the honest chain outgrows the claim. Its
+//! miners go on meanwhile: `LeadWatch` stops counting a lead whose blocks do not arrive.
 //!
-//! @Todo: Stop counting the proof of a peer that is asked for blocks and delivers none, if that
-//! delay is ever seen.
+//! @Todo: Stop `download_sources` too from counting the proof of a peer that delivers no blocks, if
+//! that delay is ever seen.
 
 use std::{
     cell::RefCell,
@@ -422,7 +422,7 @@ impl<'a> ProofChain<'a> {
     }
 
     /// The best chain that holds `hash`, which a finalized block needs no non-finalized chain for.
-    fn holding(db: &'a ZebraDb, non_finalized: &NonFinalizedState, nodes: &'a NodeCache, hash: block::Hash) -> Self {
+    pub(crate) fn holding(db: &'a ZebraDb, non_finalized: &NonFinalizedState, nodes: &'a NodeCache, hash: block::Hash) -> Self {
         Self { db, chain: non_finalized.find_chain(|chain| chain.contains_block_hash(hash)), nodes }
     }
 
@@ -431,6 +431,10 @@ impl<'a> ProofChain<'a> {
             Some(chain) => Some(chain.non_finalized_tip_height().0),
             None => self.db.finalized_tip_height().map(|height| height.0),
         }
+    }
+
+    pub(crate) fn hash(&self, height: u32) -> Option<block::Hash> {
+        self.chain.as_ref().and_then(|chain| chain.hash_by_height(Height(height))).or_else(|| self.db.hash(Height(height)))
     }
 
     /// The block at `height`, and the certificate history root after it.
@@ -525,9 +529,11 @@ impl<'a> ProofChain<'a> {
 
         let tip_height = self.tip_height()?;
         let first_recent = tip_height.saturating_sub(BEHIND_BLOCKS - 1);
+        let work_at = |height| Some(self.header(height)?.difficulty_threshold.to_work()?.as_u128());
         Some(OurWork {
             total: self.trees(tip_height).map(|(_, roots)| roots.iter().map(Node::work).sum()),
-            recent: (first_recent..=tip_height).filter_map(|height| Some(self.header(height)?.difficulty_threshold.to_work()?.as_u128())).sum(),
+            tip_work: work_at(tip_height)?,
+            recent: (first_recent..=tip_height).filter_map(work_at).sum(),
             recent_blocks: tip_height - first_recent + 1,
         })
     }
@@ -539,6 +545,8 @@ pub struct OurWork {
     /// The work of the history trees below our tip. `None` while the trees' nodes are not all in
     /// the database.
     pub total: Option<u128>,
+    /// The work of our tip, which `total` leaves out.
+    pub tip_work: u128,
     /// The work of our last `recent_blocks` blocks: `BEHIND_BLOCKS`, or all of a shorter chain.
     pub recent: u128,
     pub recent_blocks: u32,
@@ -913,6 +921,10 @@ pub struct Fork {
 #[derive(Debug, Default)]
 pub struct PeerState {
     pub proven: Option<Proven>,
+    /// The height and hash of each block the last proof showed, lowest first.
+    shown: Vec<(u32, block::Hash)>,
+    /// When the last proof arrived, in UNIX seconds.
+    proven_at: i64,
     /// Set when the peer's last proof showed a chain that leaves ours below our finalized tip.
     pub fork: Option<Fork>,
     /// The claim the peer made, the offsets it was then asked for, and `unsampled_blocks` for them.
@@ -951,6 +963,41 @@ impl PeerState {
                 proven.tip_height < our_tip_height.saturating_add(2 * BEHIND_BLOCKS)
                     && view.tip_height >= proven.stated_height.saturating_add(BEHIND_BLOCKS)
             })
+    }
+
+    /// How many blocks the peer's proven chain is past ours. A lead counts in height and in work,
+    /// the smaller of the two: blocks of little work reach any height, and one block of great work
+    /// is one block.
+    fn lead(&self, our_tip_height: u32, ours: Option<&OurWork>) -> u32 {
+        let Some(proven) = self.proven.filter(|_| self.fork.is_none()) else {
+            return 0;
+        };
+        let by_height = proven.tip_height.saturating_sub(our_tip_height);
+        let by_work = match ours {
+            Some(&OurWork { total: Some(total), recent, recent_blocks, .. }) => {
+                let more = proven.work.saturating_sub(proven.unsampled).saturating_sub(total);
+                more.saturating_mul(u128::from(recent_blocks)) / recent.max(1)
+            }
+            _ => u128::MAX,
+        };
+        by_work.min(u128::from(by_height)) as u32
+    }
+
+    /// Whether a block just committed at `height` belongs to a chain that this peer has proven to
+    /// be well ahead of ours. `hash_at` reads the block's own chain, and `mined_at` is its header
+    /// time.
+    ///
+    /// The proof shows only some of its chain's blocks, so a block that miners put on top of our
+    /// own chain may pass for one of the peer's until our chain reaches a height the proof shows.
+    /// The time tells those apart: everything the peer has proven was mined before it proved it.
+    pub fn delivered(&self, our_tip_height: u32, ours: Option<&OurWork>, height: u32, mined_at: i64, hash_at: impl Fn(u32) -> Option<block::Hash>) -> bool {
+        if self.lead(our_tip_height, ours) < BEHIND_BLOCKS || self.proven.is_none_or(|proven| height > proven.tip_height) {
+            return false;
+        }
+        match self.shown[..self.shown.partition_point(|&(shown, _)| shown <= height)].last() {
+            Some(&(shown, hash)) => hash_at(shown) == Some(hash) && (shown == height || mined_at <= self.proven_at),
+            None => mined_at <= self.proven_at,
+        }
     }
 
     fn gave_up(&self) -> bool {
@@ -995,7 +1042,7 @@ impl PeerState {
 
     /// Takes the peer's TIP. Returns the PROOF_REQ to send back, nothing when there is nothing
     /// to ask, or an error when the peer should be dropped.
-    pub fn on_tip(&mut self, network: &Network, our_tip_height: u32, proof_req_type: u8, body: &[u8], uniform: impl FnMut() -> f64) -> Result<Option<Vec<u8>>, &'static str> {
+    pub fn on_tip(&mut self, network: &Network, our_tip_height: u32, ours: Option<&OurWork>, proof_req_type: u8, body: &[u8], uniform: impl FnMut() -> f64) -> Result<Option<Vec<u8>>, &'static str> {
         let tip = read_tip(network, body).ok_or("malformed FLY_TIP")?;
         if self.asked_at.is_none() || self.pending.is_some() {
             return Ok(None);
@@ -1008,7 +1055,13 @@ impl PeerState {
             return Err("FLY_TIP does not hold together");
         }
         let unsampled = unsampled_blocks(tip.height, our_tip_height);
-        let positions = sample_positions(&tip, unsampled, uniform);
+        let mut positions = sample_positions(&tip, unsampled, uniform);
+        // One offset goes to the block after our tip, so that `delivered` can tell at once whether
+        // a block on top of our tip is the peer's.
+        let next = ours.and_then(|ours| Some(ours.total? + ours.tip_work)).filter(|&next| next < tip.work());
+        if let (Some(next), Some(position)) = (next, positions.last_mut()) {
+            *position = next;
+        }
         let packet = proof_request_packet(proof_req_type, tip.hash(), &positions);
         self.pending = Some((tip, positions, unsampled));
         Ok(Some(packet))
@@ -1016,7 +1069,7 @@ impl PeerState {
 
     /// Takes the peer's PROOF. Returns the work it proves and the blocks it showed, nothing when
     /// it answers no open request, or an error when the peer should be dropped.
-    pub fn on_proof(&mut self, network: &Network, body: &[u8]) -> Result<Option<(Proven, Vec<(u32, block::Hash)>)>, &'static str> {
+    pub fn on_proof(&mut self, network: &Network, body: &[u8], unix_time: i64) -> Result<Option<(Proven, Vec<(u32, block::Hash)>)>, &'static str> {
         let Some((tip, positions, unsampled)) = &self.pending else {
             return Ok(None);
         };
@@ -1036,11 +1089,15 @@ impl PeerState {
             unsampled: tail_work(tip, *unsampled),
             stated_height: self.stated_height,
         };
+        let mut shown: Vec<_> = samples.iter().map(|sample| (sample.height, sample.header.hash())).collect();
+        shown.sort_by_key(|&(height, _)| height);
         self.proven = Some(proven);
+        self.shown = shown.clone();
+        self.proven_at = unix_time;
         self.fork = None;
         self.pending = None;
         self.unanswered = 0;
-        Ok(Some((proven, samples.iter().map(|sample| (sample.height, sample.header.hash())).collect())))
+        Ok(Some((proven, shown)))
     }
 }
 
@@ -1068,28 +1125,52 @@ pub fn outweighs_ours(our_work: Option<u128>, proven: &Proven) -> bool {
 }
 
 /// How many blocks we are behind the peers, as far as they have proven it, and whether a peer that
-/// may be further ahead still owes a proof. A lead counts in height and in work, the smaller of
-/// the two: blocks of little work reach any height, and one block of great work is one block.
+/// may be further ahead still owes a proof.
 pub fn blocks_behind(our_tip_height: u32, ours: Option<&OurWork>, peers: &[(Option<&PeerState>, PeerView)]) -> (u32, bool) {
     let (mut behind, mut asking) = (0u32, false);
     for (state, view) in peers {
         if view.tip_height < our_tip_height.saturating_add(BEHIND_BLOCKS) || state.is_some_and(|state| state.fork.is_some()) {
             continue;
         }
-        if let Some(proven) = state.and_then(|state| state.proven) {
-            let by_height = proven.tip_height.saturating_sub(our_tip_height);
-            let by_work = match ours {
-                Some(&OurWork { total: Some(total), recent, recent_blocks }) => {
-                    let more = proven.work.saturating_sub(proven.unsampled).saturating_sub(total);
-                    more.saturating_mul(u128::from(recent_blocks)) / recent.max(1)
-                }
-                _ => u128::MAX,
-            };
-            behind = behind.max(by_work.min(u128::from(by_height)) as u32);
-        }
+        behind = behind.max(state.map_or(0, |state| state.lead(our_tip_height, ours)));
         asking |= view.offers_proofs && state.is_none_or(|state| !state.gave_up() && state.sync_needs_proof(view, our_tip_height));
     }
     (behind, asking && behind < BEHIND_BLOCKS)
+}
+
+/// Stops counting proven leads whose blocks do not arrive. A node that is behind does not mine, so
+/// a peer that proves a lead and keeps its blocks to itself could otherwise hold every miner.
+///
+/// There is one for the node, and only a delivered block resets it. Peers cost nothing to replace,
+/// so an account of each peer would let them take turns.
+#[derive(Debug, Default)]
+pub struct LeadWatch {
+    /// How long a proven lead has held us since a block of a leading chain was last committed.
+    held: Duration,
+    last_pass: Option<Instant>,
+}
+
+impl LeadWatch {
+    /// What to report of `blocks_behind`'s result: nothing once a lead has held us for `limit`.
+    pub fn report(&mut self, behind: u32, asking: bool, limit: Duration, now: Instant) -> (u32, bool) {
+        let since_last_pass = self.last_pass.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        if self.held < limit && behind >= BEHIND_BLOCKS {
+            self.held += since_last_pass;
+            if self.held >= limit {
+                tracing::warn!(name: "flyclient.lead_withheld", behind, held = ?self.held, "peers proved a lead and no block of it arrives; not waiting for it");
+            }
+        }
+        if self.held < limit {
+            (behind, asking)
+        } else {
+            (0, false)
+        }
+    }
+
+    /// A block of a leading chain was committed (`PeerState::delivered`).
+    pub fn delivered(&mut self) {
+        self.held = Duration::ZERO;
+    }
 }
 
 /// Whether block downloads may start from each peer, in the order given.
@@ -1167,7 +1248,7 @@ pub enum Unproven {
 pub struct SyncSignal {
     /// Connected peers that have stated a tip.
     pub peers_with_tips: usize,
-    /// What `blocks_behind` gives.
+    /// What `LeadWatch::report` gives.
     pub blocks_behind: u32,
     pub asking_for_proof: bool,
     pub our_tip_height: u32,
@@ -1439,7 +1520,7 @@ mod tests {
             // and has `peer_work` in each block after that.
             let work = 1u128 << rng.random_range(10..60u32);
             let our_tip: u32 = rng.random_range(1..4_000_000);
-            let ours = OurWork { total: Some(u128::from(our_tip) * work), recent: 20 * work, recent_blocks: 20 };
+            let ours = OurWork { total: Some(u128::from(our_tip) * work), tip_work: work, recent: 20 * work, recent_blocks: 20 };
             let depth = rng.random_range(0..=our_tip.min(1000));
             let lead = 1u32 << rng.random_range(0..20u32);
             let lead = rng.random_range(lead / 2..=lead);
@@ -1494,6 +1575,176 @@ mod tests {
         eprintln!("{counts:?}");
         for case in ["level", "only stated", "proven", "cheap blocks", "costly blocks"] {
             assert!(counts.get(case).copied().unwrap_or(0) >= 200, "seed {seed}: only {:?} cases {case}", counts.get(case));
+        }
+    }
+
+    /// Peers that prove a lead on a simulated clock and then deliver all of it, some or none, one
+    /// at a time or in turns, while our own miners extend our chain whenever the node lets them.
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn a_proven_lead_holds_only_while_its_blocks_arrive() {
+        use rand::Rng;
+
+        const LIMIT: Duration = Duration::from_secs(136);
+        const WORK: u128 = 1000;
+
+        /// A peer's chain: ours up to `fork`, its own blocks from there to `tip`.
+        struct Prover {
+            chain: u8,
+            fork: u32,
+            tip: u32,
+            /// The last height it delivers, and the next one.
+            delivers_to: u32,
+            next: u32,
+            next_at: Duration,
+        }
+
+        fn hash(chain: u8, height: u32) -> block::Hash {
+            let mut hash = [chain; 32];
+            hash[..4].copy_from_slice(&height.to_le_bytes());
+            block::Hash(hash)
+        }
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        let mut counts: HashMap<&str, u32> = HashMap::new();
+
+        for run in 0..3000 {
+            // The chain id of the block at each height of our best chain. 0 is the shared history,
+            // 100 our own miners.
+            let start: u32 = rng.random_range(20..3000);
+            let mut best = vec![0u8; start as usize + 1];
+            let honest = rng.random_bool(0.4);
+            let provers_n: u8 = if honest { 1 } else { rng.random_range(1..=3) };
+            let slowest: u64 = rng.random_range(100..LIMIT.as_millis() as u64 - 5_000);
+            let gap = |rng: &mut rand_chacha::ChaCha8Rng| Duration::from_millis(rng.random_range(10..slowest));
+            let mut provers: Vec<Prover> = (1..=provers_n)
+                .map(|chain| {
+                    let fork = start - rng.random_range(0..10);
+                    let tip = start + rng.random_range(BEHIND_BLOCKS..200);
+                    let delivers_to = if honest {
+                        tip
+                    } else if rng.random_bool(0.5) {
+                        fork
+                    } else {
+                        rng.random_range(fork..tip)
+                    };
+                    Prover { chain, fork, tip, delivers_to, next: fork + 1, next_at: gap(&mut rng) }
+                })
+                .collect();
+
+            let mut watch = LeadWatch::default();
+            let start_instant = Instant::now();
+            let mut now = Duration::ZERO;
+            // How long a lead has held us since the last block of a leading chain.
+            let mut held = Duration::ZERO;
+            let mut holding_since_pass = Duration::ZERO;
+            let mut active = 0;
+            let mut switch_at = Duration::ZERO;
+            let mut mine_at = Duration::ZERO;
+            let mut state = PeerState::default();
+            let mut delivered_any = false;
+            let mut was_stalled = false;
+
+            for _ in 0..rng.random_range(200..2000) {
+                let step = Duration::from_millis(rng.random_range(50..2000));
+                now += step;
+                holding_since_pass += step;
+                let context = format!("seed {seed} run {run} at {now:?}");
+                let our_tip = best.len() as u32 - 1;
+                let ours = OurWork { total: Some(u128::from(our_tip) * WORK), tip_work: WORK, recent: 20 * WORK, recent_blocks: 20 };
+
+                // Reconnecting, or another peer taking its turn, brings a fresh proof.
+                if now >= switch_at {
+                    active = rng.random_range(0..provers.len());
+                    switch_at = now + Duration::from_millis(rng.random_range(1_000..200_000));
+                    let prover = &provers[active];
+                    let owner = |height: u32| if height > prover.fork { prover.chain } else { 0 };
+                    let mut heights: Vec<u32> = (0..rng.random_range(0..20)).map(|_| rng.random_range(1..=prover.tip)).collect();
+                    // The block after our tip, which `on_tip` always asks for.
+                    heights.push((our_tip + 1).min(prover.tip));
+                    heights.sort();
+                    state = PeerState {
+                        proven: Some(Proven { work: u128::from(prover.tip) * WORK, tip_height: prover.tip, slack: 0, unsampled: 0, stated_height: prover.tip }),
+                        shown: heights.into_iter().map(|height| (height, hash(owner(height), height))).collect(),
+                        proven_at: now.as_secs() as i64,
+                        ..Default::default()
+                    };
+                }
+
+                let prover = &mut provers[active];
+                let view = PeerView { offers_proofs: true, tip_height: prover.tip };
+                let (behind, asking) = blocks_behind(our_tip, Some(&ours), &[(Some(&state), view)]);
+                assert_eq!(behind, prover.tip.saturating_sub(our_tip) * u32::from(prover.tip >= our_tip + BEHIND_BLOCKS), "{context}");
+                if behind >= BEHIND_BLOCKS {
+                    held += holding_since_pass;
+                }
+                holding_since_pass = Duration::ZERO;
+                let reported = watch.report(behind, asking, LIMIT, start_instant + now);
+
+                // The first pass has nothing to measure from, so the watch may trail by one step.
+                let stalled = behind >= BEHIND_BLOCKS && reported.0 == 0;
+                assert!(!stalled || held >= LIMIT, "held for only {held:?}: {context}");
+                assert!(held < LIMIT + Duration::from_secs(2) || reported == (0, false), "still held after {held:?}: {context}");
+                if honest {
+                    assert!(!stalled, "an honest peer was cut off: {context}");
+                    if behind < BEHIND_BLOCKS {
+                        *counts.entry("honest peer caught us up").or_default() += 1;
+                        break;
+                    }
+                }
+                if stalled && !was_stalled {
+                    let case = match (delivered_any, provers_n) {
+                        (false, 1) => "delivered nothing",
+                        (true, 1) => "delivered some and stopped",
+                        _ => "took turns",
+                    };
+                    *counts.entry(case).or_default() += 1;
+                }
+                was_stalled = stalled;
+
+                // A block of the peer's chain arrives, mined before the peer proved it.
+                if now >= prover.next_at && prover.next <= prover.delivers_to {
+                    let height = prover.next;
+                    let (chain, fork) = (prover.chain, prover.fork);
+                    let ours_before = best.clone();
+                    let mined_at = state.proven_at - rng.random_range(0..10_000);
+                    let counted = state.delivered(our_tip, Some(&ours), height, mined_at, |at| Some(hash(if at > fork { chain } else { 0 }, at)));
+                    assert_eq!(counted, behind >= BEHIND_BLOCKS, "{context}");
+                    if counted {
+                        watch.delivered();
+                        held = Duration::ZERO;
+                        delivered_any = true;
+                    }
+                    prover.next += 1;
+                    prover.next_at = now + gap(&mut rng);
+                    if height > our_tip {
+                        best = (0..=height).map(|at| if at > fork { chain } else { ours_before[at as usize] }).collect();
+                    }
+                }
+
+                // Miners extend our chain while nothing holds them. Their blocks buy a withholding
+                // peer no more time.
+                let our_tip = best.len() as u32 - 1;
+                if reported.0 < BEHIND_BLOCKS && now >= mine_at && !honest {
+                    best.push(100);
+                    mine_at = now + Duration::from_millis(rng.random_range(100..60_000));
+                    let mined_at = now.as_secs() as i64 + 1;
+                    assert!(!state.delivered(our_tip, Some(&ours), our_tip + 1, mined_at, |at| Some(hash(best[at as usize], at))), "{context}");
+                    if stalled {
+                        *counts.entry("mined past a withheld lead").or_default() += 1;
+                    }
+                }
+            }
+        }
+
+        eprintln!("{counts:?}");
+        for case in ["honest peer caught us up", "delivered nothing", "delivered some and stopped", "took turns", "mined past a withheld lead"] {
+            assert!(counts.get(case).copied().unwrap_or(0) >= 20, "seed {seed}: only {:?} cases {case}", counts.get(case));
         }
     }
 
