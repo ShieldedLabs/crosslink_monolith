@@ -23,7 +23,8 @@ use zebra_network::constants::PORT_IN_USE_ERROR;
 
 use crate::common::{
     config::{
-        default_test_config, os_assigned_rpc_port_config, read_listen_addr_from_logs, testdir,
+        default_test_config, os_assigned_rpc_port_config, read_listen_addr_from_logs,
+        take_free_service_ports, testdir,
     },
     launch::{wait_for_mempool_activation, wait_for_outbound_peer, ZebradTestDirExt, LAUNCH_DELAY},
     test_type::TestType::*,
@@ -278,6 +279,7 @@ async fn disconnects_from_misbehaving_peers_impl() -> Result<()> {
     config.network.initial_testnet_peers = [node1_listen_addr.to_string()].into();
     config.network.listen_addr = "127.0.0.1:0".parse()?;
     config.rpc.listen_addr = Some("127.0.0.1:0".parse()?);
+    take_free_service_ports(&mut config);
     config.network.crawl_new_peer_interval = Duration::from_secs(5);
     config.network.cache_dir = false.into();
     config.state.ephemeral = true;

@@ -56,3 +56,31 @@ pub fn zebra_skip_ipv6_tests() -> bool {
 pub fn random_unallocated_port() -> u16 {
     0
 }
+
+/// Two different free TCP ports on `[::1]` for a test node's lightwallet_server: its gRPC
+/// address and its readiness port, or `None` if either can't be bound.
+///
+/// The exception to [`random_unallocated_port`]'s rule: lightwallet_server refuses port 0, since
+/// the node must know the port its own wallet reaches, and its default ports, the P2P port
+/// + 10001 and + 10000, are the same in every test that listens on P2P port 0. Tests running side
+/// by side then answered each other's readiness probes, and one that exited partway through an
+/// answer cut another's short. Both listeners are held at once so the ports differ, then
+/// released, so another process may take one before the node binds it; that race is accepted.
+pub fn free_lightwalletd_ports() -> Option<(std::net::SocketAddr, u16)> {
+    let grpc = std::net::TcpListener::bind("[::1]:0").ok()?;
+    let ready = std::net::TcpListener::bind("[::1]:0").ok()?;
+    Some((grpc.local_addr().ok()?, ready.local_addr().ok()?.port()))
+}
+
+/// A free UDP port for a test node's STP endpoint, as an address on `127.0.0.1`, or `None` if
+/// none can be bound.
+///
+/// Another exception to [`random_unallocated_port`]'s rule, for the same reason as
+/// [`free_lightwalletd_ports`]: the endpoint's default port, the P2P port + 10002, is shared by
+/// every test on P2P port 0, and STP can't bind a taken UDP port. Off Linux the endpoint listens
+/// on every interface at that port, so the port is taken from there: one free on 127.0.0.1 alone
+/// was sometimes held on another interface by another process, and the node then failed to start.
+pub fn free_stp_addr() -> Option<std::net::SocketAddr> {
+    let free = std::net::UdpSocket::bind("[::]:0").ok()?.local_addr().ok()?;
+    Some(std::net::SocketAddr::from(([127, 0, 0, 1], free.port())))
+}

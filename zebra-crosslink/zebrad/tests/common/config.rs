@@ -28,6 +28,7 @@ use crate::common::cached_state::DATABASE_FORMAT_CHECK_INTERVAL;
 
 /// Returns a config with:
 /// - a Zcash listener on an unused port on IPv4 localhost,
+/// - lightwallet_server and STP on free ports of their own,
 /// - no initial peers,
 /// - an ephemeral state,
 /// - the minimum syncer lookahead limit, and
@@ -74,7 +75,7 @@ pub fn default_test_config(net: &Network) -> ZebradConfig {
         (cache_dir, Some(seed_file))
     };
 
-    ZebradConfig {
+    let mut config = ZebradConfig {
         network,
         state,
         sync,
@@ -83,7 +84,20 @@ pub fn default_test_config(net: &Network) -> ZebradConfig {
         tracing,
         ..ZebradConfig::default()
     }
-    .with(MinerAddressType::Transparent)
+    .with(MinerAddressType::Transparent);
+    take_free_service_ports(&mut config);
+    config
+}
+
+/// Gives `config` free ports of its own for lightwallet_server and the STP endpoint. They
+/// default to ports past the P2P port, which is 0 in every test, so nodes running at once would
+/// share them. A test that starts a second node from a running node's config calls this again.
+pub fn take_free_service_ports(config: &mut ZebradConfig) {
+    if let Some((grpc, ready)) = zebra_test::net::free_lightwalletd_ports() {
+        config.lightwalletd.listen_addr = Some(grpc);
+        config.lightwalletd.ready_port = Some(ready);
+    }
+    config.stp.listen_addr = zebra_test::net::free_stp_addr();
 }
 
 /// Configures `config` to connect to the default DNS seeders for its network.

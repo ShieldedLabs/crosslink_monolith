@@ -128,24 +128,13 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
             base.state.ephemeral = true;
-            // lightwallet_server's ports default to the P2P port + 10001 and + 10000, the same in
-            // every test, so tests running side by side (the fuzzer runs 16) answered each other's
-            // readiness probes, and one that exited partway through an answer cut another's short.
-            // Each test takes two free ports instead, held together so they differ.
-            let free = (std::net::TcpListener::bind("[::1]:0"), std::net::TcpListener::bind("[::1]:0"));
-            if let (Ok(grpc), Ok(ready)) = free {
-                if let (Ok(grpc), Ok(ready)) = (grpc.local_addr(), ready.local_addr()) {
-                    base.lightwalletd.listen_addr = Some(grpc);
-                    base.lightwalletd.ready_port = Some(ready.port());
-                }
+            // Each test node takes free ports for lightwallet_server and STP: their defaults, past
+            // the P2P port, are the same in every test.
+            if let Some((grpc, ready)) = zebra_test::net::free_lightwalletd_ports() {
+                base.lightwalletd.listen_addr = Some(grpc);
+                base.lightwalletd.ready_port = Some(ready);
             }
-            // The STP endpoint's default port (P2P + 10002) is shared the same way; STP cannot bind
-            // a taken UDP port. Off Linux the endpoint listens on every interface at that port, so
-            // the port is taken from there: one free on 127.0.0.1 alone was sometimes held on
-            // another interface by another process, and the node then failed to start.
-            if let Ok(Ok(free)) = std::net::UdpSocket::bind("[::]:0").map(|socket| socket.local_addr()) {
-                base.stp.listen_addr = Some(std::net::SocketAddr::from(([127, 0, 0, 1], free.port())));
-            }
+            base.stp.listen_addr = zebra_test::net::free_stp_addr().or(base.stp.listen_addr);
             // Never read or create the operator's real wallet seed from a test node.
             let seed_root = zebrad::crosslink::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
