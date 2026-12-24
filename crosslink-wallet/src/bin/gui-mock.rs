@@ -194,7 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             vec![
                 (dummy_bond(0x5, wallet::PubKeyID([0; 32])).0, 30_000_000, (tip - 11_000) as u32),
                 (dummy_bond(0x6, wallet::PubKeyID([0; 32])).0, 20_000_000, (gui::FAKE_STALL_BASE - 3_600) as u32),
-                (dummy_bond(0x7, wallet::PubKeyID([0; 32])).0, 45_000_000, (tip - 100) as u32),
+                (dummy_bond(0x7, wallet::PubKeyID([0; 32])).0, 45_000_000, (tip - 10) as u32),
             ]
         } else {
             vec![

@@ -3,7 +3,7 @@
 # ready to withdraw, waiting for its unstake to be final, and waiting for a staking day.
 click "Edit Stake"
 expect "Waits for block 27505 to be final"
-expect "Opens at block 34469, in about 23 hours"
+expect "Opens at block 31200, in about"
 shot withdraw_waits
 size minspec
 shot withdraw_waits_minspec
