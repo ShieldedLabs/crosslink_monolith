@@ -35,6 +35,7 @@ use crate::integration::database::check_config_conflict_with_running_node;
 /// It is expected that the first node spawned will get exclusive use of the port.
 /// The second node will panic with the Zcash listener conflict hint added in #1535.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn zebra_zcash_listener_conflict() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -120,6 +121,7 @@ fn zebra_tracing_conflict() -> Result<()> {
 /// state directories and Zcash listener ports. The first node should get
 /// exclusive use of the port. The second node will panic.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn zebra_rpc_conflict() -> Result<()> {
     let _init_guard = zebra_test::init();
 

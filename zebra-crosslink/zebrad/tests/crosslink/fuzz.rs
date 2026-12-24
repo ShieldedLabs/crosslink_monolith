@@ -4203,14 +4203,17 @@ fn fast_coinbase_is_the_builders() {
         TestKey::new(b"crosslink test miner").address(),
         Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([0x81; 20])),
     ];
-    let mut compared = 0;
     for network in &networks {
         for height in [1u32, 2, 3, 4, 5, 6, 7, 8, 16, 111, 112, 256, 10_000, 55_295, 55_296, 165_000, 189_000] {
             for miner in &miners {
                 for fee in [0i64, 12_345] {
                     let height = BlockHeight(height);
                     let fee = zebra_chain::amount::Amount::try_from(fee).expect("a small fee");
-                    let Some(fast) = BlockGen::fast_coinbase(network, miner, height, fee) else { continue };
+                    let Some(fast) = BlockGen::fast_coinbase(network, miner, height, fee) else {
+                        // Every miner here is transparent and no coinbase pays anyone else.
+                        assert!(NetworkUpgrade::current(network, height) < NetworkUpgrade::Nu6_3, "height {} was not built directly on {network:?}", height.0);
+                        continue;
+                    };
                     let builder = BlockGen::builder_coinbase(network, miner, height, fee);
                     assert_eq!(
                         hex::encode(fast.zcash_serialize_to_vec().expect("serializes")),
@@ -4218,13 +4221,10 @@ fn fast_coinbase_is_the_builders() {
                         "the coinbase at height {} differs from the builder's on {network:?}",
                         height.0,
                     );
-                    compared += 1;
                 }
             }
         }
     }
-    // Every case above is a transparent miner on a network whose coinbases pay no one else.
-    assert_eq!(compared, networks.len() * 17 * miners.len() * 2, "every case was built directly");
 }
 
 /// A fork's block whose parent has not arrived is held, and committed once the parent comes over

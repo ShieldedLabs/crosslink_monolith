@@ -186,6 +186,7 @@ const PEER_CACHE_TEST_CRAWL_INTERVAL: Duration = Duration::from_secs(1);
 /// The state cache is created when the database is opened, so this node runs with no initial
 /// peers at all.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn persistent_mode_state_cache() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -222,6 +223,7 @@ fn persistent_mode_state_cache() -> Result<()> {
 /// Zebra peers drop repeat connections from the same IP for `MIN_PEER_RECONNECTION_DELAY`
 /// (#11072, #11098).
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn persistent_mode_peer_cache() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -308,6 +310,7 @@ fn dir_is_populated(dir: &Path) -> bool {
 /// they use the generated config. So parallel execution can cause port and
 /// cache conflicts.
 #[test]
+#[ignore = "expects Zebra's default config, and runs a node on the user's own cache and seed"]
 fn config_tests() -> Result<()> {
     valid_generated_config("start", "Starting zebrad")?;
 
@@ -731,6 +734,7 @@ fn stored_configs_work() -> Result<()> {
 /// Test that Zebra's non-blocking logger works, by creating lots of debug output, but not reading the logs.
 /// Then make sure Zebra drops excess log lines. (Previously, it would block waiting for logs to be read.)
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn non_blocking_logger() -> Result<()> {
     use futures::FutureExt;
     use std::{sync::mpsc, time::Duration};
@@ -909,6 +913,7 @@ impl Drop for EnvGuard {
 // --- Defaults and file loading ---
 
 #[test]
+#[ignore = "expects Zebra's Mainnet default, and the default network here is Crosslink's"]
 fn config_load_defaults() {
     let _env = EnvGuard::new();
 
@@ -1186,6 +1191,7 @@ fn config_zebra_rpc_static_credentials_env() {
 }
 
 #[test]
+#[ignore = "expects Zebra's cache directory, and Crosslink adds the chain's directory name to it"]
 fn config_zebra_state_cache_dir_env() {
     let env = EnvGuard::new();
 

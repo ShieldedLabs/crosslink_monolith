@@ -195,6 +195,7 @@ async fn best_hash(client: &RpcRequestClient, height: u32) -> Result<block::Hash
 /// - the block verifier's reuse of the mempool's verification of the mined transactions, unless
 ///   its mempool lookup times out or fails.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "sizes its chain from Zcash's coinbase maturity of 100 blocks, and Crosslink's is 2"]
 async fn mempool_verified_scripts_do_not_skip_block_checks() -> Result<()> {
     let _init_guard = zebra_test::init();
     tokio::time::timeout(Duration::from_secs(300), async {

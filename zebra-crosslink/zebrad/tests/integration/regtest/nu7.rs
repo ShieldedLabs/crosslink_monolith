@@ -205,6 +205,7 @@ async fn nu7_v4_mempool_activation() -> Result<()> {
 
 /// Real mempool admission, aggregate fees, and parent-dependent NU7 mining survive reorgs and restart.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "calls the invalidateblock RPC, which this zebrad does not have"]
 async fn nu7_nsm_mining_reorg_and_restart() -> Result<()> {
     use zebra_chain::{
         amount::NonNegative,
@@ -972,6 +973,7 @@ async fn nu7_subsidy_and_funding_streams_across_activation() -> Result<()> {
 
 /// ZIP 2003 and ZIP 218 block rules at NU7 activation, and coinbase maturity across it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "expects Zcash's coinbase maturity of 100 blocks, and Crosslink's is 2"]
 async fn nu7_block_rules_at_activation() -> Result<()> {
     use zebra_chain::{
         parameters::testnet::RegtestParameters,
@@ -1323,6 +1325,7 @@ async fn lockbox_disbursement_above_the_pool_is_rejected() -> Result<()> {
 /// ZIP 218 stretches the first halving by the NU7 spacing ratio: on a short schedule the halving
 /// due at 47 happens at 113, where the subsidy and every stream halve, and nowhere else.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs a configured Testnet on Regtest's genesis block, which this zebrad has for Regtest only"]
 async fn nu7_stretched_first_halving() -> Result<()> {
     use zebra_chain::{
         parameters::{

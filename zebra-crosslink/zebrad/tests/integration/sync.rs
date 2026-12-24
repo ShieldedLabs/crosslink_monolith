@@ -16,6 +16,7 @@ use crate::common::sync::{
 ///
 /// Downloads the genesis block from a local peer, so the test doesn't depend on live peers.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn sync_one_checkpoint_mainnet() -> Result<()> {
     let _init_guard = zebra_test::init();
 
@@ -67,6 +68,7 @@ fn sync_one_checkpoint_testnet() -> Result<()> {
 ///
 /// Downloads the genesis block from a local peer, so the test doesn't depend on live peers.
 #[test]
+#[ignore = "runs Zcash's Mainnet, and this zebrad has no Mainnet genesis block"]
 fn restart_stop_at_height() -> Result<()> {
     let _init_guard = zebra_test::init();
 

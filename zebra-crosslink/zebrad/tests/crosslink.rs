@@ -489,7 +489,12 @@ fn test_format_node_config_round_trips_the_network() {
     use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
     let plain = test_network(&HARNESS_PARAMETERS, "");
-    let same = node_config_with_activation_heights(harness_heights(&HARNESS_PARAMETERS));
+    // A config has to say where BFT bootstraps from when it names Crosslink's height. The harness
+    // supplies BFT, which a config cannot say; a bootstrap at 0 activates Crosslink at height 1 too.
+    // Off the prototype's heights, the offsets must differ by more than the reorg limit.
+    let same = node_config_with_activation_heights(harness_heights(&HARNESS_PARAMETERS))
+        + "\n[network.network.params.crosslink]\nbootstrap_activation_height = 0\n"
+        + "bootstrap_roster_offset = 150\nbootstrap_finality_offset = 1151\n";
     assert_eq!(test_network(&HARNESS_PARAMETERS, &same), plain);
 
     let heights = ConfiguredActivationHeights { nu6: Some(1), nu6_3: Some(10), ..Default::default() };

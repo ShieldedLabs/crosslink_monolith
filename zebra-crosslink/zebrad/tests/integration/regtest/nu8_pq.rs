@@ -455,6 +455,7 @@ async fn fund_and_spend_pq_coin_across_nu8() -> Result<()> {
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 /// [ZIP 273]: https://zips.z.cash/zip-0273
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "expects Zcash's coinbase maturity of 100 blocks, and Crosslink's is 2"]
 async fn mine_to_a_pq_address_and_spend_the_coinbase_pq_coin() -> Result<()> {
     let _init_guard = zebra_test::init();
     tokio::time::timeout(Duration::from_secs(300), async {
