@@ -78,6 +78,19 @@ serial-zcashd-compat = { max-threads = 1 }
 # the same time fails with AddrInUse.
 serial-crosslink = { max-threads = 1 }
 
+# The fuzzer's generator checks run no node; nearly all their time is Orchard proofs for bonds
+# funded from shielded coinbases. Measured alone on 16 cores (2026-12-24): about 430 s wall and
+# 3,400 CPU seconds, so about 860 s on 4 cores. The limit only catches a hang, so it is well
+# above that. Listed before the test-format override below, as nextest takes each setting from
+# the first override that sets it; the test still joins serial-crosslink from that one.
+[[profile.default.overrides]]
+filter = 'package(zebrad) and binary(crosslink) and test(=fuzz::crosslink_fuzz_generator_checks)'
+slow-timeout = { period = "60s", terminate-after = 30 }
+
+[[profile.ci.overrides]]
+filter = 'package(zebrad) and binary(crosslink) and test(=fuzz::crosslink_fuzz_generator_checks)'
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 # Crosslink test-format tests: serial (see the group), and killed if a node wedges rather than
 # left to hang the run. The slowest passing test takes ~230 s; this allows 360 s.
 [[profile.default.overrides]]

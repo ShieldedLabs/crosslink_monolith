@@ -4101,113 +4101,152 @@ fn generated_blocks(bytes: &[u8]) -> Vec<(u32, u32, Block)> {
         .collect()
 }
 
-/// Every block an input expects the node to take holds only transactions made for its height's
-/// network upgrade, which its coinbase carries.
-#[test]
-fn crosslink_fuzz_generator_expects_blocks_under_one_network_upgrade() {
-    let mut bad = Vec::new();
-    for seed in generator_seeds() {
-        let bytes = generate(&mut Choices::from_seed(seed, 4096));
-        for (flags, height, block) in generated_blocks(&bytes) {
+/// The heights of the blocks in `bytes` that the input expects the node to take and that hold a
+/// transaction made for another network upgrade than its coinbase carries.
+fn blocks_under_another_upgrade(bytes: &[u8]) -> Vec<u32> {
+    generated_blocks(bytes)
+        .into_iter()
+        .filter(|(flags, _, block)| {
             let upgrade = block.transactions[0].network_upgrade();
-            if flags == 0 && block.transactions.iter().any(|tx| tx.network_upgrade() != upgrade) {
-                bad.push((seed, height));
-            }
-        }
-    }
-    assert!(bad.is_empty(), "blocks expected valid with a transaction from another network upgrade, as (seed, height): {bad:?}");
+            *flags == 0 && block.transactions.iter().any(|tx| tx.network_upgrade() != upgrade)
+        })
+        .map(|(_, height, _)| height)
+        .collect()
 }
 
-/// Some inputs mine a transaction again more than FINALIZED_BETWEEN blocks after it was first
-/// mined, in a block the node must refuse.
-#[test]
-fn crosslink_fuzz_generator_replays_finalized_transactions() {
-    let mut inputs = 0;
-    for seed in generator_seeds() {
-        let bytes = generate(&mut Choices::from_seed(seed, 4096));
-        let mut mined: std::collections::HashMap<zebra_chain::transaction::Hash, u32> = Default::default();
-        let mut found = false;
-        for (flags, height, block) in generated_blocks(&bytes) {
-            let txs = &block.transactions[1..];
-            if flags == 0 {
-                for tx in txs {
-                    mined.entry(tx.hash()).or_insert(height);
-                }
-            } else if flags == SHOULD_FAIL {
-                found |= txs.iter().any(|tx| mined.get(&tx.hash()).is_some_and(|&first| height > first + FINALIZED_BETWEEN));
+/// Whether the input mines a transaction again more than FINALIZED_BETWEEN blocks after it was
+/// first mined, in a block the node must refuse.
+fn replays_a_finalized_transaction(bytes: &[u8]) -> bool {
+    let mut mined: std::collections::HashMap<zebra_chain::transaction::Hash, u32> = Default::default();
+    let mut found = false;
+    for (flags, height, block) in generated_blocks(bytes) {
+        let txs = &block.transactions[1..];
+        if flags == 0 {
+            for tx in txs {
+                mined.entry(tx.hash()).or_insert(height);
             }
+        } else if flags == SHOULD_FAIL {
+            found |= txs.iter().any(|tx| mined.get(&tx.hash()).is_some_and(|&first| height > first + FINALIZED_BETWEEN));
         }
-        inputs += usize::from(found);
     }
-    eprintln!("{inputs} inputs replay a finalized transaction in a block the node must refuse");
-    assert!(inputs >= 5, "only {inputs} inputs replay a finalized transaction in a block the node must refuse");
+    found
 }
 
-/// A bond's first spend names the txid of its create. Some inputs mine one
-/// in a block the node must take with the create still in the non-finalized chain, some with the
-/// create finalized, and some then move the tip off the spend's block, so the node undoes it; some
-/// refuse a block whose action spends the bond's key instead.
-#[test]
-fn crosslink_fuzz_generator_spends_bonds_from_their_create() {
+/// The kinds of a bond's first spend, in the order of BOND_SPEND_KINDS.
+const BOND_SPEND_KINDS: [&str; 4] = ["create in the chain", "create finalized", "spend undone by a reorg", "bond key refused"];
+
+/// Which of BOND_SPEND_KINDS the input holds. A bond's first spend names the txid of its create:
+/// in a block the node must take with the create still in the non-finalized chain, or with it
+/// finalized, or one the tip then moves off, so the node undoes it; or a refused block whose
+/// action spends the bond's key instead.
+fn bond_spend_kinds(bytes: &[u8]) -> [bool; 4] {
     use std::collections::HashMap;
 
-    const KINDS: [&str; 4] = ["create in the chain", "create finalized", "spend undone by a reorg", "bond key refused"];
-    let mut inputs = [0usize; 4];
-    for seed in generator_seeds() {
-        let bytes = generate(&mut Choices::from_seed(seed, 4096));
-        let tf = TF::read_from_bytes(&bytes).expect("a generated file reads");
-        let mut parents: HashMap<BlockHash, (u32, BlockHash)> = HashMap::new();
-        let mut creates: HashMap<BondKey, (TxId, u32)> = HashMap::new();
-        let mut first_spends: Vec<(BlockHash, u32)> = Vec::new();
-        let mut found = [false; 4];
-        for instr in &tf.instrs {
-            if instr.kind == TFInstr::EXPECT_POW_TIP {
-                let Ok(tip) = <[u8; 32]>::try_from(instr.data_slice(&bytes)) else { continue };
-                let holds = |block: BlockHash, height: u32| {
-                    let mut at = BlockHash(tip);
-                    while let Some(&(h, parent)) = parents.get(&at) {
-                        if h <= height {
-                            break;
-                        }
-                        at = parent;
+    let tf = TF::read_from_bytes(bytes).expect("a generated file reads");
+    let mut parents: HashMap<BlockHash, (u32, BlockHash)> = HashMap::new();
+    let mut creates: HashMap<BondKey, (TxId, u32)> = HashMap::new();
+    let mut first_spends: Vec<(BlockHash, u32)> = Vec::new();
+    let mut found = [false; 4];
+    for instr in &tf.instrs {
+        if instr.kind == TFInstr::EXPECT_POW_TIP {
+            let Ok(tip) = <[u8; 32]>::try_from(instr.data_slice(bytes)) else { continue };
+            let holds = |block: BlockHash, height: u32| {
+                let mut at = BlockHash(tip);
+                while let Some(&(h, parent)) = parents.get(&at) {
+                    if h <= height {
+                        break;
                     }
-                    at == block
-                };
-                found[2] |= first_spends.iter().any(|&(block, height)| !holds(block, height));
-                continue;
-            }
-            if instr.kind != TFInstr::LOAD_POW {
-                continue;
-            }
-            let Ok(block) = Block::zcash_deserialize(instr.data_slice(&bytes)) else { continue };
-            let Some(height) = block.coinbase_height() else { continue };
-            parents.insert(block.hash(), (height.0, block.header.previous_block_hash));
-            for tx in &block.transactions[1..] {
-                let Some(action) = tx.staking_action() else { continue };
-                let key = action.bond_key();
-                if !action.acts_on_existing_bond() {
-                    if instr.flags == 0 {
-                        creates.entry(key).or_insert((TxId::from(tx.hash()), height.0));
-                    }
-                    continue;
+                    at = parent;
                 }
-                match (instr.flags, action.spends(), creates.get(&key)) {
-                    (0, Some(spends), Some(&(created, at))) if spends == created => {
-                        found[usize::from(height.0 > at + FINALIZED_BETWEEN)] = true;
-                        first_spends.push((block.hash(), height.0));
-                    }
-                    (SHOULD_FAIL, Some(spends), Some(_)) if spends == TxId::from_bytes(key.0) => found[3] = true,
-                    _ => {}
-                }
-            }
+                at == block
+            };
+            found[2] |= first_spends.iter().any(|&(block, height)| !holds(block, height));
+            continue;
         }
-        for (n, found) in inputs.iter_mut().zip(found) {
-            *n += usize::from(found);
+        if instr.kind != TFInstr::LOAD_POW {
+            continue;
+        }
+        let Ok(block) = Block::zcash_deserialize(instr.data_slice(bytes)) else { continue };
+        let Some(height) = block.coinbase_height() else { continue };
+        parents.insert(block.hash(), (height.0, block.header.previous_block_hash));
+        for tx in &block.transactions[1..] {
+            let Some(action) = tx.staking_action() else { continue };
+            let key = action.bond_key();
+            if !action.acts_on_existing_bond() {
+                if instr.flags == 0 {
+                    creates.entry(key).or_insert((TxId::from(tx.hash()), height.0));
+                }
+                continue;
+            }
+            match (instr.flags, action.spends(), creates.get(&key)) {
+                (0, Some(spends), Some(&(created, at))) if spends == created => {
+                    found[usize::from(height.0 > at + FINALIZED_BETWEEN)] = true;
+                    first_spends.push((block.hash(), height.0));
+                }
+                (SHOULD_FAIL, Some(spends), Some(_)) if spends == TxId::from_bytes(key.0) => found[3] = true,
+                _ => {}
+            }
         }
     }
-    let counts: Vec<String> = KINDS.iter().zip(inputs).map(|(kind, n)| format!("{kind}: {n}")).collect();
+    found
+}
+
+/// Three checks of what `generate` writes, over the same seeds, each generated once, as
+/// generating is nearly all of the cost (Orchard proofs). It replaces three tests, one per check:
+/// - crosslink_fuzz_generator_expects_blocks_under_one_network_upgrade: every block an input
+///   expects the node to take holds only transactions made for its height's network upgrade,
+///   which its coinbase carries;
+/// - crosslink_fuzz_generator_replays_finalized_transactions: at least 5 inputs mine a
+///   transaction again more than FINALIZED_BETWEEN blocks after it was first mined, in a block
+///   the node must refuse;
+/// - crosslink_fuzz_generator_spends_bonds_from_their_create: at least 10 inputs hold each kind of
+///   a bond's first spend (BOND_SPEND_KINDS).
+/// Every check runs to the end, and a failure names each check that failed, with the seeds that
+/// fail it or the seeds it counted.
+#[test]
+fn crosslink_fuzz_generator_checks() {
+    let mut other_upgrade: Vec<(u64, u32)> = Vec::new();
+    let mut replaying: Vec<u64> = Vec::new();
+    let mut spending: [Vec<u64>; 4] = Default::default();
+    for seed in generator_seeds() {
+        let bytes = generate(&mut Choices::from_seed(seed, 4096));
+        other_upgrade.extend(blocks_under_another_upgrade(&bytes).into_iter().map(|height| (seed, height)));
+        if replays_a_finalized_transaction(&bytes) {
+            replaying.push(seed);
+        }
+        for (seeds, found) in spending.iter_mut().zip(bond_spend_kinds(&bytes)) {
+            if found {
+                seeds.push(seed);
+            }
+        }
+    }
+
+    let counts: Vec<String> = BOND_SPEND_KINDS.iter().zip(&spending).map(|(kind, seeds)| format!("{kind}: {}", seeds.len())).collect();
+    eprintln!("{} inputs replay a finalized transaction in a block the node must refuse", replaying.len());
     eprintln!("inputs with a bond's first spend: {}", counts.join(", "));
-    assert!(inputs.iter().all(|&n| n >= 10), "too few inputs with a bond's first spend: {}", counts.join(", "));
+    let mut failed = Vec::new();
+    if !other_upgrade.is_empty() {
+        failed.push(format!(
+            "expects_blocks_under_one_network_upgrade: blocks expected valid with a transaction from another \
+             network upgrade, as (seed, height): {other_upgrade:?}"
+        ));
+    }
+    if replaying.len() < 5 {
+        failed.push(format!(
+            "replays_finalized_transactions: only {} inputs replay a finalized transaction in a block the node \
+             must refuse, seeds {replaying:?}",
+            replaying.len()
+        ));
+    }
+    if spending.iter().any(|seeds| seeds.len() < 10) {
+        let seeds: Vec<String> = BOND_SPEND_KINDS.iter().zip(&spending).map(|(kind, seeds)| format!("{kind}: {seeds:?}")).collect();
+        failed.push(format!(
+            "spends_bonds_from_their_create: too few inputs with a bond's first spend: {}; by seed: {}",
+            counts.join(", "),
+            seeds.join("; ")
+        ));
+    }
+    assert!(failed.is_empty(), "generator checks failed:\n{}", failed.join("\n"));
 }
 
 /// The generator builds its coinbases directly (`BlockGen::fast_coinbase`) rather than through
