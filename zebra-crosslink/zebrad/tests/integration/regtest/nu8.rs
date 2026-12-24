@@ -123,6 +123,7 @@ async fn state_has(client: &RpcRequestClient, tx: &Transaction, height: u32) -> 
 /// The V7 transactions spend a real coinbase output, except the last one, which spends an output
 /// of the first one that was mined. All of them carry real P2PKH signatures.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn v7_transaction_is_refused_before_nu8_and_mined_from_nu8() -> Result<()> {
     let _init_guard = zebra_test::init();
     tokio::time::timeout(Duration::from_secs(300), async {

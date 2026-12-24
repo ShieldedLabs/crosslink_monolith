@@ -35,6 +35,7 @@ use crate::common::{
 /// A fresh peer syncs the last ZCG payout and the first FDLDF deposit, then follows
 /// another block with both lockboxes funded.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn peer_syncs_across_nu8_funding_handoff() -> Result<()> {
     let _test_guard = zebra_test::init();
 

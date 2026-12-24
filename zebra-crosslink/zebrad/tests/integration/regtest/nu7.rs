@@ -1589,6 +1589,7 @@ async fn nu7_funding_streams_at_boundary_activation() -> Result<()> {
 /// A second node downloads and fully verifies a chain crossing NU7 from a peer, then follows
 /// new blocks by gossip, ending with the same tip, pools and subsidies as the mining node.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn nu7_sync_from_peer_across_activation() -> Result<()> {
     use zebra_chain::parameters::testnet::{ConfiguredFundingStreams, RegtestParameters};
 

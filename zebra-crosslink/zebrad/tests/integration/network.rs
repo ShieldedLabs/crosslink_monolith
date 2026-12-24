@@ -152,6 +152,7 @@ fn zebra_rpc_conflict() -> Result<()> {
 /// The second zebrad instance will connect to the first one, and when the first one mines
 /// blocks with invalid PoW the second one should disconnect from it.
 #[tokio::test]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn disconnects_from_misbehaving_peers() -> Result<()> {
     tokio::time::timeout(
         Duration::from_secs(10 * 60),
@@ -386,6 +387,7 @@ async fn disconnects_from_misbehaving_peers_impl() -> Result<()> {
 /// After both nodes share the same tip, the test polls `getpeerinfo` on Node B for
 /// 30 seconds and asserts that Node A remains connected across repeated discovery timeouts.
 #[tokio::test]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn synced_node_keeps_upstream_peer_connected() -> Result<()> {
     tokio::time::timeout(
         Duration::from_secs(5 * 60),

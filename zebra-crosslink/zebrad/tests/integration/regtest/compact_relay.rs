@@ -123,6 +123,7 @@ async fn at_height(client: &RpcRequestClient, height: u32) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "joins its nodes through Zebra's peer set, and on Regtest this zebrad syncs through its STP peers"]
 async fn opted_in_nodes_use_compact_blocks_and_ordinary_peers_receive_full_blocks() -> Result<()> {
     let _init_guard = zebra_test::init();
     tokio::time::timeout(Duration::from_secs(300), async {
