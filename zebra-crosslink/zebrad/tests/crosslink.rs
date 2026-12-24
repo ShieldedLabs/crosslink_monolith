@@ -8001,6 +8001,8 @@ fn crosslink_pointer_histories_across_reorg_and_restart() {
 #[test]
 fn crosslink_pointer_histories_genesis_proposal_and_skip() {
     set_test_name(function_name!());
+    // Finality writes retained PoW blocks; allow the debug database write to finish.
+    zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap().verdict_wait = Duration::from_secs(15 * 60);
     let params = &TWELVE_SEATS_PARAMETERS;
     let mut tf = TF::new(params);
     let mut scene = twelve_seats_scene(&mut tf, regtest_network(params), &[((1, 0), false)]);
@@ -8062,6 +8064,8 @@ fn crosslink_pointer_histories_genesis_proposal_and_skip() {
 #[test]
 fn crosslink_pointer_histories_repeat_the_parents_certificate() {
     set_test_name(function_name!());
+    // Finality writes retained PoW blocks; allow the debug database write to finish.
+    zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap().verdict_wait = Duration::from_secs(15 * 60);
     let params = &TWELVE_SEATS_PARAMETERS;
     let mut tf = TF::new(params);
     let mut scene = twelve_seats_scene(&mut tf, regtest_network(params), &[((1, 0), false)]);
