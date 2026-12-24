@@ -1,12 +1,15 @@
 # Flat v5 verifier correspondence
 
-The composed results below apply to the earlier 56-byte roster format
-at checkpoint `c2d25e89`. The node’s current 88-byte roster format adds a
-finalizer name. The [release front-end correspondence](named-roster/README.md)
-covers the current admission, constructor, native transcript walk, record
-comparison, the independent named signer schedule and link-reader model,
-and the checked WHIR suffix. Its exported verifier theorem still
-requires correspondence of the native reduction before WHIR.
+For the current 88-byte named roster, the [standalone and caller-pinned
+release theorems](named-roster/first-pass/NamedReduceVerifier.lean) prove
+agreement of the extracted verifier with independent Lean byte verification
+for every representable input. The [release audit](named-roster/README.md)
+covers admission, the native transcript and Merkle queries, field arithmetic
+and the reduction through the final WHIR opening.
+
+The declarations below document the earlier 56-byte roster checkpoint
+`c2d25e89`. The current audit reuses its checked arithmetic and WHIR
+dependencies where the Rust source projections agree.
 
 The independent Lean specification defines admission and the compact proof
 checks. The composed theorem covers acceptance and rejection of every
@@ -28,14 +31,15 @@ bitmap is always bound to the proof.
 | Ring switch, delayed claims and WHIR | `NativeExit.Layout.finish`, `NativeExit.suffix` | [Ring composition](equations/reduce/model/ReduceFinish.lean), [WHIR handoff](NativeSecond.lean) |
 | Independent kernel replay | `FullAudit` | [Axiom audit](equations/reduce/FullAudit.lean), [reproduction](kernel.sh) |
 
-## Open source correspondence
+## Historical gaps and execution assumptions
 
 The GKR coefficient traversal still needs an end-to-end tie between the
 deployed Rust loops and the checked transpose, memory and dot-product models.
 The signer worker also has separate source proofs for weight preparation,
 window reads and the final worker operations that still need to be wired into
-the public theorem and replayed together. These are remaining parts of the
-flat verifier milestone.
+the public theorem and replayed together at that historical checkpoint.
+See the named-roster audit for the current discharge of the pre-WHIR
+reduction premise and its execution contracts.
 
 The environment supplies the prescribed BLAKE3 outputs and implements the
 modeled behavior of the Rust standard library, allocation and host arithmetic
