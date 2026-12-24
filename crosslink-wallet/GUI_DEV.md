@@ -417,7 +417,7 @@ The tools find what is broken. These they cannot find; check them by reading you
 | `src/gui/ui.rs` | 5,900 | Every screen and widget. `run_ui` is the whole frame's layout. |
 | `src/gui/mod.rs` | 2,800 | The frame loop, input, the rasteriser and its worker threads. |
 | `src/gui/text_edit.rs` | 500 | The text and selection of every text box: what each key does to them on each platform, undo, and its fuzzer. `gui.sh test fuzz_text_edit` runs it. |
-| `src/gui/native.rs` | 70 | What text boxes ask of Windows that softer_gui does not pass on. |
+| `src/gui/native.rs` | 150 | What text boxes ask of Windows that softer_gui does not pass on, and their right-click menu. A script never opens the menu, which would wait for a person. |
 | `src/gui/viz_gui.rs` | 2,450 | The block map, and the messages to and from the node. |
 | `src/gui/script.rs` | 4,700 | The scripted window, lint, design, motion, resize and scale checks, `explore`, PNG, crash reports. |
 | `src/gui/style.rs` | 70 | Named colours, text sizes, control sizes and pane widths. Spaces and times belong here too. |

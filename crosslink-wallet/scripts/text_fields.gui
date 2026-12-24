@@ -132,3 +132,16 @@ expect "ta gamma"
 expect_not "alpha"
 key ctrl+z
 expect "alpha beta gamma"
+
+# A right click in the selection keeps it, and outside it puts the caret there.
+frame 40
+key mouse
+key mouse
+move 780 522
+key mouseright
+key ctrl+c
+expect_clipboard beta
+move 1100 522
+key mouseright
+type x
+expect "alpha beta gammax"
