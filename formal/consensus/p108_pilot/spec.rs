@@ -19,6 +19,8 @@ pub struct Certified {
 pub struct Proposal {
     /// Equality token for the complete signed header, including its signature.
     pub header: u8,
+    /// The durable acquisition generation for this slot and signed header.
+    pub generation: u64,
     pub value: Value,
     pub prior: Option<u64>,
     pub justified: bool,
@@ -26,7 +28,8 @@ pub struct Proposal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     Proposal(Proposal, Option<bool>),
-    Validity(bool),
+    /// A completed answer for this exact signed header and acquisition.
+    Validity(u8, u64, bool),
     Prevote(usize, Option<Value>),
     ProposeExpired,
     PrevoteExpired,
@@ -162,7 +165,9 @@ impl State {
                 }) {
                     return Err("same signed header changed its content");
                 }
-                let exact = self.proposal.is_some_and(|old| old.header == p.header);
+                let exact = self.proposal.is_some_and(|old| {
+                    old.header == p.header && old.generation == p.generation
+                });
                 let justified =
                     p.justified || (exact && self.proposal.is_some_and(|old| old.justified));
                 self.proposal = Some(Proposal { justified, ..p });
@@ -176,9 +181,10 @@ impl State {
                     status
                 };
             }
-            Input::Validity(yes) => {
-                if self.proposal.is_none() {
-                    return Err("validity without proposal");
+            Input::Validity(header, generation, yes) => {
+                let proposal = self.proposal.ok_or("validity without proposal")?;
+                if proposal.header != header || proposal.generation != generation {
+                    return Err("validity for stale acquisition");
                 }
                 if self.validity == Some(true) && !yes {
                     return Err("validity downgrade");

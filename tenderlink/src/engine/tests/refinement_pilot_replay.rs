@@ -121,6 +121,16 @@ impl Sink for Output {
             groups: &[certificate],
         }));
         self.capture.record(0x50, &bytes);
+        // A compact independent observation of the actual callback arguments.
+        // The checker compares this with the decision probe's package fields.
+        let mut summary = height.0.to_le_bytes().to_vec();
+        summary.extend_from_slice(&proposal.header.content.round.to_le_bytes());
+        summary.extend_from_slice(&proposal.header.content.id);
+        summary.push(u8::try_from(certificate.votes.len()).unwrap());
+        for vote in certificate.votes.iter() {
+            summary.extend_from_slice(&vote.content.signer.to_le_bytes());
+        }
+        self.capture.record(0x51, &summary);
         self.decisions += 1;
     }
     fn acquire(&mut self, tag: ProposalTag) {
@@ -288,7 +298,7 @@ fn replay(emission: Emission, capture: Capture) {
 #[test]
 fn canonical_replay_capture_is_independent_of_tracing() {
     let capture = Capture::default();
-    capture.record(0, b"P108 component replay v4: three emission modes");
+    capture.record(0, b"P108 component replay v5: three emission modes");
     for emission in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
         replay(emission, capture.clone());
     }

@@ -965,8 +965,49 @@ impl Hub {
         let limits = &self.handle.limits;
         for (peer, session, message) in received {
             let Some(&first) = message.first() else { continue };
-            let to = &mut self.consumers[Consumer::of_message(first) as usize];
+            let consumer = Consumer::of_message(first);
+            let finalizer_status = consumer == Consumer::Bft
+                && first == crate::engine::wire::STATUS_TAG
+                && message.len() == crate::engine::wire::STATUS_BYTES
+                && message.get(1) == Some(&crate::engine::wire::VERSION)
+                && self.handle.peers.get(&peer).is_some_and(|state| {
+                    state.handshake_hash == session && state.tier == PeerTier::CurrentRoster
+                });
+            let peers = &self.handle.peers;
+            let to = &mut self.consumers[consumer as usize];
             let (peer_messages, peer_bytes) = to.inbox_by_peer.get(&peer).copied().unwrap_or_default();
+            // Give a proved current-roster finalizer one status slot when unauthenticated
+            // traffic has filled the BFT inbox. Only replace a complete
+            // lower-tier record; never borrow another finalizer's quota.
+            if finalizer_status && to.attached && peer_messages == 0
+                && message.len() <= limits.consumer_inbox_peer_bytes
+                && (to.inbox.len() >= limits.consumer_inbox_messages
+                    || to.inbox_bytes + message.len() > limits.consumer_inbox_bytes)
+            {
+                let victim = to.inbox.iter().rposition(|(old_peer, old_session, old_message)| {
+                    let lower_tier = peers.get(old_peer).is_none_or(|state| {
+                        state.handshake_hash != *old_session || state.tier == PeerTier::Other
+                    });
+                    lower_tier
+                        && to.inbox_bytes - old_message.len() + message.len()
+                            <= limits.consumer_inbox_bytes
+                });
+                if let Some(victim) = victim {
+                    let (old_peer, _, old_message) = to.inbox.remove(victim).expect("found victim");
+                    to.inbox_bytes -= old_message.len();
+                    let remove_peer = {
+                        let old = to.inbox_by_peer.get_mut(&old_peer).expect("counted victim");
+                        old.0 -= 1;
+                        old.1 -= old_message.len();
+                        old.0 == 0
+                    };
+                    if remove_peer {
+                        to.inbox_by_peer.remove(&old_peer);
+                    }
+                    self.handle.stats.inbox_dropped_messages += 1;
+                    self.handle.stats.inbox_dropped_bytes += old_message.len() as u64;
+                }
+            }
             if !to.attached
                 || to.inbox.len() >= limits.consumer_inbox_messages
                 || to.inbox_bytes + message.len() > limits.consumer_inbox_bytes
@@ -2661,8 +2702,7 @@ mod tests {
         for (source, count) in [
             (
                 include_str!("../../zebra-crosslink/zebrad/src/config.rs"),
-                0, // @Nightly
-                // 3, // @Featurenet
+                3, // three active @Nightly peers; commented @Featurenet peers are ignored
             ),
             (
                 include_str!("../../zebra-crosslink/dilated_regtest/node0.toml.in"),
@@ -2978,6 +3018,86 @@ mod tests {
             b_bft.received.contains(&vec![0x81, 100])
         });
         assert_eq!(b_bft.received.len(), 4);
+    }
+
+    #[test]
+    fn one_finalizer_status_reclaims_untrusted_bft_inbox_capacity_only_on_its_session() {
+        let limits = TransportLimits {
+            consumer_inbox_messages: 1,
+            consumer_inbox_peer_messages: 1,
+            ..Default::default()
+        };
+        let busy_key = new_keypair_from_connect_magic1(
+            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+        )
+        .unwrap();
+        let honest_key = new_keypair_from_connect_magic1(
+            CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+        )
+        .unwrap();
+        let busy_address = STPAddress::from(Ipv6Addr::LOCALHOST, 40_101, &busy_key);
+        let honest_address = STPAddress::from(Ipv6Addr::LOCALHOST, 40_102, &honest_key);
+        assert_ne!(busy_address.connection_key(), honest_address.connection_key());
+        let busy = busy_address.connection_key();
+        let honest = honest_address.connection_key();
+        let now = Instant::now();
+        for (busy_tier, incoming_tier, incoming_session, valid_status, admitted) in [
+            (PeerTier::Other, PeerTier::CurrentRoster, [2; 64], true, true),
+            (PeerTier::CurrentRoster, PeerTier::CurrentRoster, [2; 64], true, false),
+            (PeerTier::Other, PeerTier::CurrentRoster, [3; 64], true, false),
+            (PeerTier::Other, PeerTier::CurrentRoster, [2; 64], false, false),
+            (PeerTier::Other, PeerTier::NextRoster, [2; 64], true, false),
+        ] {
+            let (mut handle, _) = NetworkThreadHandle::new_unstarted(
+                vec![new_keypair_from_connect_magic1(
+                    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                ).unwrap()],
+                0,
+                None,
+                (1_000_000, 512 * 1024, 32 << 20),
+                limits.clone(),
+            );
+            for (peer, address, tier) in [
+                (busy, busy_address.clone(), busy_tier),
+                (honest, honest_address.clone(), incoming_tier),
+            ] {
+                handle.peers.insert(peer, PeerState {
+                    address,
+                    handshake_hash: [2; 64],
+                    connected_at: now,
+                    admitted_at: now,
+                    outboxes: Default::default(),
+                    closing: false,
+                    inbound: true,
+                    tier,
+                    reconnecting: false,
+                });
+            }
+            let mut hub = Hub {
+                handle,
+                consumers: Default::default(),
+                redial: HashMap::new(),
+                lock_times: Default::default(),
+                dial_only: None,
+            };
+            hub.consumers[Consumer::Bft as usize].attached = true;
+            let mut status = vec![0; crate::engine::wire::STATUS_BYTES];
+            status[0] = crate::engine::wire::STATUS_TAG;
+            status[1] = crate::engine::wire::VERSION;
+            if !valid_status {
+                status.pop();
+            }
+            let received = VecDeque::from([
+                (busy, [2; 64], vec![crate::engine::wire::HELLO_TAG, crate::engine::wire::VERSION]),
+                (honest, incoming_session, status.clone()),
+            ]);
+            hub.route(received);
+            let inbox = &hub.consumers[Consumer::Bft as usize];
+            assert_eq!(inbox.inbox.len(), 1);
+            assert_eq!(inbox.inbox.front().unwrap().0, if admitted { honest } else { busy });
+            assert_eq!(inbox.inbox_bytes, if admitted { status.len() } else { 2 });
+            assert_eq!(hub.handle.stats.inbox_dropped_messages, 1);
+        }
     }
 
     #[test]

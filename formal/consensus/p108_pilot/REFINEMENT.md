@@ -47,12 +47,24 @@ validity; another signed header, even with the same value and prior round, needs
 The header identity is an equality token supplied by the adapter, not a signature verifier.
 The deterministic Ed25519 adapter exercises exact retransmission; it does not yet produce two
 valid distinct signatures over identical header content.
+Reviewing this distinction against Rust exposed a separate `resolve_id` fanout: a valid answer
+for one signed header could mark another retained header valid when both named the same body.
+The P-078 regression now exercises a delayed decision and a current-round proposal with equal
+body bytes and different signed headers; the callback only authorizes its tagged acquisition.
+The voting candidate now requires both the signed-header identity and acquisition generation
+on its `Validity` input. It rejects an answer for an earlier header or a retired acquisition
+of the same header, even when the body bytes match. Two generation mutation controls drop
+matching at retransmission and at answer completion; both are caught. A focused real-engine
+test projects the same-header reacquisition onto the candidate and checks both reject the older
+answer. This is a selected correspondence check, not a proof for all acquisition schedules.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
 The trace-transparency fixture separately compares full encoded frames and state snapshots.
-Every frame is decoded and re-encoded, and the decision callback checks its proposal body,
-height, round, value and distinct precommit votes. It does not establish that every wire byte
+Every frame is decoded and re-encoded. The decision callback checks its proposal body,
+height, round, value and distinct precommit votes. A separate callback summary is compared
+with the production decision probe's height, round, body ID and ordered signers; mutating
+the callback value is a negative control. This does not establish that every wire byte
 refines an abstract protocol effect.
 
 ## Intermediate effects and crashes
@@ -78,6 +90,10 @@ certificate rows, and checks strict quorum with independent arithmetic. Installe
 intent must match lock, valid value and certificate. Nil intent can be installed while the
 descriptor still says prevote; successful publication requires the subsequent phase update.
 This intermediate state must not be rejected merely because endpoint phases differ.
+For a non-nil precommit, the observer hashes the actual body bytes in the certified
+slot of the decoded durable replacement and requires that digest to equal the signed value.
+Missing or mismatched retained bodies are separate negative controls. This checks the
+local precommit boundary, not later network availability or historical serving.
 
 The observer checks a successful intent flush before signing and an installed exact signed
 vote before sending. Failed writes may retain old bytes or apply the complete replacement
@@ -108,7 +124,7 @@ signature count so a missing event cannot produce a positive result.
 
 The transparency fixture uses public synthetic input and fixed Ed25519 fixture keys through the
 current hot-key API, in all three emission modes. Two probe-off processes must produce identical
-bytes, and a probe-on process must match them.
+bytes; a probe-on process and a process whose trace files cannot open must match them.
 It records canonical
 working images and all non-key engine fields after each input, actual installed images,
 wire sends, decisions, acquisition/retry requests and host queries. The exhaustive field
@@ -118,11 +134,13 @@ co-signature behavior are separate obligations. Dirty/publication/poison flags a
 The choice probe's lock and decision rows satisfy Rules 7 and 12 in TLC. Its decision heights
 match actual callbacks; choice and signing probe counts match the observed backend, host and
 signer effects. Each published probe's phase and signature digest match an independently
-observed wire send. Deleting one decision, completed-signature or publication probe is rejected.
+observed wire send. Deleting one decision, completed-signature or publication probe, or
+changing the captured decision value, is rejected.
 These checks establish completeness only for this fixed input script, not arbitrary execution paths.
 Equality with tracing on/off is evidence for this fixture, not an overhead measurement or
-universal transparency proof. A production replay must still avoid retaining private keys
-and supply a deterministic signer seam; that refactor is outside this pilot.
+universal transparency proof. The failed-open case tests one recorder failure boundary, not
+midstream write failure or a blocked filesystem. A production replay must still avoid retaining
+private keys and supply a deterministic signer seam; that refactor is outside this pilot.
 
 Remaining gaps include general proposal admission, arbitrary rosters/heights, decisions in
 the abstract interpreter, complete frame refinement, arbitrary round-entry evidence, runtime

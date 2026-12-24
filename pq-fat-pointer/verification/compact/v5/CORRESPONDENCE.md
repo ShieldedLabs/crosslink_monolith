@@ -1,5 +1,11 @@
 # Flat v5 verifier correspondence
 
+The composed results below apply to the earlier 56-byte roster format
+at checkpoint `c2d25e89`. The node’s current 88-byte roster format adds a
+finalizer name. The [release front-end correspondence](named-roster/README.md)
+covers the current admission, roster digest, portable verifier driver and
+signer path reader. The full verifier composition for this format is open.
+
 The independent Lean specification defines admission and the compact proof
 checks. The composed theorem covers acceptance and rejection of every
 representable statement and packet in the extracted controller with the

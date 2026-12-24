@@ -40,13 +40,14 @@ impl State {
             Input::Proposal(valid) if self.core.proposal.is_none() => spec::Input::Proposal(
                 spec::Proposal {
                     header: 1,
+                    generation: 0,
                     value: 1,
                     prior: None,
                     justified: false,
                 },
                 Some(valid),
             ),
-            Input::Proposal(valid) => spec::Input::Validity(valid),
+            Input::Proposal(valid) => spec::Input::Validity(1, 0, valid),
             Input::Vote(signer, yes) => {
                 // The original reference's exploration ignored conflicting
                 // second inputs. Preserve that exploration contract here;

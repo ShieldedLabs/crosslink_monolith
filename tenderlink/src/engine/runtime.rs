@@ -1142,6 +1142,30 @@ struct ReceiveQueue {
     messages: VecDeque<Vec<u8>>,
     usage: ReceiveUsage,
 }
+/// Reject impossible tags and fixed-size controls before they can borrow the
+/// bounded control queue. Variable-size records still receive full decoding
+/// only on their scheduled processing turn.
+fn plausible_received(bytes: &[u8]) -> bool {
+    let Some(&tag) = bytes.first() else {
+        return false;
+    };
+    match tag {
+        wire::STATUS_TAG => {
+            bytes.len() == wire::STATUS_BYTES && bytes.get(1) == Some(&wire::VERSION)
+        }
+        wire::BODY_REQUEST_TAG | wire::BODY_ACK_TAG => {
+            bytes.len() == wire::BODY_CONTROL_BYTES && bytes.get(1) == Some(&wire::VERSION)
+        }
+        wire::HELLO_TAG
+        | wire::FRAME_TAG
+        | wire::OUTLINED_TAG
+        | wire::BODY_RESPONSE_TAG
+        | payload::merkle_wire::HAVE
+        | payload::merkle_wire::WANT
+        | payload::merkle_wire::LEAF => true,
+        _ => false,
+    }
+}
 impl ReceiveQueue {
     fn push(&mut self, bytes: Vec<u8>) {
         self.usage.add(bytes.len());
@@ -1551,7 +1575,7 @@ impl Network {
             || bytes.first() == Some(&payload::merkle_wire::LEAF)
             || (bytes.first() == Some(&wire::FRAME_TAG) && bytes.len() > 160);
         let class = usize::from(bulk);
-        if !self.make_receive_room(index, class, bytes.len(), config) {
+        if !self.make_receive_room(index, class, &bytes, config) {
             if let Some(metrics) = &config.metrics {
                 metrics.scheduler_budget_discarded.record(bytes.len());
             }
@@ -1560,7 +1584,8 @@ impl Network {
         self.rx_usage[class].add(bytes.len());
         self.peers[index].pending[class].push(bytes);
     }
-    fn make_receive_room(&mut self, index: usize, class: usize, bytes: usize, config: &RuntimeConfig) -> bool {
+    fn make_receive_room(&mut self, index: usize, class: usize, packet: &[u8], config: &RuntimeConfig) -> bool {
+        let bytes = packet.len();
         let total = self.rx_usage[0].plus(self.rx_usage[1]);
         let peer_total = self.peers[index].pending[0].usage.plus(self.peers[index].pending[1].usage);
         if total.fits(bytes, self.rx_limit) && peer_total.fits(bytes, self.rx_peer_limit) {
@@ -1601,10 +1626,41 @@ impl Network {
             queue.usage.can_release(tail.len(), peer_reserve, donor_pressure)
                 && self.rx_usage[opposite].can_release(tail.len(), reserve, pressure)
         });
-        let Some(victim) = victim else { return false };
-        self.discard_received_tail(victim, opposite, config);
-        self.rx_evict_cursor = (victim + 1) % n;
-        true
+        if let Some(victim) = victim {
+            self.discard_received_tail(victim, opposite, config);
+            self.rx_evict_cursor = (victim + 1) % n;
+            return true;
+        }
+        // One status from an authenticated finalizer may displace a queued
+        // control from an unauthenticated session. This preserves both bounds
+        // and the opposite-class reservation. It cannot displace another
+        // authenticated peer or grant unlimited priority to repeated statuses.
+        if class == 0
+            && packet.first() == Some(&wire::STATUS_TAG)
+            && self.peers[index].member.is_some()
+            && peer_total.messages == 0
+            && peer_total.fits(bytes, self.rx_peer_limit)
+        {
+            let victim = (0..n)
+                .map(|i| (self.rx_evict_cursor + i) % n)
+                .find(|&i| {
+                    if self.peers[i].member.is_some() {
+                        return false;
+                    }
+                    let Some(tail) = self.peers[i].pending[0].messages.back() else {
+                        return false;
+                    };
+                    let mut after = total;
+                    after.remove(tail.len());
+                    after.fits(bytes, self.rx_limit)
+                });
+            if let Some(victim) = victim {
+                self.discard_received_tail(victim, 0, config);
+                self.rx_evict_cursor = (victim + 1) % n;
+                return true;
+            }
+        }
+        false
     }
     fn discard_received_tail(&mut self, index: usize, class: usize, config: &RuntimeConfig) {
         let bytes = self.peers[index].pending[class].pop(true);
@@ -1653,6 +1709,12 @@ impl Network {
                 }
                 continue;
             };
+            if !plausible_received(&bytes) {
+                if let Some(metrics) = &config.metrics {
+                    metrics.rejected.record(bytes.len());
+                }
+                continue;
+            }
             self.retain_received(index, bytes, config);
         }
         let completed = self.complete_cached_payloads(engine, config, events)?;
@@ -3378,6 +3440,215 @@ mod tests {
     }
 
     #[test]
+    fn malformed_fixed_controls_cannot_fill_the_control_queue_ahead_of_valid_status() {
+        let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.max_receive_per_tick = 1;
+        network.rx_limit = ReceiveUsage { messages: 2, bytes: 300 };
+        network.rx_peer_limit = network.rx_limit;
+        network.peers[0].member = Some(1);
+        let connection = network.peers[0].address.connection_key();
+        let mut bad_version = vec![0; wire::STATUS_BYTES];
+        bad_version[0] = wire::STATUS_TAG;
+        for bytes in [
+            vec![wire::STATUS_TAG; 120],
+            vec![0; 120],
+            vec![wire::STATUS_TAG; 120],
+            bad_version,
+        ] {
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((connection, bytes));
+        }
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 1,
+            request: None,
+            snapshot: engine.status().unwrap(),
+        })
+        .unwrap();
+        network
+            .pull
+            .received_unreliable_messages
+            .push_back((connection, status));
+        network
+            .receive(
+                &mut engine,
+                &config,
+                &mut events,
+                config.initial_roster[0].pub_key,
+                0,
+            )
+            .unwrap();
+        assert_eq!(network.peers[0].last_sequence, Some(1));
+        assert_eq!(assert_receive_bounds(&network).messages, 0);
+        let metrics = config.metrics.as_ref().unwrap().snapshot();
+        assert_eq!(metrics.rejected.messages, 4);
+        assert_eq!(metrics.scheduler_budget_discarded.messages, 0);
+    }
+
+    #[test]
+    fn unreserved_same_class_ingress_can_starve_a_healthy_status() {
+        // P-091 negative control: fair service cannot process a packet that
+        // never enters the queue. This deliberately constrains the global
+        // control budget to two messages for two admitted peers.
+        let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.max_receive_per_tick = 1;
+        network.rx_limit = ReceiveUsage {
+            messages: 2,
+            bytes: 300,
+        };
+        network.rx_peer_limit = network.rx_limit;
+        for (index, peer) in network.peers.iter_mut().enumerate() {
+            peer.member = Some(index as u32);
+        }
+        let busy = network.peers[0].address.connection_key();
+        let honest = network.peers[1].address.connection_key();
+        let snapshot = engine.status().unwrap();
+        let status = |sequence| {
+            wire::encode_status(wire::WireStatus {
+                sequence,
+                request: None,
+                snapshot,
+            })
+            .unwrap()
+        };
+        for tick in 0..4 {
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((busy, status(2 * tick + 1)));
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((busy, status(2 * tick + 2)));
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((honest, status(1)));
+            network
+                .receive(
+                    &mut engine,
+                    &config,
+                    &mut events,
+                    config.initial_roster[0].pub_key,
+                    tick,
+                )
+                .unwrap();
+            assert_eq!(network.peers[1].last_sequence, None);
+            assert!(assert_receive_bounds(&network).messages <= 2);
+        }
+        assert_eq!(network.peers[0].last_sequence, Some(5));
+        assert_eq!(network.peers[1].last_sequence, None);
+        assert!(config.metrics.as_ref().unwrap().snapshot().scheduler_budget_discarded.messages >= 4);
+    }
+
+    #[test]
+    fn default_peer_inbox_cap_preserves_a_healthy_status_turn_against_one_busy_peer() {
+        let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.max_receive_per_tick = 1;
+        assert!(network.rx_limit.messages > network.rx_peer_limit.messages);
+        for (index, peer) in network.peers.iter_mut().enumerate() {
+            peer.member = Some(index as u32);
+        }
+        let busy = network.peers[0].address.connection_key();
+        let honest = network.peers[1].address.connection_key();
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 1,
+            request: None,
+            snapshot: engine.status().unwrap(),
+        })
+        .unwrap();
+        for _ in 0..network.rx_peer_limit.messages {
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((busy, status.clone()));
+        }
+        network
+            .pull
+            .received_unreliable_messages
+            .push_back((honest, status));
+        network
+            .receive(&mut engine, &config, &mut events, config.initial_roster[0].pub_key, 0)
+            .unwrap();
+        network
+            .receive(&mut engine, &config, &mut events, config.initial_roster[0].pub_key, 1)
+            .unwrap();
+        assert_eq!(network.peers[1].last_sequence, Some(1));
+        assert!(assert_receive_bounds(&network).messages <= network.rx_peer_limit.messages);
+    }
+
+    #[test]
+    fn authenticated_status_gets_a_turn_when_eight_untrusted_sessions_fill_default_capacity() {
+        // P-091/NET-R002 regression. Eight independent STP sessions each use
+        // the default per-peer quota. Their complete hellos are signed for
+        // the wrong STP session and fail authentication at service time.
+        // A ninth, already authenticated finalizer still gets one status slot.
+        let (mut config, key) = fixture();
+        config.max_connections = 9;
+        config.max_receive_per_tick = 1;
+        config.metrics = Some(Arc::new(RuntimeMetrics::default()));
+        let c = config
+            .chain_config(&config.initial_roster, config.vote_namespace)
+            .unwrap()
+            .unwrap();
+        let mut engine =
+            Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
+        let mut events = Events::new(&config, VotesFor::default());
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
+        let mut network = Network::new(&config).unwrap();
+        network.pull.current_connections = (1..=9)
+            .map(|i| (address(40_000 + i), [i as u8; 64]))
+            .collect();
+        network.sessions(&config, 0).unwrap();
+        assert_eq!(network.peers.len(), 9);
+        assert_eq!(network.rx_limit.messages, 8 * network.rx_peer_limit.messages);
+        network.peers[8].member = Some(1);
+        let honest = network.peers[8].address.connection_key();
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 1,
+            request: None,
+            snapshot: engine.status().unwrap(),
+        })
+        .unwrap();
+        let bad_hello = hello_packet(&SigningKey::from([2; 32]), &[255; 64]);
+        for tick in 0..9 {
+            if tick == 0 {
+                for index in 0..8 {
+                    let connection = network.peers[index].address.connection_key();
+                    for _ in 0..network.rx_peer_limit.messages {
+                        network
+                            .pull
+                            .received_unreliable_messages
+                            .push_back((connection, bad_hello.clone()));
+                    }
+                }
+            } else {
+                let connection = network.peers[(tick - 1) % 8].address.connection_key();
+                network
+                    .pull
+                    .received_unreliable_messages
+                    .push_back((connection, bad_hello.clone()));
+            }
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((honest, status.clone()));
+            network
+                .receive(
+                    &mut engine,
+                    &config,
+                    &mut events,
+                    config.initial_roster[0].pub_key,
+                    tick as u64,
+                )
+                .unwrap();
+            assert!(assert_receive_bounds(&network).messages <= network.rx_limit.messages);
+        }
+        assert_eq!(network.peers[8].last_sequence, Some(1));
+    }
+
+    #[test]
     fn receive_carry_count_and_byte_caps_reclaim_both_classes_without_copying_fifo_heads() {
         for byte_bound in [false, true] {
             for peer_bound in [false, true] {
@@ -3656,12 +3927,18 @@ mod tests {
         assert_eq!(
             snapshot.rejected,
             MessageCounts {
-                messages: 1,
+                messages: 2,
                 bytes: 0
             }
         );
         assert_eq!(snapshot.scheduler_budget_discarded, MessageCounts::default());
-        assert_eq!(network.rx_usage[0].plus(network.rx_usage[1]), ReceiveUsage { messages: 2, bytes: 200 });
+        assert_eq!(
+            network.rx_usage[0].plus(network.rx_usage[1]),
+            ReceiveUsage {
+                messages: 1,
+                bytes: 200
+            }
+        );
         assert!(network.pull.received_unreliable_messages.is_empty());
         assert_eq!(network.incoming.in_use(), 0);
         for tick in 1..=2 {

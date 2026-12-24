@@ -79,6 +79,7 @@ fn ordered_callback_replies_are_part_of_the_input() {
                     model::Input::Proposal(
                         model::Proposal {
                             header: 1,
+                            generation: 0,
                             value: 1,
                             prior: None,
                             justified: false,
@@ -127,7 +128,7 @@ fn ordered_callback_replies_are_part_of_the_input() {
             host.events.clear();
             host.answers = replies.clone().into();
             let effects = m
-                .step_recorded(model::Input::Validity(true), [1; 4], Some(3), &replies)
+                .step_recorded(model::Input::Validity(1, 0, true), [1; 4], Some(3), &replies)
                 .unwrap();
             let tag = e.body_tag(e.d().slot.unwrap());
             e.validity(tag, Status::Valid, &mut host).unwrap();
@@ -157,6 +158,7 @@ fn incomplete_callback_evidence_is_not_a_pass() {
                 model::Input::Proposal(
                     model::Proposal {
                         header: 1,
+                        generation: 0,
                         value: 1,
                         prior: None,
                         justified: false

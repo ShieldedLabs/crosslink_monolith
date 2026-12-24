@@ -1247,6 +1247,34 @@ fn stale_validity_event_cannot_resolve_reacquired_copy() {
     e.receive(f, None, &mut o).unwrap();
     let new = e.body_tag(e.d().slot.unwrap());
     assert_ne!(old, new);
+    assert_eq!(old.header, new.header);
+    assert_ne!(old.generation, new.generation);
+    // Project this exact-header, new-generation reacquisition onto the
+    // executable candidate. Both boundaries must reject the old answer.
+    use refinement_pilot::reference::spec as model;
+    let mut candidate = model::State::new(0, None, None);
+    let proposal = model::Proposal {
+        header: 1,
+        generation: old.generation,
+        value: 1,
+        prior: None,
+        justified: false,
+    };
+    candidate
+        .step(model::Input::Proposal(proposal, None), [1; 4], None, true)
+        .unwrap();
+    candidate
+        .step(
+            model::Input::Proposal(model::Proposal { generation: new.generation, ..proposal }, None),
+            [1; 4],
+            None,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        candidate.step(model::Input::Validity(1, old.generation, true), [1; 4], None, true),
+        Err("validity for stale acquisition")
+    );
     assert_eq!(e.validity(old, Status::Valid, &mut o), Err(Error::Stale));
     assert_eq!(
         e.d().statuses[e.d().slot.unwrap().index],

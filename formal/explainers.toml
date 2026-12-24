@@ -558,7 +558,11 @@ explanation = """
 The host checks a proposal asynchronously. Before using the answer, match the
 exact signed header, the BFT height and this acquisition of the body. Several
 retries can belong to one acquisition. An answer for a retired acquisition must
-never update a new one."""
+never update a new one. A Rust regression found that an answer for a delayed
+decision marked a current-round proposal valid when the two signed headers
+named identical body bytes. The engine now applies that answer to the tagged
+acquisition and only shares a directly supplied status with an exact signed
+header already retained. The wider callback state space remains to be checked."""
 python = '''
 def matches(answer, live):
     return (live is not None
@@ -679,6 +683,9 @@ decided bodies while active consensus keeps reserved capacity. Active finalizers
 get guaranteed service opportunities for undecided bodies and other peers get
 best-effort service. After losing a body on restart, keep locks and signing
 restrictions, suspend dependent operations and verify the recovered commitment.
+The pending-effect observer now hashes the body in each tested durable image
+before non-nil precommit signing and rejects a missing or mismatched body.
+This checks a local boundary, not eventual body retrieval or serving.
 Discarding an undecided body across many rounds remains an open decision."""
 
 [P-089]
@@ -872,9 +879,19 @@ source, validator request or sync job that remains ready while others keep winni
 A bound on turns becomes a clock bound only when each turn has a time bound.
 The Tenderlink runtime's saturation test shows peer and control/body turns
 alternating under a fixed two-peer backlog and one processing turn per tick;
-timers keep advancing. It does not cover churn, cached completions, jobs that
-are only intermittently eligible, or an end-to-end wait bound. Those cases
-remain open."""
+timers keep advancing. But a useful packet cannot be served if it is dropped
+before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
+plausible status first, filling the queue before another peer's status arrives.
+The TLA model confirms an infinite starvation schedule despite fair processing;
+its successful case explicitly assumes admission on every modeled honest offer. At
+default limits, one busy peer cannot fill the entire queue, but eight separate
+unauthenticated sessions can. A regression first demonstrated that pressure;
+the transport and runtime inboxes now admit one status from a current-roster finalizer
+by reclaiming an unauthenticated control tail when the finalizer has no queued message. This
+is a selected recovery opportunity, not a general service bound. STP's earlier receive ring
+can still drop the status before either inbox sees it; periodic status resend does not by
+itself prove delivery under sustained ring saturation.
+Churn, intermittent eligibility and end-to-end wait bounds remain open."""
 
 [P-106]
 next = "NET-L001"
@@ -911,6 +928,16 @@ One peer advertises useful evidence but never answers. A second peer has it.
 After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
 A memory bound alone leaves this question open.
+
+Malformed packets can consume a queue reservation before the decoder gets a
+turn. A regression showed that fake status records and an unknown tag could
+occupy a tiny control queue ahead of a valid status. Ingress now rejects
+impossible tags and wrong lengths or versions for fixed-size controls before queueing.
+An authenticated current-roster finalizer status can now reclaim one unauthenticated control
+at both transport and runtime inboxes. The runtime regression uses default limits; the
+transport regression uses a scaled one-slot inbox.
+The earlier STP receive ring remains a best-effort drop point. Variable-size records and
+competition among authenticated peers still need a fuller admission and fairness argument.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup
@@ -1042,7 +1069,10 @@ host replies, persistence outcomes and randomness. Compare consensus state and
 ordered effects after every step, with canonical bytes compared exactly. Ending
 at the same tip would miss an extra vote signed on the way. A fixed Tenderlink
 component script now matches byte for byte in two probe-off runs and a probe-on
-run, and round-trips each encoded frame. It covers one synthetic-key scenario.
+run, even when the trace files cannot open, and round-trips each encoded frame.
+Its actual decision callback's height, round, value ID and ordered signers also
+match the decision probe; changing the callback summary is caught. It covers one
+synthetic-key scenario.
 Production replay should be opt-in, disconnected from the live network and free
 of private keys or secrets. That complete facility remains open."""
 python = '''
@@ -1061,10 +1091,13 @@ step. Check intermediate safety, crash points, actual effects and the final stat
 so a correct endpoint cannot hide an unsafe intermediate action. Extend executable
 reference models one transition at a time toward the full specification. The
 candidate voting reference and pending-effect automaton now check selected
-real-engine transitions, installed signing intents and restart images. The
-reference treats an exact signed header as an identity of its own: a host's
-validity answer for one header cannot silently carry to another header with
-the same value. Full admission and decision refinement remains open."""
+real-engine transitions, installed signing intents, the retained body's digest
+and restart images. The reference treats an exact signed header as an identity
+of its own: a completed host answer names that header and its acquisition generation.
+The candidate rejects an answer if a different header or later acquisition is selected,
+even when both name the same body. A real-engine stale-answer test checks the same
+generation distinction. Full admission and
+decision refinement remains open."""
 
 [P-109]
 next = "P-110"
@@ -1092,7 +1125,9 @@ cover these agreed requirements. The fixed replay now matches choice and signing
 probe counts against independently captured callbacks and backend writes; TLC
 checks its lock and decision rows. Published probe signature digests and phases
 match the actual wire sends. Dropping one decision, signed-vote or publication
-probe causes a failure. This is evidence for one script, not all production paths."""
+probe causes a failure. The same script produces identical outputs when the
+trace files cannot open. Midstream write failure and all production paths
+remain unchecked."""
 
 [P-115]
 next = "P-116"

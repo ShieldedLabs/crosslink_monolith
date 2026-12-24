@@ -41,23 +41,26 @@ it must not become a protocol requirement merely because the current engine emit
 
 - Four weighted seats, one height, two abstract values and earlier locks; selected sequences
   span rounds 0–2. Observer behavior and ordered host approval replies are explicit. The
-  candidate distinguishes exact signed headers; the current Ed25519 production matrix tests
-  exact retransmission, while distinct signed headers with identical content remain a separate
-  correspondence case.
+  candidate distinguishes exact signed headers and acquisition generations. The current
+  Ed25519 production matrix tests exact retransmission, and a focused Rust test projects a
+  retired same-header acquisition onto the candidate. Distinct valid signatures over identical
+  header content remain a separate correspondence case.
 - Differential matrices vary positive weights, strict quorum boundaries, delivery order,
   validity, deadlines and host participation. Large-weight cases approach the engine's
   configured `u64` arithmetic boundary; the reference sums with `u128`.
 - Independent model exploration checks reference invariants. This checks the reference,
   not the implementation. Differential tests provide the separate implementation comparison.
 - Buffered failure tests decode actual installed backend bytes and observe signing and
-  publication through the real interfaces. They cover retained and applied write errors,
+  publication through the real interfaces. A non-nil precommit requires the retained body's
+  configured digest to match its value. The tests cover retained and applied write errors,
   uncertain signer results and recovery from the surviving backend.
 - Negative controls remove or change required votes, locks, certificates, persistence
   barriers and outputs. Missing callback replies or trace records are inconclusive.
 - A deterministic component script compares canonical working images and every non-key
   engine field after each public input, the store's pending-write/error flags, installed images,
-  complete wire frames, signing callbacks and host queries in two probe-off processes and one
-  probe-on process, in all three emission modes. Every encoded frame decodes and re-encodes to
+  complete wire frames, signing callbacks and host queries in two probe-off processes, one
+  probe-on process and one process whose trace files cannot open, in all three emission modes.
+  Every encoded frame decodes and re-encodes to
   the same bytes. The choice probe is projected to Rules 7 and 12; the signing probe is checked
   against the actual permit count. Every Publish probe's phase and signature digest must match
   an actual sent vote. Missing decision, signed-vote and publication probes are negative controls.

@@ -823,7 +823,9 @@ fn deferred_cached_body_completes_without_new_metadata_or_unnecessary_fetch() {
     // A cached completion consumes the single verification turn, not an
     // unbounded side loop in addition to the normal receive budget.
     let before = node.config.metrics.as_ref().unwrap().snapshot();
-    assert!(!node.inject(0, vec![0], 3));
+    // A recognized variable-size tag with malformed contents reaches the
+    // scheduled decoder; an impossible tag is now rejected at ingress.
+    assert!(!node.inject(0, vec![wire::FRAME_TAG, 0], 3));
     let after = node.config.metrics.as_ref().unwrap().snapshot();
     assert_eq!(after.scheduler_budget_discarded, before.scheduler_budget_discarded);
     assert_eq!(after.rejected, before.rejected, "cached completion consumed the turn");

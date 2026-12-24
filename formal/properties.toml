@@ -4154,6 +4154,16 @@ Apply a host result only to the retained proposal with the exact signed header, 
 generation and BFT height. Retries of the same live acquisition may share an identity."""
 source = "tenderlink/formal/RETENTION.md"
 review_with = ["P-072", "P-073"]
+limitation = """
+A narrow Rust regression now checks that a valid delayed decision does not mark a different
+signed header with identical body bytes valid. Another test projects a retired same-header
+acquisition onto the P-108 candidate and checks both reject its late answer. General callback
+ordering and arbitrary acquisition schedules still need independent correspondence checks."""
+
+[candidate.artifacts]
+"Exact-header status propagation" = "tenderlink/src/engine/core.rs"
+"Same-body different-header regression" = "tenderlink/src/engine/tests/retention.rs"
+"Same-header reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
 
 [[candidate.obligations]]
 id = "P-079"
@@ -4315,10 +4325,16 @@ on a best-effort basis. If the required body is missing or corrupt after restart
 signing restrictions and locks, suspend operations that depend on it, recover from peers
 and verify its exact commitment before resuming."""
 limitation = """
-Agreed requirements pending implementation and verification. Release of undecided bodies
-across arbitrarily many rounds with no decision remains bookmarked."""
+The P-108 buffered observer checks that a durable non-nil precommit intent retains body
+bytes with the committed digest in selected local scenarios. It does not establish ongoing
+serving, recovery availability or general production runtime coverage. Release of undecided
+bodies across arbitrarily many rounds with no decision remains bookmarked."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
+
+[candidate.artifacts]
+"Pending precommit body condition" = "formal/consensus/p108_pilot/effects.rs"
+"Durable body observer" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
 
 [[candidate]]
 id = "P-089"
@@ -4401,12 +4417,24 @@ For peer service, Guided delivery, validation and sync, state separately when el
 eventually gets a turn and when there is a finite bound on waiting."""
 limitation = """
 A Rust test covers round-robin peer/class service with a saturated fixed peer set and one
-processing turn per tick. General bounded fairness under churn, cache completions,
-intermittent eligibility, admission pressure and end-to-end latency remains open."""
+processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
+that fair service cannot save an honest status repeatedly dropped at admission when busy
+same-class records arrive first. The positive TLA case assumes the honest offer is admitted
+on every modeled cycle. A default-budget runtime regression and a scaled transport-inbox regression
+check one such opportunity: a current-roster authenticated finalizer with no queued
+message can reclaim one control tail from an unauthenticated session for a status. A stale
+session, malformed status, or next-roster-only peer does not get transport priority. The
+earlier STP receive ring can drop a status before either inbox sees it. The tiny-budget
+counterexample remains. This does not prove general admission fairness.
+General bounded fairness under churn, cache completions, intermittent eligibility,
+admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [candidate.artifacts]
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
+"Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
+"Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
+"Admission model check" = "formal/consensus/admission/check.py"
 
 [[candidate.obligations]]
 id = "P-106"
@@ -4462,10 +4490,19 @@ with enough headroom to avoid repeated stop and resume cycles. Before resuming
 consensus-critical work, verify the applicable durable signing history, locks, consensus
 state and finality state. Recovery must honor permanent protocol stops."""
 limitation = """
-Agreed requirements pending modelling, implementation and verification. Class shares and
-resource limits remain open."""
+Ingress rejects unknown tags and malformed fixed-size controls before runtime queueing.
+Regressions check that one current-roster finalizer status can displace one queued
+unauthenticated control at transport and runtime when its peer queue is empty. The runtime
+test uses default budgets; the direct transport test uses a scaled inbox. The earlier
+STP receive ring remains a separate best-effort drop point. Existing saturation
+tests cover selected fixed peers and classes. Identity-wide budgets, end-to-end deadlines,
+variable-size admission, overload recovery and general service bounds remain open."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
+
+[candidate.artifacts]
+"Runtime ingress admission" = "tenderlink/src/engine/runtime.rs"
+"Transport resource bounds" = "tenderlink/src/transport.rs"
 
 [[candidate]]
 id = "NET-R002"
@@ -4642,8 +4679,10 @@ persistence outcomes and randomness, reach identical consensus state and emit id
 ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
 without a live network, private keys or secrets."""
 limitation = """A fixed real-engine component script now compares two probe-off runs with a
-probe-on run, including exact canonical images and wire bytes. It is not a production-runtime
-replay facility and does not cover arbitrary external replies, failures or private-key isolation."""
+probe-on run, including exact canonical images and wire bytes. Actual decision callback
+height, round, value and ordered signers are checked against the production decision probe.
+It is not a production-runtime replay facility and does not cover arbitrary external replies,
+failures or private-key isolation."""
 
 [candidate.artifacts]
 "Fixed component replay" = "tenderlink/src/engine/tests/refinement_pilot_replay.rs"
@@ -4663,14 +4702,20 @@ models incrementally toward a complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
-differential checks for selected calls and crash cuts. Header identity is explicit. General
-admission, all effects and decisions, arbitrary rosters and runtime scheduling remain open;
+differential checks for selected calls and crash cuts. Validity answers are bound to the
+signed-header identity and acquisition generation. A same-header reacquisition regression
+compares the candidate's rejection with the real engine's stale-tag rejection; two
+generation mutations detect loss of matching. A fixed decision callback
+is compared with the production probe; general admission, all effects and decisions,
+arbitrary rosters and runtime scheduling remain open;
 the candidate still needs human fidelity review."""
 
 [candidate.artifacts]
 "Voting candidate" = "formal/consensus/p108_pilot/spec.rs"
 "Pending-effect automaton" = "formal/consensus/p108_pilot/effects.rs"
 "Differential tests" = "tenderlink/src/engine/tests/refinement_pilot_rounds.rs"
+"Reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
+"Candidate mutations" = "formal/consensus/p108_pilot/check_models.py"
 "Crash-cut tests" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
 "Refinement notes" = "formal/consensus/p108_pilot/REFINEMENT.md"
 
@@ -4708,7 +4753,11 @@ cannot pass. Distinguish proven violations from inconclusive results. Require co
 scenario coverage to prevent vacuous success. Mark evidence stale after relevant changes
 to specs, assumptions, code, probes, tests, checker or dependencies."""
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
-limitation = "Agreed evidence requirements; existing checks provide partial coverage, not complete trace fidelity."
+limitation = """
+One fixed engine script checks exact trace counts, order, decision callbacks and outgoing
+signature digests, with missing and altered-probe controls. Probe-off, probe-on and failed
+trace-open captures agree. Midstream recorder failure, overhead and coverage of all node
+paths remain unverified."""
 
 [candidate.artifacts]
 "Replay and probe checker" = "formal/consensus/p108_pilot/check_replay.py"

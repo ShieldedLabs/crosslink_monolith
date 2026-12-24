@@ -31,6 +31,8 @@ pub struct Image {
     pub valid: Option<u64>,
     pub phase: Phase,
     pub certificate: Option<Certificate>,
+    /// Configured digest of the body bytes in the retained certified slot.
+    pub body: Option<Id>,
     pub intent: Option<Choice>,
     pub own: Option<Choice>,
 }
@@ -126,6 +128,9 @@ impl Machine {
                             || image.certificate.is_none()
                         {
                             return Err("value intent without matching lock and evidence");
+                        }
+                        if image.body != Some(id) {
+                            return Err("value intent without retained body");
                         }
                     }
                     if let Some(id) = intent.value {

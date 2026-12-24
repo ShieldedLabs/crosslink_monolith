@@ -73,6 +73,11 @@ fn image(s: &impl Storage) -> Option<Image> {
                 signers,
             }
         }),
+        body: d.vc.map(|vc| {
+            s.config()
+                .expect("configured retained body")
+                .body_id(s.body(vc.proposal.index))
+        }),
         intent: d.intents[2].map(choice),
         own: s
             .own(VoteKind::Precommit)
@@ -517,6 +522,7 @@ fn buffered_late_certificate_retains_earlier_lock_across_failed_writes() {
                     model::Input::Proposal(
                         model::Proposal {
                             header: 2,
+                            generation: 0,
                             value: 2,
                             prior: None,
                             justified: false,

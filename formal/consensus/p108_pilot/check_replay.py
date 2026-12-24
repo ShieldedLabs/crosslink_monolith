@@ -51,9 +51,9 @@ def coverage(data):
     every encoded frame. The independent choice replay checks decisions.
     """
     counts, modes = Counter(), Counter()
-    rows, decisions, permits, publications = [], [], [], []
+    rows, decisions, decision_summaries, permits, publications = [], [], [], [], []
     known = {0, 0x10, 0x20, 0x21, 0x30, 0x31, 0x40, 0x41, 0x42,
-             0x50, 0x60, 0x61, 0x62, 0x63, 0x64}
+             0x50, 0x51, 0x60, 0x61, 0x62, 0x63, 0x64}
     at = 0
     while at < len(data):
         if len(data) - at < 9:
@@ -66,7 +66,7 @@ def coverage(data):
         payload = data[at:at + size]
         at += size
         rows.append((kind, payload))
-        if not counts and (kind != 0 or payload != b"P108 component replay v4: three emission modes"):
+        if not counts and (kind != 0 or payload != b"P108 component replay v5: three emission modes"):
             raise ValueError("missing capture version")
         counts[kind] += 1
         if kind == 0x61:
@@ -89,15 +89,27 @@ def coverage(data):
             if len(payload) <= 8:
                 raise ValueError("incomplete decision callback")
             decisions.append(int.from_bytes(payload[:8], "little"))
+        if kind == 0x51:
+            if len(payload) < 49 or len(payload) != 49 + 4 * payload[48]:
+                raise ValueError("malformed decision callback summary")
+            signers = [int.from_bytes(payload[i:i + 4], "little")
+                       for i in range(49, len(payload), 4)]
+            if not signers or len(signers) != len(set(signers)):
+                raise ValueError("missing or repeated decision signer")
+            decision_summaries.append((int.from_bytes(payload[:8], "little"),
+                                       int.from_bytes(payload[8:16], "little"),
+                                       payload[16:48].hex(), signers))
     # Fixed-script contract: ten snapshots and eight vote rows per snapshot.
     # These counts intentionally require review when the fixture's effects change.
     snapshots = sum(modes.values())
     expected = {0: 1, 0x10: 27, 0x20: 9, 0x21: 9, 0x30: 12, 0x42: 3,
-                0x31: 9, 0x50: 3, 0x60: 30, 0x61: 30, 0x62: 240, 0x63: 3, 0x64: 30}
+                0x31: 9, 0x50: 3, 0x51: 3, 0x60: 30, 0x61: 30, 0x62: 240, 0x63: 3, 0x64: 30}
     if dict(modes) != {0: 10, 1: 10, 2: 10} or dict(counts) != expected:
         raise ValueError("incomplete or unexpected fixed-script capture coverage")
     if permits != [0, 1, 2] * 3 or decisions != [4] * 3:
         raise ValueError("wrong signer or decision callback sequence")
+    if [row[0] for row in decision_summaries] != decisions:
+        raise ValueError("decision summary differs from callback height")
     for i, (kind, _) in enumerate(rows):
         if kind == 0x20 and (i + 1 == len(rows) or rows[i + 1][0] != 0x21):
             raise ValueError("signer call lacks immediate completion")
@@ -107,7 +119,8 @@ def coverage(data):
                 raise ValueError("incomplete or reordered state snapshot")
     return dict(snapshots=snapshots, modes=dict(modes),
                 records={hex(k): v for k, v in sorted(counts.items())},
-                decision_heights=decisions, signer_kinds=permits,
+                decision_heights=decisions, decision_summaries=decision_summaries,
+                signer_kinds=permits,
                 published_signatures=publications)
 
 
@@ -119,6 +132,20 @@ def trace_correspondence(choice, signing, capture):
     details = coverage(capture)
     if [row["height"] for row in observed[12]] != details["decision_heights"]:
         raise ValueError("decision probes disagree with actual callback heights")
+    probe_decisions = []
+    for line in choice.splitlines()[1:]:
+        if not line.startswith("Decide "):
+            continue
+        action, height, round_, _, _, _, package = line.split()
+        proposal, certificate, votes = package.split("/", 2)
+        body = proposal.rsplit(":", 2)[1]
+        phase, cert_round, cert_value = certificate.split(":")
+        if action != "Decide" or phase != "C" or int(round_) != int(cert_round) or body != cert_value:
+            raise ValueError("decision probe has inconsistent package fields")
+        signers = [int(vote.split(":")[3]) for vote in votes.split(",")]
+        probe_decisions.append((int(height), int(round_), body, signers))
+    if probe_decisions != [tuple(row) for row in details["decision_summaries"]]:
+        raise ValueError("decision probe disagrees with actual callback package")
     signatures = parse_signatures(signing, expected=6)
     if [row["vote"]["phase"] for row in signatures] != ["V", "C"] * 3:
         raise ValueError("signing probe order differs from actual permit sequence")
@@ -167,6 +194,24 @@ def tamper_last_publication(text):
     return "".join(lines)
 
 
+def tamper_last_decision_summary(data):
+    """Alter one actual callback value without changing record count or framing."""
+    altered = bytearray(data)
+    offsets = []
+    at = 0
+    while at < len(altered):
+        kind = altered[at]
+        size = int.from_bytes(altered[at + 1:at + 9], "little")
+        at += 9
+        if kind == 0x51:
+            offsets.append(at)
+        at += size
+    if not offsets:
+        raise ValueError("missing decision callback summary to mutate")
+    altered[offsets[-1] + 16] ^= 1
+    return bytes(altered)
+
+
 def fingerprints():
     return {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in SOURCES}
 
@@ -197,11 +242,18 @@ def run(output):
     binary, = executables
     captures = []
     for name, enabled in (("tracing-off", False), ("tracing-off-repeat", False),
-                          ("tracing-on", True)):
+                          ("tracing-on", True), ("trace-open-failed", False)):
         child_env = dict(env, P108_CAPTURE=str(output / f"{name}.bin"))
         if enabled:
             child_env.update(CHOICE_TRACE=str(output / "choice.trace"),
                              SIGNING_TRACE=str(output / "signing.trace"))
+        elif name == "trace-open-failed":
+            # A directory is not a trace file. Production must continue when
+            # the recorder cannot open either stream.
+            for probe in ("unopenable-choice", "unopenable-signing"):
+                (output / probe).mkdir(exist_ok=True)
+            child_env.update(CHOICE_TRACE=str(output / "unopenable-choice"),
+                             SIGNING_TRACE=str(output / "unopenable-signing"))
         result = subprocess.run([binary, "--exact", TEST, "--test-threads=1", "--nocapture"],
                                 cwd=TENDERLINK, env=child_env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
@@ -210,7 +262,7 @@ def run(output):
             raise ValueError(f"{name} did not execute and pass exactly once")
         captures.append((output / f"{name}.bin").read_bytes())
         coverage(captures[-1])
-    if not captures[0] or captures[0] != captures[1] or captures[0] != captures[2]:
+    if not captures[0] or any(capture != captures[0] for capture in captures[1:]):
         raise ValueError("replay or tracing changed the captured state or ordered effects")
     for trace in ("choice.trace", "signing.trace"):
         if not (output / trace).is_file() or not (output / trace).stat().st_size:
@@ -218,14 +270,16 @@ def run(output):
     choice = (output / "choice.trace").read_text()
     signing = (output / "signing.trace").read_text()
     correspondence = trace_correspondence(choice, signing, captures[2])
-    for label, altered_choice, altered_signing in (
-        ("missing decision probe", without_last(choice, "Decide "), signing),
-        ("missing signed-vote probe", choice, without_last(signing, "Signed ")),
-        ("missing publication probe", choice, without_last(signing, "Publish ")),
-        ("altered publication digest", choice, tamper_last_publication(signing)),
+    for label, altered_choice, altered_signing, altered_capture in (
+        ("missing decision probe", without_last(choice, "Decide "), signing, captures[2]),
+        ("missing signed-vote probe", choice, without_last(signing, "Signed "), captures[2]),
+        ("missing publication probe", choice, without_last(signing, "Publish "), captures[2]),
+        ("altered publication digest", choice, tamper_last_publication(signing), captures[2]),
+        ("altered decision callback", choice, signing,
+         tamper_last_decision_summary(captures[2])),
     ):
         try:
-            trace_correspondence(altered_choice, altered_signing, captures[2])
+            trace_correspondence(altered_choice, altered_signing, altered_capture)
         except ValueError:
             pass
         else:
@@ -235,7 +289,8 @@ def run(output):
     summary = dict(equal=True, coverage=coverage(captures[0]), canonical_bytes=len(captures[0]),
                    trace_correspondence=correspondence,
                    mutation_controls=["missing decision probe", "missing signed-vote probe",
-                                      "missing publication probe", "altered publication digest"],
+                                      "missing publication probe", "altered publication digest",
+                                      "altered decision callback"],
                    capture_sha256=hashlib.sha256(captures[0]).hexdigest(),
                    source_sha256=before, scope="fixed component script, not production runtime replay",
                    requested_toolchain=env.get("RUSTUP_TOOLCHAIN"),
