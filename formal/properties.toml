@@ -4415,12 +4415,18 @@ For peer service, Guided delivery, validation and sync, state separately when el
 eventually gets a turn and when there is a finite bound on waiting."""
 limitation = """
 A Rust test covers round-robin peer/class service with a saturated fixed peer set and one
-processing turn per tick. General bounded fairness under churn, cache completions,
-intermittent eligibility, admission pressure and end-to-end latency remains open."""
+processing turn per tick. A separate tiny-budget Rust schedule and bounded TLA model show
+that fair service cannot save an honest status repeatedly dropped at admission when busy
+same-class records arrive first. The positive TLA case assumes an honest admission
+opportunity; that policy is not yet implemented or proved for production limits.
+General bounded fairness under churn, cache completions, intermittent eligibility,
+admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [candidate.artifacts]
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
+"Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
+"Admission model check" = "formal/consensus/admission/check.py"
 
 [[candidate.obligations]]
 id = "P-106"

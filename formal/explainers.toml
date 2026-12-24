@@ -879,9 +879,13 @@ source, validator request or sync job that remains ready while others keep winni
 A bound on turns becomes a clock bound only when each turn has a time bound.
 The Tenderlink runtime's saturation test shows peer and control/body turns
 alternating under a fixed two-peer backlog and one processing turn per tick;
-timers keep advancing. It does not cover churn, cached completions, jobs that
-are only intermittently eligible, or an end-to-end wait bound. Those cases
-remain open."""
+timers keep advancing. But a useful packet cannot be served if it is dropped
+before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
+plausible status first, filling the queue before another peer's status arrives.
+The TLA model confirms an infinite starvation schedule despite fair processing;
+its successful case explicitly assumes a reserved admission opportunity. This
+does not establish starvation under the node's default limits or prove a remedy.
+Churn, intermittent eligibility and end-to-end wait bounds remain open."""
 
 [P-106]
 next = "NET-L001"

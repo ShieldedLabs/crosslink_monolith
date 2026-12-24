@@ -3455,6 +3455,62 @@ mod tests {
     }
 
     #[test]
+    fn unreserved_same_class_ingress_can_starve_a_healthy_status() {
+        // P-091 negative control: fair service cannot process a packet that
+        // never enters the queue. This deliberately constrains the global
+        // control budget to two messages for two admitted peers.
+        let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.max_receive_per_tick = 1;
+        network.rx_limit = ReceiveUsage {
+            messages: 2,
+            bytes: 300,
+        };
+        network.rx_peer_limit = network.rx_limit;
+        for (index, peer) in network.peers.iter_mut().enumerate() {
+            peer.member = Some(index as u32);
+        }
+        let busy = network.peers[0].address.connection_key();
+        let honest = network.peers[1].address.connection_key();
+        let snapshot = engine.status().unwrap();
+        let status = |sequence| {
+            wire::encode_status(wire::WireStatus {
+                sequence,
+                request: None,
+                snapshot,
+            })
+            .unwrap()
+        };
+        for tick in 0..4 {
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((busy, status(2 * tick + 1)));
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((busy, status(2 * tick + 2)));
+            network
+                .pull
+                .received_unreliable_messages
+                .push_back((honest, status(1)));
+            network
+                .receive(
+                    &mut engine,
+                    &config,
+                    &mut events,
+                    config.initial_roster[0].pub_key,
+                    tick,
+                )
+                .unwrap();
+            assert_eq!(network.peers[1].last_sequence, None);
+            assert!(assert_receive_bounds(&network).messages <= 2);
+        }
+        assert_eq!(network.peers[0].last_sequence, Some(5));
+        assert_eq!(network.peers[1].last_sequence, None);
+        assert!(config.metrics.as_ref().unwrap().snapshot().scheduler_budget_discarded.messages >= 4);
+    }
+
+    #[test]
     fn receive_carry_count_and_byte_caps_reclaim_both_classes_without_copying_fifo_heads() {
         for byte_bound in [false, true] {
             for peer_bound in [false, true] {
