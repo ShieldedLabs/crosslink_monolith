@@ -42,6 +42,9 @@ pub fn wal_path_for_seed(seed: &Path) -> PathBuf {
 }
 
 const MAGIC: [u8; 8] = *b"TLWAL\0\0\x01";
+const ASIDE_MAGIC: [u8; 8] = *b"TLASIDE\x01";
+/// An aside entry's record starts with the tag it was set aside under.
+const TAG_LEN: usize = 32;
 const HEADER_LEN: usize = MAGIC.len() + 32;
 /// An entry's height and record length, before its record.
 const ENTRY_HEAD_LEN: usize = 8 + 4;
@@ -78,12 +81,12 @@ struct Parsed {
     valid_len: usize,
 }
 
-/// Reads the WAL file `bytes` as belonging to `key`. An entry that does not read is a torn last
+/// Reads the WAL file `bytes`, or with `ASIDE_MAGIC` the aside file, as belonging to `key`. An entry that does not read is a torn last
 /// append only when it reaches the end of the file: each append is synced before the next starts,
 /// so a crash can tear the last alone. One that fails with bytes after it means the file was
 /// damaged, and nothing in it can be trusted to say what the key signed.
-fn parse(bytes: &[u8], key: &[u8; 32]) -> io::Result<Parsed> {
-    if bytes.len() < HEADER_LEN || bytes[..MAGIC.len()] != MAGIC {
+fn parse(bytes: &[u8], magic: &[u8; 8], key: &[u8; 32]) -> io::Result<Parsed> {
+    if bytes.len() < HEADER_LEN || bytes[..MAGIC.len()] != magic[..] {
         return Err(io::Error::other("not a tenderlink WAL file"));
     }
     if bytes[MAGIC.len()..HEADER_LEN] != key[..] {
@@ -189,7 +192,7 @@ impl TenderlinkWal {
                 file.write_all(&header(&key))?;
                 file.sync_all()?;
             } else {
-                let parsed = parse(&bytes, &key)?;
+                let parsed = parse(&bytes, &MAGIC, &key)?;
                 if parsed.valid_len < bytes.len() {
                     tracing::warn!(
                         "the tenderlink WAL at {} ends in {} bytes of a write a crash cut short; dropping them",
@@ -208,7 +211,7 @@ impl TenderlinkWal {
     pub fn records(&self) -> io::Result<Vec<(BftHeight64, Vec<u8>)>> {
         let mut guard = self.file.lock().unwrap();
         let bytes = read_all(&mut guard.0)?;
-        let parsed = parse(&bytes, &self.key)?;
+        let parsed = parse(&bytes, &MAGIC, &self.key)?;
         Ok(replay(parsed.entries).into_iter().map(|(height, record)| (BftHeight64(height), record)).collect())
     }
 
@@ -238,9 +241,15 @@ impl TenderlinkWal {
     /// and both hold every record.
     fn rewrite(&self, file: &mut File) -> io::Result<()> {
         let bytes = read_all(file)?;
-        let records = replay(parse(&bytes, &self.key)?.entries);
+        let records = replay(parse(&bytes, &MAGIC, &self.key)?.entries);
+        self.rewrite_as(file, &records)
+    }
+
+    /// Replaces the file with one holding `records`, complete and synced before it is renamed
+    /// over the old, so a crash leaves one or the other.
+    fn rewrite_as(&self, file: &mut File, records: &BTreeMap<u64, Vec<u8>>) -> io::Result<()> {
         let mut fresh = header(&self.key);
-        for (height, record) in &records {
+        for (height, record) in records {
             fresh.extend_from_slice(&entry(BftHeight64(*height), record));
         }
         let temp_path = self.path.with_extension("wal.new");
@@ -272,6 +281,85 @@ impl TenderlinkWal {
             }
         }
         Ok(conflicts)
+    }
+
+    fn aside_path(&self) -> PathBuf {
+        self.path.with_extension("aside")
+    }
+
+    /// Takes the records at `from` and every height above it out of the WAL, and keeps each in
+    /// the aside file beside it under `tag(height)`. The key then signs at those heights as one
+    /// that never signed there, so this is only for records signed under a vote namespace that no
+    /// longer holds at their heights. `tag` names that namespace, and `set_aside` gives the
+    /// records back for the day it holds again. Every height from `from` up goes, since a record
+    /// left above would keep the key from signing at `from`: tenderlink signs nothing below its
+    /// highest record where it holds none.
+    ///
+    /// `withhold_at_from` leaves an empty record at `from` in their place, which has the key sign
+    /// nothing there: for a record that also holds votes signed under the namespace that holds
+    /// now, which no new vote at that height may contradict.
+    ///
+    /// Each record is in the aside file, synced, before the WAL loses any, and the WAL loses them
+    /// all at once, so a call a crash cut short is finished by making it again. Returns the
+    /// heights taken out.
+    pub fn set_aside_from(&self, from: BftHeight64, withhold_at_from: bool, tag: impl Fn(BftHeight64) -> [u8; TAG_LEN]) -> io::Result<Vec<BftHeight64>> {
+        let mut guard = self.file.lock().unwrap();
+        let (file, writes) = &mut *guard;
+        let mut records = replay(parse(&read_all(file)?, &MAGIC, &self.key)?.entries);
+        let taken = records.split_off(&from.0);
+        if taken.is_empty() {
+            return Ok(Vec::new());
+        }
+        if withhold_at_from {
+            records.insert(from.0, Vec::new());
+        }
+        let aside_path = self.aside_path();
+        let mut aside = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&aside_path)?;
+        let held = read_all(&mut aside)?;
+        // Shorter than a header is a crash while creating it, as for the WAL.
+        let (held_len, held_entries) = if held.len() < HEADER_LEN {
+            (0, Vec::new())
+        } else {
+            let parsed = parse(&held, &ASIDE_MAGIC, &self.key)?;
+            (parsed.valid_len, parsed.entries)
+        };
+        let mut append = if held_len == 0 { [&ASIDE_MAGIC[..], &self.key[..]].concat() } else { Vec::new() };
+        for (height, record) in &taken {
+            let tagged = [&tag(BftHeight64(*height))[..], &record[..]].concat();
+            // Already there when a crash came between this append and the rewrite below.
+            if !held_entries.iter().any(|(held_height, held)| held_height.0 == *height && *held == tagged) {
+                append.extend_from_slice(&entry(BftHeight64(*height), &tagged));
+            }
+        }
+        aside.set_len(held_len as u64)?; // usize fits u64
+        aside.seek(SeekFrom::End(0))?;
+        aside.write_all(&append)?;
+        aside.sync_all()?;
+        sync_directory(&aside_path)?;
+        self.rewrite_as(file, &records)?;
+        *writes = 0;
+        Ok(taken.into_keys().map(BftHeight64).collect())
+    }
+
+    /// Every record `set_aside_from` took out of this WAL, oldest first: the tag it was set aside
+    /// under, its height, and the record. Nothing ever leaves the aside file.
+    pub fn set_aside(&self) -> io::Result<Vec<([u8; TAG_LEN], BftHeight64, Vec<u8>)>> {
+        let bytes = match std::fs::read(self.aside_path()) {
+            Ok(bytes) if bytes.len() >= HEADER_LEN => bytes,
+            Ok(_) => return Ok(Vec::new()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        parse(&bytes, &ASIDE_MAGIC, &self.key)?
+            .entries
+            .into_iter()
+            .map(|(height, tagged)| {
+                let (tag, record) = tagged
+                    .split_at_checked(TAG_LEN)
+                    .ok_or_else(|| io::Error::other("the tenderlink aside file holds an entry without a tag"))?;
+                Ok((tag.try_into().expect("TAG_LEN bytes"), height, record.to_vec()))
+            })
+            .collect()
     }
 }
 

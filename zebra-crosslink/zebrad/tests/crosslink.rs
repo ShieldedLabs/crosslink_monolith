@@ -2007,6 +2007,75 @@ fn configured_slashfork_scene(configured: bool) {
     test_bytes(tf.write_to_bytes());
 }
 
+/// A node decides BFT height 1 with no slash fork rule, then restarts with a rule configured at
+/// that height (`restart`; without it, the control has the rule from the start and never takes
+/// the first TFC). It comes back with the decision at height 1 gone and its state below kept,
+/// refuses the TFC it held before, and takes the one that carries the rule.
+fn slashfork_at_a_decided_height_scene(restart: bool) {
+    use zebra_chain::parameters::SlashForkConfig;
+    use zebra_state::new_network::bft::{namespace_for_bft_height, TFC_VERSION_LATEST as LATEST};
+
+    let rule = SlashForkConfig {
+        pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
+        bft_certificate_height: BftHeight64(1),
+        terminated_finalizers: vec![PubKeyID([0x5a; 32])],
+    };
+    let node_config = format!(
+        "[network]\nnetwork = \"Regtest\"\n\n[[crosslink.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
+        rule.pow_activation_height,
+        rule.bft_certificate_height,
+        "5a".repeat(32),
+    );
+    let mut tf = if restart { TF::new(&HARNESS_PARAMETERS) } else { TF::new_with_node_config(&HARNESS_PARAMETERS, &node_config) };
+    let (_gen, _miner_addr, pow) = bonded_pow_chain_for(&mut tf, 8);
+
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos(pos_h, fat_ptr, &pow[4..7]);
+    push_decided_pos(&mut tf, &bft0, 0);
+
+    let at_height_1 = |slashforks: Vec<SlashForkConfig>| {
+        let height = u64::from(*pos_h);
+        let mut block = create_pos_and_ptr_to_finalize_pow_at_round(*pos_h, fat_ptr.clone(), &pow[5..8], 1, &[]).0.block;
+        block.version = LATEST;
+        block.do_not_include_until_bc_height = slashforks.last().map_or(BlockHeight64(0), |rule| rule.pow_activation_height);
+        let namespace = namespace_for_bft_height(&slashforks, BftHeight64(height), false);
+        block.slashforks = slashforks;
+        let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
+        let fat_ptr = signed_fat_pointer(&block, height, 1, &[seed.as_bytes()], &namespace);
+        let signing_key = zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).0;
+        let sigs = bft_proposal_sigs(&signing_key, &block, 1, -1, &namespace);
+        (TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr }), sigs)
+    };
+    let plain = at_height_1(Vec::new());
+    let carrying = at_height_1(vec![rule]);
+    if restart {
+        tf.push_instr_load_pos_signed(&plain.0, &plain.1, -1, 0);
+        tf.push_instr_expect_pos_chain_length(2, 0);
+        tf.push_instr_restart_with_config(false, &node_config);
+    }
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_load_pos_signed(&plain.0, &plain.1, -1, SHOULD_FAIL);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_load_pos_signed(&carrying.0, &carrying.1, -1, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_slashfork_configured_at_a_decided_height_is_decided_again() {
+    set_test_name(function_name!());
+    slashfork_at_a_decided_height_scene(true);
+}
+
+#[test]
+fn crosslink_slashfork_configured_at_a_decided_height_is_decided_again_control() {
+    set_test_name(function_name!());
+    slashfork_at_a_decided_height_scene(false);
+}
+
 /// With BFT bootstrapped from the chain, a PoW block at or below the activation height may not point
 /// at a TFC. Every other scenario supplies BFT directly (`HARNESS_PARAMETERS`) and so never
 /// meets this rule; this one runs the prototype's bootstrap so the rule itself stays tested.

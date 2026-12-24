@@ -238,9 +238,30 @@ impl ZebraDb {
         self.db.write(batch)
     }
 
+    /// Drops every stored decision from BFT height `from` up, the conflicting certificates kept
+    /// for those heights, and the record that this database dropped BFT. One write, synced to
+    /// disk before it returns, so a crash leaves all of them or none.
+    pub fn drop_bft_decisions_from(&self, from: BftHeight) -> Result<(), rocksdb::Error> {
+        let last = BftHeight(u32::MAX);
+        let last_conflict = BftConflictKey { height: u32::MAX, other: [0xff; 32] };
+        let mut batch = DiskWriteBatch::new();
+        // The deletes write into the batch and return it; the batch is committed below.
+        let _ = self.tfc_by_height_cf().with_batch_for_writing(&mut batch).zs_delete_range(&from, &last).zs_delete(&last);
+        let _ = self.bft_fat_pointer_by_height_cf().with_batch_for_writing(&mut batch).zs_delete_range(&from, &last).zs_delete(&last);
+        let _ = self.bft_proposal_sigs_by_height_cf().with_batch_for_writing(&mut batch).zs_delete_range(&from, &last).zs_delete(&last);
+        let _ = self
+            .bft_conflicting_certificates_cf()
+            .with_batch_for_writing(&mut batch)
+            .zs_delete_range(&BftConflictKey { height: from.0, other: [0; 32] }, &last_conflict)
+            .zs_delete(&last_conflict);
+        let _ = self.crosslink_bft_dropped_cf().with_batch_for_writing(&mut batch).zs_delete(&FinKey);
+        self.db.write_synced(batch)
+    }
+
     /// The decided-chain block this node could not follow when it dropped BFT, or `None` on a
-    /// database that never dropped it. Once written it is never cleared: only a resync rejoins
-    /// BFT (Rule B4 of the Trailing Finality ZIP).
+    /// database that never dropped it. Once written, only [`Self::drop_bft_decisions_from`]
+    /// clears it, with the decisions that could not be followed. Short of that only a resync
+    /// rejoins BFT (Rule B4 of the Trailing Finality ZIP).
     pub fn crosslink_bft_dropped(&self) -> Option<(Height, block::Hash)> {
         self.crosslink_bft_dropped_cf().zs_get(&FinKey).map(|m| (m.height, m.hash))
     }

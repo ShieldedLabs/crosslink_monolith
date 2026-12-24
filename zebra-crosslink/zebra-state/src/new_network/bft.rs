@@ -2023,6 +2023,242 @@ fn move_state_wal(db: &ZebraDb, wal: &TenderlinkWal) -> Result<(usize, Vec<BftHe
     Ok((records.len(), conflicts))
 }
 
+/// Whether `block` carries exactly the slash fork rules `rules` schedule at its height, byte for
+/// byte in schedule order: what `validate_with_hash` requires of a proposal.
+fn carries_scheduled_slashforks(rules: &[SlashForkConfig], block: &TFC) -> bool {
+    let serialize = |hf: &SlashForkConfig| {
+        let mut bytes = Vec::new();
+        hf.zcash_serialize(&mut bytes).expect("serializing to a Vec is infallible");
+        bytes
+    };
+    let height = BftHeight64::from(block.height);
+    let scheduled: Vec<&SlashForkConfig> = rules.iter().filter(|hf| hf.bft_certificate_height == height).collect();
+    block.slashforks.len() == scheduled.len()
+        && block.slashforks.iter().zip(scheduled).all(|(carried, scheduled)| serialize(carried) == serialize(scheduled))
+}
+
+/// A BFT height whose stored state was made under other slash fork rules than the config
+/// schedules there, and the rules it carries.
+struct StaleSlashforks {
+    height: BftHeight,
+    carried: Vec<SlashForkConfig>,
+}
+
+/// The lowest BFT height where this node's stored decision does not carry the slash fork rules
+/// `rules` schedule there, or where it stores no decision and its WAL record proposes or locks a
+/// value that does not. A rule added, removed or edited after the height it names was decided
+/// leaves such a height: the votes there were signed under another namespace, for a block the
+/// rules now refuse.
+///
+/// Only the height a rule names can carry it, so those are the heights looked at, with the
+/// heights of the records set aside before, where a rule was once and may be gone. A height
+/// decided again under the scheduled rules carries them, and is never found again.
+fn stale_slashforks(rules: &[SlashForkConfig], db: &ZebraDb, wal: &TenderlinkWal) -> std::io::Result<Option<StaleSlashforks>> {
+    let mut heights: Vec<BftHeight> = rules.iter().map(|hf| hf.bft_certificate_height)
+        .chain(wal.set_aside()?.into_iter().map(|(_, height, _)| height))
+        .filter_map(|height| BftHeight::try_from(height).ok())
+        .collect();
+    heights.sort();
+    heights.dedup();
+    let records = wal.records()?;
+    for height in heights {
+        let made_here: Vec<TFC> = match db.bft_decision(height) {
+            Some(decision) => vec![decision.block],
+            None => {
+                let record = records.iter().find(|(at, _)| *at == BftHeight64::from(height)).and_then(|(_, record)| tenderlink::Wal::decode(record));
+                let Some(record) = record else { continue };
+                let proposed = record.msgs.iter().filter_map(|msg| match msg {
+                    tenderlink::WalMsg::Proposal { value, .. } => Some(value),
+                    tenderlink::WalMsg::Vote { .. } => None,
+                });
+                record.locked.0.iter().chain(record.valid.0.iter()).chain(proposed)
+                    .filter_map(|value| tfc_from_canonical_bytes(&value.0))
+                    .filter(|block| block.height == height)
+                    .collect()
+            }
+        };
+        if let Some(block) = made_here.into_iter().find(|block| !carries_scheduled_slashforks(rules, block)) {
+            return Ok(Some(StaleSlashforks { height, carried: block.slashforks }));
+        }
+    }
+    Ok(None)
+}
+
+/// `rules` as they stood when the state at `stale.height` was made: with the rules it carries in
+/// place of those scheduled there.
+fn slashforks_made_under(rules: &[SlashForkConfig], stale: &StaleSlashforks) -> Vec<SlashForkConfig> {
+    let height = BftHeight64::from(stale.height);
+    let mut made_under: Vec<SlashForkConfig> = rules.iter().filter(|hf| hf.bft_certificate_height != height).cloned().collect();
+    made_under.extend(stale.carried.iter().cloned());
+    made_under.sort_by_key(|hf| hf.pow_activation_height);
+    made_under
+}
+
+/// What names the slash fork rules in force at `height` under `rules`: the height's vote
+/// namespace without its quorum rule, which the height alone decides.
+fn slashforks_tag(rules: &[SlashForkConfig], height: BftHeight64) -> [u8; 32] {
+    namespace_for_bft_height(rules, height, false).0
+}
+
+/// The highest BFT height a proof-of-work block this node holds cites a TFC at. The tips say it
+/// for their chains: a block cites no lower a TFC than its parent does (`admit_fat_pointer`).
+fn highest_cited_bft_height(db: &ZebraDb, non_finalized_state: &crate::service::non_finalized_state::NonFinalizedState) -> Option<BftHeight64> {
+    let cited = |header: &Header| {
+        (header.fat_pointer_to_tfc != FatPointerToTFC::null()).then(|| header.fat_pointer_to_tfc.get_vote_template().height)
+    };
+    let finalized = db.tip().and_then(|(height, _)| db.block_header(height.into())).and_then(|header| cited(&header));
+    non_finalized_state
+        .chain_iter()
+        .filter_map(|chain| chain.tip_block())
+        .filter_map(|tip| cited(&tip.block.header))
+        .chain(finalized)
+        .max()
+}
+
+/// Takes this node's state at `stale.height` and above back out, so that BFT decides that height
+/// again under the scheduled rules: the WAL records there are set aside, then the stored
+/// decisions and the record that BFT was dropped go in one write. In that order a crash between
+/// the two leaves the decisions, which `stale_slashforks` finds again. The other order would
+/// leave the WAL's lock on a block the rules refuse with nothing to find it by. Returns the
+/// heights whose WAL records were set aside.
+///
+/// A node that stores no decision there has only its WAL records to set aside. Its record there
+/// may hold, with the value made under the other rules, votes signed since under the scheduled
+/// ones (a node that synced again under them and kept its WAL signs nil for every proposal its
+/// lock refuses). Which they are the record does not say, so the key signs nothing at that
+/// height and takes it from its peers.
+fn drop_stale_slashfork_state(rules: &[SlashForkConfig], stale: &StaleSlashforks, db: &ZebraDb, wal: &TenderlinkWal) -> std::io::Result<Vec<BftHeight64>> {
+    let made_under = slashforks_made_under(rules, stale);
+    let is_decided = db.bft_decision(stale.height).is_some();
+    let set_aside = wal.set_aside_from(BftHeight64::from(stale.height), !is_decided, |height| slashforks_tag(&made_under, height))?;
+    if is_decided {
+        db.drop_bft_decisions_from(stale.height).map_err(std::io::Error::other)?;
+    }
+    Ok(set_aside)
+}
+
+/// Clears the record that this node dropped BFT where the decision it could not follow is one a
+/// slash fork rule has decided again and this node never stored: its stored chain ends just
+/// below a height a rule names. A node drops BFT on a decision it has only fetched, when the
+/// block it names conflicts with the committed chain, and the rules now refuse that decision.
+/// One that dropped BFT over a decision it stores drops it again by the same path. Returns the
+/// height BFT resumes at.
+fn rejoin_bft_below_a_slashfork(rules: &[SlashForkConfig], db: &ZebraDb, cited: Option<BftHeight64>) -> std::io::Result<Option<BftHeight>> {
+    if db.crosslink_bft_dropped().is_none() {
+        return Ok(None);
+    }
+    for height in rules.iter().filter_map(|hf| BftHeight::try_from(hf.bft_certificate_height).ok()) {
+        let ends_below = height.0.checked_sub(1).is_some_and(|below| db.bft_decision(BftHeight(below)).is_some()) && db.bft_decision(height).is_none();
+        if ends_below && !cited.is_some_and(|cited| cited >= BftHeight64::from(height)) {
+            db.drop_bft_decisions_from(height).map_err(std::io::Error::other)?;
+            return Ok(Some(height));
+        }
+    }
+    Ok(None)
+}
+
+/// Leaves this node signing nothing at each height where its key signed before under the rules
+/// `rules` put in force there now, and the record of it was set aside when the rules changed:
+/// the rules have changed back, and the record in the WAL since, if any, is of another
+/// namespace. An empty record does it, which tenderlink reads as a height it cannot know what it
+/// signed at. Returns the heights it wrote one for.
+fn withhold_signing_where_set_aside(rules: &[SlashForkConfig], wal: &TenderlinkWal) -> std::io::Result<Vec<BftHeight64>> {
+    let records = wal.records()?;
+    let mut withheld = Vec::new();
+    for (tag, height, _) in wal.set_aside()? {
+        let is_withheld = withheld.contains(&height) || records.iter().any(|(at, record)| *at == height && record.is_empty());
+        if tag == slashforks_tag(rules, height) && !is_withheld {
+            wal.write(height, &[])?;
+            withheld.push(height);
+        }
+    }
+    Ok(withheld)
+}
+
+/// The highest BFT height `network` is known to have certified: the featurenet's TFC at 206,950,
+/// which named a block a reorg then orphaned. Every height up to it was decided there before any
+/// slash fork rule could name it.
+fn known_certified_bft_height(network: &Network) -> Option<BftHeight64> {
+    use zebra_chain::parameters::constants::magics;
+    (network.magic() == magics::CROSSLINK_FEATURENET).then_some(BftHeight64(206_950))
+}
+
+/// The BFT height up to which tenderlink signs nothing where it is started with no WAL record
+/// (`TMState::signing_floor`): the height below the highest one a slash fork rule names, of those
+/// `certified` says the network decided before the rule existed.
+///
+/// Such a rule has the network decide its height again, and the way there was once to delete the
+/// WAL and sync again. A key back below that height, with no WAL or one grown again from the
+/// start, has signed at the heights in between in a WAL it no longer holds. It takes them from
+/// its peers and signs from the rule's height on.
+///
+/// Tenderlink resumes a height it is started with a record of, and would sign new rounds there
+/// beside the ones that key signed in the WAL it lost. So `wal_records`, what tenderlink is
+/// started with, loses every record up to the floor. The WAL file keeps them.
+///
+/// A rule naming a height still to come gets none: tenderlink signs at no height up to a floor
+/// but the ones whose records it is started with, so every finalizer would stop below it.
+fn slashfork_signing_floor(
+    rule_heights: impl Iterator<Item = BftHeight64>,
+    certified: Option<BftHeight64>,
+    wal_records: &mut Vec<(BftHeight64, Vec<u8>)>,
+) -> Option<BftHeight64> {
+    let certified = certified?;
+    let floor = rule_heights.filter(|height| *height <= certified).max().and_then(|height| height.0.checked_sub(1)).map(BftHeight64)?;
+    wal_records.retain(|(height, _)| *height > floor);
+    Some(floor)
+}
+
+/// Brings this node's stored BFT state in line with the slash fork rules it is configured with,
+/// before `restore` reads the stored chain and tenderlink is given the WAL's records.
+///
+/// State made under other rules is dropped from the height they differ at (`stale_slashforks`),
+/// unless a proof-of-work block this node holds cites a TFC from there up (`cited` is the highest
+/// it holds one for, from `highest_cited_bft_height`): dropping that TFC would leave the block
+/// citing one this node no longer holds, so the stored chain stands.
+fn recover_from_changed_slashforks(rules: &[SlashForkConfig], db: &ZebraDb, cited: Option<BftHeight64>, wal: &TenderlinkWal) -> std::io::Result<()> {
+    if let Some(stale) = stale_slashforks(rules, db, wal)? {
+        let from = BftHeight64::from(stale.height);
+        match cited {
+            Some(cited) if cited >= from => {
+                tracing::error!(
+                    "crosslink: the slash fork rules configured for BFT height {from} are not the ones this node's stored state \
+                     there was made under, and a proof-of-work block this node holds cites the TFC at BFT height {cited}. \
+                     Nothing of this node's state is changed, and it cannot follow BFT under the configured rules until it is synced again.",
+                );
+                return Ok(());
+            }
+            _ => {
+                let set_aside = drop_stale_slashfork_state(rules, &stale, db, wal)?;
+                tracing::warn!(
+                    "crosslink: the slash fork rules configured for BFT height {from} are not the ones this node's stored state \
+                     there was made under. Dropped the stored decisions from that height up and the record that BFT was \
+                     dropped, and set aside the tenderlink WAL records at BFT heights {:?} beside the WAL. BFT decides \
+                     height {from} again, under slash fork rules with hash {}.",
+                    set_aside.iter().map(|height| height.0).collect::<Vec<_>>(),
+                    hex::encode(slashforks_tag(rules, from)),
+                );
+            }
+        }
+    }
+    if let Some(height) = rejoin_bft_below_a_slashfork(rules, db, cited)? {
+        tracing::warn!(
+            "crosslink: this node dropped BFT over a decision at BFT height {} that it never stored, and its slash fork rules \
+             have that height decided again. Cleared the record that BFT was dropped.",
+            height.0,
+        );
+    }
+    let withheld = withhold_signing_where_set_aside(rules, wal)?;
+    if !withheld.is_empty() {
+        tracing::error!(
+            "crosslink: this node's key signed at BFT heights {:?} before, under the slash fork rules configured now, and \
+             those WAL records were set aside when the rules changed. This node signs nothing at those heights.",
+            withheld.iter().map(|height| height.0).collect::<Vec<_>>(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) struct ParkedDecision {
     source: Source,
     block: TFC,
@@ -2088,6 +2324,12 @@ impl BftRunner {
                 }
                 Err(err) => panic!("cannot move this node's tenderlink WAL from the state to {}: {err}", dir.display()),
             }
+            let db = &block_writer.finalized_state.db;
+            let cited = highest_cited_bft_height(db, &block_writer.non_finalized_state);
+            recover_from_changed_slashforks(runner.slashforks.rules(), db, cited, &wal)
+                .unwrap_or_else(|err| {
+                    panic!("cannot bring this node's BFT state in line with its slash fork rules: {err}; a key without its WAL must not sign")
+                });
             // The WAL keeps its newest record whatever it prunes, so a node whose key has signed
             // holds at least one.
             let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
@@ -2942,6 +3184,13 @@ impl BftRunner {
                 }
                 self.screened_certificate = Some((height, fat_pointer.clone()));
             }
+            // Likewise for the slash fork rules it must carry, which need only the block: one
+            // that waits for a snapshot, or parks on one, would hold its height for a block the
+            // rules refuse. Its snapshot can be one no node holds any more.
+            if does(CHECK_BLOCK_RULES) && !carries_scheduled_slashforks(self.slashforks.rules(), block) {
+                tracing::warn!("refusing the TFC {seen_as} for BFT height {height}: it does not carry the slash fork rules scheduled there");
+                break 'admit Err(Refusal::refused(format!("the TFC at BFT height {height} does not carry the slash fork rules scheduled there")));
+            }
             // Nothing about it settles before its snapshot is committed. Checking that first keeps a
             // decision waiting in the fetch window from being verified again on every PoW commit.
             if does(CHECK_SNAPSHOT_HELD) {
@@ -3505,13 +3754,20 @@ impl BftRunner {
         // height its key signed at from all of them (at most TENDERLINK_WAL_HEIGHTS_KEPT + 1).
         let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
         let wal = Arc::clone(self.wal.as_ref().expect("a launch opens the WAL"));
-        let wal_records = match wal.records() {
+        let mut wal_records = match wal.records() {
             Ok(records) => records,
             Err(err) => {
                 tracing::error!("cannot read this node's tenderlink WAL: {err}; tenderlink does not start, since a key without its WAL must not sign");
                 return;
             }
         };
+        let slashfork_floor = slashfork_signing_floor(self.slashforks.rules().iter().map(|hf| hf.bft_certificate_height), known_certified_bft_height(&self.network), &mut wal_records);
+        if let Some(floor) = slashfork_floor.filter(|floor| *floor >= height_after(&ingest)) {
+            tracing::warn!(
+                "crosslink: this node starts tenderlink below a BFT height its slash fork rules have decided again. It signs \
+                 nothing up to BFT height {floor}, and takes those heights from its peers.",
+            );
+        }
         let task = self.rt.spawn(tenderlink::entry_point(
             launch.signing_key,
             shared_transport,
@@ -3620,7 +3876,7 @@ impl BftRunner {
             wal_records,
             vote_namespace,
             strict_quorum,
-            IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from),
+            IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from).max(slashfork_floor),
         ));
         *TENDERLINK_TASK.lock().unwrap() = Some(task.abort_handle());
     }
@@ -4380,5 +4636,269 @@ mod tests {
             let err = check(network).expect_err("no minimum-difficulty exemption applies");
             assert!(err.contains("is not equal to the expected difficulty"), "{err}");
         }
+    }
+
+    /// `recover_from_changed_slashforks` over random node states, on a real database and WAL
+    /// file. A case stores a decided chain, puts a rule at a height below, at or above its end,
+    /// with the decision there made with or without the rule, WAL records around it (votes only,
+    /// a value made without the rule, a value carrying it, or bytes that are no record), the
+    /// record that BFT was dropped, conflicting certificates, and a proof-of-work block citing
+    /// no TFC, a lower one or one from the rule's height up. It then crashes the recovery after
+    /// its first step, whole or torn, and runs it again; decides the height again under the rule
+    /// and restarts; and takes the rule back out.
+    ///
+    /// Held throughout: state below the rule's height is never touched; state made under other
+    /// rules goes from that height up, all of it or none; every WAL record taken is kept beside
+    /// the WAL; a cited TFC is never dropped; a second run changes nothing; and a height whose
+    /// record was set aside is signed at again only under other rules than it was made under.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn changed_slashforks_take_back_only_the_state_made_under_other_rules() {
+        use super::super::tenderlink_wal::WAL_FILE_NAME;
+        use crate::service::finalized_state::FinalizedState;
+        use rand::{Rng, RngCore, SeedableRng};
+        use rand_chacha::ChaCha20Rng;
+
+        const KEY: [u8; 32] = [5; 32];
+        type Seen = (Vec<TFC>, Vec<(u32, [u8; 32])>, bool, Vec<(BftHeight64, Vec<u8>)>);
+        fn seen(db: &ZebraDb, wal: &TenderlinkWal) -> Seen {
+            (
+                db.bft_chain().into_iter().map(|decision| decision.block).collect(),
+                db.bft_conflicting_certificates().into_iter().map(|(height, other, _)| (height.0, other.0)).collect(),
+                db.crosslink_bft_dropped().is_some(),
+                wal.records().unwrap(),
+            )
+        }
+        fn block_at(height: u32, slashforks: &[SlashForkConfig]) -> TFC {
+            TFC { height: BftHeight(height), slashforks: slashforks.to_vec(), ..test_block(2) }
+        }
+        fn fat_pointer(block: &TFC) -> FatPointerToTFC {
+            FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64::from(block.height), 0, &[])
+        }
+        fn record_of(height: u32, value: Option<&TFC>, rng: &mut ChaCha20Rng) -> Vec<u8> {
+            let mut record = tenderlink::Wal::new(BftHeight64(u64::from(height)));
+            record.msgs.push(tenderlink::WalMsg::Vote { round: 0, is_precommit: rng.gen(), value_id: tenderlink::ValueId(rng.gen()) });
+            if let Some(block) = value {
+                let value = BlockValue(block.zcash_serialize_to_vec().unwrap());
+                match rng.gen_range(0..3) {
+                    0 => record.locked = (Some(value), 0),
+                    1 => record.valid = (Some(value), 0),
+                    _ => record.msgs.push(tenderlink::WalMsg::Proposal { round: 0, valid_round: -1, value }),
+                }
+            }
+            record.encode()
+        }
+        fn no_rules_tag(height: BftHeight64) -> [u8; 32] {
+            slashforks_tag(&[], height)
+        }
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let cases: u64 = std::env::var("CROSSLINK_FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
+
+        let (mut recovered, mut refusals, mut untouched, mut by_wal_alone) = (0, 0, 0, 0);
+        let (mut crashes, mut redecided, mut taken_back_out, mut withheld) = ([0; 4], 0, 0, 0);
+        let (mut rejoined, mut left_dropped) = (0, 0);
+        for case in 0..cases {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let state = FinalizedState::new(&crate::Config::ephemeral(), &Network::new_regtest(Default::default()), #[cfg(feature = "elasticsearch")] false).unwrap();
+            let db = &state.db;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(WAL_FILE_NAME);
+            let mut wal = TenderlinkWal::open(&path, KEY).unwrap();
+
+            let stored = rng.gen_range(1..=12u32);
+            let rule_height = if stored > 1 && rng.gen_bool(0.5) { rng.gen_range(1..stored) } else { rng.gen_range(stored..=stored + 3) };
+            let from = BftHeight64(u64::from(rule_height));
+            let rules = vec![SlashForkConfig {
+                pow_activation_height: BlockHeight64(20_736),
+                bft_certificate_height: from,
+                terminated_finalizers: vec![PubKeyID([3; 32])],
+            }];
+            let (has_decision, ends_just_below) = (rule_height < stored, rule_height == stored);
+            let decided_with_rule = rng.gen_bool(0.3);
+            for height in 0..stored {
+                let block = block_at(height, if height == rule_height && decided_with_rule { &rules } else { &[] });
+                db.write_bft_decision(BftHeight(height), &block, &fat_pointer(&block), &[], 0).unwrap();
+            }
+            for _ in 0..rng.gen_range(0..4) {
+                let block = block_at(rng.gen_range(0..stored), &[]);
+                db.write_bft_conflicting_certificate(block.height, TFCHash(rng.gen()), &fat_pointer(&block)).unwrap();
+            }
+            if rng.gen_bool(0.5) {
+                db.write_crosslink_bft_dropped(Height(7), hash(8)).unwrap();
+            }
+            let mut locks_a_value_without_the_rule = false;
+            for height in 0..stored + 4 {
+                if !rng.gen_bool(if height == rule_height { 0.7 } else { 0.4 }) {
+                    continue;
+                }
+                let kind = [0, 1, 1, 2, 3][rng.gen_range(0..5)];
+                let record = match kind {
+                    0 => record_of(height, None, &mut rng),
+                    1 => record_of(height, Some(&block_at(height, &[])), &mut rng),
+                    2 => record_of(height, Some(&block_at(height, if height == rule_height { &rules } else { &[] })), &mut rng),
+                    _ => (0..rng.gen_range(1..40)).map(|_| rng.gen()).collect(),
+                };
+                locks_a_value_without_the_rule |= height == rule_height && kind == 1;
+                wal.write(BftHeight64(u64::from(height)), &record).unwrap();
+            }
+            let cited = match rng.gen_range(0..3) {
+                0 => None,
+                1 => Some(BftHeight64(u64::from(rng.gen_range(0..rule_height)))),
+                _ => Some(BftHeight64(u64::from(rule_height + rng.gen_range(0..3)))),
+            };
+            let stale = if has_decision { !decided_with_rule } else { locks_a_value_without_the_rule };
+            let refused = stale && cited.is_some_and(|cited| cited >= from);
+            let before = seen(db, &wal);
+
+            // The first step alone, as a crash before the second leaves it: 1 after the WAL is
+            // rewritten, 2 before, 3 before and with the end of what was set aside torn off.
+            let crash = if stale && !refused { rng.gen_range(0..4) } else { 0 };
+            if crash != 0 {
+                drop(wal);
+                let whole_wal = std::fs::read(&path).unwrap();
+                wal = TenderlinkWal::open(&path, KEY).unwrap();
+                wal.set_aside_from(from, !has_decision, no_rules_tag).unwrap();
+                if crash != 1 {
+                    drop(wal);
+                    std::fs::write(&path, &whole_wal).unwrap();
+                    let aside = path.with_extension("aside");
+                    if let (3, Ok(bytes)) = (crash, std::fs::read(&aside)) {
+                        std::fs::write(&aside, &bytes[..bytes.len() - rng.gen_range(1..=24)]).unwrap();
+                    }
+                    wal = TenderlinkWal::open(&path, KEY).unwrap();
+                }
+                crashes[crash] += 1;
+            }
+
+            recover_from_changed_slashforks(&rules, db, cited, &wal).unwrap();
+            let after = seen(db, &wal);
+            let aside = wal.set_aside().unwrap();
+            if stale && !refused {
+                assert_eq!(after.0, before.0[..before.0.len().min(rule_height as usize)], "seed {seed} case {case}: the decisions below stay, the rest go");
+                for height in rule_height..stored + 4 {
+                    assert!(db.bft_decision(BftHeight(height)).is_none(), "seed {seed} case {case}: a decision is left at {height}");
+                }
+                let mut wal_left: Vec<_> = before.3.iter().filter(|(height, _)| *height < from).cloned().collect();
+                if has_decision {
+                    assert_eq!(after.1, before.1.iter().filter(|(height, _)| *height < rule_height).cloned().collect::<Vec<_>>(), "seed {seed} case {case}");
+                    assert!(!after.2, "seed {seed} case {case}: BFT is still recorded as dropped");
+                } else {
+                    assert_eq!((&after.1, after.2), (&before.1, before.2 && !ends_just_below), "seed {seed} case {case}: no decision was made there");
+                    wal_left.push((from, Vec::new()));
+                    by_wal_alone += 1;
+                }
+                assert_eq!(after.3, wal_left, "seed {seed} case {case}: the WAL keeps what is below, and signs nothing at a height its record alone was found at");
+                let mut taken: Vec<_> = before.3.iter().filter(|(height, _)| *height >= from).map(|(height, record)| (no_rules_tag(*height), *height, record.clone())).collect();
+                let mut kept = aside.clone();
+                taken.sort();
+                kept.sort();
+                assert_eq!(kept, taken, "seed {seed} case {case}: every record taken is set aside once");
+                recovered += 1;
+            } else {
+                // A node that dropped BFT over the decision the rule has decided again, without
+                // storing it, rejoins; nothing else of it changes.
+                let rejoins = before.2 && ends_just_below && !cited.is_some_and(|cited| cited >= from);
+                assert_eq!(after, (before.0.clone(), before.1.clone(), before.2 && !rejoins, before.3.clone()), "seed {seed} case {case}: stale {stale}, cited {cited:?}");
+                assert!(aside.is_empty(), "seed {seed} case {case}");
+                if refused { refusals += 1 } else { untouched += 1 }
+            }
+            if before.2 && !has_decision {
+                if after.2 { left_dropped += 1 } else { rejoined += 1 }
+            }
+
+            recover_from_changed_slashforks(&rules, db, cited, &wal).unwrap();
+            assert_eq!((seen(db, &wal), wal.set_aside().unwrap()), (after.clone(), aside.clone()), "seed {seed} case {case}: a second start changes nothing");
+
+            let redecide = after.0.len() as u32 == rule_height && rng.gen_bool(0.6);
+            if redecide {
+                let block = block_at(rule_height, &rules);
+                db.write_bft_decision(block.height, &block, &fat_pointer(&block), &[], 0).unwrap();
+                // A key left signing nothing there took the decision from its peers.
+                if !after.3.iter().any(|(height, record)| *height == from && record.is_empty()) {
+                    wal.write(from, &record_of(rule_height, Some(&block), &mut rng)).unwrap();
+                }
+                if rng.gen_bool(0.5) {
+                    let next = block_at(rule_height + 1, &[]);
+                    db.write_bft_decision(next.height, &next, &fat_pointer(&next), &[], 0).unwrap();
+                    wal.write(from.next(), &record_of(rule_height + 1, Some(&next), &mut rng)).unwrap();
+                }
+                let decided_again = seen(db, &wal);
+                recover_from_changed_slashforks(&rules, db, None, &wal).unwrap();
+                assert_eq!((seen(db, &wal), wal.set_aside().unwrap()), (decided_again, aside.clone()), "seed {seed} case {case}: a height decided again under the rule stands");
+                redecided += 1;
+            }
+
+            if rng.gen_bool(0.7) {
+                let before = seen(db, &wal);
+                recover_from_changed_slashforks(&[], db, None, &wal).unwrap();
+                let after = seen(db, &wal);
+                let aside_now = wal.set_aside().unwrap();
+                assert!(aside_now.starts_with(&aside), "seed {seed} case {case}: nothing set aside is lost");
+                assert!(before.0.starts_with(&after.0), "seed {seed} case {case}");
+                if after.0.len() < before.0.len() {
+                    assert!(!before.0[after.0.len()].slashforks.is_empty(), "seed {seed} case {case}: the first decision dropped carries a rule no longer scheduled");
+                    taken_back_out += 1;
+                }
+                if redecide && aside.iter().any(|(_, height, _)| *height == from) {
+                    assert_eq!(after.0.len() as u32, rule_height, "seed {seed} case {case}: the decision made under the rule goes with it");
+                }
+                for (tag, height, _) in &aside_now {
+                    if *tag == no_rules_tag(*height) {
+                        assert!(after.3.iter().any(|(at, record)| at == height && record.is_empty()), "seed {seed} case {case}: height {height} was signed at before with no rule, and could be signed at again");
+                        withheld += 1;
+                    }
+                }
+            }
+        }
+
+        if cases >= 128 {
+            assert!(recovered > 0 && refusals > 0 && untouched > 0 && by_wal_alone > 0, "seed {seed}: {recovered} {refusals} {untouched} {by_wal_alone}");
+            assert!(crashes[1..].iter().all(|n| *n > 0) && redecided > 0 && taken_back_out > 0 && withheld > 0, "seed {seed}: {crashes:?} {redecided} {taken_back_out} {withheld}");
+            assert!(rejoined > 0 && left_dropped > 0, "seed {seed}: {rejoined} {left_dropped}");
+        }
+    }
+
+    /// The signing floor a slash fork rule gives, over every kind of start (an enumeration).
+    #[test]
+    fn a_slashfork_gives_a_signing_floor_only_at_a_height_known_to_be_certified_before() {
+        // The floor, and the heights of the records tenderlink is still started with, of a WAL
+        // holding one at each of heights 2, 9, 10 and 12.
+        let floor_and_records = |rule_heights: &[u64], certified: Option<u64>| {
+            let mut records: Vec<_> = [2, 9, 10, 12].map(|height| (BftHeight64(height), vec![1])).into();
+            let floor = slashfork_signing_floor(rule_heights.iter().copied().map(BftHeight64), certified.map(BftHeight64), &mut records);
+            (floor.map(|height| height.0), records.into_iter().map(|(height, _)| height.0).collect::<Vec<_>>())
+        };
+        let floor = |rule_heights: &[u64], certified: Option<u64>| floor_and_records(rule_heights, certified).0;
+
+        assert_eq!(floor_and_records(&[10], Some(10)), (Some(9), vec![10, 12]), "a record regrown below the rule's height is not resumed");
+        assert_eq!(floor_and_records(&[4], Some(10)), (Some(3), vec![9, 10, 12]));
+        assert_eq!(floor_and_records(&[11], Some(10)), (None, vec![2, 9, 10, 12]), "with no floor every record is resumed as before");
+        assert_eq!(floor_and_records(&[10], None), (None, vec![2, 9, 10, 12]));
+
+        assert_eq!(floor(&[10], Some(10)), Some(9), "the rule that decides the certified height again");
+        assert_eq!(floor(&[4], Some(10)), Some(3));
+        assert_eq!(floor(&[4, 10], Some(10)), Some(9), "the highest such rule counts");
+        assert_eq!(floor(&[11], Some(10)), None, "a rule naming a height still to come leaves every finalizer signing");
+        assert_eq!(floor(&[4, 11], Some(10)), Some(3));
+        assert_eq!(floor(&[SlashForkConfig::NEVER.0], Some(10)), None, "a proof-of-work-only rule names no BFT height");
+        assert_eq!(floor(&[], Some(10)), None);
+        assert_eq!(floor(&[10], None), None, "a network with no height known to be certified");
+        assert_eq!(floor(&[0], Some(10)), None);
+
+        let featurenet = zebra_chain::parameters::testnet::Parameters::build()
+            .with_network_magic(zebra_chain::parameters::constants::magics::CROSSLINK_FEATURENET)
+            .unwrap()
+            .to_network()
+            .unwrap();
+        assert_eq!(known_certified_bft_height(&featurenet), Some(BftHeight64(206_950)));
+        assert_eq!(known_certified_bft_height(&Network::new_regtest(Default::default())), None);
+        assert_eq!(known_certified_bft_height(&Network::new_default_testnet()), None);
+        assert_eq!(known_certified_bft_height(&Network::Mainnet), None);
     }
 }
