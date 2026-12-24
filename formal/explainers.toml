@@ -934,7 +934,8 @@ turn. A regression showed that fake status records and an unknown tag could
 occupy a tiny control queue ahead of a valid status. Ingress now rejects
 impossible tags and wrong lengths or versions for fixed-size controls before queueing.
 An authenticated current-roster finalizer status can now reclaim one unauthenticated control
-at both transport and runtime inboxes under the bounded queues' default limits.
+at both transport and runtime inboxes. The runtime regression uses default limits; the
+transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
 
