@@ -4470,6 +4470,7 @@ review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 "Direct receive checks" = "tenderlink/src/engine/runtime/status_admission_correspondence.rs"
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
 "Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
+"Recurring ring opportunities" = "formal/consensus/admission/AdmissionWindows.tla"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
 "Admission model check" = "formal/consensus/admission/check.py"
 

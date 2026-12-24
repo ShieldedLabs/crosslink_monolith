@@ -931,8 +931,12 @@ in small schedules. Cached work can use up a tick without a single pop.
 A useful packet can also be dropped before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
 plausible status first, filling the queue before another peer's status arrives.
 The TLA model confirms an infinite starvation schedule despite fair processing;
-its successful case explicitly assumes admission on every modeled honest offer. At
-default limits, one busy peer cannot fill the entire queue, but eight separate
+its successful case explicitly assumes admission on every modeled honest offer.
+A separate two-peer model lets either source miss a poll. If the absent
+peer keeps its turn while the other borrows the place, visibility every
+two polls gives admission within four. Rotating on every poll can miss
+a peer each time it appears. This alternative is unimplemented.
+At default limits, one busy peer cannot fill the entire queue, but eight separate
 unauthenticated sessions can. A regression first demonstrated that pressure;
 the transport and runtime inboxes now admit one status from a current-roster finalizer
 by reclaiming an unauthenticated control tail when the finalizer has no queued message. This

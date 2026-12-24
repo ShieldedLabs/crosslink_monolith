@@ -37,6 +37,24 @@ or time between receive turns. A record can be rejected or evicted before the
 modeled service interval; a processed record can fail validation or have no
 current semantic use. These are separate obligations.
 
+### Recurring opportunities before scheduling
+
+[AdmissionWindows.tla](AdmissionWindows.tla) weakens the original admission
+experiment's always-visible premise. Two authenticated sources offer status
+every poll. Each must pass the upstream ring at least once in every G polls.
+One inbox place is available per poll and drains before the next. The policy
+under study remembers whose turn it is. If that peer is absent, other work
+may use the place without consuming the absent peer's turn.
+
+TLC checks admission of each source within every 2G polls for G = 2 and 3.
+The claim owner must appear within G polls, then its successor within another
+G. For G = 2 a three-poll limit fails. Other controls advance every poll,
+always prefer the first source, or remove the ring premise. Each loses the
+bound. Recurring visibility and a rotating priority can miss one another
+when their timing is independent. This experiment assumes two fixed
+contenders and actual polls. It supplies no STP premise or production policy.
+Run `python3 -B formal/consensus/admission/check_policy.py` with TLC on PATH.
+
 ### Conditional bound for arbitrary peer counts
 
 [Rotation.lean](Rotation.lean) proves `peerService` for a stable ring of n

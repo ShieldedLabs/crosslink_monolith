@@ -8,6 +8,12 @@ from checks import expect, tlc
 
 
 def check_policy():
+    for name, violation in (("Claim", None), ("Three", None), ("Early", "Earlier"),
+                            ("Clock", "Admitted"), ("First", "Admitted"),
+                            ("Unavailable", "Admitted")):
+        expect(tlc(HERE / "AdmissionWindows.tla", HERE / f"AdmissionWindows{name}.cfg"),
+               f"recurring admission {name}", violation=violation)
+
     for name, violation in (("Bound", None), ("Bulk", None),
                             ("NoAdmission", "AdmissionWithinBound"),
                             ("Stall", "CompletedWithinBound"),
