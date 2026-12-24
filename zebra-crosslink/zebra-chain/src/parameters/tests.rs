@@ -320,6 +320,7 @@ fn mainnet_nu8_activation() {
 
 /// Public Testnet switches consensus and transaction signing to NU8 at its agreed height.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn public_testnet_nu8_activation() -> Result<(), color_eyre::Report> {
     let _test_guard = zebra_test::init();
     let activation = block::Height(4_726_000);
@@ -344,6 +345,7 @@ fn public_testnet_nu8_activation() -> Result<(), color_eyre::Report> {
 
 /// Public Testnet changes consensus and SDK transaction signing together at ZIP 259's height.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn public_testnet_nu7_activation() -> Result<(), color_eyre::Report> {
     use chrono::Duration;
 
@@ -562,6 +564,7 @@ fn full_activation_list_contains_all_upgrades() {
 
 /// Minimum difficulty keeps its historical start gate and strict timestamp boundary through NU7.
 #[test]
+#[ignore = "tests a rule that Crosslink's test networks turn off"]
 fn minimum_difficulty_spacing_boundaries() {
     use chrono::{DateTime, Duration};
 

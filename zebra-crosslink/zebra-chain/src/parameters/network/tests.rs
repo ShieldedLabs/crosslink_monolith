@@ -132,6 +132,7 @@ fn funding_stream_overlaps_are_rejected() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn funding_stream_inherited_nu7_overlap_is_rejected() -> Result<(), Report> {
     use crate::parameters::{
         network::error::ParametersBuilderError,

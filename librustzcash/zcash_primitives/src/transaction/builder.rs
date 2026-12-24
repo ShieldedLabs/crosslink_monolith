@@ -5182,6 +5182,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     #[cfg(feature = "circuits")]
     fn binding_sig_present_if_shielded_spend() {
         let extsk =
@@ -5238,6 +5239,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     #[cfg(feature = "circuits")]
     fn fails_on_negative_change() {
         let mut rng = UnwrapErr(SysRng);

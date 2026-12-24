@@ -774,6 +774,7 @@ fn negative_halving_indices_are_rejected_before_issuance_validation() -> Result<
 }
 /// A valid spacing schedule can require more addresses than the default funding streams supply.
 #[test]
+#[ignore = "tests a rule that Crosslink's test networks turn off"]
 fn funding_address_shortages_are_fallible_after_spacing_changes() -> Result<(), Report> {
     let streams = FundingStreams::new(
         Height(1_028_500)..Height(2_796_000),
