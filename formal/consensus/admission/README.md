@@ -37,6 +37,35 @@ or time between receive turns. A record can be rejected or evicted before the
 modeled service interval; a processed record can fail validation or have no
 current semantic use. These are separate obligations.
 
+### Checked Rust selection projection
+
+Run `python3 -B formal/consensus/admission/selection_projection.py` from the
+repository root with `rustc` available. It extracts the exact cursor, class
+fallback, preference update and FIFO-pop call from the receive loop in
+`tenderlink/src/engine/runtime.rs`, checks a pinned SHA-256 of that excerpt
+(`3df2548388f274205998dfb8918efe2391f801f45fdba5a572968b828fab8eef`),
+and checks the source queue's `pop(false)`-means-front premise. Any source
+drift fails pending a fresh review; the generated test source and binary live
+only in a temporary directory. This is a checked **source projection**, not a
+call into `Network::receive` or a claim of runtime refinement.
+
+The standalone Rust fixture supplies exactly two stable established peers,
+fixed in-order *already admitted and retained* token records in the same two
+classes, a chosen initial cursor and chosen per-peer preferences. Its
+`ReceiveQueue` substitutes a FIFO of synthetic identifiers for byte records;
+there is no ingress, decoding, authentication, eviction, session change,
+refill or downstream processing. The fixture directly compares projected
+Rust's `(peer, class, token)` sequence with independently written explicit
+orders for a nonbulk and a bulk target. In each busy schedule the target
+remains queued after **seven completed** receives and is popped on the eighth.
+It also checks an exhausted tick budget from cached completions, empty-class
+fallback and skipping an empty peer. These cases exercise the model's tight
+boundary and selection assumptions, not every initial state or optional busy
+refill explored by TLC. The queue stub and surrounding scheduler differ from
+the production `Network`; a passing projection cannot establish admission,
+retention, work per tick, a maximum gap between completed receives or a
+wall-clock deadline.
+
 ## Conditional seed-capacity experiment
 
 `SeedCapacity.tla` is a **policy alternative**, not an implementation claim.
