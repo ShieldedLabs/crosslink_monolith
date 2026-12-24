@@ -1,13 +1,17 @@
 """P-091: fair processing needs an admission opportunity under sustained pressure."""
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from checks import expect, tlc
 
 
-def main():
+def check_models():
     module = HERE / "Admission.tla"
     expect(tlc(module, HERE / "Reserved.cfg"), "reserved admission premise")
     result = tlc(module, HERE / "Unreserved.cfg")
@@ -47,6 +51,27 @@ def main():
                             ("ResetOthers", "OtherSessionRetained")):
         expect(tlc(rotation, HERE / f"Rotation{name}.cfg"),
                f"seed key rotation {name}", violation=violation)
+
+
+def main():
+    # checks.tlc already gives each TLC run its own working directory. Keep
+    # Java's separate system temp path isolated too, without changing other
+    # subprocesses or writing fingerprint/cache files into this checkout.
+    with tempfile.TemporaryDirectory(prefix="admission-java-") as base:
+        java_tmp = Path(base) / "java"
+        java_tmp.mkdir()
+        options = f"{os.environ.get('JAVA_TOOL_OPTIONS', '')} -Djava.io.tmpdir={java_tmp}".strip()
+        with patch.dict(os.environ, {"JAVA_TOOL_OPTIONS": options}):
+            check_models()
+
+    projected = subprocess.run(
+        [sys.executable, "-B", str(HERE / "selection_projection.py")],
+        cwd=HERE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        timeout=90,
+    )
+    if projected.returncode:
+        raise SystemExit(f"guarded receive-selection projection failed:\n{projected.stdout}")
+    print(projected.stdout, end="")
 
 
 if __name__ == "__main__":

@@ -70,10 +70,10 @@ def main():
         if build.returncode:
             raise SystemExit(f"projected Rust compile failed:\n{build.stdout}")
         result = subprocess.run(
-            [str(compiled), "--test-threads=1"], text=True, stdout=subprocess.PIPE,
+            [str(compiled), "--test-threads=1", "--nocapture"], text=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30,
         )
-        if result.returncode or "test result: ok. 4 passed; 0 failed" not in result.stdout:
+        if result.returncode or "test result: ok. 5 passed; 0 failed" not in result.stdout:
             raise SystemExit(f"projected Rust fixture failed:\n{result.stdout}")
         print(f"guarded runtime selection sha256 {EXPECTED_SHA256}")
         print(result.stdout, end="")

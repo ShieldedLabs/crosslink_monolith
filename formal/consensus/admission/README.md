@@ -52,19 +52,33 @@ call into `Network::receive` or a claim of runtime refinement.
 The standalone Rust fixture supplies exactly two stable established peers,
 fixed in-order *already admitted and retained* token records in the same two
 classes, a chosen initial cursor and chosen per-peer preferences. Its
-`ReceiveQueue` substitutes a FIFO of synthetic identifiers for byte records;
-there is no ingress, decoding, authentication, eviction, session change,
-refill or downstream processing. The fixture directly compares projected
-Rust's `(peer, class, token)` sequence with independently written explicit
-orders for a nonbulk and a bulk target. In each busy schedule the target
-remains queued after **seven completed** receives and is popped on the eighth.
-It also checks an exhausted tick budget from cached completions, empty-class
-fallback and skipping an empty peer. These cases exercise the model's tight
-boundary and selection assumptions, not every initial state or optional busy
-refill explored by TLC. The queue stub and surrounding scheduler differ from
-the production `Network`; a passing projection cannot establish admission,
-retention, work per tick, a maximum gap between completed receives or a
-wall-clock deadline.
+`ReceiveQueue` substitutes a FIFO of synthetic identifiers for byte records.
+The original four hand-written tests remain: they compare projected Rust's
+`(peer, class, token)` sequence with independently listed orders for a
+nonbulk and a bulk target (queued after **seven completed** receives, popped
+on the eighth), and check a cached-completion budget, empty-class fallback
+and empty-peer skipping.
+
+A fifth test enumerates both target classes, both starting cursors, both
+starting class preferences for each peer, and all 256 eight-bit refill masks:
+4,096 bounded masks in total. A set bit appends **one synthetic Busy record**
+to the *serviced* FIFO tail after that completed turn, only if depth stays at
+most two. Masks need not produce distinct queue traces. The independently
+stated oracle checks that while the second-position target remains retained,
+peer 0 receives at least `floor(t/2)` of the first `t` completed turns and its
+target class at least `floor(v/2)` of its first `v` visits; hence the target
+must pop by the fourth peer-0 visit, no later than completed turn eight. TLC
+checks the model with nondeterministic refills separately. The projection finds
+512 masks reaching turn eight for **each** target class, so the seven/eight
+boundary is not vacuous. Synthetic append is an input premise, not verified
+transport admission; it cannot overtake or evict the target. No decoding,
+authentication, session change or downstream processing is projected.
+
+`check.py` runs TLC with a private Java temporary directory, then calls
+`selection_projection.py`; the latter can also run on its own. The queue stub
+and surrounding scheduler differ from production `Network`; these checks do
+not establish admission, retention under pressure, work per tick, a maximum
+gap between completed receives or a wall-clock deadline.
 
 ## Conditional seed-capacity experiment
 
@@ -159,4 +173,6 @@ REQUEST(A), BARE(V), TL-L001's actual transport premise, or any wall-clock
 service constant. Both inbound and outbound diversity and loss of availability
 versus evidence of misconduct remain outside these capacity schedules.
 
-Run `python3 -B formal/consensus/admission/check.py` from the repository root.
+Run `python3 -B formal/consensus/admission/check.py` from the repository root
+with TLC and `rustc` available; it runs both the models and the guarded Rust
+selection fixture.
