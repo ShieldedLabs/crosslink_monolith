@@ -1738,7 +1738,7 @@ impl EngineFuzz {
         let miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([self.sides | 0x80; 20]));
         let refused = cited_block(&mut self.scene.gen.clone(), &miner, &[], &pointer);
         self.tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        self.tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        self.tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
         self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
         self.recited += 1;
     }
@@ -2492,7 +2492,7 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
         side.next_block(&side_miner);
         let refused = point_tip_at_bft(&mut side, &pointer);
         tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
         tf.push_instr_expect_pow_tip(&tip.hash(), 0);
     }
 
