@@ -57,11 +57,18 @@ not a canonical height range. Throughput is event count divided by the
 multiple events. A peak observed backlog or event rate is not a saturation
 point or spare-capacity measurement.
 
-Recovery records are `reconnected`, `safe_voting`, and `converged`, at most
-once each. Both latter events require reconnection, but may occur in either
+Recovery records are optional `disconnected`, then `reconnected`,
+`safe_voting`, and `converged`, at most once each. Disconnection may be outside
+the window; if observed, its measured duration is distinct from the declared
+workload `outage_ns`. Missing reconnection after disconnection is censored at
+`end`. Both latter events require reconnection, but may occur in either
 order: catch-up does not establish safe signing, nor vice versa. Missing
 milestones after reconnection are right-censored at `end`, with outstanding
 ages reported separately. An absent reconnection has no recovery denominator.
+`converged` is an **externally validated** moving-tip milestone, not inferred
+from a zero tip gap or from safe voting; the producer must specify its
+criterion before claiming convergence. This format does not choose a
+safe-voting or convergence policy.
 A `resource` record has `node`, cumulative process `cpu_ns`, `rx_bytes`,
 `tx_bytes`, and instantaneous `rss_bytes`, all nonnegative integers. Counters
 must be monotone **per node** across the file: split restarted processes into
@@ -115,3 +122,32 @@ observations; it is not a production-evidence certificate. Do not commit raw
 local observations without independent privacy, source and coverage review.
 There is no agreed benchmark target, confidence model, service-rate guarantee
 or steady-state production capacity claim.
+
+## Reproducible toy matrix (not observations)
+
+```sh
+out="$(mktemp -d)"
+python3 -B fixture_runs.py --out-dir "$out" --smoke
+python3 -B compare.py "$out"/*.jsonl
+# Omit --smoke for the full 64-workload x 2-repeat matrix (128 JSONL files).
+```
+
+Only the source generator and the small hand-authored toy fixtures are checked
+in; generated JSONL and comparison reports belong in a disposable local
+directory. The full matrix independently varies roster (3/7), declared
+submission load (1/4 per second), declared outage (1/5 s), bandwidth
+(200/800 bytes/s), competing load (0.5/2.5 per second) and starting gap
+(2/8 blocks); each repeats twice. Input bytes and SHA-256 digests are
+identical across invocations. Each toy file includes bounded stage events,
+per-validator classified traffic, operation CPU, sparse process samples,
+and distinct safe-voting/convergence outcomes including censored cases.
+The formula in `fixture_runs.py` is arbitrary **test data construction**, not
+a protocol or queuing simulation. Its bandwidth and load labels cannot be
+used to estimate production capacity, saturation or recovery deadlines.
+
+For a real local measurement, the operator would need to predefine the
+observation clock, precise event boundaries and convergence criteria, gather
+public/authorized instrumented measurements with complete coverage and
+reproducible artifact/configuration provenance, independently review privacy,
+and repeat under controlled load, churn and loss. No such dataset is
+included. Synthetic spread is not statistical or epistemic uncertainty.

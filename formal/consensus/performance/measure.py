@@ -195,11 +195,14 @@ def summarize(lines):
                 node = label(row, "node")
                 gaps.setdefault(node, []).append((t, integer(row, "gap_blocks")))
                 counts[kind] += 1
-            elif kind in ("reconnected", "safe_voting", "converged"):
+            elif kind in ("disconnected", "reconnected", "safe_voting", "converged"):
                 if kind in milestones:
                     raise ValueError("duplicate recovery milestone")
+                if kind == "disconnected" and "reconnected" in milestones:
+                    raise ValueError("disconnect after reconnect")
                 # Catch-up may finish before signing state is safe to use.
                 # Neither milestone proves the other.
+                # Disconnection is optional when the outage lies before start.
                 prerequisite = {"safe_voting": "reconnected", "converged": "reconnected"}.get(kind)
                 if prerequisite and prerequisite not in milestones:
                     raise ValueError(f"{kind} before {prerequisite}")
@@ -323,7 +326,13 @@ def summarize(lines):
                                                      if row["message_class"] == message_class])
                         for message_class in sorted({row["message_class"] for row in traffic_summary})}
     recovery = {key: milestones.get(key) for key in
-                ("reconnected", "safe_voting", "converged")}
+                ("disconnected", "reconnected", "safe_voting", "converged")}
+    recovery["disconnect_to_reconnect_ns"] = (
+        milestones["reconnected"] - milestones["disconnected"]
+        if "disconnected" in milestones and "reconnected" in milestones else None)
+    recovery["disconnect_outstanding_age_ns"] = (
+        last - milestones["disconnected"]
+        if "disconnected" in milestones and "reconnected" not in milestones else None)
     recovery["reconnect_to_safe_voting_ns"] = (
         milestones["safe_voting"] - milestones["reconnected"]
         if "safe_voting" in milestones else None)

@@ -48,6 +48,19 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(report["recovery"]["reconnect_to_safe_voting_ns"])
         self.assertIsNone(report["recovery"]["safe_voting_outstanding_age_ns"])
 
+    def test_observed_outage_is_separate_from_declared_workload(self):
+        rows = [record("start", 0, synthetic=True, source="test"),
+                record("disconnected", 1), record("reconnected", 4),
+                record("converged", 5), record("end", 10)]
+        recovery = summarize(rows)["recovery"]
+        self.assertEqual(recovery["disconnect_to_reconnect_ns"], 3)
+        self.assertIsNone(recovery["disconnect_outstanding_age_ns"])
+        self.assertEqual(recovery["safe_voting_outstanding_age_ns"], 6)
+        pending = summarize(rows[:2] + [record("end", 10)])["recovery"]
+        self.assertIsNone(pending["disconnect_to_reconnect_ns"])
+        self.assertEqual(pending["disconnect_outstanding_age_ns"], 9)
+        self.assertIsNone(pending["safe_voting_outstanding_age_ns"])
+
     def test_recovery_milestones_are_independent_and_censored(self):
         rows = [record("start", 0, synthetic=True, source="test"),
                 record("reconnected", 1), record("converged", 2),
@@ -213,6 +226,8 @@ class MeasurementTests(unittest.TestCase):
             ([start, record("halted", 1), record("halted", 2), record("end", 3)], "duplicate halt"),
             ([start, record("safe_voting", 1), record("end", 2)], "before reconnected"),
             ([start, record("converged", 1), record("end", 2)], "before reconnected"),
+            ([start, record("reconnected", 1), record("disconnected", 2),
+              record("end", 3)], "disconnect after reconnect"),
             ([start, record("submitted", 1, id="a"), record("submitted", 2, id="a"),
               record("end", 3)], "duplicate work"),
             ([start, record("traffic", 1, node="v", direction="tx", outcome="accepted",

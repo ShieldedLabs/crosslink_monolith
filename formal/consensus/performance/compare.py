@@ -17,6 +17,7 @@ STAGE_NAMES = ("submitted_to_notified", "submitted_to_included",
                "block_seen_to_block_fin", "block_decided_to_block_fin")
 METRIC_NAMES = ("submitted_per_s", "finalized_per_s", "block_fin_per_s",
                 "peak_blocks_awaiting_fin", "rx_wire_bytes", "tx_wire_bytes",
+                "disconnect_to_reconnect_ns", "disconnect_outstanding_age_ns",
                 "reconnect_to_safe_voting_ns", "reconnect_to_convergence_ns",
                 "safe_voting_outstanding_age_ns", "convergence_outstanding_age_ns")
 
@@ -40,6 +41,8 @@ def run_metrics(report):
         "peak_blocks_awaiting_fin": report["backlog_at_end"]["peak"]["blocks_awaiting_fin"],
         "rx_wire_bytes": report["traffic_totals"]["rx"]["wire_bytes"],
         "tx_wire_bytes": report["traffic_totals"]["tx"]["wire_bytes"],
+        "disconnect_to_reconnect_ns": recovery["disconnect_to_reconnect_ns"],
+        "disconnect_outstanding_age_ns": recovery["disconnect_outstanding_age_ns"],
         "reconnect_to_safe_voting_ns": recovery["reconnect_to_safe_voting_ns"],
         "reconnect_to_convergence_ns": recovery["reconnect_to_convergence_ns"],
         "safe_voting_outstanding_age_ns": recovery["safe_voting_outstanding_age_ns"],
