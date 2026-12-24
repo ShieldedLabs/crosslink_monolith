@@ -15,6 +15,7 @@ mod refinement_pilot_models;
 mod refinement_pilot_reference;
 mod refinement_pilot_replay;
 mod refinement_pilot_rounds;
+mod rotation;
 
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))

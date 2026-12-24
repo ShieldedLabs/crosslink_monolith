@@ -78,6 +78,7 @@ fn ordered_callback_replies_are_part_of_the_input() {
                 &[
                     model::Input::Proposal(
                         model::Proposal {
+                            header: 1,
                             value: 1,
                             prior: None,
                             justified: false,
@@ -155,6 +156,7 @@ fn incomplete_callback_evidence_is_not_a_pass() {
             m.step_recorded(
                 model::Input::Proposal(
                     model::Proposal {
+                        header: 1,
                         value: 1,
                         prior: None,
                         justified: false

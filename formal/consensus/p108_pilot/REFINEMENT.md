@@ -42,13 +42,18 @@ checking runtime scheduling or timer duration. Round entry is similarly an expli
 One receive call can run the protocol driver twice, while a validity reply runs it once.
 The callback adapter preserves both reactions and every reply in order. Missing or surplus
 replies reject the evidence; speculative reference evaluation is not a claim that a failed
-real engine call rolls back its effects. Duplicate exact headers preserve completed validity;
-a different value or prior round is a distinct abstract proposal.
+real engine call rolls back its effects. Duplicate exact signed headers preserve completed
+validity; another signed header, even with the same value and prior round, needs its own answer.
+The header identity is an equality token supplied by the adapter, not a signature verifier.
+The deterministic Ed25519 adapter exercises exact retransmission; it does not yet produce two
+valid distinct signatures over identical header content.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
 The trace-transparency fixture separately compares full encoded frames and state snapshots.
-It does not establish that every wire byte refines an abstract protocol effect.
+Every frame is decoded and re-encoded, and the decision callback checks its proposal body,
+height, round, value and distinct precommit votes. It does not establish that every wire byte
+refines an abstract protocol effect.
 
 ## Intermediate effects and crashes
 
@@ -78,6 +83,9 @@ The observer checks a successful intent flush before signing and an installed ex
 vote before sending. Failed writes may retain old bytes or apply the complete replacement
 before reporting error. Both outcomes halt the engine. Restart must use precisely the
 surviving installed image; it can finish the same intent, never choose another vote.
+The abstract effect machine now treats a returned signature as process-local evidence.
+If a crash leaves only an unsigned intent, a later signed-image installation requires a
+new observed signing call. A signed image already durable at restart remains valid.
 
 The observer also checks that a retained certified value cannot be lost or changed at the
 same round. A later valid value can advance while an earlier lock and a nil vote remain.
@@ -99,13 +107,19 @@ against the existing reviewed `Signing.tla::SignOnce` condition, with an indepen
 signature count so a missing event cannot produce a positive result.
 
 The transparency fixture uses public synthetic input and fixed Ed25519 fixture keys through the
-current hot-key API, in all three emission modes.
+current hot-key API, in all three emission modes. Two probe-off processes must produce identical
+bytes, and a probe-on process must match them.
 It records canonical
 working images and all non-key engine fields after each input, actual installed images,
 wire sends, decisions, acquisition/retry requests and host queries. The exhaustive field
 pattern requires review when an engine field is added. Receive-refusal flags are included; the
 secret-bearing key/watch object is excluded. Key rotation, changing refusal policy and
 co-signature behavior are separate obligations. Dirty/publication/poison flags are included; physical cache internals are excluded.
+The choice probe's lock and decision rows satisfy Rules 7 and 12 in TLC. Its decision heights
+match actual callbacks; choice and signing probe counts match the observed backend, host and
+signer effects. Each published probe's phase and signature digest match an independently
+observed wire send. Deleting one decision, completed-signature or publication probe is rejected.
+These checks establish completeness only for this fixed input script, not arbitrary execution paths.
 Equality with tracing on/off is evidence for this fixture, not an overhead measurement or
 universal transparency proof. A production replay must still avoid retaining private keys
 and supply a deterministic signer seam; that refactor is outside this pilot.

@@ -17,6 +17,8 @@ pub struct Certified {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Proposal {
+    /// Equality token for the complete signed header, including its signature.
+    pub header: u8,
     pub value: Value,
     pub prior: Option<u64>,
     pub justified: bool,
@@ -155,9 +157,12 @@ impl State {
                 if p.prior.is_some_and(|r| r >= self.round) {
                     return Err("proposal prior is not earlier");
                 }
-                let exact = self
-                    .proposal
-                    .is_some_and(|old| old.value == p.value && old.prior == p.prior);
+                if self.proposal.is_some_and(|old| {
+                    old.header == p.header && (old.value != p.value || old.prior != p.prior)
+                }) {
+                    return Err("same signed header changed its content");
+                }
+                let exact = self.proposal.is_some_and(|old| old.header == p.header);
                 let justified =
                     p.justified || (exact && self.proposal.is_some_and(|old| old.justified));
                 self.proposal = Some(Proposal { justified, ..p });

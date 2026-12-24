@@ -4214,7 +4214,15 @@ For a fixed roster of N validators, every validator has a proposer turn within a
 consecutive rounds. Separately, under explicit availability and overlap assumptions,
 eventually an honest available proposer gets a sufficiently long shared round."""
 source = "tenderlink/PROOF.md"
-limitation = "Agreed obligations; rotation and conditional shared-round progress need separate evidence."
+limitation = """Fixed-roster rotation has bounded TLA and Rust arithmetic checks. This is not
+a proof of overlapping honest rounds, proposer availability or consensus termination."""
+
+[candidate.artifacts]
+"Rotation rule" = "formal/consensus/spec/Choices.tla"
+"Bounded rotation model" = "formal/consensus/rotation/Rotation.tla"
+"Rotation model check" = "formal/consensus/rotation/check.py"
+"Production proposer" = "tenderlink/src/engine.rs"
+"Rust rotation test" = "tenderlink/src/engine/tests/rotation.rs"
 
 [[candidate]]
 id = "P-084"
@@ -4361,11 +4369,17 @@ recovery or synchronization. Use bounded parallel downloads, diverse sources and
 with ordered verification before committing. Overlap live and historical synchronization
 within bounds, deduplicate their inputs and explicitly request missing ranges."""
 limitation = """
-Agreed requirements pending implementation and verification. Persisted trusted-import
-provenance and independently verified snapshots remain bookmarked. Public recovery data
-cannot reconstruct private signing history."""
-prerequisites = ["P-088", "P-089", "SYNC-S001"]
+The moving-tip model checks the arithmetic implication of bounded arrivals and guaranteed
+strictly faster prefix verification; neither premise has been established for the node.
+Persisted trusted-import provenance and independently verified snapshots remain bookmarked.
+Public recovery data cannot reconstruct private signing history."""
+prerequisites = ["P-088", "P-089", "P-091", "SYNC-S001"]
 review_with = ["P-067", "P-107", "FC-S011"]
+
+[candidate.artifacts]
+"Fixed-round catch-up model" = "formal/consensus/catchup/Pull.tla"
+"Moving-tip capacity lemma" = "formal/consensus/moving_target/MovingTarget.tla"
+"Capacity check and negative controls" = "formal/consensus/moving_target/check_moving_target.py"
 
 [[candidate.obligations]]
 id = "P-099"
@@ -4385,8 +4399,14 @@ origin = "Codex proposal"
 requirement = """
 For peer service, Guided delivery, validation and sync, state separately when eligible work
 eventually gets a turn and when there is a finite bound on waiting."""
-limitation = "Bounded fairness, including intermittent eligibility, remains bookmarked."
+limitation = """
+A Rust test covers round-robin peer/class service with a saturated fixed peer set and one
+processing turn per tick. General bounded fairness under churn, cache completions,
+intermittent eligibility, admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
+
+[candidate.artifacts]
+"Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
 
 [[candidate.obligations]]
 id = "P-106"
@@ -4621,7 +4641,14 @@ Given identical initial state and ordered inputs, including time, external repli
 persistence outcomes and randomness, reach identical consensus state and emit identical
 ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
 without a live network, private keys or secrets."""
-limitation = "Agreed replay requirement; a complete production replay facility is not established."
+limitation = """A fixed real-engine component script now compares two probe-off runs with a
+probe-on run, including exact canonical images and wire bytes. It is not a production-runtime
+replay facility and does not cover arbitrary external replies, failures or private-key isolation."""
+
+[candidate.artifacts]
+"Fixed component replay" = "tenderlink/src/engine/tests/refinement_pilot_replay.rs"
+"Replay checker" = "formal/consensus/p108_pilot/check_replay.py"
+"Scope and premises" = "formal/consensus/p108_pilot/REFINEMENT.md"
 
 [[candidate]]
 id = "P-108"
@@ -4635,6 +4662,17 @@ intermediate safety, crashes, effects and successor state. Build executable refe
 models incrementally toward a complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
+limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
+differential checks for selected calls and crash cuts. Header identity is explicit. General
+admission, all effects and decisions, arbitrary rosters and runtime scheduling remain open;
+the candidate still needs human fidelity review."""
+
+[candidate.artifacts]
+"Voting candidate" = "formal/consensus/p108_pilot/spec.rs"
+"Pending-effect automaton" = "formal/consensus/p108_pilot/effects.rs"
+"Differential tests" = "tenderlink/src/engine/tests/refinement_pilot_rounds.rs"
+"Crash-cut tests" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
+"Refinement notes" = "formal/consensus/p108_pilot/REFINEMENT.md"
 
 [[candidate]]
 id = "P-109"
@@ -4671,6 +4709,12 @@ scenario coverage to prevent vacuous success. Mark evidence stale after relevant
 to specs, assumptions, code, probes, tests, checker or dependencies."""
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
 limitation = "Agreed evidence requirements; existing checks provide partial coverage, not complete trace fidelity."
+
+[candidate.artifacts]
+"Replay and probe checker" = "formal/consensus/p108_pilot/check_replay.py"
+"Production choice projector" = "formal/consensus/choices/replay.py"
+"Capture fixture" = "tenderlink/src/engine/tests/refinement_pilot_replay.rs"
+"Probe source" = "tenderlink/src/engine/observe.rs"
 
 [[candidate]]
 id = "P-115"

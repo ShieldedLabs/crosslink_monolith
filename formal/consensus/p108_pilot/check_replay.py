@@ -18,7 +18,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TENDERLINK = ROOT / "tenderlink"
 sys.path.insert(0, str(HERE.parent))
-from checks import cargo
+sys.path.insert(0, str(HERE.parent / "choices"))
+from checks import cargo, expect
+from replay import check as check_choice, project as project_choices
+from check_signer_trace import parse as parse_signatures
 
 TEST = "engine::tests::refinement_pilot_replay::canonical_replay_capture_is_independent_of_tracing"
 # Pin the active engine, fixture, probes and locked build inputs for this capture.
@@ -28,10 +31,15 @@ SOURCES = sorted({
     "tenderlink/Cargo.lock", "zebra-crosslink/network-trace/Cargo.toml",
     "formal/consensus/checks.py", "formal/tools/verify.py",
     "formal/consensus/p108_pilot/check_replay.py",
+    "formal/consensus/p108_pilot/check_signer_trace.py",
+    "formal/consensus/choices/replay.py", "formal/consensus/choices/ChoiceReplay.tla",
+    "formal/consensus/choices/TL7Replay.cfg", "formal/consensus/choices/TL12Replay.cfg",
+    "formal/consensus/spec/Choices.tla", "formal/consensus/spec/Voting.tla",
     *[str(p.relative_to(ROOT)) for folder in
       (ROOT / "tenderlink/src/engine", ROOT / "zebra-crosslink/network-trace/src")
       for p in folder.rglob("*.rs")],
     *[str(p.relative_to(ROOT)) for p in HERE.glob("*.rs")],
+    *[str(p.relative_to(ROOT)) for p in HERE.glob("*.py")],
 })
 
 
@@ -39,11 +47,12 @@ SOURCES = sorted({
 def coverage(data):
     """Check independent non-vacuity/completeness counts for this fixed script.
 
-    Payloads are opaque for byte comparison except mode and store-state flags.
-    This is not a decoder or semantic validator for wire/storage images.
+    State and wire payloads remain opaque here; the Rust fixture round-trips
+    every encoded frame. The independent choice replay checks decisions.
     """
     counts, modes = Counter(), Counter()
-    known = {0, 0x10, 0x20, 0x21, 0x30, 0x40, 0x41, 0x42,
+    rows, decisions, permits, publications = [], [], [], []
+    known = {0, 0x10, 0x20, 0x21, 0x30, 0x31, 0x40, 0x41, 0x42,
              0x50, 0x60, 0x61, 0x62, 0x63, 0x64}
     at = 0
     while at < len(data):
@@ -56,6 +65,7 @@ def coverage(data):
             raise ValueError("unknown or incomplete capture record")
         payload = data[at:at + size]
         at += size
+        rows.append((kind, payload))
         if not counts and (kind != 0 or payload != b"P108 component replay v4: three emission modes"):
             raise ValueError("missing capture version")
         counts[kind] += 1
@@ -65,15 +75,96 @@ def coverage(data):
             modes[payload[0]] += 1
         if kind == 0x64 and (len(payload) != 4 or any(b not in (0, 1) for b in payload)):
             raise ValueError("malformed store-state flags")
+        if kind == 0x20:
+            if len(payload) != 1 or payload[0] > 2:
+                raise ValueError("malformed signer permit")
+            permits.append(payload[0])
+        if kind == 0x21 and payload:
+            raise ValueError("malformed signer completion")
+        if kind == 0x31:
+            if len(payload) != 33 or payload[0] not in (1, 2):
+                raise ValueError("malformed published signature")
+            publications.append(("V" if payload[0] == 1 else "C", payload[1:].hex()))
+        if kind == 0x50:
+            if len(payload) <= 8:
+                raise ValueError("incomplete decision callback")
+            decisions.append(int.from_bytes(payload[:8], "little"))
     # Fixed-script contract: ten snapshots and eight vote rows per snapshot.
     # These counts intentionally require review when the fixture's effects change.
     snapshots = sum(modes.values())
     expected = {0: 1, 0x10: 27, 0x20: 9, 0x21: 9, 0x30: 12, 0x42: 3,
-                0x50: 3, 0x60: 30, 0x61: 30, 0x62: 240, 0x63: 3, 0x64: 30}
+                0x31: 9, 0x50: 3, 0x60: 30, 0x61: 30, 0x62: 240, 0x63: 3, 0x64: 30}
     if dict(modes) != {0: 10, 1: 10, 2: 10} or dict(counts) != expected:
         raise ValueError("incomplete or unexpected fixed-script capture coverage")
+    if permits != [0, 1, 2] * 3 or decisions != [4] * 3:
+        raise ValueError("wrong signer or decision callback sequence")
+    for i, (kind, _) in enumerate(rows):
+        if kind == 0x20 and (i + 1 == len(rows) or rows[i + 1][0] != 0x21):
+            raise ValueError("signer call lacks immediate completion")
+        if kind == 0x60:
+            group = [row[0] for row in rows[i:i + 11]]
+            if group != [0x60, 0x64, 0x61, *([0x62] * 8)]:
+                raise ValueError("incomplete or reordered state snapshot")
     return dict(snapshots=snapshots, modes=dict(modes),
-                records={hex(k): v for k, v in sorted(counts.items())})
+                records={hex(k): v for k, v in sorted(counts.items())},
+                decision_heights=decisions, signer_kinds=permits,
+                published_signatures=publications)
+
+
+def trace_correspondence(choice, signing, capture):
+    """Require actual probe rows to match independent callback and signature counts."""
+    observed = project_choices(choice)
+    if {rule: len(rows) for rule, rows in observed.items()} != {3: 3, 7: 3, 12: 3}:
+        raise ValueError("incomplete voting, lock or decision probe coverage")
+    details = coverage(capture)
+    if [row["height"] for row in observed[12]] != details["decision_heights"]:
+        raise ValueError("decision probes disagree with actual callback heights")
+    signatures = parse_signatures(signing, expected=6)
+    if [row["vote"]["phase"] for row in signatures] != ["V", "C"] * 3:
+        raise ValueError("signing probe order differs from actual permit sequence")
+    if [kind for kind in details["signer_kinds"] if kind != 0] != [1, 2] * 3:
+        raise ValueError("actual permits differ from signing probes")
+    choice_counts = Counter(line.split()[0] for line in choice.splitlines()[1:])
+    signing_counts = Counter(line.split()[0] for line in signing.splitlines()[1:])
+    if choice_counts != {"Change": 18, "Signed": 9, "Host": 3, "Decide": 3}:
+        raise ValueError("choice probes do not cover every fixed-script transition")
+    if signing_counts != {"Persist": 27, "Publish": 9, "Call": 6, "Signed": 6}:
+        raise ValueError("signing probes do not cover the actual backend and signer effects")
+    published = []
+    for line in signing.splitlines()[1:]:
+        if not line.startswith("Publish "):
+            continue
+        token, digest = line.removeprefix("Publish ").rsplit(":", 1)
+        fields = token.split(":")
+        if len(fields) != 5 or fields[2] not in ("V", "C") or len(digest) != 64:
+            raise ValueError("malformed publish probe")
+        published.append((fields[2], digest))
+    if published != details["published_signatures"]:
+        raise ValueError("published signature probes differ from actual wire sends")
+    for rule in (7, 12):
+        expect(check_choice(rule, observed[rule]), f"P108 Rule {rule} replay", states=3)
+    return dict(choice_rows={str(rule): len(rows) for rule, rows in observed.items()},
+                signed_votes=len(signatures), decisions=len(observed[12]))
+
+
+def without_last(text, prefix):
+    lines = text.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if not matches:
+        raise ValueError(f"no {prefix.strip()} probe to mutate")
+    del lines[matches[-1]]
+    return "".join(lines)
+
+
+def tamper_last_publication(text):
+    lines = text.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if line.startswith("Publish ")]
+    if not matches:
+        raise ValueError("no publication probe to mutate")
+    i = matches[-1]
+    head, digest = lines[i].rstrip("\n").rsplit(":", 1)
+    lines[i] = f"{head}:{'0' if digest[0] != '0' else '1'}{digest[1:]}\n"
+    return "".join(lines)
 
 
 def fingerprints():
@@ -105,8 +196,8 @@ def run(output):
         raise ValueError("could not identify exactly one Tenderlink test executable")
     binary, = executables
     captures = []
-    for enabled in (False, True):
-        name = "tracing-on" if enabled else "tracing-off"
+    for name, enabled in (("tracing-off", False), ("tracing-off-repeat", False),
+                          ("tracing-on", True)):
         child_env = dict(env, P108_CAPTURE=str(output / f"{name}.bin"))
         if enabled:
             child_env.update(CHOICE_TRACE=str(output / "choice.trace"),
@@ -119,14 +210,32 @@ def run(output):
             raise ValueError(f"{name} did not execute and pass exactly once")
         captures.append((output / f"{name}.bin").read_bytes())
         coverage(captures[-1])
-    if not captures[0] or captures[0] != captures[1]:
-        raise ValueError("tracing changed the captured state or ordered effects")
+    if not captures[0] or captures[0] != captures[1] or captures[0] != captures[2]:
+        raise ValueError("replay or tracing changed the captured state or ordered effects")
     for trace in ("choice.trace", "signing.trace"):
         if not (output / trace).is_file() or not (output / trace).stat().st_size:
             raise ValueError(f"missing enabled production trace: {trace}")
+    choice = (output / "choice.trace").read_text()
+    signing = (output / "signing.trace").read_text()
+    correspondence = trace_correspondence(choice, signing, captures[2])
+    for label, altered_choice, altered_signing in (
+        ("missing decision probe", without_last(choice, "Decide "), signing),
+        ("missing signed-vote probe", choice, without_last(signing, "Signed ")),
+        ("missing publication probe", choice, without_last(signing, "Publish ")),
+        ("altered publication digest", choice, tamper_last_publication(signing)),
+    ):
+        try:
+            trace_correspondence(altered_choice, altered_signing, captures[2])
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"negative control passed: {label}")
     if fingerprints() != before:
         raise ValueError("source changed during replay; evidence is inconclusive")
     summary = dict(equal=True, coverage=coverage(captures[0]), canonical_bytes=len(captures[0]),
+                   trace_correspondence=correspondence,
+                   mutation_controls=["missing decision probe", "missing signed-vote probe",
+                                      "missing publication probe", "altered publication digest"],
                    capture_sha256=hashlib.sha256(captures[0]).hexdigest(),
                    source_sha256=before, scope="fixed component script, not production runtime replay",
                    requested_toolchain=env.get("RUSTUP_TOOLCHAIN"),

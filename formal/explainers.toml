@@ -600,10 +600,13 @@ The existing fixed-target catch-up check covers just one part of that argument."
 next = "P-084"
 explanation = """
 For a fixed roster of N validators, check every sliding window of N consecutive
-rounds: each validator must get a proposer turn. This is deterministic rotation.
+rounds: each validator must get a proposer turn. The rule adds the height and
+round, then takes the remainder after division by N. Adding 0, 1, ..., N-1
+visits each remainder once. The bounded TLA model checks roster sizes 1–8;
+the Rust test checks sizes 1–16, including heights and rounds near u64's limit.
 Then ask a different question: does an honest available proposer get a round in
-which enough honest weight stays together long enough? Rotation alone does not
-establish that shared-round condition."""
+which enough honest weight stays together long enough? The rotation check does
+not establish that shared-round condition."""
 
 [P-084]
 next = "P-085"
@@ -844,7 +847,21 @@ Voting readiness is specific to a height and round. It requires coherent verifie
 decisions, the correct roster and stakes, private signing records and locks, the
 required bodies and evidence, and no applicable stop. Check these conditions
 independently of a general sync flag. Persisted trusted-import provenance and
-independently verified snapshots remain bookmarked."""
+independently verified snapshots remain bookmarked.
+
+The bounded moving-tip model checks that a gap shrinks when each epoch supplies
+strictly more verified decisions than can arrive. Equal-rate and slower-service
+negative controls fail. The fixed-round pull model checks a different condition.
+Neither model shows that the production receiver guarantees that service rate,
+body and evidence availability, or a gapless live/historical handover."""
+python = '''
+# An abstract epoch, not a measured node guarantee.
+tip += arrivals                 # arrivals <= A
+verified = min(tip, verified + S)
+gap = tip - verified
+# If every epoch really supplies S > A verified decisions, a positive gap
+# shrinks by at least S - A until it reaches zero, even while tip advances.
+'''
 
 [P-091]
 next = "P-106"
@@ -853,8 +870,11 @@ Eventual fairness says a continuously eligible job gets a turn. Bounded fairness
 also says how long it may wait, measured in admissions or time. Look for a peer,
 source, validator request or sync job that remains ready while others keep winning.
 A bound on turns becomes a clock bound only when each turn has a time bound.
-Bounded fairness, including jobs that are only intermittently eligible, remains
-bookmarked."""
+The Tenderlink runtime's saturation test shows peer and control/body turns
+alternating under a fixed two-peer backlog and one processing turn per tick;
+timers keep advancing. It does not cover churn, cached completions, jobs that
+are only intermittently eligible, or an end-to-end wait bound. Those cases
+remain open."""
 
 [P-106]
 next = "NET-L001"
@@ -1020,9 +1040,11 @@ explanation = """
 Replay identical initial state and ordered inputs twice, including frames, time,
 host replies, persistence outcomes and randomness. Compare consensus state and
 ordered effects after every step, with canonical bytes compared exactly. Ending
-at the same tip would miss an extra vote signed on the way. Production replay
-should be opt-in, disconnected from the live network and free of private keys or
-secrets. That complete replay facility is an agreed requirement, not a checked result."""
+at the same tip would miss an extra vote signed on the way. A fixed Tenderlink
+component script now matches byte for byte in two probe-off runs and a probe-on
+run, and round-trips each encoded frame. It covers one synthetic-key scenario.
+Production replay should be opt-in, disconnected from the live network and free
+of private keys or secrets. That complete facility remains open."""
 python = '''
 def replay(state, inputs, step):
     for event in inputs:
@@ -1038,7 +1060,11 @@ lock and precommit together. Rust may take several steps to implement that abstr
 step. Check intermediate safety, crash points, actual effects and the final state,
 so a correct endpoint cannot hide an unsafe intermediate action. Extend executable
 reference models one transition at a time toward the full specification. The
-separate time-boxed exploration is not authorized to start by this design review."""
+candidate voting reference and pending-effect automaton now check selected
+real-engine transitions, installed signing intents and restart images. The
+reference treats an exact signed header as an identity of its own: a host's
+validity answer for one header cannot silently carry to another header with
+the same value. Full admission and decision refinement remains open."""
 
 [P-109]
 next = "P-110"
@@ -1062,7 +1088,11 @@ the evidence incomplete: report inconclusive rather than a pass or a proven
 violation. Require collective scenario coverage so empty or irrelevant traces
 cannot satisfy every check. Mark evidence stale when relevant specs, assumptions,
 code, probes, tests, checker or dependencies change. Existing checks only partially
-cover these agreed requirements."""
+cover these agreed requirements. The fixed replay now matches choice and signing
+probe counts against independently captured callbacks and backend writes; TLC
+checks its lock and decision rows. Published probe signature digests and phases
+match the actual wire sends. Dropping one decision, signed-vote or publication
+probe causes a failure. This is evidence for one script, not all production paths."""
 
 [P-115]
 next = "P-116"

@@ -10,7 +10,7 @@ TLA+ rules remain authoritative. No general refinement, agreement or liveness pr
 | `effects.rs` | Pending authorization, installed image, signing, publication and restart rules |
 | `REFINEMENT.md` | Mapping to Rust, premises and remaining gaps |
 | `model_tests.rs`, `check_models.py` | Standalone rule checks and intentional rule mutations |
-| `check_replay.py` | Compare a fixed real-engine script with production probes on and off |
+| `check_replay.py` | Compare repeat, probe-off and probe-on runs; replay lock and decision probes |
 | `check_signer_trace.py` | Replay independently counted completed signatures against `SignOnce` |
 | `test_signer_trace.py` | Reject incomplete or malformed controlled-signer evidence |
 
@@ -40,7 +40,10 @@ it must not become a protocol requirement merely because the current engine emit
 ## Coverage
 
 - Four weighted seats, one height, two abstract values and earlier locks; selected sequences
-  span rounds 0–2. Observer behavior and ordered host approval replies are explicit.
+  span rounds 0–2. Observer behavior and ordered host approval replies are explicit. The
+  candidate distinguishes exact signed headers; the current Ed25519 production matrix tests
+  exact retransmission, while distinct signed headers with identical content remain a separate
+  correspondence case.
 - Differential matrices vary positive weights, strict quorum boundaries, delivery order,
   validity, deadlines and host participation. Large-weight cases approach the engine's
   configured `u64` arithmetic boundary; the reference sums with `u128`.
@@ -53,9 +56,12 @@ it must not become a protocol requirement merely because the current engine emit
   barriers and outputs. Missing callback replies or trace records are inconclusive.
 - A deterministic component script compares canonical working images and every non-key
   engine field after each public input, the store's pending-write/error flags, installed images,
-  complete wire frames, signing
-  callbacks and host queries with tracing enabled and disabled in all three emission modes.
-  Explicit completeness counts reject missing snapshots/effects. The cache representation
+  complete wire frames, signing callbacks and host queries in two probe-off processes and one
+  probe-on process, in all three emission modes. Every encoded frame decodes and re-encodes to
+  the same bytes. The choice probe is projected to Rules 7 and 12; the signing probe is checked
+  against the actual permit count. Every Publish probe's phase and signature digest must match
+  an actual sent vote. Missing decision, signed-vote and publication probes are negative controls.
+  Explicit counts and order checks reject missing snapshots and effects. The cache representation
   is excluded. This is one fixture, not a production-runtime replay facility.
 
 The generic signer-error regression is separately kept in `signer_errors.rs`. It demonstrates
@@ -70,8 +76,8 @@ co-signature behavior and the secret-bearing key/watch object are outside this f
 
 ## Run
 
-Use Rust supporting edition 2024 and the repository's locked dependencies. The TLA+ trace
-check also requires Java and `tlc` on `PATH`; no live network or production keys are used.
+Use Rust supporting edition 2024 and the repository's locked dependencies. The replay now
+requires Java and `tlc` on `PATH`; no live network or production keys are used.
 Cargo dependencies must already be available for an offline run.
 
 ```sh
@@ -94,4 +100,4 @@ python3 -B formal/consensus/p108_pilot/check_signer_trace.py \
 ```
 
 Use a fresh trace path: production trace writers append. Runtime integration tests require
-localhost sockets. Keep this pilot local until its scope, rule mapping and API fix are reviewed.
+localhost sockets. The candidate needs fidelity review before it can become authoritative.

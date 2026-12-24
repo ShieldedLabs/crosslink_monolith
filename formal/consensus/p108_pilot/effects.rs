@@ -50,6 +50,9 @@ pub struct Machine {
     pub halted: bool,
     pub signs: usize,
     pub sends: usize,
+    /// A successful signing call whose result has not yet been installed.
+    /// This evidence is process-local and cannot survive a restart.
+    sign_ready: Option<Choice>,
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -66,6 +69,7 @@ impl Machine {
             halted: false,
             signs: 0,
             sends: 0,
+            sign_ready: None,
         }
     }
     pub fn advance(&mut self, event: &Event, legal: Option<Choice>) -> Result<(), &'static str> {
@@ -78,6 +82,7 @@ impl Machine {
         match event {
             Event::Failed => {
                 self.halted = true;
+                self.sign_ready = None;
                 return Ok(());
             }
             Event::Restart(image) => {
@@ -85,6 +90,7 @@ impl Machine {
                     return Err("restart changed installed state");
                 }
                 self.halted = false;
+                self.sign_ready = None;
                 return Ok(());
             }
             _ if self.halted => return Err("effect after failed operation"),
@@ -157,7 +163,9 @@ impl Machine {
                     if Some(own) != image.intent {
                         return Err("signed record differs from intent");
                     }
-                    if self.signs == 0 && self.durable.as_ref().and_then(|d| d.own) != Some(own) {
+                    if self.durable.as_ref().and_then(|d| d.own) != Some(own)
+                        && self.sign_ready != Some(own)
+                    {
                         return Err("signed record without signing call");
                     }
                 }
@@ -178,6 +186,9 @@ impl Machine {
                     }
                 }
                 self.durable = Some(image.clone());
+                if image.own.is_some() {
+                    self.sign_ready = None;
+                }
             }
             Event::Sign => {
                 let image = self
@@ -189,6 +200,7 @@ impl Machine {
                     return Err("signing unauthorized choice");
                 }
                 self.signs += 1;
+                self.sign_ready = Some(intent);
             }
             Event::Sent(choice) => {
                 let image = self

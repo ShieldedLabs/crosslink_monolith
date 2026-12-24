@@ -516,6 +516,7 @@ fn buffered_late_certificate_retains_earlier_lock_across_failed_writes() {
                 .step(
                     model::Input::Proposal(
                         model::Proposal {
+                            header: 2,
                             value: 2,
                             prior: None,
                             justified: false,

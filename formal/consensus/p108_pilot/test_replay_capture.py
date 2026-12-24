@@ -13,13 +13,15 @@ def rows():
     result = [(0, b"P108 component replay v4: three emission modes")]
     for mode in range(3):
         for _ in range(10):
-            result += [(0x60, b"image"), (0x61, bytes([mode, 1, 0, 0])),
-                       (0x64, bytes([1, 0, 0, 0]))]
+            result += [(0x60, b"image"), (0x64, bytes([1, 0, 0, 0])),
+                       (0x61, bytes([mode, 1, 0, 0]))]
             result += [(0x62, b"vote-row")] * 8
         result += [(0x10, b"installed")] * 9
-        result += [(0x63, b"final"), (0x50, b"decided"), (0x42, b"approval"),
+        result += [(0x63, b"final"), (0x50, (4).to_bytes(8, "little") + b"frame"), (0x42, b"approval"),
                    (0x30, b"frame")]
-        result += [(0x20, b"signer"), (0x21, b""), (0x30, b"frame")] * 3
+        for kind in (0, 1, 2):
+            result += [(0x20, bytes([kind])), (0x21, b""), (0x30, b"frame")]
+            result += [(0x31, bytes([1 if kind == 1 else 2]) + bytes(32))]
     return result
 
 
@@ -28,7 +30,7 @@ class Completeness(unittest.TestCase):
         self.assertEqual(coverage(encode(rows()))["snapshots"], 30)
 
     def test_missing_record(self):
-        for kind in [0, 0x10, 0x20, 0x21, 0x30, 0x42, 0x50, 0x60, 0x61, 0x62, 0x63, 0x64]:
+        for kind in [0, 0x10, 0x20, 0x21, 0x30, 0x31, 0x42, 0x50, 0x60, 0x61, 0x62, 0x63, 0x64]:
             with self.subTest(kind=hex(kind)):
                 damaged = rows()
                 del damaged[next(i for i, (k, _) in enumerate(damaged) if k == kind)]
@@ -55,6 +57,24 @@ class Completeness(unittest.TestCase):
         damaged = [(k, b"invalid" if k == 0x64 else p) for k, p in rows()]
         with self.assertRaises(ValueError):
             coverage(encode(damaged))
+
+    def test_reordered_snapshot_or_signing_boundary(self):
+        for first, second in ((0x64, 0x61), (0x20, 0x21)):
+            damaged = rows()
+            i = next(i for i, (kind, _) in enumerate(damaged) if kind == first)
+            self.assertEqual(damaged[i + 1][0], second)
+            damaged[i], damaged[i + 1] = damaged[i + 1], damaged[i]
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                coverage(encode(damaged))
+
+    def test_wrong_decision_height_or_signer_kind(self):
+        for kind, payload in ((0x50, (5).to_bytes(8, "little") + b"frame"),
+                              (0x20, bytes([3])), (0x31, bytes([3]) + bytes(32))):
+            damaged = rows()
+            i = next(i for i, (tag, _) in enumerate(damaged) if tag == kind)
+            damaged[i] = (kind, payload)
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                coverage(encode(damaged))
 
 
 if __name__ == "__main__":

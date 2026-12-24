@@ -191,6 +191,7 @@ fn refinement_two_round_locks_and_effects() {
                             &mut out,
                             model::Input::Proposal(
                                 model::Proposal {
+                                    header: 1,
                                     value: 1,
                                     prior: None,
                                     justified: false,
@@ -231,6 +232,7 @@ fn refinement_two_round_locks_and_effects() {
                             &mut out,
                             model::Input::Proposal(
                                 model::Proposal {
+                                    header: next_value,
                                     value: next_value,
                                     prior: None,
                                     justified: false,
@@ -296,6 +298,7 @@ fn refinement_two_round_locks_and_effects() {
                                 &mut out,
                                 model::Input::Proposal(
                                     model::Proposal {
+                                        header: 2,
                                         value: 2,
                                         prior: Some(1),
                                         justified: true,
@@ -339,6 +342,7 @@ fn duplicate_header_preserves_final_validity() {
         let mut out = Output { allowed: true, out };
         let mut m = model::State::new(0, None, None);
         let p = model::Proposal {
+            header: 1,
             value: 1,
             prior: None,
             justified: false,

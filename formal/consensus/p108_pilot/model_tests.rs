@@ -48,6 +48,7 @@ fn canonical_two_value_reference_safety() {
                     for validity in [None, Some(false), Some(true)] {
                         inputs.push(Input::Proposal(
                             Proposal {
+                                header: value,
                                 value,
                                 prior: None,
                                 justified: false,
@@ -59,6 +60,7 @@ fn canonical_two_value_reference_safety() {
                         for justified in [false, true] {
                             inputs.push(Input::Proposal(
                                 Proposal {
+                                    header: value,
                                     value,
                                     prior: Some(prior),
                                     justified,
@@ -304,6 +306,17 @@ mod pending_effect_controls {
                 vec![
                     Event::Installed(intent.clone()),
                     Event::Sign,
+                    Event::Failed,
+                    Event::Restart(Some(intent.clone())),
+                    Event::Installed(signed.clone()),
+                ],
+                Some(vote),
+                "signed record without signing call",
+            ),
+            (
+                vec![
+                    Event::Installed(intent.clone()),
+                    Event::Sign,
                     Event::Installed(Image {
                         own: Some(Choice {
                             value: None,
@@ -520,6 +533,7 @@ fn ordered_replies_are_inputs_and_round_entry_preserves_history() {
     let original = m.clone();
     let proposal = Input::Proposal(
         Proposal {
+            header: 1,
             value: 1,
             prior: None,
             justified: false,
@@ -588,6 +602,7 @@ fn late_polka_retains_nil_vote_and_earlier_lock() {
     m.step(
         Input::Proposal(
             Proposal {
+                header: 2,
                 value: 2,
                 prior: None,
                 justified: false,
@@ -623,4 +638,65 @@ fn late_polka_retains_nil_vote_and_earlier_lock() {
     assert_eq!(m.valid, Some(b), "late polka was not retained");
     assert_eq!(m.lock, Some(a));
     assert_eq!(m.precommit, Some(None));
+}
+
+#[test]
+fn completed_validity_belongs_to_the_exact_signed_header() {
+    let weights = [1; 4];
+    let mut state = State::new(0, None, None);
+    let header = Proposal {
+        header: 1,
+        value: 1,
+        prior: None,
+        justified: false,
+    };
+    state
+        .step(Input::Proposal(header, Some(true)), weights, None, true)
+        .unwrap();
+    assert_eq!(state.validity, Some(true));
+    state
+        .step(Input::Proposal(header, None), weights, None, true)
+        .unwrap();
+    assert_eq!(
+        state.validity,
+        Some(true),
+        "exact retransmission lost completed validity"
+    );
+
+    state
+        .step(
+            Input::Proposal(
+                Proposal {
+                    header: 2,
+                    ..header
+                },
+                None,
+            ),
+            weights,
+            None,
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        state.validity, None,
+        "another signed header reused the old answer"
+    );
+    let before = state.clone();
+    assert_eq!(
+        state.step(
+            Input::Proposal(
+                Proposal {
+                    header: 2,
+                    value: 2,
+                    ..header
+                },
+                None
+            ),
+            weights,
+            None,
+            true
+        ),
+        Err("same signed header changed its content")
+    );
+    assert_eq!(state, before, "invalid input changed the candidate state");
 }

@@ -1,4 +1,4 @@
-"""Check the standalone executable rules and five intentional rule mutations.
+"""Check the standalone executable rules and six intentional rule mutations.
 
 No node, Cargo dependencies, keys, network or TLA+ installation is needed.
 A mutant must compile and then fail the named semantic assertion.
@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 SAFETY = "canonical_two_value_reference_safety"
 REPLIES = "ordered_replies_are_inputs_and_round_entry_preserves_history"
 LATE = "late_polka_retains_nil_vote_and_earlier_lock"
+HEADER = "completed_validity_belongs_to_the_exact_signed_header"
 MUTANTS = (
     ("non-strict-quorum", "3 * weight > 2 * total", "3 * weight >= 2 * total",
      SAFETY, "certification without quorum"),
@@ -27,6 +28,9 @@ MUTANTS = (
      REPLIES, "missing reply must be inconclusive"),
     ("lost-late-polka", "matches!(self.phase, Phase::Prevote | Phase::Precommit)",
      "self.phase == Phase::Prevote", LATE, "late polka was not retained"),
+    ("value-instead-of-header", "old.header == p.header",
+     "old.value == p.value && old.prior == p.prior", HEADER,
+     "another signed header reused the old answer"),
 )
 
 
@@ -64,7 +68,7 @@ def run(output):
             result[name] = "expected semantic fault detected"
         else:
             counts = re.search(r"(\d+) states, (\d+) transitions, (\d+) rejected inputs; closed graph", check.stdout)
-            if (check.returncode or "8 passed; 0 failed;" not in check.stdout or not counts
+            if (check.returncode or "9 passed; 0 failed;" not in check.stdout or not counts
                     or any(int(v) <= 0 for v in counts.groups())):
                 raise ValueError(f"reference check failed or lacked coverage; see {folder / 'check.log'}")
             result[name] = dict(states=int(counts[1]), transitions=int(counts[2]), rejected=int(counts[3]))

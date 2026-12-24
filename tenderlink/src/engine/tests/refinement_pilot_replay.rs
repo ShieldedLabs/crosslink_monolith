@@ -46,15 +46,16 @@ struct Output {
     decisions: usize,
 }
 fn encoded(frame: Frame<'_>) -> Vec<u8> {
-    wire::encode_frame(
-        frame,
-        None,
-        wire::Limits {
-            max_members: 4,
-            max_body: 1024,
-        },
-    )
-    .unwrap()
+    let limits = wire::Limits {
+        max_members: 4,
+        max_body: 1024,
+    };
+    let bytes = wire::encode_frame(frame, None, limits).unwrap();
+    let decoded = wire::decode_frame(&bytes, limits).unwrap();
+    decoded.with_frame(|round_trip| {
+        assert_eq!(wire::encode_frame(round_trip, None, limits).unwrap(), bytes);
+    });
+    bytes
 }
 impl Sink for Output {
     fn with_signing_permit<T>(
@@ -71,6 +72,14 @@ impl Sink for Output {
         Ok(signed)
     }
     fn send(&mut self, target: Target, frame: Frame<'_>) {
+        // Observe the actual published signature independently of the trace
+        // probe. The replay checker compares its phase and exact digest with
+        // every production Publish record, including retransmissions.
+        if let Some(vote) = frame.outer.filter(|v| v.content.kind != VoteKind::Enter) {
+            let mut signature = vec![u8::try_from(vote.content.kind.index()).unwrap()];
+            signature.extend_from_slice(blake3::hash(vote.signature.as_bytes()).as_bytes());
+            self.capture.record(0x31, &signature);
+        }
         let mut bytes = match target {
             Target::All => vec![0],
             Target::Peer(i) => {
@@ -84,6 +93,26 @@ impl Sink for Output {
         self.sends += 1;
     }
     fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, certificate: Group<'_>) {
+        assert_eq!(height, proposal.header.content.height);
+        assert_eq!(proposal.header.content.id, body_id(proposal.body));
+        assert!(matches!(certificate.kind, CertKind::Decision { round, id }
+            if round == proposal.header.content.round && id == proposal.header.content.id));
+        let signers: std::collections::HashSet<_> = certificate
+            .votes
+            .iter()
+            .map(|vote| {
+                assert_eq!(vote.content.height, height);
+                assert_eq!(vote.content.round, proposal.header.content.round);
+                assert_eq!(vote.content.kind, VoteKind::Precommit);
+                assert_eq!(vote.content.id, Some(proposal.header.content.id));
+                vote.content.signer
+            })
+            .collect();
+        assert_eq!(signers.len(), certificate.votes.len());
+        assert!(
+            signers.len() >= 3,
+            "the four equal seats need three distinct precommits"
+        );
         let mut bytes = height.0.to_le_bytes().to_vec();
         bytes.extend_from_slice(&encoded(Frame {
             message: Message::Dec,

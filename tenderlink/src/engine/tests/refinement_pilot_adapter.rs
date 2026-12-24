@@ -39,6 +39,7 @@ impl State {
         let input = match input {
             Input::Proposal(valid) if self.core.proposal.is_none() => spec::Input::Proposal(
                 spec::Proposal {
+                    header: 1,
                     value: 1,
                     prior: None,
                     justified: false,
