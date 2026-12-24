@@ -3,12 +3,19 @@
 set -euo pipefail
 here=$(realpath "$(dirname "$0")")
 mode=stock
-if [[ ${1:-} == --leap ]]; then
-    mode=leap
+assembly=workspace
+target=NamedPrefix
+audit=FirstPassAudit
+while [[ ${1:-} == --* ]]; do
+    case "$1" in
+        --leap) mode=leap ;;
+        --signer) assembly=full_workspace; target=NamedWorkerHandoff; audit=NamedWorkerFinalAudit ;;
+        *) echo "Unknown option $1" >&2; exit 2 ;;
+    esac
     shift
-fi
+done
 if [[ $# != 2 || $2 != /* || $2 == *:* ]]; then
-    echo 'usage: bash check.sh [--leap] HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY' >&2
+    echo 'usage: bash check.sh [--leap] [--signer] HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY' >&2
     exit 2
 fi
 old=$(realpath "$1")
@@ -26,9 +33,40 @@ ulimit -c 0
 
 python3 "$here/../extract.py" "$work/extraction" | tee "$work/extraction.log"
 python3 "$here/check_sources.py" "$work/source-check" "$old" | tee "$work/source-check.log"
-python3 "$old/pq-fat-pointer/verification/compact/v5/workspace.py" "$work/historical"
+python3 "$old/pq-fat-pointer/verification/compact/v5/$assembly.py" "$work/historical"
 python3 "$here/../assemble.py" "$work/formal"
-python3 "$here/relocate.py" "$work/formal" "$work/historical"
+extra=()
+if [[ $assembly == full_workspace ]]; then
+    signer=$(realpath "$here/../signer")
+    mkdir "$work/signer-extraction"
+    python3 "$signer/extract.py" "$old/pq-fat-pointer" "$work/signer-extraction" |
+        tee "$work/signer-extraction.log"
+    cp "$work/signer-extraction/NamedWorker.lean" "$work/historical/"
+    cp "$signer"/{NamedWorkerFlow,NamedWorkerPlan,NamedWorkerName,NamedWorkerRel,NamedWorkerReference}.lean         "$work/historical/"
+    extra+=(NamedWorkerReference Lookup.Batch LinksProof.Run LinksOuter.Handoff)
+    cp "$here"/{NamedWorkerBridge,NamedWorkerBatch,NamedWorkerEvaluate,NamedWorkerLink,NamedWorkerHandoff,NamedWorkerFinalAudit}.lean "$work/formal/"
+    cat >>"$work/formal/lakefile.toml" <<'CONFIG'
+
+[[lean_lib]]
+name = "NamedWorkerBridge"
+
+[[lean_lib]]
+name = "NamedWorkerBatch"
+
+[[lean_lib]]
+name = "NamedWorkerEvaluate"
+
+[[lean_lib]]
+name = "NamedWorkerLink"
+
+[[lean_lib]]
+name = "NamedWorkerHandoff"
+
+[[lean_lib]]
+name = "FirstPassAudit"
+CONFIG
+fi
+python3 "$here/relocate.py" "$work/formal" "$work/historical" "${extra[@]}"
 for pair in "equations RustEquations" "entry RustEntry" "exit RustExit"; do
     read -r phase model <<< "$pair"
     cp -R "$here/$model" "$work/formal/"
@@ -72,21 +110,28 @@ export PATH="$stock_bin:$PATH"
 if [[ $mode == leap ]]; then
     export LEAP_HOME="$work/leap-cache"
     leap_tool=${LEAP_TOOL:-leap}
-    "$leap_tool" build --offline -j4 NamedPrefix | tee "$work/build.log"
-    "$leap_tool" --offline lean FirstPassAudit.lean | tee "$work/audit.log"
+    "$leap_tool" build --offline -j4 "$target" | tee "$work/build.log"
+    if [[ $audit == NamedWorkerFinalAudit ]]; then
+        "$leap_tool" --offline lean FirstPassAudit.lean | tee "$work/base-audit.log"
+    fi
+    "$leap_tool" --offline lean "$audit.lean" | tee "$work/audit.log"
 else
     test ! -e .lake/build
     "$stock_bin/lean" --version
-    "$stock_bin/lake" --no-cache build NamedPrefix | tee "$work/build.log"
+    "$stock_bin/lake" --no-cache build "$target" | tee "$work/build.log"
     export LEAN_PATH
     LEAN_PATH=$("$stock_bin/lake" env printenv LEAN_PATH)
     if [[ $LEAN_PATH == *'/.lake/leap/'* || -e .lake/leap ]]; then
         echo 'unexpected Leap artifacts in stock replay' >&2
         exit 1
     fi
-    "$stock_bin/lean" -t0 -o .lake/build/lib/lean/FirstPassAudit.olean FirstPassAudit.lean |
+    if [[ $audit == NamedWorkerFinalAudit ]]; then
+        "$stock_bin/lean" -t0 -o .lake/build/lib/lean/FirstPassAudit.olean FirstPassAudit.lean |
+            tee "$work/base-audit.log"
+    fi
+    "$stock_bin/lean" -t0 -o ".lake/build/lib/lean/$audit.olean" "$audit.lean" |
         tee "$work/audit.log"
-    "$stock_bin/leanchecker" --fresh -v FirstPassAudit 2>&1 | tee "$work/replay.log"
-    grep -Fxq 'replaying FirstPassAudit with --fresh' "$work/replay.log"
+    "$stock_bin/leanchecker" --fresh -v "$audit" 2>&1 | tee "$work/replay.log"
+    grep -Fxq "replaying $audit with --fresh" "$work/replay.log"
 fi
 sha256sum --quiet -c "$work/model.sha256"
