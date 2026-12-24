@@ -24,8 +24,8 @@ pointing `java.io.tmpdir` there. It removes inherited `_JAVA_OPTIONS` and
 This prevents independent TLC runs from racing on `/tmp/Naturals.tla`.
 `formal/reports/standalone.json` records the exact clean checkout HEAD and
 input fingerprint, ordered commands, exit codes, log paths, completion,
-stability and aggregate pass status. Local logs are in
-`formal/reports/standalone-logs/`. These ignored files are not publication
+stability and aggregate pass status. Local logs are in the ignored
+`zebra-crosslink/target/formal-standalone-logs/`. These files are not publication
 artifacts. Failures do not suppress later independent checks; the runner
 returns the first failing subprocess's exit code (124 for timeout, 127 for
 launch error). A changed or dirty source never yields a passing report.

@@ -1,6 +1,6 @@
 """Run explicitly selected standalone formal checks; never run the 43 registered suites.
 
-Results and individual logs stay local in ignored formal/reports/. A successful
+Results stay in ignored formal/reports/ and logs in ignored target/. A successful
 process exit alone is not a proof of the model's premises or Rust correspondence.
 """
 
@@ -20,7 +20,7 @@ import verify
 
 ROOT = verify.ROOT
 REPORT = verify.REPORTS / "standalone.json"
-LOGS = verify.REPORTS / "standalone-logs"
+LOGS = verify.ZEBRA / "target/formal-standalone-logs"
 
 
 def step(name, directory, *arguments):

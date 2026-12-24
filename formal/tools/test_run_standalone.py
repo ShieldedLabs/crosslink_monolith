@@ -19,7 +19,7 @@ class StandaloneTests(unittest.TestCase):
         self.reports.mkdir(parents=True)
         self.patches = [patch.object(runner, "ROOT", self.root),
                         patch.object(runner, "REPORT", self.reports / "standalone.json"),
-                        patch.object(runner, "LOGS", self.reports / "standalone-logs")]
+                        patch.object(runner, "LOGS", self.root / "zebra-crosslink/target/formal-standalone-logs")]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
@@ -48,7 +48,8 @@ class StandaloneTests(unittest.TestCase):
         self.assertTrue(report["completed"])
         self.assertFalse(report["passed"])
         self.assertEqual([row["exit_code"] for row in report["checks"]], [7, 0])
-        self.assertEqual(report["checks"][1]["log"], "formal/reports/standalone-logs/admission-02.log")
+        self.assertEqual(report["checks"][1]["log"],
+                         "zebra-crosslink/target/formal-standalone-logs/admission-02.log")
         self.assertIn("ok", (runner.ROOT / report["checks"][1]["log"]).read_text())
 
     def test_isolated_java_and_python_temporary_files(self):
