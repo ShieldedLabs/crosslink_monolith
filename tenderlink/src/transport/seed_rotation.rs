@@ -29,6 +29,10 @@ impl ConfiguredPeers {
         self.next = 0;
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.positions.len()
+    }
+
     pub(super) fn contains(&self, key: &ConnectionKey) -> bool {
         self.positions.contains_key(key)
     }

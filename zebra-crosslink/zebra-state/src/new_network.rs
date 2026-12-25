@@ -2492,6 +2492,7 @@ pub fn sync(
 
     shared_transport.set_configured_seed_order(initial_peer_addresses.iter().map(|address| address.connection_key()));
     shared_transport.set_seed_recovery_floor(config.network_seed_recovery_min_ordinary);
+    shared_transport.set_seed_recall_grace(std::time::Duration::from_secs(config.network_seed_recall_grace_secs));
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());
@@ -4683,6 +4684,7 @@ pub fn sync(
         sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());
         if sync_profile.since.elapsed() >= SYNC_PROFILE_INTERVAL {
             let height = read_state.best_tip().map_or(0, |(h, _)| h.0);
+            tracing::debug!(name: "network.connectivity", totals = ?shared_transport.connectivity());
             sync_profile.report(
                 catching_up || peers.values().any(|p| p.their_tree.tip_height > height),
                 height,

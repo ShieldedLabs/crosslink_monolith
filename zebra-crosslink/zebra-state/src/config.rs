@@ -144,6 +144,10 @@ pub struct Config {
     /// this floor. Omit to disable. Must be positive and below the outbound
     /// limit. Recovery also needs at least two pending dial places.
     pub network_seed_recovery_min_ordinary: Option<std::num::NonZeroUsize>,
+    /// With recovery enabled, wait this long after losing a configured session
+    /// before recalling an established connection. Unsent requests can be
+    /// withdrawn immediately. The incumbent's admission grace still applies.
+    pub network_seed_recall_grace_secs: u64,
     /// Dial only `network_initial_peers`, for both protocols: addresses learned from peers, and
     /// hole-punch requests, are not dialled. Peers may still dial us. For fixed test topologies,
     /// and for a node kept behind its own relays.
@@ -366,6 +370,7 @@ impl Default for Config {
             network_local_port: 0,
             network_initial_peers: Vec::new(),
             network_seed_recovery_min_ordinary: None,
+            network_seed_recall_grace_secs: 10,
             network_connect_only: false,
             network_max_bft_addresses: tenderlink::DEFAULT_MAX_BFT_ADDRESSES,
             network_max_stp_inbound_connections: transport.max_inbound_connections,

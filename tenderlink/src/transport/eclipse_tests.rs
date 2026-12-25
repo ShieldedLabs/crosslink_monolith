@@ -1143,3 +1143,61 @@ fn directional_slots_follow_live_churn_and_repeated_handshakes() {
     assert!(departures.iter().all(|&n| n > 0));
     assert!(handshakes.iter().all(|&n| n > 1000));
 }
+
+#[test]
+fn recovery_waits_after_seed_loss_but_does_not_delay_a_free_place() {
+    let mut rng = ChaCha20Rng::seed_from_u64(357);
+    let [seed, a, b] = [1, 2, 3].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let start = Instant::now();
+    let loss = start + EVICTION_GRACE;
+    for (filled, local) in [(false, false), (true, false), (true, true)] {
+        let (mut h, _pump) = node(2, 2);
+        h.configured = [seed.connection_key()].into_iter().collect();
+        h.recovery.configure(std::num::NonZeroUsize::new(1));
+        for peer in [&a, &b].into_iter().take(if filled { 2 } else { 1 }) {
+            h.initiate(peer.clone(), start);
+            assert!(connect(&mut h, peer, [1; 64], start));
+        }
+        assert!(connect(&mut h, &seed, [2; 64], start));
+        if local {
+            h.close_at(seed.connection_key(), loss);
+            h.close_at(seed.connection_key(), loss + Duration::from_secs(1));
+        }
+        h.handle_event(
+            Event::Disconnected { peer: seed.connection_key(), reason: DisconnectReason::TimedOut },
+            &mut SessionMessages::new(), loss + Duration::from_secs(u64::from(local)),
+        );
+        h.initiate(seed.clone(), loss + Duration::from_millis(9999));
+        assert_eq!(h.connecting.contains_key(&seed.connection_key()), !filled);
+        assert_eq!(h.stats.seed_live_recalls, 0);
+        h.initiate(seed.clone(), loss + Duration::from_secs(10));
+        assert!(h.connecting.contains_key(&seed.connection_key()));
+        assert_eq!(h.stats.seed_live_recalls, u64::from(filled));
+    }
+}
+
+#[test]
+fn connectivity_distinguishes_occupied_visible_and_pending() {
+    let mut rng = ChaCha20Rng::seed_from_u64(358);
+    let [a,b,c] = [1,2,3].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let now = Instant::now();
+    let (mut h, _pump) = node(3, 3);
+    h.configured = [a.connection_key(), c.connection_key(), c.connection_key()].into_iter().collect();
+    assert!(connect(&mut h, &a, [1;64], now));
+    h.initiate(b.clone(), now);
+    assert!(connect(&mut h, &b, [2;64], now));
+    h.initiate(c.clone(), now);
+    let initial = h.connectivity();
+    assert_eq!(initial, Connectivity {
+        inbound_groups: 1, outbound_groups: 1,
+        inbound_occupied: 1, outbound_occupied: 1,
+        configured: 2, visible_seeds: 1, pending_seeds: 1,
+        queued: 1, pending: 1, ..Default::default()
+    });
+    h.handle_event(Event::Disconnected { peer: a.connection_key(), reason: DisconnectReason::NetworkChanged },
+                   &mut SessionMessages::new(), now);
+    h.flush_controls();
+    assert_eq!(h.connectivity(), Connectivity {
+        inbound_groups: 0, visible_seeds: 0, reconnecting: 1, queued: 0, ..initial
+    });
+}

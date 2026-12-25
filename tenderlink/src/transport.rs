@@ -65,6 +65,8 @@ use shielded_transport_pigeon::stp::{
 
 #[cfg(feature = "bench")]
 pub(crate) mod protocol;
+pub mod admission_plan;
+pub mod capacity_plan;
 mod seed_recovery;
 mod seed_rotation;
 
@@ -338,6 +340,24 @@ pub struct NetworkThreadPush {
 pub struct NetworkThreadPull {
     pub current_connections: Vec<(STPAddress, [u8; 64])>,
     pub received_unreliable_messages: VecDeque<(ConnectionKey, Vec<u8>)>,
+}
+
+/// Aggregate public group and capacity observations under one transport lock.
+/// Seed sessions include both directions. None of these counts measures ownership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connectivity {
+    pub inbound_groups: usize,
+    pub outbound_groups: usize,
+    pub inbound_occupied: usize,
+    pub outbound_occupied: usize,
+    pub reconnecting: usize,
+    pub configured: usize,
+    pub visible_seeds: usize,
+    pub pending_seeds: usize,
+    pub pending: usize,
+    pub queued: usize,
+    pub withdrawn: u64,
+    pub recalled: u64,
 }
 
 /// Local counters, plus STP's own ring counters at the time of the call.
@@ -730,10 +750,20 @@ impl SharedTransport {
         hub.handle.recovery.connected();
     }
 
+    /// Snapshot for operator reporting. No peer addresses leave the hub.
+    pub fn connectivity(&self) -> Connectivity {
+        lock(&self.0).handle.connectivity()
+    }
+
     /// Opt in to one seed recovery place while retaining at least this
     /// many ordinary outbound peers during live recall. None disables it.
     pub fn set_seed_recovery_floor(&self, floor: Option<std::num::NonZeroUsize>) {
         lock(&self.0).handle.recovery.configure(floor);
+    }
+
+    /// Delay established recall after a configured session disappears.
+    pub fn set_seed_recall_grace(&self, grace: Duration) {
+        lock(&self.0).handle.recovery.grace = grace;
     }
 
     /// Attach `consumer`. Attaching it again replaces the earlier handle, which from then on
@@ -1302,6 +1332,11 @@ impl NetworkThreadHandle {
     ) {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
+        if let Event::Disconnected { peer, .. } = &event {
+            if self.configured.contains(peer) && self.is_connected(*peer) {
+                self.recovery.lost_at = Some(now);
+            }
+        }
         match event {
             Event::Connected { peer, address, handshake_hash, .. } => {
                 // A peer we did not dial opened it. Retained reconnects keep their original
@@ -1382,6 +1417,36 @@ impl NetworkThreadHandle {
         if let Some(trace) = &self.seed_trace {
             trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
+    }
+
+    fn connectivity(&self) -> Connectivity {
+        let mut inbound = HashSet::new();
+        let mut outbound = HashSet::new();
+        let mut result = Connectivity {
+            configured: self.configured.len(),
+            pending_seeds: self.connecting.keys().filter(|k| self.configured.contains(k)).count(),
+            pending: self.connecting.len(),
+            queued: self.pending_connects.len(),
+            withdrawn: self.stats.seed_queue_recalls,
+            recalled: self.stats.seed_live_recalls,
+            ..Default::default()
+        };
+        for (key, session) in &self.peers {
+            if session.closing { continue; }
+            result.inbound_occupied += usize::from(session.inbound);
+            result.outbound_occupied += usize::from(!session.inbound);
+            if session.reconnecting {
+                result.reconnecting += 1;
+                continue;
+            }
+            result.visible_seeds += usize::from(self.configured.contains(key));
+            if let Some(group) = address_group(key.ip) {
+                if session.inbound { inbound.insert(group); } else { outbound.insert(group); }
+            }
+        }
+        result.inbound_groups = inbound.len();
+        result.outbound_groups = outbound.len();
+        result
     }
 
     fn set_finalizers(
@@ -1496,6 +1561,9 @@ impl NetworkThreadHandle {
             if !state.closing && !state.reconnecting
                 && !wanted.contains(peer) && now.duration_since(state.connected_at) >= grace
             {
+                if self.configured.contains(peer) {
+                    self.recovery.lost_at = Some(now);
+                }
                 // Idempotent intent: flagged once, delivered by flush_controls when the
                 // control ring has room. What was still queued for it is abandoned.
                 state.closing = true;
@@ -1509,7 +1577,14 @@ impl NetworkThreadHandle {
 
     /// Close `peer` now, whatever the wanted list says. Idempotent, like `close_unwanted`.
     fn close_now(&mut self, peer: ConnectionKey) {
+        self.close_at(peer, Instant::now());
+    }
+
+    fn close_at(&mut self, peer: ConnectionKey, now: Instant) {
         if let Some(state) = self.peers.get_mut(&peer) {
+            if state.is_connected() && self.configured.contains(&peer) {
+                self.recovery.lost_at = Some(now);
+            }
             state.closing = true;
             state.outboxes.iter_mut().for_each(Outbox::clear);
         }

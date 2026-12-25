@@ -675,3 +675,24 @@ The discovery checker covers 4,096 short windows including equality and
 overlap controls. Production prefix limits count occupied slots, not all
 attempts over time. They cannot supply these caps. Independent control,
 honest availability and bounded service still need separate evidence.
+
+### Configurable public peer budgets
+
+The staged Tenderlink `capacity_plan.rs` validates disjoint reservation
+assignments and simultaneous pending and outbound occupancy. At 32 places
+and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
+and 4 flexible places including one trial. A pending dial consumes both
+budgets. A role label alone cannot prove eligibility or safe recall.
+
+The staged `admission_plan.rs` compares 65,536 schedules with a separate
+window calculation. Both classes spend reserved counts and bytes before
+sharing slack. An absent owner retains its turn. Empty offers spend nothing.
+The bound assumes a stable authenticated roster and work fitting its share.
+It starts after offers become visible, excluding earlier receive ring drops.
+Neither planner drives the live queues.
+
+Live one-place recovery remains opt-in. On loss of a visible configured
+session, including local close, established recall waits ten seconds by
+default. The incumbent's existing grace still applies. Free grants and
+unsent withdrawals need no delay. Aggregate hub snapshots distinguish
+occupied places from visible sessions and queued from started commands.
