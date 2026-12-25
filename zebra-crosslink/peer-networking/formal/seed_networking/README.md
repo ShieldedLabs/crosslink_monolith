@@ -367,7 +367,8 @@ The `grep` command should show two fresh handshakes.
 
 ```sh
 export SEED_TRACE="$PWD/target/seed-reconnect.trace"
-cargo test --locked -p peer-networking --test seed_reconnect -- --ignored
+cargo test --locked -p peer-networking --test seed_reconnect -- \
+  --ignored --exact silent_seed_receives_fresh_handshakes_within_deadline
 grep SendFresh "$SEED_TRACE"
 python3 peer-networking/formal/seed_networking/traces/check_trace.py "$SEED_TRACE"
 ```
