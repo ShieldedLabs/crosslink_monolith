@@ -1,4 +1,4 @@
-//! Independent snapshots for the two fixed tally audit fixtures.
+//! Independent snapshots for the fixed tally audit fixtures.
 use super::*;
 
 fn vote_rows<'a>(votes: impl IntoIterator<Item = &'a Vote>) -> String {
@@ -47,10 +47,11 @@ pub(super) fn receive(
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    assert!(
+    let own = vote_rows(
         [VoteKind::Prevote, VoteKind::Precommit]
             .into_iter()
-            .all(|kind| e.own_current(kind).is_none())
+            .filter_map(|kind| e.store.own(kind))
+            .filter(|vote| (vote.content.height, vote.content.round) == (height, round)),
     );
     let before = vote_rows(table(e));
     let admitted = vote_rows(expected_admitted.iter().copied());
@@ -90,7 +91,7 @@ pub(super) fn receive(
     let (pv, pv_quorum) = tally(&e.pv);
     let (pc, pc_quorum) = tally(&e.pc);
     println!(
-        "TALLY_AUDIT Receive {height} {round} {started} {local} {powers} - {before} {admitted} \
+        "TALLY_AUDIT Receive {height} {round} {started} {local} {powers} {own} {before} {admitted} \
          {positions} {now} {target} {proof} {after} {pv} {pv_quorum} {pc} {pc_quorum}"
     );
 }

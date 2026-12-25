@@ -1161,12 +1161,12 @@ fn complete_group_repairs_conflict_but_never_own_row() {
     let c = config([1; 4]);
     let (mut e, mut o) = engine(&c, 3, 4, 0);
     let stale = vote(&c, 0, 0, VoteKind::Prevote, None);
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&stale), None, &[]),
-        None,
+        &[&stale],
         &mut o,
-    )
-    .unwrap();
+    );
     e.elapse(30, &mut o).unwrap();
     let own = e.own_current(VoteKind::Prevote).cloned().unwrap();
     let id = [9; 32];
@@ -1177,8 +1177,8 @@ fn complete_group_repairs_conflict_but_never_own_row() {
         kind: CertKind::Polka { round: 0, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(None, None, &groups), None, &mut o)
-        .unwrap();
+    let admitted: Vec<_> = votes.iter().collect();
+    tally_probe::receive(&mut e, ordinary(None, None, &groups), &admitted, &mut o);
     assert_eq!(e.pv[0].as_ref().unwrap().content.id, Some(id));
     assert_eq!(e.pv[3], Some(own.clone()));
     assert_eq!(e.own_current(VoteKind::Prevote), Some(&own));

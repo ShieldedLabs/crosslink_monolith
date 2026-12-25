@@ -26,7 +26,7 @@ NODE = (
     "bft_node_locked_on_a_value_precommits_a_later_quorum",
     "bft_round_decides_the_nodes_proposal",
 )
-AUDIT = (ENGINE[0], ENGINE[6])
+AUDIT = (ENGINE[0], ENGINE[3], ENGINE[6])
 
 
 def number(s):
@@ -85,8 +85,8 @@ def rows(text):
 def witness_rows(log):
     seen = [line.split("TALLY_AUDIT ", 1)[1] for line in log.splitlines()
             if "TALLY_AUDIT " in line]
-    if len(seen) != 5:
-        raise ValueError("expected five complete independent tally witnesses")
+    if len(seen) != 7:
+        raise ValueError("expected seven complete independent tally witnesses")
     return seen
 
 
@@ -129,11 +129,15 @@ def audit_tally(rules):
     data = match_witness(trace, witnesses[0])
     replay(data, "P110 tally witness", rules)
     header, *observed = trace.splitlines(keepends=True)
+    own_row = next(i for i, row in enumerate(observed) if row.split()[6] != "-")
+    fields = observed[own_row].split()
+    fields[6] = "-"
+    wrong_own = " ".join(fields) + "\n"
     controls = (
         observed[:-1],
         observed[:2] + observed[1:],
         observed[1:2] + observed[:1] + observed[2:],
-        [observed[0].replace(":5:E:3:0", ":5:E:2:0", 1)] + observed[1:],
+        observed[:own_row] + [wrong_own] + observed[own_row+1:],
     )
     for changed in controls:
         if changed == observed:
@@ -143,7 +147,7 @@ def audit_tally(rules):
         except ValueError:
             continue
         raise ValueError("wrong or incomplete tally capture passed the witness")
-    print("P110 tally audit matched five frames and rejected four capture faults.")
+    print("P110 tally audit matched seven frames and rejected four capture faults.")
 
 
 CONFIGS = {"TL11": "JumpReplay.cfg", "Votes": "TallyReplay.cfg"}
