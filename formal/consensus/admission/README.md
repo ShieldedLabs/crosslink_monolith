@@ -923,3 +923,13 @@ for terminal release, then use one seed reservation. Production tests also check
 proved dual-role service credit, demotion, configuration churn and inbound seed
 satisfaction. These are source-level controlled-state checks; the preceding WAN
 comparison used its recorded frozen build before this later overlap correction.
+
+The strict node configuration check also includes shared-loan retention and
+configured recall pacing. A reproduced 120-second recall interval previously
+passed startup yet serialized reserved seed grants beyond 90 seconds even with
+immediate terminal releases. It is now rejected. Four seeds with the explicit
+one-second test interval have an 84-second conservative local allowance and
+at most six seconds for aggregate external release, service and fresh dispatch.
+Concurrency determines the number of conditional release batches; it does not
+prove their duration. Omitting an external budget reports the maximum compatible
+assumption, and cannot verify it. Best effort remains an explicit weaker option.
