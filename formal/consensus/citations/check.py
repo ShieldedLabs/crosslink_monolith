@@ -1,8 +1,10 @@
 """FC-S020. Cross-check admissions, citation reads and their downstream consumers."""
 
 import argparse
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -76,6 +78,22 @@ def siblings(rows, roots):
     check([dict(rows[restarted[-1]], pointer="-")], "erase a pointer on restart", True)
 
 
+def audited_siblings(name, *channels, capture_log):
+    from citations import citation_audit
+    from citations.history_audit import observations, run_audit
+    from citations.history_verify import REGTEST_GENESIS
+    parent = Path(os.environ.get("FORMAL_EVIDENCE_DIR", HERE.parents[2] / "zebra-crosslink/target"))
+    destination = Path(tempfile.mkdtemp(prefix="fc-s020-audit-", dir=parent)) / "audit"
+    run_audit(name, REGTEST_GENESIS, destination, citation_channels=channels)
+    on = destination / "on"
+    data = {channel: (on / channel).read_text(encoding="utf-8") for channel in channels}
+    readout = observations(on, "crosslink_" + name)
+    citation_audit.check_citations(data["CITATION_TRACE"], readout, REGTEST_GENESIS)
+    citation_audit.controls(data["CITATION_TRACE"], readout, REGTEST_GENESIS)
+    data["log"] = (on / "node.log").read_text(encoding="utf-8")
+    return data
+
+
 def nodes(capture=scene, selected_scene=None):
     if selected_scene is not None and selected_scene not in SCENES:
         raise ValueError("unknown citation scenario: " + selected_scene)
@@ -119,12 +137,15 @@ if __name__ == "__main__":
     modes.add_argument("--node-only", action="store_true")
     modes.add_argument("--controls-only", action="store_true")
     parser.add_argument("--scene", choices=SCENES)
+    parser.add_argument("--audit", action="store_true", help="audit citation probes in the sibling restart scene")
     args = parser.parse_args()
     if args.scene and not args.node_only:
         parser.error("--scene requires --node-only")
+    if args.audit and (not args.node_only or args.scene != SIBLINGS):
+        parser.error("--audit requires the sibling restart scene")
     if not (args.controls_only or args.node_only):
         expect(tlc(HERE / "Reads.tla", HERE / "Reads.cfg", *DEPS), "block citations", states=80)
     if not (args.controls_only or args.model_only):
-        nodes(selected_scene=args.scene)
+        nodes(capture=audited_siblings if args.audit else scene, selected_scene=args.scene)
     if not (args.model_only or args.node_only):
         controls()

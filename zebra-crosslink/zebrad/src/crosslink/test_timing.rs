@@ -65,6 +65,7 @@ pub(crate) fn record_instr(
     failed: bool,
     height: Option<u32>,
     data_bytes: usize,
+    audit_input: Option<serde_json::Value>,
 ) {
     let duration = start.elapsed();
     let boot_begin = {
@@ -79,7 +80,7 @@ pub(crate) fn record_instr(
         Some((accepted, message)) => (Some(accepted), Some(message)),
         None => (None, None),
     };
-    append(json!({
+    let mut row = json!({
         "type": "instr",
         "run": run_id(),
         "test": test,
@@ -93,7 +94,11 @@ pub(crate) fn record_instr(
         "us": micros(duration),
         "height": height,
         "data_bytes": data_bytes,
-    }));
+    });
+    if let Some(input) = audit_input {
+        row["audit_input"] = input;
+    }
+    append(row);
 }
 
 /// The whole test, written once its instructions are done and before the pass/fail assert, so

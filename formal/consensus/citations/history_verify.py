@@ -1,4 +1,5 @@
 """FC-S021 bounded model, node traces, and negative controls."""
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -99,10 +100,16 @@ def coverage(rows, name):
         raise IncompleteEvidence("incomplete " + name + ": " + ", ".join(sorted(missing)))
     return facts
 
-def nodes(selected_scene=None):
+def nodes(selected_scene=None, *, audit=False):
     for name in (SCENES if selected_scene is None else (selected_scene,)):
-        rows = capture_history(name)
-        n = check(rows, genesis=REGTEST_GENESIS)
+        if audit:
+            from citations.history_audit import run_audit
+            parent = Path(os.environ.get("FORMAL_EVIDENCE_DIR", ROOT / "zebra-crosslink/target"))
+            directory = Path(tempfile.mkdtemp(prefix="fc-s021-audit-", dir=parent)) / "audit"
+            rows, n = run_audit(name, REGTEST_GENESIS, directory, skip=name == SCENES[1])
+        else:
+            rows = capture_history(name)
+            n = check(rows, genesis=REGTEST_GENESIS)
         coverage(rows, name)
         print(name, n, "accepted or restored observations", flush=True)
 
@@ -137,10 +144,13 @@ if __name__ == "__main__":
     for name in ("model", "node", "controls"):
         modes.add_argument("--" + name + "-only", dest="selection", action="store_const", const=name)
     parser.add_argument("--scene", choices=SCENES)
+    parser.add_argument("--audit", action="store_true", help="audit a selected node scene")
     args = parser.parse_args()
     mode = args.selection or args.mode
     if args.scene and mode != "node":
         parser.error("--scene requires --node-only")
+    if args.audit and (mode != "node" or not args.scene):
+        parser.error("--audit requires a selected node scene")
     if mode in ("all", "model"): model()
-    if mode in ("all", "node"): nodes(args.scene)
+    if mode in ("all", "node"): nodes(args.scene, audit=args.audit)
     if mode in ("all", "controls"): controls()

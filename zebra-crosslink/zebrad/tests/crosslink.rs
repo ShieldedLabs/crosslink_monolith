@@ -8079,8 +8079,11 @@ fn crosslink_pointer_histories_genesis_proposal_and_skip() {
     let tip = point_tip_with_history(&mut scene.gen, &b, pow.root());
     tf.push_instr_load_pow(&tip, 0);
     tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    let fin = scene.pow_at(80).hash();
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
     tf.push_instr_restart(false);
     tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
     tf.push_instr_expect_pos_chain_length(3, 0);
     test_bytes(tf.write_to_bytes());
 }

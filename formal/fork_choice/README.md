@@ -522,6 +522,29 @@ python3 -B formal/fork_choice/traces/capture_feedback.py --binary "$binary" --ou
 BRANCH_FEEDBACK_CAPTURE="$capture" python3 -B -m unittest discover -s formal/fork_choice/traces -p test_feedback.py
 ```
 
+`formal/tools/verify.py --property FC-S006 --tier all --strict` builds the harness,
+runs the capture with `--audit`, and checks the parser and TLC controls. The capture
+manifest records source, binary and checker fingerprints. The audit runs each scene
+with tracing enabled, disabled and with unopenable recorder targets. The validator
+decision packets and mined block are compared across runs. All three roles also check
+their final PoW tip, local fin and decision count through the node harness. The failed-open
+case covers recorder initialization. The bounded scenes contain no live peer delivery,
+midstream write failure, or restart.
+
+Repeated captures can differ in diagnostic rows such as template polling IDs and nil
+votes. The audit compares exported bytes across modes. Separate TLC replays validate
+the observations that each enabled capture produced.
+
+The fork recorder samples the sync writer before decision admission and after the
+decision row is written, applied and published. A refused, deferred or failed write
+returns before the successful decision sample. Stored replay uses a distinct finality
+event. The PoW admission sample follows the writer's fork and fin update and precedes
+notification of readers. Tenderlink's signing rows follow successful signer calls
+after the intent checkpoint. They establish completed signatures for the replay,
+with transport handoff outside this slice. The branch scenes assert that the initial
+25 post-genesis decisions are complete before introducing the competitors so an
+in-flight proposal cannot change which history the comparison exercises.
+
 Both validator runs use the same sole bonded key in alternate histories. They accept
 opposite siblings first, keep the incumbent at equal work and extend it. A distinct
 observer sees right first, switches to the longer left fork and imports the left

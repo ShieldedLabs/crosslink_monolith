@@ -816,7 +816,8 @@ Replay the two sole-validator histories and observer imports. Compare best and f
 each decision, then check fork choice and local finality on competing and citing blocks.
 Require live value signatures and distinct subjective checks only in the validator runs."""
 inspect = ["Branch join#feedback_rows", "Branch join#scene", "Branch join#mining",
-           "Branch fixture#live", "Feedback rules", "Branch controls#test_tlc_negative_controls"]
+           "Branch fixture#live", "Feedback rules", "Branch capture#capture",
+           "Branch controls#test_tlc_negative_controls"]
 
 [property.artifacts]
 "Branch join" = "formal/fork_choice/traces/feedback.py"
@@ -3698,8 +3699,10 @@ still runs all four scenarios. No observations are omitted to meet a timeout.
 """
 limitation = """
 The unavailable-pointer cases are model inputs. The certificate is in the block body,
-outside the Zcash header. The FC-S020 tracker's roots are diagnostic and
-are not the fat-pointer history Merkle roots. FC-S021 checks those separately.
+outside the Zcash header. The FC-S020 tracker's roots are diagnostic and FC-S021 checks
+the consensus Merkle roots. The sibling restart audit matches citation bindings, TFC order,
+boots, validation and publication to the harness across three recorder modes. Other scenes
+use the original contracts. Midstream I/O failures remain open for citation probes.
 Cryptographic verification and key management are separate checks."""
 
 [property.human_review]
@@ -3735,6 +3738,7 @@ Compare each observation with the block commitment check. Match the selected tip
 reads and the parent on withdrawal reads. Check that the wallet observes that same writer."""
 inspect = ["Validation#block_commitment_is_valid_for_chain_history", "Consumer#pointer_id",
            "Join#readings", "Checks#siblings", "Checks#staking", "Checks#nodes",
+           "Probe audit#check_citations",
            "Workload#crosslink_pointer_histories_across_reorg_and_restart"]
 
 [[property.correspondence.writer.claims]]
@@ -3759,6 +3763,7 @@ inspect = ["Tracker#commit", "Tracker#decide", "Frontier#root", "Full rebuild#re
 "Commitments" = "zebra-crosslink/zebra-chain/src/block/commitment.rs"
 "Checks" = "formal/consensus/citations/check.py"
 "Join" = "formal/consensus/citations/observations.py"
+"Probe audit" = "formal/consensus/citations/citation_audit.py"
 "Tracker" = "formal/consensus/citations/roots.py"
 "Frontier" = "formal/consensus/citations/merkle.py"
 "Full rebuild" = "formal/consensus/citations/test_roots.py"
@@ -3801,10 +3806,14 @@ The bitmap is checked against
 the ordered voting roster in Rust. The trace records signer fingerprints and
 digests but does not independently verify signatures. The post-quantum signature
 format and proof opening are pending protocol decisions. Unrecorded ancestors
-before commitment tracing starts are assumed to have empty histories. Scenario
-witnesses reject known truncated captures but do not establish every probe's
-completeness, ordering or transparency. End-to-end instrumentation fidelity
-remains open under P-110."""
+before commitment tracing starts are assumed to have empty histories. The sibling-certificate
+and skipped-citation restart scenes compare recorder rows with ordered harness verdicts and
+state reads. The skipped-citation scene also compares the submitted live proposal with the
+decided TFC, then checks the empty restored frontier before any replayed descendants.
+All three audits compare behavior with tracing enabled, disabled and unable to open.
+The repeated-citation scene checks that the accepted repeat and mined descendant keep
+the same certificate, and that the substituted signer set and omitted root are refused.
+Midstream recorder failure and general instrumentation fidelity remain open under P-110."""
 
 [property.human_review]
 spec = "formal/consensus/spec/PointerHistory.tla"
@@ -3825,13 +3834,14 @@ claim = """
 Two valid signer sets for one TFC yield independent branch histories. The BFT
 successor may carry a certificate other than the winning PoW branch's citation."""
 inspect = ["Trace checker#check", "PoW tree#extend",
-           "BFT validation#checked_history"]
+           "BFT validation#checked_history", "Probe audit#check_audit"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Pass conditions" = "formal/consensus/spec/PointerHistory.tla"
 "Model" = "formal/consensus/citations/HistoryModel.tla"
 "Trace checker" = "formal/consensus/citations/history_check.py"
+"Probe audit" = "formal/consensus/citations/history_audit.py"
 "Checker regressions" = "formal/consensus/citations/test_history.py"
 "Verification" = "formal/consensus/citations/history_verify.py"
 "Workload" = "zebra-crosslink/zebrad/tests/crosslink.rs"

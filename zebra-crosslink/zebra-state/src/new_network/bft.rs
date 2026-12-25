@@ -3841,16 +3841,17 @@ impl BftRunner {
                 "Decided {origin} {} {block_hash} {} {}", block.height.0,
                 Hash(block.snapshot_block_hash().0), super::fin::pointer_id(fat_pointer)
             ));
-            // Transfer only an actual engine decision to the observer fixture.
-            // The capture itself contains no certificate or message bytes.
-            if source == Source::Tenderlink && block.height.0 != 0 {
-                if let Some(root) = std::env::var_os("BFT_FEEDBACK_EXPORT") {
-                    use std::io::Write;
-                    let packet = super::bft_sync::bft_decisions_packet([(BftHeight64(block.height.0.into()), block, fat_pointer)]);
-                    let path = std::path::PathBuf::from(root).join(format!("decision-{}.bin", block.height.0));
-                    if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&packet)) {
-                        network_trace::finality::feedback(|| format!("ExportFailed {}", error.kind()));
-                    }
+        }
+        // Give the regtest observer the committed engine decision even when the
+        // branch recorder is disabled or failed to open.
+        if source == Source::Tenderlink && block.height.0 != 0 && self.rules.network.is_regtest() {
+            if let Some(root) = std::env::var_os("BFT_FEEDBACK_EXPORT") {
+                use std::io::Write;
+                let packet = super::bft_sync::bft_decisions_packet([(BftHeight64(block.height.0.into()), block, fat_pointer)]);
+                let path = std::path::PathBuf::from(root).join(format!("decision-{}.bin", block.height.0));
+                if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&packet)) {
+                    tracing::error!(%error, "cannot export regtest feedback decision");
+                    network_trace::finality::feedback(|| format!("ExportFailed {}", error.kind()));
                 }
             }
         }

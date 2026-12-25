@@ -169,6 +169,8 @@ def needs_cargo(tier, property_id):
     if property_id in TENDERLINK:
         return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
                    for t, _, flag in TENDERLINK[property_id])
+    if property_id == "FC-S006":
+        return tier != "fast"
     if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
@@ -711,8 +713,9 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                     scenes = HISTORY_SCENES if property_id == "FC-S021" else CITATION_SCENES
                     label_prefix = "Node history · " if property_id == "FC-S021" else "Node citations · "
                     for scene in scenes:
+                        audit = ["--audit"] if property_id == "FC-S021" or scene == CITATION_SCENES[0] else []
                         run(level.capitalize(), label_prefix + scene,
-                            PYTHON + [script, flag, "--scene", scene])
+                            PYTHON + [script, flag, "--scene", scene, *audit])
                 else:
                     run(level.capitalize(), label, PYTHON + [script, *select, flag])
     elif property_id in FORK_RULES:
@@ -1032,6 +1035,18 @@ def run_decision_checks(directory, run, out, rows, tier):
     if tier in ("extensive", "all"):
         run("Extensive", "Decision replay and trace contract regressions",
             PYTHON + ["-m", "unittest", "-v", "test_decision"], traces, require=python_tests_passed)
+    if tier in ("medium", "extensive", "all"):
+        group = "Extensive" if tier == "extensive" else "Medium"
+        capture = out / "feedback"
+        if run(group, "Build the branch feedback integration harness",
+               cargo("test", "-p", "zebrad", "--test", "crosslink", "--no-run", "--message-format=json")):
+            build = out / rows[-1]["log"]
+            if run(group, "Replay branch feedback and compare recorder modes",
+                   PYTHON + [traces / "capture_feedback.py", "--build-log", build, "--out", capture, "--audit"],
+                   require="Feedback transparency passed in all three modes.") and tier != "medium":
+                run("Extensive", "Branch feedback completeness and TLC counterexamples",
+                    PYTHON + ["-m", "unittest", "-v", "test_feedback"], traces,
+                    extra={"BRANCH_FEEDBACK_CAPTURE": str(capture)}, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     run("Medium", "Record distinct inputs and outputs in writer order",

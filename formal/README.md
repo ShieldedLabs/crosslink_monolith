@@ -240,6 +240,50 @@ python3 -B formal/tools/verify.py --property FC-S001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
+### Pointer-history probe audit (FC-S021)
+
+```sh
+python3 -B formal/tools/verify.py --property FC-S021 --strict
+```
+
+The sibling-certificate and restart check compares the pointer-history recorder with
+the harness's submitted blocks, actual admission verdicts and state reads. In this
+scene the two PoW commitment checks report the same opening before and during
+admission. The activation-reserved block has no ZIP 244 opening. The audit checks
+which finalized branch supplies the restored frontier, the replay order of its retained
+descendants and TFCs, and the block mined after restart. It also checks the exact
+certificate identity, signer positions and commitment fields against the recorded leaf.
+
+The genesis and skipped-citation scene also compares the live proposal body to the
+decided chain read by the harness. It checks that BFT retains TFC 1 as TFC 2's
+predecessor while the PoW branch cites TFC 0 and then TFC 2. The restart joins the
+empty frontier to the node's reported finalized tip and compares the recovered PoW
+descendants and all three TFCs in order.
+
+The repeated-citation scene checks that the accepted repeat and mined descendant
+carry the same certificate. The harness observes both the alternative-signer refusal
+and the refusal of a block that omits the retained history root.
+
+Each scene runs with the recorder enabled, disabled and unable to open its destination.
+The comparison uses instruction outcomes and state reads and ignores wall-clock timings.
+The two restart scenes exercise clean recovery across both recorder lifetimes.
+Midstream I/O failures, crash recovery and other callers of the probes remain open.
+
+### Citation probe audit (FC-S020)
+
+```sh
+python3 -B formal/tools/verify.py --property FC-S020 --strict
+```
+
+The sibling-certificate and restart scene compares citation bindings, contextual
+checks, admissions, TFCs and boot tips with the ordered harness evidence from the
+pointer-history audit. The existing writer and snapshot joins still check lookup
+ownership and candidate observations before TLC replay. The probe controls remove,
+duplicate, reorder and substitute citation records. The same scene passes with the
+recorders enabled, disabled and unable to open. This audit covers the sibling scene's
+admission, live fork choice and clean restart. The other citation scenes retain their
+existing trace contracts.
+
 ### Standalone checks
 
 From a clean checkout with the required tools on `PATH`, select groups explicitly.

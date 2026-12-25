@@ -3600,9 +3600,7 @@ async fn bft_settle() -> Result<(), String> {
     let start = passes();
     // The single-signer feedback fixture settles the entire activation backlog
     // in one logical tick. Only its wall-clock harness watchdog is longer.
-    let settle_wait = if network_trace::finality::feedback_enabled()
-        && crate::crosslink::TEST_NAME.lock().unwrap().starts_with("crosslink_branch_feedback_")
-    {
+    let settle_wait = if crate::crosslink::TEST_NAME.lock().unwrap().starts_with("crosslink_branch_feedback_") {
         Duration::from_secs(600)
     } else {
         NODE_ANSWER_WAIT
@@ -4400,6 +4398,46 @@ async fn await_tx_verdict(internal_handle: &NodeHandle, transaction: &Transactio
     }
 }
 
+// Record the input before handing it to the node. The instruction timing row
+// joins it to the actual verdict without consulting the pointer-history recorder.
+fn pointer_history_audit_input(instr: &TestInstr) -> Option<serde_json::Value> {
+    match instr {
+        TestInstr::LoadPoW(block) => Some(serde_json::json!({
+            "hash": block.hash().to_string(),
+            "parent": block.header.previous_block_hash.to_string(),
+            "certificate": pointer_history_audit_certificate(&block.fat_pointer_to_tfc),
+            "commitment": hex::encode(*block.header.commitment_bytes),
+        })),
+        TestInstr::LoadPoS { block, fat_ptr } => {
+            let mut input = pointer_history_audit_tfc(block);
+            input["certificate"] = pointer_history_audit_certificate(fat_ptr).into();
+            Some(input)
+        }
+        TestInstr::BftRecvProposal { value, .. } => TFC::zcash_deserialize(value.as_slice())
+            .ok()
+            .map(|block| pointer_history_audit_tfc(&block)),
+        _ => None,
+    }
+}
+
+fn pointer_history_audit_certificate(pointer: &FatPointerToTFC) -> String {
+    if *pointer == FatPointerToTFC::null() {
+        return "-".to_owned();
+    }
+    let vote = pointer.get_vote_template();
+    format!("{}:{}:{}:{}", pointer.points_at_block_hash(), vote.height.0, vote.round,
+            hex::encode(zebra_chain::block::fat_pointer_digest(pointer)))
+}
+
+fn pointer_history_audit_tfc(block: &TFC) -> serde_json::Value {
+    serde_json::json!({
+        "hash": block.blake3_hash().to_string(),
+        "height": block.height.0,
+        "predecessor": pointer_history_audit_certificate(&block.previous_block_fat_ptr),
+        "root": hex::encode(block.fat_pointer_history_root),
+    })
+}
+
 pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TFInstr], options: ReadOptions) {
     // A failed deserialize is a hard error for a normal test but an expected input rejection
     // for the fuzzer; `uhh_option` decides which via TEST_ON_FAIL (PANIC vs recover).
@@ -4410,6 +4448,11 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
     let mut racing_peers: Vec<u64> = Vec::new();
     let mut mempool_tip = None;
     let handle = &internal_handle;
+    let audit_history = std::env::var_os("CROSSLINK_POINTER_HISTORY_AUDIT").is_some()
+        && matches!(*TEST_NAME.lock().unwrap(),
+            "crosslink_pointer_histories_across_reorg_and_restart"
+            | "crosslink_pointer_histories_genesis_proposal_and_skip"
+            | "crosslink_pointer_histories_repeat_the_parents_certificate");
     for instr_i in TEST_LIFE_START.load(std::sync::atomic::Ordering::Acquire)..instrs.len() {
         // info!(
         //     "Loading instruction {}: {} ({})",
@@ -4465,6 +4508,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
             }
         }
         if let Some(instr) = uhh_option(parsed, on_fail) {
+            let audit_input = if audit_history { pointer_history_audit_input(&instr) } else { None };
             let height = match &instr {
                 TestInstr::LoadPoW(block) => block.coinbase_height().map(|height| height.0),
                 TestInstr::RecvPoW { claim: Some(claim), .. } => Some(claim.height),
@@ -4527,6 +4571,14 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
             *TEST_PREV_OUTCOME.lock().unwrap() = outcome.clone();
             let failed = TEST_FAILED_INSTR_IDXS.lock().unwrap().len() > failed_before;
             let test = *TEST_NAME.lock().unwrap();
+            let audit_input = if audit_history && instrs[instr_i].kind == TFInstr::EXPECT_POS_CHAIN_LENGTH {
+                use zebra_state::new_network::bft::{bft_chain, decided_blocks};
+                let chain = bft_chain().read().unwrap();
+                let blocks = decided_blocks(&chain, 0, chain.blocks.len());
+                Some(serde_json::json!({"decided": blocks.iter().map(pointer_history_audit_tfc).collect::<Vec<_>>()}))
+            } else {
+                audit_input
+            };
             crate::crosslink::test_timing::record_instr(
                 test,
                 instr_i,
@@ -4537,6 +4589,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 failed,
                 height,
                 instrs[instr_i].data_slice(bytes).len(),
+                audit_input,
             );
         } else {
             // An instruction that didn't parse (reachable only when failures are recovered from,

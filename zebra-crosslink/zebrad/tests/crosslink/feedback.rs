@@ -104,11 +104,13 @@ fn admit_competitors(tf: &mut TF, left: &[Arc<Block>], right: &[Arc<Block>], lef
 fn live(left_first: bool) {
     let mut scene = scene();
     check_inputs(&scene);
-    // A sole bonded engine must actually sign and decide height 1; genesis
-    // alone is not a witness. No BFT_RECV_VOTE/LOAD_POS occurs in either run.
-    for _ in 0..8 {
+    // Drain the activation backlog before admitting the competing branches.
+    // Reaching height 25 makes the same PoW history the input to the first
+    // 25 signed decisions in each recorder mode.
+    for _ in 0..16 {
         scene.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
+    scene.tf.push_instr_expect_pos_chain_length(26, 0);
     // The host advances by at most 40 PoW blocks per fresh proposal.
     // Ticks may process several decisions. Replay checks every signed height.
     admit_competitors(&mut scene.tf, &scene.left, &scene.right, left_first);
@@ -129,6 +131,10 @@ fn live(left_first: bool) {
     // mined result. The trace/export joins its pointer and parent to decisions.
     scene.tf.push_instr_mine_from_template_into(1, 0);
     scene.tf.push_instr_expect_pow_tip_slot(1, 0);
+    scene
+        .tf
+        .push_instr_expect_finalized_tip(Some(&selected[0].hash()), 0);
+    scene.tf.push_instr_expect_pos_chain_length(27, 0);
     test_bytes(scene.tf.write_to_bytes());
 }
 
@@ -217,6 +223,9 @@ fn crosslink_branch_feedback_observer() {
     assert_eq!(mined.header.previous_block_hash, scene.left[3].hash());
     scene.tf.push_instr_load_pow(&mined, 0);
     scene.tf.push_instr_expect_pow_tip(&mined.hash(), 0);
+    scene
+        .tf
+        .push_instr_expect_finalized_tip(Some(&scene.left[0].hash()), 0);
     scene.tf.push_instr_expect_bft_dropped(false, None, 0);
     test_bytes(scene.tf.write_to_bytes());
 }

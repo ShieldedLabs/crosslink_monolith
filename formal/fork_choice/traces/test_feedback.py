@@ -76,6 +76,14 @@ class FeedbackCaptureTests(unittest.TestCase):
         self.write(rows, renumber=True)
         self.reject()
 
+    def test_reordered_mining_events_with_fresh_ordinals(self):
+        rows = self.lines()
+        built = next(i for i, row in enumerate(rows) if " TemplateBlock " in row)
+        mined = next(i for i, row in enumerate(rows) if " Mine " in row)
+        rows[built], rows[mined] = rows[mined], rows[built]
+        self.write(rows, renumber=True)
+        self.reject()
+
     def test_ordinal_gap(self):
         rows = self.lines()
         for index in range(2, len(rows)):
