@@ -11,6 +11,50 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from capture_feedback import built_binary, capture
+
+
+class FeedbackRunnerTests(unittest.TestCase):
+    def test_successful_artifact_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "build.jsonl"
+            artifact = {"reason": "compiler-artifact", "executable": "/example/crosslink",
+                        "target": {"name": "crosslink", "kind": ["test"]}}
+            for status in (None, False, True):
+                with self.subTest(status=status):
+                    rows = [artifact]
+                    if status is not None:
+                        rows.append({"reason": "build-finished", "success": status})
+                    log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    if status:
+                        self.assertEqual(built_binary(log), Path(artifact["executable"]))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "successful Cargo build"):
+                            built_binary(log)
+
+    def test_capture_keeps_original_executable_when_build_replaces_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            binary = root / "crosslink"
+            binary.write_bytes(b"first executable")
+            binary.chmod(0o700)
+            destination = root / "trace"
+
+            def scene(pinned, output, *_):
+                replacement = root / "replacement"
+                replacement.write_bytes(b"second executable")
+                replacement.replace(binary)
+                self.assertTrue(os.access(pinned, os.X_OK))
+                self.assertEqual(pinned.read_bytes(), b"first executable")
+                self.assertNotEqual(pinned, binary)
+                return output
+
+            with patch("capture_feedback.capture_scenes", side_effect=scene):
+                self.assertEqual(capture(binary, destination), destination)
+            self.assertEqual(binary.read_bytes(), b"second executable")
+            self.assertEqual(list(destination.iterdir()), [])
 
 
 class FeedbackCaptureTests(unittest.TestCase):

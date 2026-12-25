@@ -547,8 +547,9 @@ BRANCH_FEEDBACK_CAPTURE="$capture" python3 -B -m unittest discover -s formal/for
 
 `formal/tools/verify.py --property FC-S006 --tier all --strict` builds the harness,
 runs the capture with `--audit`, and checks the parser and TLC controls. The capture
-manifest records source, binary and checker fingerprints. The audit runs each scene
-with tracing enabled, disabled and with unopenable recorder targets. The validator
+manifest records source, binary and checker fingerprints. Each process runs from the
+same temporary executable path, which survives a concurrent Cargo rebuild. The audit
+runs each scene with tracing enabled, disabled and with unopenable recorder targets. The validator
 decision packets and mined block are compared across runs. All three roles also check
 their final PoW tip, local fin and decision count through the node harness. The failed-open
 case covers recorder initialization. A left-validator run with only the feedback

@@ -5,6 +5,7 @@ Example: python capture_feedback.py --binary /absolute/path/to/crosslink-test \
 The executable must already be built. This command never invokes Cargo.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -43,17 +45,32 @@ def sha256(path):
 def built_binary(log):
     """Select the crosslink harness from Cargo's build output, never by mtime."""
     paths = set()
+    finished = False
     for line in log.read_text(encoding="utf-8").splitlines():
         if not line.startswith("{"):
             continue
         row = json.loads(line)
         target = row.get("target", {})
+        if row.get("reason") == "build-finished":
+            finished = row.get("success") is True
         if (row.get("reason") == "compiler-artifact" and target.get("name") == "crosslink"
                 and target.get("kind") == ["test"] and row.get("executable")):
             paths.add(Path(row["executable"]))
+    if not finished:
+        raise ValueError("expected a successful Cargo build in the artifact log")
     if len(paths) != 1:
         raise ValueError("expected exactly one crosslink test executable in Cargo output")
     return paths.pop()
+
+
+def link_executable(source, destination):
+    """Give all node processes a path that a later Cargo build cannot replace."""
+    try:
+        os.link(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        shutil.copy2(source, destination)
 
 
 def provenance(binary):
@@ -151,6 +168,13 @@ def capture(binary, destination, timeout=600, *, audit=False, runner=subprocess.
     binary = binary.resolve()
     destination = Path(destination).absolute()
     destination.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory(prefix="feedback-binary-", dir=destination) as directory:
+        executable = Path(directory) / binary.name
+        link_executable(binary, executable)
+        return capture_scenes(executable, destination, timeout, audit, runner)
+
+
+def capture_scenes(binary, destination, timeout, audit, runner):
     identity = provenance(binary)
     environment = {key: value for key, value in os.environ.items()
                    if not key.endswith(("_TRACE", "_TRACE_DECISIONS"))
