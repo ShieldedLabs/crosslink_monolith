@@ -153,7 +153,13 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             let seed_file = seed_root.join("identity/secret.seed");
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
             // instructions can find it on the roster.
-            let secret = zebrad::crosslink::test_finalizer_secret(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes());
+            let observer = *zebrad::crosslink::TEST_NAME.lock().unwrap() == "crosslink_branch_feedback_observer";
+            let observer_seed = synthetic_finalizer_seed(0);
+            let secret = zebrad::crosslink::test_finalizer_secret(if observer {
+                observer_seed.as_bytes()
+            } else {
+                zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes()
+            });
             if !seed_file.exists() {
                 std::fs::create_dir_all(seed_file.parent().unwrap()).unwrap();
                 std::fs::write(&seed_file, secret).unwrap();
@@ -7586,6 +7592,9 @@ mod fuzz;
 
 #[path = "crosslink/stale_race.rs"]
 mod stale_race;
+
+#[path = "crosslink/feedback.rs"]
+mod feedback;
 
 /// The height at which BFT starts under TWELVE_SEATS_PARAMETERS.
 const TWELVE_SEATS_ACTIVATION: u32 = 20 + REORG_LIMIT + 1;

@@ -737,6 +737,25 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoste
     );
 }
 
+/// Independently sample best, then fin, for feedback trace bounds. These reads
+/// are not an atomic PoW view and do not describe a later signing moment.
+fn feedback_view(read_state: &ReadState) -> (Option<Hash>, Option<Hash>) {
+    (read_state.best_tip().map(|(_, hash)| hash), super::fin::fin().map(|(_, hash)| hash))
+}
+fn feedback_hash(hash: Option<Hash>) -> String {
+    hash.map_or_else(|| "-".to_owned(), |hash| hash.to_string())
+}
+fn feedback_reason(reason: TMStatusReason) -> String {
+    match reason {
+        TMStatusReason::None => "None".to_owned(),
+        TMStatusReason::NeedsBlock { hash } => format!("NeedsBlock:{}", Hash(hash.0)),
+        TMStatusReason::BftDropped => "BftDropped".to_owned(),
+        TMStatusReason::ValidatorUnreachable => "ValidatorUnreachable".to_owned(),
+        TMStatusReason::GenesisNotDerivable => "GenesisNotDerivable".to_owned(),
+        TMStatusReason::CertificateUnproven => "CertificateUnproven".to_owned(),
+    }
+}
+
 /// Tenderlink's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
 /// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on tenderlink's validator
 /// thread: it reads the BFT chain under its lock and the PoW chains through `read_state`.
@@ -1918,7 +1937,20 @@ impl BftRules {
     ///
     /// `withheld_at` is the snapshot and best tip this last reported withholding a vote at.
     fn votes_for(&self, read_state: &ReadState, block: &TFC, withheld_at: &mut Option<(Hash, Option<Hash>)>) -> bool {
+        // Before-fin is sampled before the actual best_tip read used below;
+        // it is not claimed to be atomic with that read or with signing.
+        let feedback_fin = network_trace::finality::feedback_enabled()
+            .then(|| super::fin::fin().map(|(_, hash)| hash));
         let Some(deepest) = block.headers.first() else {
+            if let Some(fin_before) = feedback_fin {
+                let best_before = read_state.best_tip().map(|(_, hash)| hash);
+                let (best_after, fin_after) = feedback_view(read_state);
+                network_trace::finality::feedback(|| format!(
+                    "Subjective {} - {} {} {} {} false",
+                    block.blake3_hash(), feedback_hash(best_before), feedback_hash(fin_before),
+                    feedback_hash(best_after), feedback_hash(fin_after),
+                ));
+            }
             return false;
         };
         let snapshot = Hash(deepest.prev_block.0);
@@ -1942,12 +1974,31 @@ impl BftRules {
                 best_tip,
             );
         }
+        if let Some(fin_before) = feedback_fin {
+            let (best_after, fin_after) = feedback_view(read_state);
+            network_trace::finality::feedback(|| format!(
+                "Subjective {} {} {} {} {} {} {votes}",
+                block.blake3_hash(), snapshot, feedback_hash(tip_hash), feedback_hash(fin_before),
+                feedback_hash(best_after), feedback_hash(fin_after),
+            ));
+        }
         votes
     }
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
     fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
+        let feedback_before = network_trace::finality::feedback_enabled().then(|| feedback_view(read_state));
         let result = self.check_tfc(chain, read_state, new_block, new_block_hash);
+        if let Some((best_before, fin_before)) = feedback_before {
+            let (best_after, fin_after) = feedback_view(read_state);
+            network_trace::finality::feedback(|| format!(
+                "Objective {new_block_hash} {} {} {} {} {} {:?} {}",
+                feedback_hash(new_block.headers.first().map(|header| Hash(header.prev_block.0))),
+                feedback_hash(best_before), feedback_hash(fin_before),
+                feedback_hash(best_after), feedback_hash(fin_after),
+                result.0, feedback_reason(result.1),
+            ));
+        }
         network_trace::ancestry::record(|| {
             let verdict = match &result {
                 (TMStatus::Pass, _) => "Accept",
@@ -3142,8 +3193,24 @@ impl BftRunner {
             BftRequest::Bounded { .. } => unreachable!("bounded requests are not nested"),
             BftRequest::Propose { reply } => {
                 if !reply.is_closed() {
+                    let feedback_before = network_trace::finality::feedback_enabled().then(|| feedback_view(read_state));
                     let mut candidate = None;
                     let proposal = if bft_is_dropped() { None } else { self.propose(read_state, &mut candidate) };
+                    if let Some((best_before, fin_before)) = feedback_before {
+                        let (best_after, fin_after) = feedback_view(read_state);
+                        network_trace::finality::feedback(|| {
+                            let (value, height, snapshot, parent) = proposal.as_ref().map_or_else(
+                                || ("-".to_owned(), "-".to_owned(), "-".to_owned(), "-".to_owned()),
+                                |block| (block.blake3_hash().to_string(), block.height.to_string(),
+                                    feedback_hash(block.headers.first().map(|header| Hash(header.prev_block.0))),
+                                    trace_pointer(&block.previous_block_fat_ptr)),
+                            );
+                            format!("Construct {value} {height} {snapshot} {parent} {} {} {} {} {}",
+                                feedback_hash(best_before), feedback_hash(fin_before),
+                                feedback_hash(best_after), feedback_hash(fin_after),
+                                if proposal.is_some() { "Some" } else { "None" })
+                        });
+                    }
                     block_writer.trace_finality(network_trace::finality::Event::Proposal(
                         candidate,
                         proposal.as_ref().map(|block| Hash(block.snapshot_block_hash().0)),
@@ -3762,6 +3829,31 @@ impl BftRunner {
         }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
+        if network_trace::finality::feedback_enabled() {
+            let origin = match source {
+                Source::Tenderlink => "Engine",
+                Source::Fetched => "Fetched",
+                Source::Imported { require_certificate: true } => "CertifiedImport",
+                Source::Imported { require_certificate: false } => "Import",
+                Source::Stored => "Stored",
+            };
+            network_trace::finality::feedback(|| format!(
+                "Decided {origin} {} {block_hash} {} {}", block.height.0,
+                Hash(block.snapshot_block_hash().0), super::fin::pointer_id(fat_pointer)
+            ));
+            // Transfer only an actual engine decision to the observer fixture.
+            // The capture itself contains no certificate or message bytes.
+            if source == Source::Tenderlink && block.height.0 != 0 {
+                if let Some(root) = std::env::var_os("BFT_FEEDBACK_EXPORT") {
+                    use std::io::Write;
+                    let packet = super::bft_sync::bft_decisions_packet([(BftHeight64(block.height.0.into()), block, fat_pointer)]);
+                    let path = std::path::PathBuf::from(root).join(format!("decision-{}.bin", block.height.0));
+                    if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&packet)) {
+                        network_trace::finality::feedback(|| format!("ExportFailed {}", error.kind()));
+                    }
+                }
+            }
+        }
         // A repair may have filled a hole below many durable decisions.
         // Resume replay before authorizing any new output.
         if source != Source::Stored && bft_is_suspended()
@@ -4116,7 +4208,16 @@ impl BftRunner {
                     if !send_request(bounded_request(BftRequest::Propose { reply }, permit)) {
                         return None;
                     }
-                    rx.await.ok().flatten().map(|block| BlockValue(block.zcash_serialize_to_vec().unwrap()))
+                    rx.await.ok().flatten().map(|block| {
+                        let bytes = block.zcash_serialize_to_vec().unwrap();
+                        network_trace::finality::feedback(|| format!(
+                            "Submit {} {} {} {}",
+                            zcash_primitives::bft::tfc_body_id(&bytes), block.height,
+                            feedback_hash(block.headers.first().map(|header| Hash(header.prev_block.0))),
+                            trace_pointer(&block.previous_block_fat_ptr),
+                        ));
+                        BlockValue(bytes)
+                    })
                 })
             })),
             validate: tenderlink::ClosureToValidateProposedBlock(Arc::new(move |block| {

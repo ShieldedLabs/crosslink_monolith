@@ -2,6 +2,7 @@ use super::*;
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 mod agreement;
 mod guided_repair;
+mod proposal_view;
 mod retention;
 mod rounds;
 mod signing;

@@ -499,6 +499,43 @@ C3's premise failed. Otherwise it checks that one finalized path is a prefix of 
 This checks the safety implication only. Whether different TFC holdings change which blocks
 a node accepts or defers is a separate question.
 
+## Live branch feedback
+
+Build the crosslink test binary with `cargo test --locked -p zebrad --test crosslink --no-run`
+in `zebra-crosslink`. From the repository root, set `binary` to its absolute path and
+`capture` to a new private directory. The driver runs three isolated regtest processes
+and checks the resulting directory with `replay.py --rule Feedback`. Keep the exported
+certificates, serialized block, local paths and logs private.
+
+```sh
+python3 -B formal/fork_choice/traces/capture_feedback.py --binary "$binary" --out "$capture"
+BRANCH_FEEDBACK_CAPTURE="$capture" python3 -B -m unittest discover -s formal/fork_choice/traces -p test_feedback.py
+```
+
+Both validator runs use the same sole bonded key in alternate histories. They accept
+opposite siblings first, keep the incumbent at equal work and extend it. A distinct
+observer sees right first, switches to the longer left fork and imports the left
+run's 26 signed decisions and block through the harness. The observer uses `Import`.
+Its signatures are never assumed. No live peer delivery or independent quorum is tested.
+
+The [join](traces/feedback.py) checks local ordinals, writer and signer order, exact
+branches, config, TFC parents, certificate identities and the template, built block,
+header commitments, admission and verdict. The test disables PoW solving. Matching
+decision and block identities connect processes. Ordinals only order local observations.
+The [replay](traces/FeedbackReplay.tla) checks 21 competing or citing admissions,
+52 fresh constructions, 104 separate value vote checks and 81 decisions including
+genesis. Decision 26 names the branch block at 1012. Only the citing extension at
+1016 moves fin there. The fixture has no waiting block that the decision could unlock.
+
+Signing is paired with the latest writer observation. This supplies no atomic read
+of best at signing. A [separate simulated host](../../tenderlink/src/engine/tests/proposal_view.rs)
+changes best before the real Tenderlink signer. It signs the original proposal,
+withholds the value prevote and votes nil on timeout. A frozen view permits the
+stale value vote. The [construction cap](spec/DecisionIndependence.tla) describes
+the fixture. Neither template refresh on tip change nor the treatment of completed
+old work is settled by these traces. A stale parent and an older compatible
+citation are separate questions.
+
 ## When the decided branch loses
 
 Suppose the reorganization limit is two blocks and the newest held TFC names B.

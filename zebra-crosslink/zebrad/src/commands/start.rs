@@ -1018,12 +1018,32 @@ impl StartCmd {
                         .map_err(|err| format!("getblocktemplate failed: {err:?}"))?
                         .try_into_template()
                         .ok_or("getblocktemplate answered with a proposal, not a template")?;
-                    zebra_rpc::proposal_block_from_template(
+                    // Observe the returned RPC object, including its actual parent,
+                    // citation, long-poll identifier and display-order default roots.
+                    // A returned template is not a mined or accepted block.
+                    network_trace::finality::feedback(|| format!("Template {}", serde_json::json!({
+                        "parent": template.previous_block_hash().to_string(),
+                        "longpollid": template.long_poll_id().to_string(),
+                        "height": template.height(),
+                        "defaultroots": template.default_roots(),
+                        "citation": template.fat_pointer_to_tfc.points_at_block_hash().to_string(),
+                        "citation_height": template.fat_pointer_to_tfc.get_vote_template().height.0,
+                        "citation_round": template.fat_pointer_to_tfc.get_vote_template().round,
+                        "fat_pointer_digest": hex::encode(zebra_chain::block::fat_pointer_digest(&template.fat_pointer_to_tfc)),
+                    })));
+                    let block = zebra_rpc::proposal_block_from_template(
                         &template,
                         zebra_rpc::client::BlockTemplateTimeSource::CurTime,
                         rpc_impl.network(),
                     )
-                    .map_err(|err| format!("the template does not make a block: {err}"))
+                    .map_err(|err| format!("the template does not make a block: {err}"))?;
+                    network_trace::finality::feedback(|| format!("TemplateBlock {}", serde_json::json!({
+                        "longpollid": template.long_poll_id().to_string(),
+                        "hash": block.hash().to_string(),
+                        "parent": block.header.previous_block_hash.to_string(),
+                        "height": block.coinbase_height().map(|height| height.0),
+                    })));
+                    Ok(block)
                 }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
             }));
 

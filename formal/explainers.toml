@@ -764,6 +764,17 @@ if changed_best and can_follow_bft and pointer is not NULL:
     if ancestor_or_equal(fin, candidate):
         fin = candidate"""
 
+[FC-S006]
+next = "FC-S003"
+explanation = """
+A decision records a BFT snapshot. If the eligible PoW branches stay the same, learning the
+decision alone leaves the selected tip and local fin unchanged. A later PoW block can cite
+the decision and move fin when it wins fork choice."""
+example = """
+In the branch replay decision 26 named block 1012. The tip stayed at 1015 and fin stayed at 10.
+The node then committed block 1016 on that tip with the decision's certificate. Fin reached
+1012. An observer that initially preferred the competing branch reproduced the same update."""
+
 [FC-S020]
 next = "FC-S003"
 explanation = """
