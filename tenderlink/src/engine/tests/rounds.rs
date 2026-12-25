@@ -26,6 +26,37 @@ fn bring_prevote_timer(c: &Config, e: &mut Engine<MemoryStore>, out: &mut Out, i
     assert!(e.d().timers[1].active);
 }
 
+fn audit_deadline(
+    e: &Engine<MemoryStore>,
+    index: usize,
+    limit: u64,
+    before: Timer,
+    almost: Timer,
+    own: &Vote,
+) {
+    let Ok(mode) = std::env::var("ROUND_AUDIT") else {
+        return;
+    };
+    assert_eq!(network_trace::rounds::enabled(), mode == "on");
+    let render = |timer: Timer| {
+        assert!(timer.active);
+        format!("{}:{}:{}", timer.height, timer.round, timer.remaining)
+    };
+    let asking = e.d().slot.is_some_and(|slot| e.asking[slot.index]);
+    let c = own.content;
+    assert_eq!(c.kind, VoteKind::Prevote);
+    assert_eq!(c.id, None);
+    println!(
+        "ROUND_AUDIT {index} {limit} {} {} {} {asking} {}:{}:V:{}:-",
+        render(before),
+        render(almost),
+        render(e.d().timers[index]),
+        c.height,
+        c.round,
+        c.signer
+    );
+}
+
 #[test]
 fn default_timer_with_unanswered_install() {
     for early in [false, true] {
@@ -37,7 +68,10 @@ fn default_timer_with_unanswered_install() {
         } else {
             c.timeouts.propose
         };
+        let index = usize::from(early);
+        let before = e.d().timers[index];
         e.elapse_coalesced(limit - 1, &mut out).unwrap();
+        let almost = e.d().timers[index];
         let p = Proposal {
             header: &h,
             body: b"late",
@@ -49,6 +83,14 @@ fn default_timer_with_unanswered_install() {
         e.elapse_coalesced(1, &mut out).unwrap();
         assert_eq!(e.d().timers[usize::from(early)].remaining, 0);
         assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        audit_deadline(
+            &e,
+            index,
+            limit,
+            before,
+            almost,
+            e.own_current(VoteKind::Prevote).unwrap(),
+        );
         e.elapse_coalesced(1, &mut out).unwrap();
         e.validity(tag, Status::Valid, &mut out).unwrap();
         assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
@@ -65,10 +107,21 @@ fn default_timer_without_a_proposal() {
         } else {
             c.timeouts.propose
         };
+        let index = usize::from(early);
+        let before = e.d().timers[index];
         e.elapse_coalesced(limit - 1, &mut out).unwrap();
+        let almost = e.d().timers[index];
         assert!(e.own_current(VoteKind::Prevote).is_none());
         e.elapse_coalesced(1, &mut out).unwrap();
         assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        audit_deadline(
+            &e,
+            index,
+            limit,
+            before,
+            almost,
+            e.own_current(VoteKind::Prevote).unwrap(),
+        );
     }
 }
 

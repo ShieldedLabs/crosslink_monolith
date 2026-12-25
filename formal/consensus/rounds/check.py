@@ -26,6 +26,7 @@ CASES = (
     "equal_two_thirds_does_not_arm_either_timer",
     "precommit_quorum_in_propose_advances_once",
 )
+DEADLINES = ("default_timer_with_unanswered_install", "default_timer_without_a_proposal")
 NODE = {
     "bft_round_decides_the_nodes_proposal": {0, 1},
     "bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided": {0, 1},
@@ -156,6 +157,85 @@ def unanswered():
     replay(6, rows, "First validation pending")
 
 
+def deadline_witness(log):
+    prefix = "ROUND_AUDIT "
+    return [line.split(prefix, 1)[1] for line in log.splitlines() if prefix in line]
+
+
+def match_deadlines(text, witnesses):
+    """Bind the selected clock and nil prevote to independent before/after reads."""
+    require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete round capture")
+    lifetimes = []
+    for line in text.splitlines()[1:]:
+        row = line.split()
+        require(len(row) >= 15, "short round observation")
+        if row[0] == "Height":
+            lifetimes.append([])
+        require(lifetimes, "round observation before initialization")
+        lifetimes[-1].append(row)
+    require(len(lifetimes) == len(witnesses) == 4, "expected four audited deadline cases")
+    cases = set()
+    for trace, witness in zip(lifetimes, witnesses, strict=True):
+        index, limit, initial, almost, expired, asking, vote = witness.split()
+        timer = int(index)
+        require(timer in (0, 1) and asking in ("true", "false"), "unexpected deadline witness")
+        cases.add((timer, asking))
+        entries = [r for r in trace if r[0] == "Enter"]
+        armed = [r for r in trace if r[0] == "Arm" and r[-1] == index]
+        ticks = [(i, r) for i, r in enumerate(trace) if r[0] == "Tick"]
+        prevotes = [(i, r) for i, r in enumerate(trace) if r[0] == "Prevote"]
+        require(len(entries) == 1 and len(armed) == timer, "round entry or selected timer arming differs")
+        start = entries[0] if timer == 0 else armed[0]
+        require(start[7].split(",")[timer] == initial, "selected timer started with the wrong value")
+        require(len(ticks) == 2 + (asking == "true") and len(prevotes) == 1,
+                "missing or duplicate clock progress or prevote observation")
+        for (_, r), prior, after, delta in zip(
+            ticks[:2], (initial, almost), (almost, expired), (int(limit) - 1, 1), strict=True
+        ):
+            require(r[-2].split(",")[timer] == prior and r[7].split(",")[timer] == after
+                    and r[-1] == str(delta), "clock observation differs from engine reads")
+        at, cast = prevotes[0]
+        require(trace.index(start) < ticks[0][0] < ticks[1][0] < at
+                and cast[7].split(",")[timer] == expired
+                and cast[9] == str(int(asking == "true")) and vote in cast[14].split(","),
+                "prevote differs from the actual expired-clock observation")
+        if asking == "true":
+            later, r = ticks[2]
+            require(at < later and r[-1] == "1" and r[-2].split(",")[timer] == expired
+                    and r[7].split(",")[timer] == expired, "missing post-expiry clock progress")
+    require(cases == {(0, "true"), (0, "false"), (1, "true"), (1, "false")},
+            "missing isolated deadline case")
+
+
+def audit_deadlines():
+    captures = [
+        engine_capture(DEADLINES, "ROUND_TRACE", capture_log=True, mode=mode,
+                       extra={"ROUND_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witnesses = [deadline_witness(capture["log"]) for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2], "deadline effects differ across recorder modes")
+    text = captures[0]["ROUND_TRACE"]
+    match_deadlines(text, witnesses[0])
+    lines = text.splitlines(keepends=True)
+    pos = next(i for i, line in enumerate(lines) if line.startswith("Tick "))
+    cast = next(i for i, line in enumerate(lines) if line.startswith("Prevote "))
+    controls = (
+        lines[:pos] + lines[pos + 1:],
+        lines[:pos] + [lines[pos]] + lines[pos:],
+        lines[:cast] + lines[cast + 1:],
+        lines[:pos] + [lines[pos].rstrip() + "0\n"] + lines[pos + 1:],
+    )
+    for bad in controls:
+        try:
+            match_deadlines("".join(bad), witnesses[0])
+        except ValueError:
+            continue
+        raise ValueError("incomplete or altered deadline capture passed")
+    replay(6, project(text)[6], "P110 deadline witnesses")
+    print("P110 deadline audit matched four clock cases and rejected four capture faults.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -164,6 +244,7 @@ def engines(rules):
         faults(n, data[n])
     if 6 in rules:
         unanswered()
+        audit_deadlines()
 
 
 def main():
