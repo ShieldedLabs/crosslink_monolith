@@ -1170,8 +1170,9 @@ def run_seed(prop, run, out, report, tier, planning=False):
         wire = out / "loopback.trace"
         observed = run("Medium", "Loopback packets and production observers",
                        peer + ["--test", "seed_reconnect",
-                               "--", "--ignored"], extra={"SEED_TRACE": str(wire)},
-                       require=lambda text: rust_tests_passed(text, SEED_LOOPBACK_TESTS))
+                               "--", "--ignored", "--exact", *SEED_LOOPBACK_TESTS],
+                       extra={"SEED_TRACE": str(wire)},
+                       require=lambda text: rust_tests_passed(text, SEED_LOOPBACK_TESTS, allow_selection=True))
         if observed:
             run("Medium", "TLC replay of loopback packets",
                 PYTHON + [traces / "check_trace.py", wire])

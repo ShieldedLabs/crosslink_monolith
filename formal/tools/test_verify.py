@@ -34,8 +34,11 @@ class RustTestSuccessTests(unittest.TestCase):
     def test_required_names_are_selected_ignored_rust_tests(self):
         source = (verify.ROOT / "zebra-crosslink/peer-networking/tests/seed_reconnect.rs").read_text()
         selected = set(re.findall(r"#\[test\]\s*#\[ignore[^\n]*\]\s*fn (\w+)\(", source))
+        manual = {"wan_blackhole_seed_retries_with_live_default_class_floors"}
         self.assertEqual(len(verify.SEED_LOOPBACK_TESTS), len(set(verify.SEED_LOOPBACK_TESTS)))
-        self.assertTrue(set(verify.SEED_LOOPBACK_TESTS) <= selected)
+        self.assertTrue(manual <= selected)
+        self.assertEqual(set(verify.SEED_LOOPBACK_TESTS), selected - manual)
+        self.assertTrue(manual.isdisjoint(verify.SEED_LOOPBACK_TESTS))
 
     def test_zero_filtered_ignored_and_failed_are_rejected(self):
         log = self.log()
@@ -137,7 +140,10 @@ class RustTestSuccessTests(unittest.TestCase):
 
     def test_seed_loopback_success_schedules_tlc_without_a_fixed_count(self):
         for text, replayed in ((self.log(), True),
+                               (self.log().replace("0 filtered out", "1 filtered out"), True),
                                (self.log([*verify.SEED_LOOPBACK_TESTS, "future_scenario"]), True),
+                               (self.log([*verify.SEED_LOOPBACK_TESTS[:-1],
+                                          "wan_blackhole_seed_retries_with_live_default_class_floors"]), False),
                                (self.log([]), False), (self.log(verify.SEED_LOOPBACK_TESTS[:-1]), False)):
             calls = []
 
@@ -152,6 +158,24 @@ class RustTestSuccessTests(unittest.TestCase):
                 verify.run_seed(dict(directory="zebra-crosslink/peer-networking/formal/seed_networking"),
                                 run, Path("formal-plan"), {}, "medium", planning=True)
                 self.assertEqual("TLC replay of loopback packets" in calls, replayed)
+
+    def test_seed_loopback_command_selects_exactly_the_registered_cases(self):
+        for tier in ("medium", "all"):
+            commands = []
+            def record(_group, label, command, *_args, **_kwargs):
+                if label == "Loopback packets and production observers":
+                    commands.append(command)
+                return True
+            with self.subTest(tier=tier):
+                verify.run_seed(dict(directory="zebra-crosslink/peer-networking/formal/seed_networking"),
+                                record, Path("formal-plan"), {}, tier, planning=True)
+                self.assertEqual(len(commands), 1)
+                command, = commands
+                self.assertEqual(command[command.index("--test"):command.index("--")],
+                                 ["--test", "seed_reconnect"])
+                self.assertEqual(command[command.index("--") + 1:],
+                                 ["--ignored", "--exact", *verify.SEED_LOOPBACK_TESTS])
+                self.assertNotIn("wan_blackhole_seed_retries_with_live_default_class_floors", command)
 
 
 class PythonTestSuccessTests(unittest.TestCase):
