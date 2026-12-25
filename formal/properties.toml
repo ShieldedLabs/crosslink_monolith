@@ -4606,6 +4606,9 @@ remain assumptions. Opt-in one-place recovery preserves a configured ordinary fl
 during live recall. General class service, multi-place capacity and independent discovery
 recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
+The deterministic discovery bound additionally needs per-window attempt caps for
+controlled sources and groups, and a bound on other ineligible opportunities.
+Live slot counts do not give these limits.
 No fixed deadline follows from eventual independent supply alone.
 Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided

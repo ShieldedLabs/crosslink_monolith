@@ -93,6 +93,92 @@ example (deadline : Nat) :
     change u = deadline + 1 at he
     omega
 
+-- Deterministic opportunity budget within one service window. Sources and
+-- address groups are distinct classifications of the SAME attempt list.
+-- Counts must include repeated keys. Missing or untrusted provenance belongs
+-- in the residual unless already covered by a controlled classification.
+section Exposure
+variable {α : Type}
+
+private theorem unionCount (xs : List α) (p q : α → Bool) :
+    xs.countP (fun x => p x || q x) ≤ xs.countP p + xs.countP q := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.countP_cons]
+    cases h : p x <;> cases k : q x <;> simp <;> omega
+
+theorem exposure (xs : List α) (label : α → Nat) (controlled : List Nat) (cap : Nat)
+    (limited : ∀ id ∈ controlled, xs.countP (fun x => label x == id) ≤ cap) :
+    xs.countP (fun x => controlled.contains (label x)) ≤ controlled.length * cap := by
+  induction controlled with
+  | nil => simp
+  | cons id rest ih =>
+    have here := limited id (by simp)
+    have later := ih (by intro k h; exact limited k (by simp [h]))
+    simp only [List.contains_cons, List.length_cons, Nat.succ_mul]
+    exact Nat.le_trans (unionCount _ _ _) (by omega)
+
+-- An eligible honest endpoint and bounded service outside the exclusions
+-- are premises. Unknown ownership cannot be inferred from labels alone.
+theorem independentWitness (xs : List α) (source group : α → Nat)
+    (badSources badGroups : List Nat) (perSource perGroup failures : Nat)
+    (excluded : α → Bool) (verified : α → Prop)
+    (sc : ∀ i ∈ badSources, xs.countP (fun x => source x == i) ≤ perSource)
+    (gc : ∀ i ∈ badGroups, xs.countP (fun x => group x == i) ≤ perGroup)
+    (other : xs.countP excluded ≤ failures)
+    (service : ∀ x ∈ xs, source x ∉ badSources → group x ∉ badGroups →
+      excluded x = false → verified x)
+    (enough : badSources.length * perSource + badGroups.length * perGroup +
+      failures < xs.length) :
+    ∃ x ∈ xs, source x ∉ badSources ∧ group x ∉ badGroups ∧
+      excluded x = false ∧ verified x := by
+  let p := fun x => badSources.contains (source x)
+  let q := fun x => badGroups.contains (group x)
+  have hs : xs.countP p ≤ _ := exposure xs source badSources perSource sc
+  have hg : xs.countP q ≤ _ := exposure xs group badGroups perGroup gc
+  have hu := unionCount xs p q
+  have hv := unionCount xs (fun x => p x || q x) excluded
+  apply Classical.byContradiction
+  intro lack
+  have all : xs.countP (fun x => (p x || q x) || excluded x) = xs.length := by
+    apply List.countP_eq_length.mpr
+    intro x hx
+    simp only [p, q, Bool.or_eq_true, List.contains_iff_mem]
+    by_cases a : source x ∈ badSources
+    · exact Or.inl (Or.inl a)
+    by_cases b : group x ∈ badGroups
+    · exact Or.inl (Or.inr b)
+    cases c : excluded x
+    · exact False.elim (lack ⟨x, hx, a, b, c, service x hx a b c⟩)
+    · exact Or.inr rfl
+  omega
+
+-- Apply the exposure test to eligible offers after stabilization. The
+-- service relation may be obtained from useful using the same attempt key.
+theorem windowDelivery (xs : List α) (source group time : α → Nat)
+    (badSources badGroups : List Nat) (perSource perGroup failures : Nat)
+    (excluded : α → Bool) (offer verified : Event α) (start width gap : Nat)
+    (sc : ∀ i ∈ badSources, xs.countP (fun x => source x == i) ≤ perSource)
+    (gc : ∀ i ∈ badGroups, xs.countP (fun x => group x == i) ≤ perGroup)
+    (other : xs.countP excluded ≤ failures)
+    (eligible : ∀ x ∈ xs, source x ∉ badSources → group x ∉ badGroups →
+      excluded x = false → start ≤ time x ∧ time x ≤ start + width ∧ offer x (time x))
+    (enough : badSources.length * perSource + badGroups.length * perGroup +
+      failures < xs.length)
+    (service : Leads start offer verified gap) :
+    ∃ x ∈ xs, ∃ u, start ≤ u ∧ u ≤ start + width + gap ∧ verified x u := by
+  obtain ⟨x, hx, _, _, _, lo, hi, offered⟩ :=
+    independentWitness xs source group badSources badGroups perSource perGroup
+      failures excluded _ sc gc other eligible enough
+  obtain ⟨u, left, right, done⟩ := service x (time x) lo offered
+  exact ⟨x, hx, u, by omega, by omega, done⟩
+
+-- Equality is insufficient, even with separate one-attempt caps.
+example : ¬ ∃ x ∈ ([(0, 1), (1, 0), (2, 2)] : List (Nat × Nat)),
+    x.1 ≠ 0 ∧ x.2 ≠ 0 ∧ x ≠ (2, 2) := by decide
+end Exposure
+
 -- Logical transcription of policy_model.py::observe. Natural subtraction is
 -- saturated, matching max(0, cooldown - 1); parameters are positive below.
 namespace Diagnostic

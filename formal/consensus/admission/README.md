@@ -655,3 +655,23 @@ One cached completion delays that status by one call at budget one and
 zero calls at budget two. This bound starts after admission and requires
 retention, stable peer positions and continued successful calls. A pop may
 still encounter a stale session, unavailable permit or invalid evidence.
+
+### Deterministic recovery from a discovery window
+
+[Recovery.lean](Recovery.lean) counts attempts in one window, including
+repeats. Suppose at most S controlled sources contribute up to s attempts
+each, G controlled address groups contribute up to g each, and up to F
+further attempts lack trustworthy provenance, honest reachability or
+eligibility. With more than S × s + G × g + F attempts, at least one
+lies outside all those exclusions. Equality can fail. Overlap between
+controlled sets is allowed and makes this sufficient test conservative.
+
+The `windowDelivery` theorem requires every remaining opportunity to be
+an eligible honest offer within window width W. If the same-attempt stage
+contracts in `useful` supply total delay D, verified delivery follows
+within W + D after the window starts. This does not require a probability
+model. A single delivery need not clear a multi-interval diagnostic.
+The discovery checker covers 4,096 short windows including equality and
+overlap controls. Production prefix limits count occupied slots, not all
+attempts over time. They cannot supply these caps. Independent control,
+honest availability and bounded service still need separate evidence.

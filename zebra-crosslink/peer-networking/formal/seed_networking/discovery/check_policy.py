@@ -128,6 +128,26 @@ def check_records():
     return cases
 
 
+def check_window_exposure():
+    # One controlled source and one controlled group. Overlap is allowed.
+    # Residual exclusions cover missing provenance and unavailable endpoints.
+    labels = list(product(range(2), range(2), (False, True)))
+    outcomes = [0, 0, 0]
+    for window in product(labels, repeat=4):
+        exposed = sum(s == 0 for s, _, _ in window) + sum(g == 0 for _, g, _ in window)
+        bound = exposed + sum(excluded for _, _, excluded in window)
+        usable = any(s and g and not excluded for s, g, excluded in window)
+        if bound < len(window):
+            assert usable
+            outcomes[0] += 1
+        elif bound == len(window) and not usable:
+            outcomes[1] += 1
+        elif usable:
+            outcomes[2] += 1  # Sufficient condition need not be necessary.
+    assert sum(outcomes) > 0 and all(outcomes)
+    return len(labels) ** 4
+
+
 def check_exploration():
     # The target is available at every selection. All other sources can
     # appear intermittently. This tests source turns, not per-record fairness.
@@ -193,6 +213,7 @@ def check_monitor():
 def check():
     if not __debug__:
         raise RuntimeError("Policy checks require Python assertions")
+    windows = check_window_exposure()
     exploration = check_exploration()
     histories = check_monitor()
     check_composition()
@@ -259,7 +280,7 @@ def check():
     # Sources remaining unavailable permit diagnosis, never unconditional recovery.
     assert not base.independent
     assert (checks, recovered) == (632, 99)
-    print(f"PASS: {exploration} exploration histories; {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
+    print(f"PASS: {windows} exposure windows; {exploration} exploration histories; {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
           f"{record_cases} record histories; 4 record negative controls; {histories} monitor histories")
 
 
