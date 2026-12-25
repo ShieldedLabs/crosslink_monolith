@@ -3788,8 +3788,14 @@ pub fn sync(
             };
 
             let peer = peers.entry(connection_key).or_insert(Peer::default());
-            if peer_manager.take_selected(connection_key) {
-                peer.origin = PeerOrigin::Selected;
+            // Selection is a full endpoint offer preceding local dial admission
+            // accepted by STP and bound to this current authenticated session.
+            // This does not identify a wire initiator or which consumer caused it.
+            if peer_manager.has_selected_offer(&connection_address) {
+                let admitted = shared_transport.outbound_admitted_at(&connection_address, connection_session);
+                if peer_manager.take_selected(&connection_address, admitted, clock()) {
+                    peer.origin = PeerOrigin::Selected;
+                }
             }
 
             let mut msg = &msg[..];

@@ -490,10 +490,30 @@ one sample for each of 2,048 four-key snapshots in both turn states
 (4,096 comparisons).
 The tests include overlapping prefixes, bucket collisions and a live peer
 outside the tables. They check that earlier requests survive, and that only
-a recent dial earns a one-use selection marker just before 30 seconds.
+a recent offer can earn a one-use marker before 30 seconds only with supplied
+accepted-admission evidence.
 The existing expiry test checks its removal at 30 seconds. Controls reject
 truncated, duplicate, live, foreign, reordered and over-capacity outputs.
 Bucket assignment and randomness quality are outside this comparison.
+
+The retained-record relation `durable_permits` independently checks source
+scarcity within each age tier after live and local-unavailable exclusions,
+then preferred-age and new-group ordering. Its Rust comparison covers 2,592
+selections before and after real checkpoint save/load, including 1,458 nonempty
+outputs. Empty/incomplete and wrong-priority controls must fail. Its scope is
+one retained endpoint per identity; mixed gossip, alternate endpoints and
+arbitrary churn retain separate regressions and no general fairness claim.
+
+Five preservation tests lock down secret-dependent prefix bucketing under
+key/port churn, 128-entry oldest eviction and refresh, exact ten-minute expiry,
+a 16,384-prefix flood within 2,048 buckets, sender-prefix flood limits and
+encoded gossip remaining hearsay. The historical sender threshold still
+retains 63 entries; this work changes no budget or prefix policy.
+
+A real-STP cross-layer test passes authentication and accepted-command evidence
+through discovery into the actual relay gate. Controlled heights expose the
+request-only false-priority case. These are transport/attribution observations
+with supplied reports, not ledger validation or consensus-delivery evidence.
 
 Another 64 snapshots compare expiry and reconstruction. Recent entries
 survive exactly ten minutes, then expire. Alleged entries lack that timer.
@@ -505,9 +525,10 @@ rotates configured requests later, at local reservation time.
 [Zebra's loop](../../../zebra-state/src/new_network.rs) requests seed
 reconnects every pass, checks selection every 6 seconds and gossip every
 2.5 seconds, resetting each deadline from the current clock after work.
-Loop delay adds to those intervals. A response to a selected recent key can
-mark peer origin for the reported-tip median. An alleged dial does not earn
-that marker. Neither the marker nor a fresh prefix proves ownership.
+Loop delay adds to those intervals. Selected origin for the reported-tip median
+requires the full recent endpoint and current accepted-outbound provenance.
+An alleged dial does not earn that marker. Neither the marker nor a fresh
+prefix proves ownership.
 
 The Python selection check abstracts one table after bucket sampling. It does not claim
 every stored new group is sampled, a global first preference across recent and
@@ -606,16 +627,25 @@ authentication, independent ownership or isolation detection.
 
 Zebra's sync loop calls selection and gossip when due, scheduling the next
 call 6 seconds and 2.5 seconds later respectively. These are minimum
-intervals between calls. A stalled loop provides no upper bound. The first
-packet processed for a currently connected key can consume a recent selection
-marker before packet decoding. The marker expires at a 30-second sweep age
-and can be renewed by another selection. A key alone used to retain origin,
-download state and BFT response history across a replacement handshake.
-Zebra now retires these and FlyClient peer state on observing a changed
-session, before consuming packets from that poll. A first connection can
-still use a pending selection. This does not bind the initial marker to
-a particular dial attempt. The [relay gate](../../../zebra-state/src/new_network/relay_tip.rs)
-itself receives only origin and reported height.
+intervals between calls. A stalled loop provides no upper bound. Selection
+retains the full endpoint, identity and offer time. A current packet earns
+selected origin only when STP accepted a connect command for that endpoint,
+its original local admission followed the offer, and the first authenticated
+epoch still matches. Unsent queues, inbound-only associations, old accepted
+attempts and routing aliases cannot supply that evidence. The claim expires
+after 30 seconds and is consumed once; it is never restored from disk.
+Same-endpoint reoffers preserve the first choice time within that window.
+Handshake replacement clears origin and pending selection before packets.
+
+The transport records command acceptance separately from connection grace.
+A queued-but-unsent request can make the legacy direction flag look outbound;
+that flag and the later Connected timestamp are therefore insufficient. The
+same bounded provenance feeds both the relay-origin check and the recovery
+controller. It proves neither socket transmission, wire initiation, a specific
+consumer's causality, useful delivery nor independent ownership. Automatic
+reconnects without fresh accepted provenance receive no new selection credit.
+The [relay gate](../../../zebra-state/src/new_network/relay_tip.rs) receives
+only origin and reported height; its lower-median rule is unchanged.
 
 The session comparison in `selection.rs` covers 6,561 pairs of four-key
 snapshots with absence and two handshake labels. The previous key-only
@@ -823,8 +853,9 @@ polling and completion require separate service. Private addresses and
 group exemptions are outside these recovery checks.
 
 Zebra's `new_network/public_peers.rs` observes authenticated STP keys and
-handshakes. A discovery offer matches an outbound session at the same
-address within 30 seconds. A known original source distinct from the peer
+handshakes. A discovery offer needs the exact full endpoint and a current
+accepted dial whose original local admission follows the offer, within 30
+seconds. An outbound flag or connection timestamp alone cannot supply it. A known original source distinct from the peer
 is required for recovery credit. Matching cannot establish dial causality
 or independent ownership. Only fresh first requests committed through the
 untrusted block verification path on that session count. An idle synced

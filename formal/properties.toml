@@ -4710,9 +4710,14 @@ limitation = """
 After sampling, Zebra gives recent and alleged candidates three and one extra requests
 respectively over two contested passes. This is table-level request sharing. It cannot
 guarantee selection within a bucket or transport admission.
-Zebra retires peer state across observed handshake changes. The first packet can
-still consume a key-based dial marker before validation. A one-identity history
-comparison checks record expiry, provenance and penalty escalation.
+Zebra retires peer state across observed handshake changes. Selected origin requires
+a full-endpoint offer preceding an accepted connect command, bound to the current first
+authenticated epoch. Request-only direction flags and Connected timestamps are insufficient.
+The recovery controller uses the same accepted-command provenance. A 2,592-case independent
+relation checks retained selection before/after disk restart, including local eligibility,
+source scarcity and age/group ordering. This is bounded evidence with one stored endpoint
+per identity, not general mixed-table/churn fairness. A one-identity history comparison
+checks record expiry, provenance and penalty escalation.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
@@ -4732,7 +4737,8 @@ delivery's bounded fresh request evaluation depends on useful service for every 
 correct pair during its service window. Check that premise before selecting a topology.
 The default node controller binds records and trial observations to public STP sessions.
 Only requested verified block commits on the same handshake supply useful response
-evidence. Selection attribution uses addresses and time, without a dial nonce.
+evidence. Selection attribution uses exact endpoints, accepted-command provenance and
+original admission time, without a consumer-specific dial nonce or socket-send receipt.
 Distinct groups, sources and transport keys do not establish independent operators.
 Realistic network validation and general service guarantees remain open.
 The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend
@@ -4790,6 +4796,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Slot comparisons" = "tenderlink/src/transport/eclipse_tests.rs"
 "Class floors during recall" = "formal/consensus/admission/SeedRecallService.tla"
 "Discovery selection relation" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/selection.rs"
+"Accepted outbound provenance" = "tenderlink/src/transport.rs"
 "Transaction relay counter comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/check_reputation.py"
 "Transaction relay history oracle" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/reputation.rs"
 "Requested block observation" = "zebra-crosslink/zebra-state/src/new_network/block_observation.rs"
@@ -4914,8 +4921,10 @@ title = "Session isolation"
 origin = "Existing code"
 limitation = """
 Evidence classification. Stale-session, request-token, late-reply, handshake replacement and
-full-key fixture controls provide bounded Rust evidence. Caller-supplied authentication and
-STP session semantics remain external contracts. No general refinement proof covers all
+full-key fixture controls provide bounded Rust evidence. Accepted-connect metadata binds
+the original local admission to the full endpoint and current first epoch; replacements
+receive no inherited attribution. Caller-supplied authentication and STP session semantics
+remain external contracts. No general refinement proof covers all
 concurrent lifecycle interleavings or converts a local enqueue into a socket-send receipt."""
 requirement = """
 All session-specific state belongs to one authenticated session. Stale messages, timers,

@@ -4,10 +4,58 @@
 //! bucket that remains nonempty AFTER live exclusion. It says nothing about
 //! random-choice distributions or temporal fairness for any individual key.
 //!
-//! Scope: this finite projection covers the legacy/non-durable selection path.
-//! Entry does not represent opt-in transport pending/backoff availability,
-//! penalties, source quotas, age tiers, or alternate endpoint reconstruction.
-//! Their current correspondence rests on separate bounded Rust regressions.
+//! `permits` covers volatile bucket selection. `durable_permits` separately
+//! covers retained identities after live/local eligibility filtering, per-tier
+//! source scarcity and age/group ordering. Its normalized state is compared
+//! with actual records and disk restart. Alternate endpoints, volatile gossip
+//! combined with durable hints, churn and temporal fairness remain outside it.
+
+/// A retained successful identity with one stored endpoint. Ages and verified
+/// penalties are inputs; neither a record nor a source label authenticates it.
+/// This projection excludes volatile gossip, alternate endpoints and churn.
+#[derive(Clone, Copy, Debug)]
+pub struct DurableEntry {
+    pub source: usize,
+    pub fresh: bool,
+    pub retained: bool,
+    pub penalized: bool,
+    pub live: bool,
+    pub available: bool,
+    pub held_group: bool,
+}
+
+/// Declarative selection relation, independent of production records/maps.
+/// Apply source scarcity separately within each age tier, after excluding
+/// live and unavailable identities. Then take up to two best-ranked hints.
+/// Random choices within one rank are unconstrained. No temporal bound follows.
+pub fn durable_permits(
+    entries: &[DurableEntry],
+    outbound_sources: &[usize],
+    ordinary_target: usize,
+    recovery: bool,
+    output: &[usize],
+) -> bool {
+    let eligible = |i: usize| {
+        let e = entries[i];
+        e.retained && !e.penalized && !e.live && e.available && (e.fresh || recovery)
+    };
+    let under_cap = |i: usize| {
+        outbound_sources.iter().filter(|&&s| s == entries[i].source).count()
+            < ordinary_target.div_ceil(4)
+    };
+    let allowed: Vec<_> = (0..entries.len()).filter(|&i| {
+        eligible(i) && (under_cap(i) || !(0..entries.len()).any(|j| {
+            eligible(j) && entries[j].fresh == entries[i].fresh && under_cap(j)
+        }))
+    }).collect();
+    let rank = |i: usize| (!entries[i].fresh, entries[i].held_group);
+    output.len() == allowed.len().min(2)
+        && output.iter().enumerate().all(|(n, &i)| {
+            allowed.contains(&i) && !output[..n].contains(&i)
+                && allowed.iter().all(|&j| output.contains(&j) || rank(i) <= rank(j))
+        })
+        && output.windows(2).all(|pair| rank(pair[0]) <= rank(pair[1]))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {

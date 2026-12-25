@@ -108,6 +108,8 @@ fn snapshot(address: STPAddress, id: u8, connected: Instant, outbound: bool) -> 
         handshake: [id; 64],
         connected,
         outbound,
+        // Simulated transport-acceptance premise, not captured wire evidence.
+        accepted_dial: outbound.then_some(connected),
         ordinary: true,
         replaceable: outbound,
         trial: false,
@@ -197,6 +199,25 @@ fn independent_selection_requires_outbound_post_offer_connection_within_thirty_s
         1000,
     );
     assert!(!c.chosen.contains(&[2; 64]));
+}
+
+#[test]
+fn outbound_flag_without_fresh_accepted_dial_cannot_supply_independent_selection() {
+    for kind in 0..3 {
+        let (mut controller, mut manager, transport, start) = fixture();
+        let peer = address(2);
+        controller.offers.insert(peer.clone(), start);
+        let connected = start + Duration::from_secs(1);
+        let mut observed = snapshot(peer, 2, connected, true);
+        observed.accepted_dial = match kind {
+            0 => None,
+            1 => Some(start - Duration::from_millis(1)),
+            _ => Some(connected + Duration::from_millis(1)),
+        };
+        controller.observe_snapshot(&mut manager, &transport, &HashMap::new(), false,
+            vec![observed], connected, 1000);
+        assert!(!controller.chosen.contains(&[2; 64]), "unsupported admission kind={kind}");
+    }
 }
 
 #[test]

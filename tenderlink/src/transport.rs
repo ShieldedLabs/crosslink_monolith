@@ -492,6 +492,13 @@ impl PumpThread {
     }
 }
 
+/// Local command provenance, never a socket-send or wire-initiator receipt.
+struct OutboundAdmission {
+    address: STPAddress,
+    requested_at: Instant,
+    epoch: Option<[u8; 64]>,
+}
+
 /// The transport of one sync loop. See the module docs.
 pub struct NetworkThreadHandle {
     #[cfg(feature = "seed-simulation")]
@@ -503,6 +510,7 @@ pub struct NetworkThreadHandle {
     limits: TransportLimits,
     peers: HashMap<ConnectionKey, PeerState>,
     connecting: HashMap<ConnectionKey, Instant>,
+    accepted_outbound: HashMap<ConnectionKey, OutboundAdmission>,
     /// Peers the operator configured: outside the group shares, and never evicted.
     configured: seed_rotation::ConfiguredPeers,
     recovery: seed_recovery::Recovery,
@@ -739,6 +747,16 @@ impl SharedTransport {
                 }
             })
             .expect("failed to spawn the STP dispatch thread");
+    }
+
+    /// Original local dial-admission time for an accepted connect command
+    /// bound to this exact current outbound address and first session epoch.
+    /// This is not a socket-send receipt, proof of wire initiation, or evidence
+    /// that a particular consumer caused the dial. Selection callers must
+    /// check their offer predates this time; old held/started work is not new.
+    pub fn outbound_admitted_at(&self, address: &STPAddress, handshake: [u8; 64]) -> Option<Instant> {
+        let hub = lock(&self.0);
+        hub.handle.outbound_admitted_at(address, handshake)
     }
 
     /// Observe one configured seed on both consumers and the dispatcher.
@@ -1171,6 +1189,15 @@ impl Hub {
 }
 
 impl NetworkThreadHandle {
+    fn outbound_admitted_at(&self, address: &STPAddress, handshake: [u8; 64]) -> Option<Instant> {
+        if address.key.len() != 32 { return None; }
+        let peer = self.peers.get(&address.connection_key())?;
+        if !peer.is_connected() || peer.inbound || peer.address != *address || peer.handshake_hash != handshake { return None; }
+        self.accepted_outbound.get(&address.connection_key())
+            .filter(|record| record.address == *address && record.epoch == Some(handshake))
+            .map(|record| record.requested_at)
+    }
+
     pub fn new(
         keypairs: Vec<IdentityKeyPair>,
         port: u16,
@@ -1240,6 +1267,7 @@ impl NetworkThreadHandle {
             limits,
             peers: HashMap::new(),
             connecting: HashMap::new(),
+            accepted_outbound: HashMap::new(),
             configured: Default::default(),
             recovery: Default::default(),
             joint_policy: None,
@@ -1471,6 +1499,31 @@ impl NetworkThreadHandle {
                     || self.shared_leases.is_retiring(&address.connection_key()) => self.shared_leases.terminal(address.connection_key()),
                 _ => {}
             }
+        }
+        match &event {
+            Event::Connected { peer, address, handshake_hash, .. } => {
+                let invalid = self.accepted_outbound.get(peer).is_some_and(|record|
+                    record.address != *address || record.epoch.is_some_and(|epoch|epoch != *handshake_hash)
+                    || self.peers.get(peer).is_some_and(|old| old.reconnecting || old.handshake_hash != *handshake_hash));
+                if invalid {
+                    self.accepted_outbound.remove(peer);
+                } else if let Some(record) = self.accepted_outbound.get_mut(peer) {
+                    if record.epoch.is_none() {
+                        if self.peers.contains_key(peer) { self.accepted_outbound.remove(peer); }
+                        else { record.epoch = Some(*handshake_hash); }
+                    }
+                }
+            }
+            Event::Disconnected {peer, ..} => { self.accepted_outbound.remove(peer); }
+            Event::ConnectFailed {address, ..} => {
+                let key = address.connection_key();
+                // A late failure cannot erase provenance of a fresh established epoch.
+                if self.accepted_outbound.get(&key).is_some_and(|record|record.epoch.is_none())
+                    || self.peers.get(&key).is_some_and(|peer|peer.reconnecting) {
+                    self.accepted_outbound.remove(&key);
+                }
+            }
+            _ => {}
         }
         if let Some((key, _)) = self.trial {
             let retired = match &event {
@@ -1861,6 +1914,18 @@ impl NetworkThreadHandle {
             let accepted = self.endpoint.try_connect(address.clone());
             if !accepted {
                 return; // ring full: retry from here next service, order preserved
+            }
+            // Bound optional provenance independently of legacy local expiry.
+            // Never overwrite an older accepted attempt still lacking a terminal
+            // event. Missing bookkeeping fails closed in the public lookup.
+            let key = address.connection_key();
+            let cap = self.limits.max_pending_connects.saturating_add(self.limits.max_outbound_connections);
+            if self.accepted_outbound.len() < cap {
+                if let Some(requested_at) = self.connecting.get(&key).copied() {
+                    self.accepted_outbound.entry(key).or_insert_with(|| OutboundAdmission {
+                        address: address.clone(), requested_at, epoch: None,
+                    });
+                }
             }
             if let Some(trace) = &self.seed_trace {
                 trace.handed_off(address);
@@ -3024,6 +3089,149 @@ mod tests {
         let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
         let transport = SharedTransport::new(vec![key], port, None, (1_000_000, 512 * 1024, 32 << 20));
         (transport, address)
+    }
+
+    fn provenance_fixture() -> (SharedTransport, Pump, STPAddress, Instant) {
+        let keypair = || new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
+        let address = STPAddress::from(Ipv6Addr::LOCALHOST, 45000, &keypair());
+        let (handle, pump) = NetworkThreadHandle::new_unstarted(vec![keypair()], 0, None,
+            (1_000_000, 512 * 1024, 8 << 20), TransportLimits::default());
+        let shared = SharedTransport(Arc::new(Mutex::new(Hub { handle, consumers: Default::default(),
+            redial: HashMap::new(), lock_times: Default::default(), dial_only: None })));
+        (shared, pump, address, Instant::now())
+    }
+
+    fn provenance_connected(shared: &SharedTransport, address: &STPAddress, epoch: u8, at: Instant) {
+        lock(&shared.0).handle.handle_event(Event::Connected { peer: address.connection_key(), address: address.clone(),
+            handshake_hash: [epoch;64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK }, &mut SessionMessages::new(), at);
+    }
+
+    #[test]
+    fn outbound_provenance_unsent_ring_full_cannot_credit_inbound_connected() {
+        let (shared, _paused_pump, address, at) = provenance_fixture();
+        {
+            let mut hub = lock(&shared.0);
+            while hub.handle.endpoint.try_disconnect(address.connection_key()) {}
+            hub.handle.initiate(address.clone(), at);
+            hub.handle.flush_controls();
+            assert_eq!(hub.handle.pending_connects.len(), 1);
+            assert!(hub.handle.accepted_outbound.is_empty());
+        }
+        provenance_connected(&shared, &address, 1, at + Duration::from_secs(2));
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),None);
+        let hub = lock(&shared.0);
+        let peer = &hub.handle.peers[&address.connection_key()];
+        assert!(!peer.inbound && peer.is_connected(), "negative control: queued-intent direction alone would grant credit");
+        assert!(peer.admitted_at > at, "Connected time cannot substitute for original command admission");
+        let old_predicate = (peer.is_connected() && !peer.inbound && peer.address == address && peer.handshake_hash == [1;64]).then_some(peer.admitted_at);
+        assert!(old_predicate.is_some(), "negative control: the former PeerState-only lookup grants false credit");
+    }
+
+    #[test]
+    fn outbound_provenance_preserves_original_started_time_before_later_offer() {
+        let (shared, _paused_pump, address, at) = provenance_fixture();
+        {
+            let mut hub=lock(&shared.0);hub.handle.initiate(address.clone(),at);hub.handle.flush_controls();
+            assert!(hub.handle.pending_connects.is_empty());
+            assert_eq!(hub.handle.accepted_outbound[&address.connection_key()].requested_at,at);
+        }
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),None);
+        let later_offer=at+Duration::from_secs(1);
+        provenance_connected(&shared,&address,1,at+Duration::from_secs(2));
+        let original=shared.outbound_admitted_at(&address,[1;64]).unwrap();
+        assert_eq!(original,at);
+        assert!(original<later_offer,"a later selected offer cannot own already started work");
+        assert!(lock(&shared.0).handle.peers[&address.connection_key()].admitted_at>later_offer,
+            "negative control: PeerState grace time would wrongly credit that later offer");
+    }
+
+    #[test]
+    fn outbound_provenance_requires_exact_identity_epoch_and_live_owner() {
+        use shielded_transport_pigeon::pump::{DisconnectReason,ConnectFailure};
+        let (shared,_paused_pump,address,at)=provenance_fixture();let key=address.connection_key();
+        {let mut hub=lock(&shared.0);hub.handle.initiate(address.clone(),at);hub.handle.flush_controls();}
+        provenance_connected(&shared,&address,1,at);
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),Some(at));
+        let mut alias=address.clone();alias.key[31]^=1;assert_eq!(alias.connection_key(),key);
+        assert_eq!(shared.outbound_admitted_at(&alias,[1;64]),None);
+        let mut selector=address.clone();selector.magic1^=1;
+        assert_eq!(shared.outbound_admitted_at(&selector,[1;64]),None);
+        assert_eq!(shared.outbound_admitted_at(&address,[2;64]),None);
+        {lock(&shared.0).handle.handle_event(Event::ConnectFailed{address:address.clone(),reason:ConnectFailure::TimedOut},&mut SessionMessages::new(),at);}
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),Some(at),"late failure cannot erase established provenance");
+        provenance_connected(&shared,&address,1,at);
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),Some(at),"duplicate event preserves epoch");
+        provenance_connected(&shared,&address,2,at+Duration::from_secs(1));
+        assert_eq!(shared.outbound_admitted_at(&address,[1;64]),None);
+        assert_eq!(shared.outbound_admitted_at(&address,[2;64]),None,"replacement cannot inherit accepted-command proof");
+        {
+            let mut hub=lock(&shared.0);
+            hub.handle.handle_event(Event::Disconnected{peer:key,reason:DisconnectReason::TimedOut},&mut SessionMessages::new(),at);
+            assert!(!hub.handle.accepted_outbound.contains_key(&key));
+            hub.handle.initiate(address.clone(),at+Duration::from_secs(2));hub.handle.flush_controls();
+        }
+        provenance_connected(&shared,&address,3,at+Duration::from_secs(3));
+        assert_eq!(shared.outbound_admitted_at(&address,[3;64]),Some(at+Duration::from_secs(2)));
+        {lock(&shared.0).handle.peers.get_mut(&key).unwrap().inbound=true;}
+        assert_eq!(shared.outbound_admitted_at(&address,[3;64]),None);
+        {let mut hub=lock(&shared.0);hub.handle.peers.get_mut(&key).unwrap().inbound=false;hub.handle.close_at(key,at);}
+        assert_eq!(shared.outbound_admitted_at(&address,[3;64]),None,"closing is not current proof");
+        {
+            let mut hub=lock(&shared.0);
+            hub.handle.handle_event(Event::Disconnected{peer:key,reason:DisconnectReason::NetworkChanged},&mut SessionMessages::new(),at);
+            assert!(!hub.handle.accepted_outbound.contains_key(&key));
+        }
+        provenance_connected(&shared,&address,4,at);
+        assert_eq!(shared.outbound_admitted_at(&address,[4;64]),None,"automatic reconnect has no fresh accepted-command attribution");
+        {
+            let mut hub=lock(&shared.0);
+            hub.handle.handle_event(Event::Disconnected{peer:key,reason:DisconnectReason::TimedOut},&mut SessionMessages::new(),at);
+            hub.handle.initiate(address.clone(),at+Duration::from_secs(4));hub.handle.flush_controls();
+            hub.handle.handle_event(Event::ConnectFailed{address:address.clone(),reason:ConnectFailure::TimedOut},&mut SessionMessages::new(),at);
+            assert!(!hub.handle.accepted_outbound.contains_key(&key), "failed pending command releases provenance");
+            hub.handle.initiate(address.clone(),at+Duration::from_secs(5));hub.handle.flush_controls();
+        }
+        provenance_connected(&shared,&alias,5,at+Duration::from_secs(6));
+        assert_eq!(shared.outbound_admitted_at(&alias,[5;64]),None,"changed full identity cannot bind the old command");
+        assert!(!lock(&shared.0).handle.accepted_outbound.contains_key(&key));
+    }
+
+    #[test]
+    fn outbound_provenance_bookkeeping_is_bounded_and_exhaustion_fails_closed() {
+        let (shared,_paused_pump,address,at)=provenance_fixture();
+        let mut hub=lock(&shared.0);
+        hub.handle.limits.max_pending_connects=1;hub.handle.limits.max_outbound_connections=1;
+        // Explicit legacy mode permits local timeout without a terminal event.
+        // Keep the original accepted record; never replace old work's timestamp.
+        for index in 0..3 {
+            let now=at+Duration::from_secs(60*index);
+            hub.handle.service_sessions(NetworkThreadPush::default(),&HashMap::new(),now);
+            let mut next=address.clone();next.port+=u16::try_from(index).unwrap();
+            hub.handle.initiate(next.clone(),now);hub.handle.flush_controls();
+            assert!(hub.handle.accepted_outbound.len()<=2);
+            if index==2 {
+                assert!(!hub.handle.accepted_outbound.contains_key(&next.connection_key()),"metadata cap cannot invent provenance");
+                drop(hub);
+                provenance_connected(&shared,&next,1,now);
+                assert_eq!(shared.outbound_admitted_at(&next,[1;64]),None);
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn outbound_provenance_matches_real_stp_loopback_outbound_only() {
+        let (outbound,_) = shared_node();let (inbound,address)=shared_node();
+        let mut caller=Loop::new(&outbound,Consumer::Base);let mut listener=Loop::new(&inbound,Consumer::Base);
+        let before=Instant::now();
+        until("real accepted-command current sessions",||{
+            caller.tick(NetworkThreadPush{initiate_connections:vec![address.clone()],..Default::default()});
+            listener.tick(NetworkThreadPush::default());
+            !caller.connections.is_empty() && !listener.connections.is_empty()
+        });
+        let (peer,hash)=&caller.connections[0];let admitted=outbound.outbound_admitted_at(peer,*hash).unwrap();
+        assert!(admitted>=before && admitted<=Instant::now());
+        let (peer,hash)=&listener.connections[0];assert_eq!(inbound.outbound_admitted_at(peer,*hash),None);
     }
 
     /// A consumer as the sync loops are: it keeps every connection it was handed, unless it

@@ -144,7 +144,7 @@ pub struct PeerManager {
     alleged: HashMap<u16, HashMap<STPAddress, ConnectionKey>>,
     // The second extra request alternates only when both tables can use it.
     gossip_turn: bool,
-    pending_selected: HashMap<ConnectionKey, Instant>,
+    pending_selected: HashMap<ConnectionKey, (STPAddress, Instant)>,
     hello_sessions: HelloSessions,
 }
 
@@ -620,7 +620,14 @@ impl PeerManager {
 
             connection_attempts += 1;
 
-            self.pending_selected.insert(address.connection_key(), now);
+            // Reoffers of one pending endpoint must not move its choice time
+            // past the original local admission while native acceptance waits.
+            let same_pending = self.pending_selected.get(&address.connection_key())
+                .is_some_and(|(old, offered)| old == &address
+                    && now.checked_duration_since(*offered).is_some_and(|age| age.as_secs() < 30));
+            if !same_pending {
+                self.pending_selected.insert(address.connection_key(), (address.clone(), now));
+            }
 
             let packet = want_hole_punch(address.connection_key());
 
@@ -847,7 +854,7 @@ impl PeerManager {
     /// Expire selected dials that still have no response.
     pub fn expire_selections(&mut self, now: Instant) {
         self.pending_selected
-            .retain(|_, selected| now.saturating_duration_since(*selected).as_secs() < 30);
+            .retain(|_, (_, selected)| now.checked_duration_since(*selected).is_some_and(|age| age.as_secs() < 30));
         if let Some(state) = &mut self.durable {
             state
                 .provenance_inflight
@@ -856,9 +863,24 @@ impl PeerManager {
         self.prune_provenance();
     }
 
-    /// Record the first response to a selected dial.
-    pub fn take_selected(&mut self, key: ConnectionKey) -> bool {
-        self.pending_selected.remove(&key).is_some()
+    /// Consume an offered recent-peer claim only with actual outbound admission
+    /// in the current authenticated session. The caller obtains admission from
+    /// its transport; offering or locally queueing a dial alone is insufficient.
+    /// Inbound or aliased identities cannot consume the honest pending claim.
+    pub fn take_selected(&mut self, address: &STPAddress, admitted: Option<Instant>, now: Instant) -> bool {
+        let key = address.connection_key();
+        let Some((offered_address, offered)) = self.pending_selected.get(&key) else { return false };
+        let valid = offered_address == address
+            && admitted.is_some_and(|at| *offered <= at && at <= now)
+            && now.checked_duration_since(*offered).is_some_and(|age| age.as_secs() < 30);
+        if valid { self.pending_selected.remove(&key); }
+        valid
+    }
+
+    /// Avoid a shared-transport lookup on ordinary packets with no matching offer.
+    pub fn has_selected_offer(&self, address: &STPAddress) -> bool {
+        self.pending_selected.get(&address.connection_key())
+            .is_some_and(|(offered, _)| offered == address)
     }
 
     /// Queue HELLO once per live handshake. The caller supplies the transport sessions.
@@ -885,6 +907,110 @@ mod tests {
             magic1: CRYPTO_MAGIC,
             key: vec![id; 32],
         }
+    }
+
+    #[test]
+    fn preserved_secret_prefix_bucketing_ignores_endpoint_identity_churn() {
+        for ip in ["::ffff:45.7.1.1", "2001:db8:1::1"] {
+            let mut base = test_address(1);
+            base.ip = ip.parse().unwrap();
+            let expected = address_bucket(17, &base);
+            for n in 0..128u8 {
+                let mut changed = base.clone();
+                changed.key = vec![n; 32];
+                changed.port = 1000 + u16::from(n);
+                changed.ip = if base.ip.to_ipv4_mapped().is_some() {
+                    std::net::Ipv4Addr::new(45, 7, n, 2).to_ipv6_mapped()
+                } else {
+                    std::net::Ipv6Addr::new(0x2001, 0xdb8, u16::from(n), 0, 0, 0, 0, 2)
+                };
+                assert_eq!(address_bucket(17, &changed), expected);
+            }
+            // Functional input-dependence check, not a cryptographic claim.
+            assert!((18..34).any(|secret| address_bucket(secret, &base) != expected));
+        }
+    }
+
+    #[test]
+    fn preserved_recent_bucket_oldest_eviction_refresh_and_ten_minute_expiry() {
+        let mut manager = PeerManager::new(test_address(250), vec![], 17);
+        let addresses: Vec<_> = (0..129u8).map(test_address).collect();
+        for (n, address) in addresses[..128].iter().enumerate() {
+            manager.mark_recent(address.clone(), u64::try_from(n).unwrap());
+        }
+        manager.mark_recent(addresses[0].clone(), 200);
+        manager.mark_recent(addresses[128].clone(), 201);
+        let bucket = u16::try_from(address_bucket(17, &addresses[0]) & (MAX_RECENT_BUCKETS - 1)).unwrap();
+        let map = &manager.recent[&bucket];
+        assert_eq!(map.len(), 128);
+        assert!(map.contains_key(&addresses[0]));
+        assert!(!map.contains_key(&addresses[1]));
+        assert!(map.contains_key(&addresses[128]));
+        manager.expire_addresses(200 + RECENT_ADDRESS_TTL_NS);
+        assert!(manager.recent[&bucket].contains_key(&addresses[0]));
+        manager.expire_addresses(201 + RECENT_ADDRESS_TTL_NS);
+        assert!(!manager.recent[&bucket].contains_key(&addresses[0]));
+        manager.expire_addresses(202 + RECENT_ADDRESS_TTL_NS);
+        assert!(manager.recent.is_empty());
+    }
+
+    #[test]
+    fn preserved_diverse_recent_flood_has_finite_bucket_and_entry_bounds() {
+        let mut manager = PeerManager::new(test_address(250), vec![], 17);
+        for n in 0..16384u32 {
+            let mut address = test_address(1);
+            address.ip =
+                std::net::Ipv4Addr::new(45 + u8::try_from(n / 256).unwrap(), u8::try_from(n % 256).unwrap(), 1, 1).to_ipv6_mapped();
+            address.key[..4].copy_from_slice(&n.to_le_bytes());
+            manager.mark_recent(address, u64::from(n));
+            assert!(manager.recent.len() <= 2048);
+        }
+        assert!(
+            manager.recent.len() >= 2000,
+            "fixture must exercise broad prefix supply"
+        );
+        assert!(manager.recent.values().all(|bucket| bucket.len() <= 128));
+        assert!(manager.address_counts().0 <= 2048 * 128);
+    }
+
+    #[test]
+    fn preserved_sender_prefix_budget_survives_key_and_port_churn() {
+        let mut manager = PeerManager::new(test_address(250), vec![], 17);
+        let mut rng = StdRng::seed_from_u64(19);
+        for n in 0..256u16 {
+            let mut sender = test_address(1);
+            sender.ip = std::net::Ipv4Addr::new(45, 7, u8::try_from(n).unwrap(), 1).to_ipv6_mapped();
+            sender.port = 1000 + n;
+            sender.key[..2].copy_from_slice(&n.to_le_bytes());
+            let mut advertised = test_address(2);
+            advertised.port = 2000 + n;
+            advertised.key[..2].copy_from_slice(&n.to_le_bytes());
+            manager.add_alleged(&sender, [advertised], &mut rng);
+            assert_eq!(manager.alleged.len(), 1);
+            // Preserve the historical insert-then-evict threshold: 63.
+            assert!(manager.address_counts().1 <= 63);
+        }
+        assert_eq!(manager.address_counts(), (0, 63));
+    }
+
+    #[test]
+    fn preserved_encoded_hearsay_never_creates_direct_recency() {
+        let mut manager = PeerManager::new(test_address(250), vec![], 17);
+        let sender = test_address(1);
+        let candidate = test_address(2);
+        let packet = address_list_packet::<JUMBO_FRAG_SIZE>([candidate.clone()].into());
+        let mut rng = StdRng::seed_from_u64(19);
+        assert!(
+            manager
+                .receive_discovery(packet[0], &packet[1..], &sender, &[], &mut rng)
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(manager.address_counts(), (0, 1));
+        assert!(manager.pending_selected.is_empty());
+        manager.mark_recent(candidate, 1);
+        manager.expire_addresses(1);
+        assert_eq!(manager.address_counts(), (1, 0));
     }
 
     #[test]
@@ -992,6 +1118,159 @@ mod tests {
             );
             assert_eq!(dials.len(), 2);
             assert!(dials.iter().all(|address| fresh.contains(address)));
+        }
+    }
+
+    #[test]
+    fn durable_selection_matches_independent_relation_before_and_after_disk_restart() {
+        use selection::{DurableEntry, durable_permits};
+        const NOW: u64 = 1000;
+        let directory = tempfile::tempdir().unwrap();
+        let clock = Instant::now();
+        let mut checked = 0;
+        let mut nonempty = 0;
+        // Six states per identity: fresh, older, expired, penalized,
+        // locally unavailable, and live (including inbound).
+        for encoded in 0..216 {
+            let states = [encoded % 6, (encoded / 6) % 6, encoded / 36];
+            for source in 0..3usize {
+                for recovery in [false, true] {
+                    let config = crate::records::Config {
+                        preferred_age: 4, retention: 20, penalty_base: 2,
+                        penalty_cap: 8, ..Default::default()
+                    };
+                    let path = directory.path().join(format!("{encoded}-{source}-{recovery}"));
+                    let peers = [audit_public(2, 2), audit_public(3, 3), audit_public(4, 4)];
+                    let anchor = audit_public(9, 2);
+                    let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+                    manager.enable_records(path.clone(), config.clone(), NOW).unwrap();
+                    for (i, peer) in peers.iter().enumerate() {
+                        let age = match states[i] { 1 => 10, 2 => 30, _ => 1 };
+                        let origin = if i == 0 { [50; 32] } else { [51; 32] };
+                        manager.authenticated_session_success(peer, Some(origin), NOW - age);
+                        if states[i] == 3 {
+                            assert!(manager.verified_authenticated_misconduct(peer, NOW));
+                        }
+                    }
+                    manager.authenticated_session_success(&anchor, Some([50 + u8::try_from(source).unwrap(); 32]), NOW);
+                    let entries: Vec<_> = states.iter().enumerate().map(|(i, &s)| DurableEntry {
+                        source: usize::from(i != 0), fresh: s != 1 && s != 2,
+                        retained: s != 2, penalized: s == 3, available: s != 4,
+                        live: s == 5, held_group: i == 0,
+                    }).collect();
+                    let mut live = vec![(anchor.clone(), [9; 64])];
+                    live.extend(peers.iter().enumerate().filter(|(i, _)| states[*i] == 5)
+                        .map(|(_, p)| (p.clone(), [5; 64])));
+                    for restarted in [false, true] {
+                        if restarted {
+                            manager.flush_records(NOW).unwrap();
+                            manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+                            manager.enable_records(path.clone(), config.clone(), NOW).unwrap();
+                            assert!(manager.pending_selected.is_empty(), "disk hints cannot restore selection claims");
+                        }
+                        manager.update_record_time(NOW, recovery);
+                        manager.set_record_ordinary_target(4).unwrap();
+                        manager.set_ordinary_outbound(vec![[9; 32]]);
+                        let mut dials = Vec::new();
+                        manager.select_peers_with_availability(clock, &live,
+                            &mut StdRng::seed_from_u64(u64::try_from(encoded).unwrap()), &mut dials, &mut vec![],
+                            |a| peers.iter().position(|p| p == a).is_none_or(|i| states[i] != 4));
+                        let chosen: Vec<_> = dials.iter().map(|a| {
+                            peers.iter().position(|p| p == a).expect("only retained candidate endpoints")
+                        }).collect();
+                        assert!(durable_permits(&entries, &[source], 4, recovery, &chosen),
+                            "case={encoded} source={source} recovery={recovery} restart={restarted} chosen={chosen:?}");
+                        if !chosen.is_empty() {
+                            assert!(!durable_permits(&entries, &[source], 4, recovery, &[]), "empty capture must fail");
+                            nonempty += 1;
+                        }
+                        for dial in dials {
+                            assert!(!manager.take_selected(&dial, None, clock), "a restored hint or offer is not admission");
+                            // Supplied admission is a caller premise here; real STP
+                            // provenance is checked separately across transport.
+                            assert!(manager.take_selected(&dial, Some(clock), clock));
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 2592);
+        assert!(nonempty > 1000, "matrix must exercise usable hints");
+        let fresh = DurableEntry { source: 0, fresh: true, retained: true,
+            penalized: false, live: false, available: true, held_group: false };
+        let old = DurableEntry { fresh: false, ..fresh };
+        assert!(!durable_permits(&[fresh, fresh, old], &[], 4, true, &[0, 2]), "older hint cannot displace preferred service");
+        assert!(!durable_permits(&[fresh, old], &[], 4, true, &[1, 0]), "preferred hint must precede recovery fallback");
+        let unavailable = DurableEntry { available: false, ..fresh };
+        assert!(!durable_permits(&[unavailable], &[], 4, true, &[0]), "unavailable endpoint is not an opportunity");
+        eprintln!("durable independent relation: {checked} selections including disk restart; {nonempty} nonempty");
+    }
+
+    #[test]
+    fn real_stp_selection_attribution_controls_preferred_relay_tip() {
+        use tenderlink::{stp::new_keypair_from_connect_magic1,
+            transport::{Consumer, NetworkThreadPush, SharedTransport}};
+        use std::net::{IpAddr, Ipv6Addr, UdpSocket};
+        use std::time::Duration;
+        let node = || {
+            let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+            let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+            let port = socket.local_addr().unwrap().port();
+            drop(socket);
+            let address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
+            let transport = SharedTransport::with_bind_ip(vec![key], port, None,
+                (1_000_000, 512 * 1024, 8 << 20), Default::default(), IpAddr::V6(Ipv6Addr::LOCALHOST));
+            (transport, address)
+        };
+        for native_outbound in [false, true] {
+            let (transport, local) = node();
+            let (remote_transport, remote) = node();
+            let mut caller = transport.attach(Consumer::Base);
+            let mut listener = remote_transport.attach(Consumer::Base);
+            let mut manager = PeerManager::new(local.clone(), vec![], 17);
+            // Prior direct recency is a supplied precondition. Current admission
+            // and authentication below use real STP, without injected events.
+            manager.mark_recent(remote.clone(), 0);
+            let mut requests = Vec::new();
+            manager.select_peers(Instant::now(), &[], &mut StdRng::seed_from_u64(17),
+                &mut requests, &mut vec![]);
+            assert_eq!(requests, vec![remote.clone()]);
+            let mut live = Vec::new();
+            let mut remote_live = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                live = caller.service(NetworkThreadPush {
+                    wanted_connections: live,
+                    initiate_connections: if native_outbound { requests.clone() } else { vec![] },
+                    ..Default::default()
+                }).unwrap().current_connections;
+                remote_live = listener.service(NetworkThreadPush {
+                    wanted_connections: remote_live,
+                    initiate_connections: if native_outbound { vec![] } else { vec![local.clone()] },
+                    ..Default::default()
+                }).unwrap().current_connections;
+                if !live.is_empty() && !remote_live.is_empty() { break; }
+                assert!(Instant::now() < deadline, "real STP admission did not complete");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].0, remote);
+            let admission = transport.outbound_admitted_at(&remote, live[0].1);
+            assert_eq!(transport.recovery_sessions().into_iter().find(|s| s.address == remote).unwrap().accepted_dial, admission,
+                "recovery and relay attribution must share the same transport provenance");
+            assert_eq!(admission.is_some(), native_outbound);
+            let selected = manager.has_selected_offer(&remote)
+                && manager.take_selected(&remote, admission, Instant::now());
+            assert_eq!(selected, native_outbound);
+            // Heights are controlled unverified reports, not ledger delivery.
+            let gate = relay_gate::evaluate([(selected, 1000), (false, 100)].into_iter(), 100, false);
+            assert_eq!(gate, if native_outbound { (1000, false) } else { (100, true) });
+            if !native_outbound {
+                assert_ne!(gate, relay_gate::evaluate([(true, 1000), (false, 100)].into_iter(), 100, false),
+                    "negative control: request-only attribution lets inbound reports dominate");
+                assert_eq!(manager.pending_selected.len(), 1, "inbound cannot spend the pending claim");
+            }
         }
     }
 
@@ -1399,6 +1678,29 @@ mod tests {
     }
 
     #[test]
+    fn selected_reoffers_preserve_original_choice_until_its_expiry() {
+        let peer = audit_public(2, 2);
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager.mark_recent(peer.clone(), 0);
+        let start = Instant::now();
+        let mut rng = StdRng::seed_from_u64(17);
+        for seconds in [0, 6, 12, 18] {
+            let mut requests = Vec::new();
+            manager.select_peers(start + std::time::Duration::from_secs(seconds), &[],
+                &mut rng, &mut requests, &mut vec![]);
+            assert_eq!(requests, vec![peer.clone()]);
+        }
+        let admission = start + std::time::Duration::from_secs(1);
+        let response = start + std::time::Duration::from_secs(20);
+        assert!(manager.take_selected(&peer, Some(admission), response),
+            "reoffering must not erase an earlier genuine admission within the same claim");
+        manager.select_peers(start + std::time::Duration::from_secs(36), &[],
+            &mut rng, &mut vec![], &mut vec![]);
+        assert!(!manager.take_selected(&peer, Some(admission), start + std::time::Duration::from_secs(37)),
+            "a new claim cannot adopt an old accepted attempt");
+    }
+
+    #[test]
     fn poll_replacement_cannot_inherit_selected_origin() {
         let mut manager = PeerManager::new(test_address(0), vec![], 17);
         let [kept, replaced, gone, first] = [1, 2, 3, 4].map(test_address);
@@ -1412,6 +1714,7 @@ mod tests {
             (replaced.clone(), [5; 64]),
             (kept.clone(), [1; 64]),
         ];
+        let now = Instant::now();
         let mut selected: HashSet<_> = old.iter().map(|(a, _)| a.connection_key()).collect();
         // The former key-only retention rule leaves the replacement selected.
         selected.retain(|k| new.iter().any(|(a, _)| a.connection_key() == *k));
@@ -1419,7 +1722,7 @@ mod tests {
         for a in [&kept, &replaced, &gone, &first] {
             manager
                 .pending_selected
-                .insert(a.connection_key(), Instant::now());
+                .insert(a.connection_key(), (a.clone(), now));
         }
         let mut retired = Vec::new();
         manager.retire_changed_sessions(&old, &new, |k| {
@@ -1428,10 +1731,10 @@ mod tests {
         });
         assert_eq!(selected, HashSet::from([kept.connection_key()]));
         assert_eq!(retired, [replaced.connection_key(), gone.connection_key()]);
-        assert!(!manager.take_selected(replaced.connection_key()));
-        assert!(!manager.take_selected(gone.connection_key()));
-        assert!(manager.take_selected(kept.connection_key()));
-        assert!(manager.take_selected(first.connection_key()));
+        assert!(!manager.take_selected(&replaced, Some(now), now));
+        assert!(!manager.take_selected(&gone, Some(now), now));
+        assert!(manager.take_selected(&kept, Some(now), now));
+        assert!(manager.take_selected(&first, Some(now), now));
         manager.retire_changed_sessions(&new, &new, |_| panic!("unchanged session"));
     }
 
@@ -1453,17 +1756,69 @@ mod tests {
         manager.expire_addresses(RECENT_ADDRESS_TTL_NS);
         manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
         assert_eq!(dials.as_slice(), std::slice::from_ref(&peer));
-        assert!(manager.take_selected(peer.connection_key()));
-        assert!(!manager.take_selected(peer.connection_key()));
+        assert!(manager.take_selected(&peer, Some(now), now));
+        assert!(!manager.take_selected(&peer, Some(now), now));
 
         manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
         manager.expire_selections(now + std::time::Duration::from_secs(30));
-        assert!(!manager.take_selected(peer.connection_key()));
+        assert!(!manager.take_selected(&peer, Some(now), now));
 
         manager.forget(&mut vec![(peer.clone(), [0; 64])], &peer);
         dials.clear();
         manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
         assert!(dials.is_empty());
+    }
+
+    #[test]
+    fn selected_origin_requires_exact_current_outbound_admission_not_a_dial_offer() {
+        let peer = test_address(2);
+        let mut manager = PeerManager::new(test_address(1), vec![], 17);
+        let now = Instant::now();
+        let mut rng = StdRng::seed_from_u64(19);
+        manager.mark_recent(peer.clone(), 0);
+        manager.select_peers(now, &[], &mut rng, &mut Vec::new(), &mut Vec::new());
+        // Counterexample to the former key-only gate: the request exists but
+        // was refused/never admitted. An inbound high-tip sender is unsolicited.
+        assert!(manager.pending_selected.contains_key(&peer.connection_key()));
+        assert!(!manager.take_selected(&peer, None, now));
+        let mut alias = peer.clone();
+        alias.key[31] ^= 1; // Existing routing-key fixture, not a key search.
+        assert_eq!(alias.connection_key(), peer.connection_key());
+        assert!(!manager.take_selected(&alias, Some(now), now));
+        for admitted in [now - std::time::Duration::from_nanos(1), now + std::time::Duration::from_nanos(1)] {
+            assert!(!manager.take_selected(&peer, Some(admitted), now));
+        }
+        assert_eq!(manager.pending_selected.len(), 1);
+        assert!(manager.take_selected(&peer, Some(now), now));
+        assert!(!manager.take_selected(&peer, Some(now), now));
+        // Restart and mere gossip supply no selected-origin claim.
+        let mut restarted = PeerManager::new(test_address(1), vec![], 17);
+        restarted.add_alleged(&test_address(3), [peer.clone()], &mut rng);
+        restarted.select_peers(now, &[], &mut rng, &mut Vec::new(), &mut Vec::new());
+        assert!(!restarted.take_selected(&peer, Some(now), now));
+    }
+
+    #[test]
+    fn selected_offer_rejects_expiry_future_clock_and_changed_endpoint() {
+        let peer = test_address(2);
+        let now = Instant::now();
+        let mut manager = PeerManager::new(test_address(1), vec![], 17);
+        manager.pending_selected.insert(peer.connection_key(), (peer.clone(), now));
+        assert!(!manager.take_selected(&peer, Some(now), now - std::time::Duration::from_nanos(1)));
+        let mut changed_port = peer.clone();
+        changed_port.port += 1;
+        let mut changed_ip = peer.clone();
+        changed_ip.ip = "::ffff:45.1.1.1".parse().unwrap();
+        let mut changed_magic = peer.clone();
+        changed_magic.magic1 ^= 1;
+        for changed in [changed_port, changed_ip, changed_magic] {
+            assert!(!manager.take_selected(&changed, Some(now), now));
+        }
+        assert!(!manager.take_selected(&peer, Some(now), now + std::time::Duration::from_secs(30)));
+        assert!(manager.take_selected(&peer, Some(now), now + std::time::Duration::from_millis(29999)));
+        manager.pending_selected.insert(peer.connection_key(), (peer.clone(), now));
+        manager.expire_selections(now + std::time::Duration::from_secs(30));
+        assert!(!manager.take_selected(&peer, Some(now), now));
     }
 
     /// A config written by v16 or v17 names its peers with the 0.x selector. Each is dialled
@@ -1743,6 +2098,10 @@ mod tests {
 mod selection;
 
 #[cfg(test)]
+#[path = "../../zebra-state/src/new_network/relay_tip.rs"]
+mod relay_gate;
+
+#[cfg(test)]
 mod selection_checks {
     use super::*;
     use rand::{rngs::StdRng, SeedableRng};
@@ -1763,6 +2122,7 @@ mod selection_checks {
     fn session_changes_match_observed_handshake_relation() {
         let addresses = [1, 2, 3, 4].map(|i| public(i, i));
         let mut legacy_mismatches = 0;
+        let now = Instant::now();
         for mut labels in 0..3usize.pow(8) {
             let mut manager = PeerManager::new(public(0, 0), vec![], 17);
             let mut before = Vec::new();
@@ -1773,7 +2133,7 @@ mod selection_checks {
                 let new = (labels / 3 % 3) as u8;
                 labels /= 9;
                 let key = address.connection_key();
-                manager.pending_selected.insert(key, Instant::now());
+                manager.pending_selected.insert(key, (address.clone(), now));
                 if old != 0 {
                     before.push((address.clone(), [old; 64]));
                 }
@@ -1789,8 +2149,8 @@ mod selection_checks {
             let mut actual = HashSet::new();
             manager.retire_changed_sessions(&before, &after, |k| assert!(actual.insert(k)));
             assert_eq!(expected, actual);
-            for key in addresses.iter().map(STPAddress::connection_key) {
-                assert_eq!(manager.take_selected(key), !expected.contains(&key));
+            for address in &addresses {
+                assert_eq!(manager.take_selected(address, Some(now), now), !expected.contains(&address.connection_key()));
             }
         }
         assert_eq!(legacy_mismatches, 4 * 2 * 9usize.pow(3));
@@ -1868,12 +2228,11 @@ mod selection_checks {
                             counts[output.len()] += 1;
                             manager.expire_selections(now + Duration::from_millis(29999));
                             for (i, p) in peers.iter().enumerate() {
-                                let key = p.connection_key();
                                 assert_eq!(
-                                    manager.take_selected(key),
+                                    manager.take_selected(p, Some(now), now),
                                     entries[i].recent && output.contains(&i)
                                 );
-                                assert!(!manager.take_selected(key));
+                                assert!(!manager.take_selected(p, Some(now), now));
                             }
                         }
                     }
@@ -2063,7 +2422,7 @@ mod selection_checks {
             // Both candidates have one sender bucket: only one is sampled.
             assert_eq!(dials.len(), usize::from(expected_stored > 0));
             for dial in dials {
-                assert!(!receiver.take_selected(dial.connection_key()));
+                assert!(!receiver.take_selected(&dial, Some(now), now));
             }
         }
     }
@@ -2106,9 +2465,9 @@ mod selection_checks {
                 manager.select_peers(at, &live, &mut rng, &mut dials, &mut Vec::new());
                 assert_eq!(dials.len(), (filled + 1).min(2));
                 assert_eq!(dials.contains(&fresh), filled < 2 || pass % 2 == 1);
-                assert!(!manager.take_selected(fresh.connection_key()));
+                assert!(!manager.take_selected(&fresh, Some(at), at));
                 for a in [&first, &second] {
-                    assert_eq!(manager.take_selected(a.connection_key()), dials.contains(a));
+                    assert_eq!(manager.take_selected(a, Some(at), at), dials.contains(a));
                 }
             }
             if filled == 2 {

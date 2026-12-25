@@ -229,6 +229,10 @@ pub struct RecoverySession {
     pub handshake: [u8; 64],
     pub connected: Instant,
     pub outbound: bool,
+    /// Original local admission of an accepted connect command for this exact
+    /// current epoch; absent for request-only, inbound or replaced associations.
+    /// This is not a socket-send receipt or proof of independent selection.
+    pub accepted_dial: Option<Instant>,
     pub ordinary: bool,
     pub replaceable: bool,
     pub trial: bool,
@@ -250,6 +254,7 @@ impl super::SharedTransport {
                     handshake: p.handshake_hash,
                     connected: p.connected_at,
                     outbound: !p.inbound,
+                    accepted_dial: h.outbound_admitted_at(&p.address, p.handshake_hash),
                     ordinary: h.dial_class(key) == Class::Ordinary,
                     replaceable: !trial && h.can_retire(key, now),
                     trial,

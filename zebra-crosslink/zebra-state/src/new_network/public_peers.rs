@@ -213,6 +213,7 @@ impl Controller {
                 manager.authenticated_session_success(&address, None, wall);
                 if let Some(at) = self.offers.remove(&address) {
                     if info.outbound
+                        && info.accepted_dial.is_some_and(|admitted| at <= admitted && admitted <= info.connected)
                         && info.connected >= at
                         && info.connected.duration_since(at) < Duration::from_secs(30)
                     {
