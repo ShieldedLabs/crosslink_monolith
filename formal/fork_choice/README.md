@@ -549,8 +549,8 @@ with tracing enabled, disabled and with unopenable recorder targets. The validat
 decision packets and mined block are compared across runs. All three roles also check
 their final PoW tip, local fin and decision count through the node harness. The failed-open
 case covers recorder initialization. A left-validator run with only the feedback
-recorder enabled must emit the same ordered `Accepted` rows, decision packets and
-mined block as its complete capture. The bounded scenes contain no live peer delivery,
+recorder enabled must emit the same ordered `Begin`, `Accepted` and `Writer` rows,
+decision packets and mined block as its complete capture. The bounded scenes contain no live peer delivery,
 midstream write failure, or restart.
 
 Repeated captures can differ in diagnostic rows such as template polling IDs and nil

@@ -179,10 +179,7 @@ impl WriteBlockWorkerTask {
     /// a stop or launch a task. Keep writer observations disabled until Boot.
     pub(crate) fn begin_finality_trace(&self) -> Option<FinalityTrace> {
         let sigma = self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;
-        FinalityTrace::from_env(MAX_BLOCK_REORG_HEIGHT, sigma).unwrap_or_else(|error| {
-            tracing::error!(%error, "cannot start BFT finality trace");
-            None
-        })
+        FinalityTrace::from_env(MAX_BLOCK_REORG_HEIGHT, sigma)
     }
 
     /// Begin after both the block state and the local finality marker have been restored.
@@ -249,8 +246,7 @@ impl WriteBlockWorkerTask {
             record: db.crosslink_bft_dropped().map(|(_, hash)| hash),
             pending: bft::unresolved_decision(db).map(|hash| block::Hash(hash.0)),
         };
-        if let Err(error) = trace.observe(event, state) {
-            tracing::error!(%error, "BFT finality trace stopped");
+        if !trace.observe(event, state) {
             self.finality_trace = None;
         }
     }

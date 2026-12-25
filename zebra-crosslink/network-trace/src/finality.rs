@@ -88,7 +88,7 @@ pub fn feedback(row: impl FnOnce() -> String) {
     }
 }
 
-pub struct FinalityTrace(&'static Mutex<File>);
+pub struct FinalityTrace(Option<&'static Mutex<File>>);
 
 #[derive(Debug)]
 pub enum Output {
@@ -133,17 +133,28 @@ fn locations(mut bonds: Locations) -> String {
 }
 
 impl FinalityTrace {
-    pub fn from_env(limit: u32, sigma: u64) -> io::Result<Option<Self>> {
-        let Some(file) = CAPTURE.as_ref().map_err(io::Error::other)? else {
-            return Ok(None);
-        };
+    pub fn from_env(limit: u32, sigma: u64) -> Option<Self> {
         // Version 4 opens the lifetime before the runner can emit any output.
         feedback(|| format!("Begin {limit} {sigma}"));
-        writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")?;
-        Ok(Some(Self(file)))
+        let file = match CAPTURE.as_ref() {
+            Ok(Some(file)) => match writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}") {
+                Ok(()) => Some(file),
+                Err(error) => {
+                    tracing::error!(%error, "cannot start BFT finality trace");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(%error, "cannot start BFT finality trace");
+                None
+            }
+        };
+        (file.is_some() || feedback_enabled()).then_some(Self(file))
     }
 
-    pub fn observe<H: Display>(&mut self, event: Event<H>, state: State<H>) -> io::Result<()> {
+    /// Return whether a remaining recorder needs writer observations.
+    pub fn observe<H: Display>(&mut self, event: Event<H>, state: State<H>) -> bool {
         let hash = |h: Option<H>| h.map_or_else(|| "-".to_owned(), |v| v.to_string());
         let input = match event {
             Event::Boot => "Boot".to_owned(),
@@ -178,6 +189,12 @@ impl FinalityTrace {
             hash(state.pending)
         );
         feedback(|| format!("Writer {}", row.trim_end()));
-        self.0.lock().unwrap().write_all(row.as_bytes())
+        if let Some(file) = self.0 {
+            if let Err(error) = file.lock().unwrap().write_all(row.as_bytes()) {
+                tracing::error!(%error, "BFT finality trace stopped");
+                self.0 = None;
+            }
+        }
+        self.0.is_some() || feedback_enabled()
     }
 }

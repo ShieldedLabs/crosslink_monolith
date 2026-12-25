@@ -122,9 +122,12 @@ def run_scenes(binary, root, timeout, environment, runner, mode):
             raise ValueError(f"failed-open targets changed: {directory}")
 
 
-def accepted(path):
-    return [row.split(maxsplit=1)[1] for row in path.read_text(encoding="utf-8").splitlines()
-            if row.split()[1:2] == ["Accepted"]]
+def writer_observations(path):
+    rows = [row.split(maxsplit=2)[1:] for row in path.read_text(encoding="utf-8").splitlines()[1:]]
+    observed = [row for row in rows if row[0] in ("Begin", "Accepted", "Writer")]
+    if {row[0] for row in observed} != {"Begin", "Accepted", "Writer"}:
+        raise ValueError(f"incomplete writer observations: {path}")
+    return observed
 
 
 def capture(binary, destination, timeout=600, *, audit=False, runner=subprocess.run):
@@ -163,15 +166,14 @@ def capture(binary, destination, timeout=600, *, audit=False, runner=subprocess.
         standalone = destination / "feedback-only"
         run_scenes(binary, standalone, timeout, environment, runner, "feedback-only")
         left = standalone / "left"
-        baseline = accepted(destination / "left/feedback")
-        if not baseline or accepted(left / "feedback") != baseline:
-            raise ValueError("feedback-only acceptance history differs from the complete capture")
+        if writer_observations(left / "feedback") != writer_observations(destination / "left/feedback"):
+            raise ValueError("feedback-only writer history differs from the complete capture")
         if any((left / stem).exists() for stem in ("finality", "fork")):
             raise ValueError("feedback-only run produced a companion capture")
         if any(sha256(left / name) != digest for name, digest in observed["left"].items()):
             raise ValueError("feedback-only run changed exported decisions or mined block")
         modes.append("feedback-only")
-        print("Feedback transparency and standalone acceptance checks passed.", flush=True)
+        print("Feedback transparency and standalone writer checks passed.", flush=True)
     if identity != provenance(binary):
         raise ValueError("source, binary or checker changed during feedback capture")
     identity.update(modes=modes, outputs=observed,

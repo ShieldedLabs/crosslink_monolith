@@ -1116,7 +1116,7 @@ def run_decision_checks(directory, run, out, rows, tier):
             build = out / rows[-1]["log"]
             if run(group, "Replay branch feedback and compare recorder modes",
                    PYTHON + [traces / "capture_feedback.py", "--build-log", build, "--out", capture, "--audit"],
-                   require="Feedback transparency and standalone acceptance checks passed.") and tier != "medium":
+                   require="Feedback transparency and standalone writer checks passed.") and tier != "medium":
                 run("Extensive", "Branch feedback completeness and TLC counterexamples",
                     PYTHON + ["-m", "unittest", "-v", "test_feedback"], traces,
                     extra={"BRANCH_FEEDBACK_CAPTURE": str(capture)}, require=python_tests_passed)
