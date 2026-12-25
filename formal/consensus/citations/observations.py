@@ -4,6 +4,7 @@ import re
 
 from roots import split_pointer, transitions
 from replay import snapshot_rows
+from snapshot_contract import check_readers
 
 
 def readings(data):
@@ -15,7 +16,9 @@ def readings(data):
     depth, bootstrap = settings[0]
     upgrade, _, offset = [0, 0, 0] if bootstrap == "Supplied" else map(int, re.findall(r"\d+", bootstrap))
     activation = upgrade + offset
-    snapshots = iter(snapshot_rows(data["BFT_SNAPSHOT_TRACE"]))
+    snapshots = snapshot_rows(data["BFT_SNAPSHOT_TRACE"])
+    check_readers(snapshots)
+    snapshots = iter(snapshots)
     events = transitions(data["CITATION_TRACE"], data["BFT_FINALITY_TRACE"])
     inputs, paths, observations = {}, {}, []
     pending, voters, stakes = [], {}, []
@@ -40,8 +43,6 @@ def readings(data):
             s = next(snapshots, None)
             if not s or (run, h, block, args[0]) != (s["run"], s["height"], s["tfc"], s["firstParent"]):
                 raise ValueError("TFC and snapshot channels disagree")
-            if s["publishedTFC"] != block or s["publishedSnapshot"] != args[0]:
-                raise ValueError("wrong TFC publication")
             voters[block] = args[0]
             continue
         if kind == "Boot":

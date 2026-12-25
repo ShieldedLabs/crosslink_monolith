@@ -3802,10 +3802,11 @@ kind = "consistency"
 invariant = "ObservedCitation"
 claim = """
 Compare each observation with the block commitment check. Match the selected tip on L1
-reads and the parent on withdrawal reads. Check that the wallet observes that same writer."""
+reads and the parent on withdrawal reads. Check both BFT snapshot readers against the held
+TFC and the wallet against the same writer."""
 inspect = ["Validation#block_commitment_is_valid_for_chain_history", "Consumer#pointer_id",
            "Join#readings", "Checks#siblings", "Checks#staking", "Checks#nodes",
-           "Probe audit#check_citations",
+           "Checks#snapshot_reader_controls", "Probe audit#check_citations",
            "Workload#crosslink_pointer_histories_across_reorg_and_restart"]
 
 [[property.correspondence.writer.claims]]

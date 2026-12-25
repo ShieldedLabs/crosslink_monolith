@@ -13,7 +13,7 @@ DEPS = SPEC / "Citation.tla", SPEC / "Finality.tla"
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "wallet")]
 from checks import expect, scene, tla, tlc
 from observations import readings
-from replay import replay
+from replay import replay, snapshot_rows
 from roots import split_pointer
 from s2_ledger.traces.ledger import Ledger
 from wallet.check import check_capture
@@ -78,6 +78,27 @@ def siblings(rows, roots):
     check([dict(rows[restarted[-1]], pointer="-")], "erase a pointer on restart", True)
 
 
+def snapshot_reader_controls(data):
+    raw = data["BFT_SNAPSHOT_TRACE"]
+    restored = [row for row in snapshot_rows(raw) if row["event"] == "Restored"]
+    if len(restored) < 2 or restored[-2]["firstParent"] == restored[-1]["firstParent"]:
+        raise ValueError("need distinct consecutive restored snapshot identities")
+    lines = raw.splitlines(keepends=True)
+    at = restored[-1]["sequence"] - 1
+    for value in ("-", restored[-2]["firstParent"]):
+        fields = lines[at].split()
+        fields[4] = value
+        altered = "".join(lines[:at] + [" ".join(fields) + "\n"] + lines[at + 1:])
+        try:
+            readings(dict(data, BFT_SNAPSHOT_TRACE=altered))
+        except ValueError as error:
+            if "snapshot reader differs from the held TFC" not in str(error):
+                raise
+        else:
+            raise ValueError("accepted a missing or stale BFT chain accessor after restart")
+    print("Detected an omitted or stale BFT chain accessor at the restored tip.")
+
+
 def audited_siblings(name, *channels, capture_log):
     from citations import citation_audit
     from citations.history_audit import observations, run_audit
@@ -106,6 +127,7 @@ def nodes(capture=scene, selected_scene=None):
         rows, stakes, roots = readings(data)
         check(rows, name)
         if name == SIBLINGS:
+            snapshot_reader_controls(data)
             siblings(rows, roots)
             expect(replay(data["BFT_FINALITY_TRACE"], "L1"), "L1 on the winning branch")
         elif name == FORK:
