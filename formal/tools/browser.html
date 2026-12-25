@@ -636,7 +636,9 @@ function refresh() {
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }
-for (const label of [...new Set([...properties.values()].map(p=>p.origin).filter(Boolean))].sort())
+const originLabels = [...properties.values()].map(p=>p.origin)
+  .filter(label=>label && label!=='Engineering requirement');
+for (const label of [...new Set(originLabels)].sort())
   add(origin,'option',label);
 $('footer').textContent = 'Source commit · '+head.slice(0,10);
 query.oninput = origin.onchange = () => {
