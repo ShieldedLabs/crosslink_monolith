@@ -365,6 +365,13 @@ test injects an I/O error after the queue row. The checker rejects that prefix a
 unterminated `End` row. The transport contract test checks that a lost recorder receiver
 does not alter command acceptance or session visibility under a full control ring.
 
+For the two-node default-policy fixture, run `traces/run_regtest.py` with
+`--verified-blocks --default-policy --seed-probe-mode on`. Pass its
+`seed-probe-blocks.json` to the `off` and `open-failure` runs with
+`--seed-probe-blocks` to replay the exact source workload. The receiver's RPC must
+return the same block bytes before and after restart. Run the checker on each
+enabled boot's trace.
+
 ## Capture and replay a loopback packet trace
 
 Use Python 3 and `tlc` on your path. On Nix, the `tlaplus` package supplies TLC.

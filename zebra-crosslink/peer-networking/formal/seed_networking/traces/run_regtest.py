@@ -2,7 +2,9 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +19,21 @@ from check_trace import check
 ZEBRA = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ZEBRA / "dilated_regtest"))
 import bft_network as regtest
+
+
+@contextmanager
+def seed_probe_environment(mode, path):
+    """Isolate recorder settings to the child launched in this scope."""
+    keys = ("SEED_TRACE", "SEED_TRACE_INDEX")
+    saved = {key: os.environ.pop(key) for key in keys if key in os.environ}
+    try:
+        if mode in {"on", "open-failure"}:
+            os.environ.update(SEED_TRACE=str(path), SEED_TRACE_INDEX="0")
+        yield
+    finally:
+        for key in keys:
+            os.environ.pop(key, None)
+        os.environ.update(saved)
 
 
 def verified_config(template, root, node, peer, args):
@@ -104,7 +121,8 @@ def preserved_cache_fault(path, sentinel, boot_log):
     regtest.require("Private peer snapshots enabled" not in boot_log, "unexpected private diagnostics")
 
 
-def capture_verified(root, binary, default_policy=False, peer_cache_fault=None):
+def capture_verified(root, binary, default_policy=False, peer_cache_fault=None,
+                     seed_probe_mode=None, supplied_blocks=None):
     regtest.require(peer_cache_fault is None or default_policy, "cache faults require default policy")
     pinned, binary_hash = regtest.pin_binary(binary, root)
     args = SimpleNamespace(port_base=31980, binary=pinned, start_unix=int(time.time()),
@@ -120,6 +138,40 @@ def capture_verified(root, binary, default_policy=False, peer_cache_fault=None):
     # diagnostic's u64 group representation.
     expected_group = (int(ipaddress.IPv6Address("::ffff:45.1.1.1")) >> 16) & ((1 << 64) - 1)
     evidence = []
+    receiver_traces = []
+    source_blocks = []
+
+    def add_trace_source_blocks(count):
+        if seed_probe_mode is None:
+            mined = a.rpc("generate", [count])
+            regtest.require(isinstance(mined, list) and len(mined) == count, "mining was vacuous")
+            return
+        before = a.rpc("getblockcount")
+        if supplied_blocks is None:
+            mined = a.rpc("generate", [count])
+            regtest.require(isinstance(mined, list) and len(mined) == count, "mining was vacuous")
+        else:
+            for block in supplied_blocks[before:before + count]:
+                a.rpc("submitblock", [block])
+        regtest.require(a.rpc("getblockcount") == before + count, "source did not accept the full block batch")
+        for height in range(before + 1, before + count + 1):
+            block_hash = a.rpc("getblockhash", [height])
+            actual = a.rpc("getblock", [block_hash, 0])
+            if supplied_blocks is not None:
+                regtest.require(actual == supplied_blocks[height - 1], "source differs from replay input")
+            source_blocks.append(actual)
+
+    def start_verified(node):
+        config = configs[node.index]
+        if seed_probe_mode is None:
+            node.start(config)
+            return
+        active_mode = seed_probe_mode if node is b else "off"
+        path = root / f"receiver-boot{node.boot + 1}.trace"
+        with seed_probe_environment(active_mode, root if active_mode == "open-failure" else path):
+            node.start(config)
+        if active_mode == "on":
+            receiver_traces.append(path)
 
     def await_delivery(label, old_report=None):
         target = a.rpc("getblockcount")
@@ -159,28 +211,44 @@ def capture_verified(root, binary, default_policy=False, peer_cache_fault=None):
         raise RuntimeError(f"missing ledger delivery and fresh controller credit ({label}); see {root}")
 
     try:
-        a.start(configs[0]); a.ready()
+        start_verified(a); a.ready()
         if default_policy:
             namespace = cache_namespace(configs[0], root)
             if peer_cache_fault:
                 fault = install_cache_fault(configs[1], root, peer_cache_fault, namespace)
-        mined = a.rpc("generate", [3])
-        regtest.require(isinstance(mined, list) and len(mined) == 3, "mining was vacuous")
-        b.start(configs[1]); b.ready()
+        add_trace_source_blocks(3)
+        start_verified(b); b.ready()
         first_report = await_delivery("initial")
         b.stop()
         if fault:
             preserved_cache_fault(*fault, b.text())
         before = a.rpc("getblockcount")
-        mined = a.rpc("generate", [2])
-        regtest.require(isinstance(mined, list) and len(mined) == 2 and a.rpc("getblockcount") == before + 2, "no offline backlog")
-        b.start(configs[1]); b.ready()
+        add_trace_source_blocks(2)
+        regtest.require(a.rpc("getblockcount") == before + 2, "no offline backlog")
+        start_verified(b); b.ready()
         await_delivery("restarted", first_report)
     finally:
         a.stop(strict=False)
         b.stop(strict=False)
     regtest.require(not any(boot["code"] or boot["forced"] for n in (a, b) for boot in n.exits), "unclean shutdown")
     regtest.require(len(evidence) == 2, "incomplete verified phases")
+    if seed_probe_mode == "on":
+        regtest.require(len(receiver_traces) == 2, "missing receiver trace destination")
+        for path in receiver_traces:
+            text = path.read_text()
+            regtest.require(" Authenticated\n" in text, "receiver trace has no authenticated session")
+            result = check(text)
+            path.with_suffix(".replay.log").write_text(result.stdout)
+            regtest.require(result.returncode == 0, "receiver trace replay failed")
+    elif seed_probe_mode == "open-failure":
+        regtest.require(b.text(all_boots=True).count("Could not start seed trace") == 2,
+                        "both receiver boots must observe the seed recorder open failure")
+    elif seed_probe_mode == "off":
+        regtest.require("Recording seed trace" not in b.text(all_boots=True),
+                        "receiver unexpectedly enabled seed tracing")
+    if seed_probe_mode:
+        regtest.require(len(source_blocks) == 5, "missing source workload")
+        regtest.dump(root / "seed-probe-blocks.json", source_blocks)
     if fault:
         preserved_cache_fault(*fault, b.text())
     if default_policy:
@@ -198,6 +266,7 @@ def capture_verified(root, binary, default_policy=False, peer_cache_fault=None):
         "scope": "two isolated public-classified aliases; not WAN, independent providers, diversity recovery or full class floors",
         "binary_sha256": binary_hash, "network_namespace": regtest.netns_id(), "default_policy": default_policy,
         "peer_cache_fault": peer_cache_fault, "fault_preserved": bool(fault),
+        "seed_probe_mode": seed_probe_mode,
         "cache_namespace": namespace,
         "boots": {"source": a.exits, "receiver": b.exits}, "phases": evidence,
     })
@@ -231,12 +300,11 @@ def capture(root, binary):
         raise RuntimeError(f"timed out waiting for {event}, see {root}")
 
     try:
-        os.environ["SEED_TRACE"] = str(path)
-        os.environ["SEED_TRACE_INDEX"] = "0"
-        start(a, b)
-        del os.environ["SEED_TRACE"]
+        with seed_probe_environment("on", path):
+            start(a, b)
         wait_for("HandedOff")
-        start(b, a)
+        with seed_probe_environment("off", path):
+            start(b, a)
         wait_for("Authenticated")
         wait_for("Selection 1 0")
         b.stop()
@@ -244,7 +312,8 @@ def capture(root, binary):
         # A observes the loss AND hands a new command to STP.
         wait_for("Disconnected", timeout=165)
         wait_for("HandedOff", timeout=92, after="Disconnected")
-        start(b, a)
+        with seed_probe_environment("off", path):
+            start(b, a)
         wait_for("Authenticated", after="Disconnected")
     finally:
         a.stop(strict=False)
@@ -262,11 +331,19 @@ def main():
     parser.add_argument("--verified-blocks", action="store_true", help="real ledger download and controller contribution on isolated public-classified aliases")
     parser.add_argument("--default-policy", action="store_true", help="omit policy table and private diagnostics; requires --verified-blocks")
     parser.add_argument("--peer-cache-fault", choices=("corrupt", "unwritable"), help="receiver-only derived cache failure; requires --default-policy")
+    parser.add_argument("--seed-probe-mode", choices=("on", "off", "open-failure"),
+                        help="audit receiver tracing through two boots of the default-policy fixture")
+    parser.add_argument("--seed-probe-blocks", type=Path,
+                        help="replay the five source blocks saved by an earlier seed recorder audit")
     args = parser.parse_args()
     if args.default_policy and not args.verified_blocks:
         parser.error("--default-policy requires --verified-blocks")
     if args.peer_cache_fault and not args.default_policy:
         parser.error("--peer-cache-fault requires --default-policy")
+    if args.seed_probe_mode and not args.default_policy:
+        parser.error("--seed-probe-mode requires --default-policy")
+    if args.seed_probe_blocks and not args.seed_probe_mode:
+        parser.error("--seed-probe-blocks requires --seed-probe-mode")
     # STP binds wildcard UDP, so these test identities stay off the host network wherever a
     # namespace can keep them off it. Windows has none: there the two nodes run on the host.
     if not regtest.WINDOWS:
@@ -279,6 +356,8 @@ def main():
                 *(["--verified-blocks"] if args.verified_blocks else []),
                 *(["--default-policy"] if args.default_policy else []),
                 *(["--peer-cache-fault", args.peer_cache_fault] if args.peer_cache_fault else []),
+                *(["--seed-probe-mode", args.seed_probe_mode] if args.seed_probe_mode else []),
+                *(["--seed-probe-blocks", str(args.seed_probe_blocks.resolve())] if args.seed_probe_blocks else []),
             ])
         regtest.enter_namespace(args)
     if args.verified_blocks:
@@ -291,7 +370,15 @@ def main():
         root = Path(tempfile.mkdtemp(prefix="seed-node-", dir=ZEBRA / "target"))
     print(f"Preserving node logs and trace in {root}", flush=True)
     if args.verified_blocks:
-        capture_verified(root, args.binary, args.default_policy, args.peer_cache_fault)
+        supplied = None
+        if args.seed_probe_blocks:
+            supplied = json.loads(args.seed_probe_blocks.read_text())
+            if not isinstance(supplied, list) or len(supplied) != 5 or any(
+                    not isinstance(raw, str) or not re.fullmatch(r"(?:[0-9a-f]{2})+", raw)
+                    for raw in supplied):
+                raise ValueError("expected five serialized source blocks")
+        capture_verified(root, args.binary, args.default_policy, args.peer_cache_fault,
+                         args.seed_probe_mode, supplied)
         print("Verified ledger download and fresh controller contribution in both boots; isolated fixture only.")
         return 0
     path = capture(root, args.binary)
