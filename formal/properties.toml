@@ -1676,10 +1676,9 @@ The finite model compares every query on two sibling branches, every marker posi
 and an absent marker. Replay checks 450 actual read-service responses against the
 writer's marker ancestry. The harness independently checks when each marker advances."""
 limitation = """
-Recorder-mode equivalence covers one serial node scene and failure to open the
-recorder. The Rust stale-tip regression checks block depth and transaction lookups
-when finalized storage grows past a cached tip. Concurrent reads and midstream
-recorder failures need separate evidence."""
+One serial scene preserves all responses after recorder open or write failure.
+A separate loopback RPC fixture overlaps a selected-chain switch while fin is unset.
+Concurrent advances of fin remain unchecked."""
 
 [property.rule]
 id = "S1"
@@ -1721,9 +1720,10 @@ invariant = "ObservedS1"
 claim = """
 Match 450 status rows to actual read-service responses and the marker expected
 after each cited TFC. Compare all responses and the writer history with the
-recorder enabled, disabled and failing to open."""
+recorder enabled, disabled and failing to open. Check the completion footer before
+reading the bounded capture."""
 inspect = ["Status replay#status_rows", "Status replay#status_contract",
-           "Status replay#compare_recorder_modes",
+           "Status replay#compare_recorder_modes", "Status replay#status_overlap_contract",
            "Reader#block_finality_with_marker", "Reader#marker_on_best",
            "Scenario#crosslink_test_basic_finality"]
 
@@ -5049,9 +5049,9 @@ require meaningful coverage across scenarios, and mark evidence stale when its b
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
 limitation = """
 Selected engine and node fixtures compare ordered probes with independent effects across
-recorder modes. The fork recorder requires a drained completion marker and preserves
-tested outcomes under a stalled or full queue. Synchronous BFT finality recording can
-still delay admission. Other callers and failure schedules remain open."""
+recorder modes. Fork, branch feedback and block status captures require a drained
+completion marker. Synchronous BFT finality recording can still delay admission.
+Other callers and failure schedules remain open."""
 
 [candidate.artifacts]
 "Replay and probe checker" = "formal/consensus/p108_pilot/check_replay.py"
