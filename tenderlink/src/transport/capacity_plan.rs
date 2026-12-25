@@ -150,9 +150,7 @@ impl CapacityPlan {
                 return Err(CapacityError::DuplicateIdentity);
             }
         }
-        if pending.len() > self.pending.total {
-            return Err(CapacityError::RoleCountMismatch);
-        }
+        self.validate_budget(self.pending, pending)?;
         let combined: Vec<_> = outbound.iter().chain(pending).copied().collect();
         self.validate_budget(self.outbound, &combined)
     }
@@ -280,6 +278,19 @@ mod tests {
         assert_eq!(larger_pending.pending.flexible, 228);
         assert_eq!(p.seed_window(7, false), vec![7, 0, 1, 2]);
         assert_eq!(p.seed_window(usize::MAX, false).len(), 4);
+    }
+
+    #[test]
+    fn narrower_pending_budget_also_preserves_trial_room() {
+        let plan = CapacityPolicy::default().resolve(32, 29, 4).unwrap();
+        let peers = assignments(plan.outbound, 0);
+        // The 29th pending seat is reserved for a trial, even when the
+        // outbound dimension has space for more flexible assignments.
+        assert_eq!(plan.validate_assignments(&[], &peers[..28]), Ok(()));
+        assert_eq!(
+            plan.validate_assignments(&[], &peers[..29]),
+            Err(CapacityError::RoleCountMismatch)
+        );
     }
 
     #[test]

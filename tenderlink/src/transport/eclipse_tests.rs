@@ -1201,3 +1201,182 @@ fn connectivity_distinguishes_occupied_visible_and_pending() {
         inbound_groups: 0, visible_seeds: 0, reconnecting: 1, queued: 0, ..initial
     });
 }
+
+#[test]
+fn joint_dials_preserve_the_trial_and_count_overlapping_keys_once() {
+    let now = Instant::now();
+    let mut rng = ChaCha20Rng::seed_from_u64(359);
+    let addresses: Vec<_> = (0..60)
+        .map(|g| address(in_group(g, &mut rng), &mut rng))
+        .collect();
+    for cap in [28, 29, 32, 256] {
+        for started in [false, true] {
+            let (mut h, _pump) = node(32, 32);
+            h.limits.max_pending_connects = cap;
+            h.configured = addresses[31..36]
+                .iter()
+                .map(STPAddress::connection_key)
+                .collect();
+            for a in &addresses[35..52] {
+                h.finalizer_addresses
+                    .insert(a.connection_key(), PeerTier::NextRoster);
+            }
+            h.joint_policy = Some(Default::default());
+            for a in &addresses[..31] {
+                h.initiate(a.clone(), now);
+            }
+            if cap < 29 {
+                assert!(h.connecting.is_empty());
+                continue;
+            }
+            let places = 31.min(cap - 1);
+            assert_eq!(h.connecting.len(), places);
+            if started {
+                h.flush_controls();
+                assert!(h.pending_connects.is_empty());
+            }
+            for a in &addresses[31..52] {
+                h.initiate(a.clone(), now);
+                assert_eq!(h.connecting.len(), places);
+            }
+            let present = |a: &&STPAddress| h.connecting.contains_key(&a.connection_key());
+            assert_eq!(
+                addresses[..31].iter().filter(present).count(),
+                places - if started { 0 } else { 20 }
+            );
+            assert_eq!(
+                addresses[31..35].iter().filter(present).count(),
+                if started { 0 } else { 4 }
+            );
+            assert_eq!(
+                addresses[35..52].iter().filter(present).count(),
+                if started { 0 } else { 16 }
+            );
+            assert_eq!(h.stats.borrowed_queue_recalls, if started { 0 } else { 20 });
+            assert_eq!(h.stats.borrowed_live_recalls, 0);
+        }
+    }
+}
+
+#[test]
+fn joint_dials_recall_only_after_grace_and_keep_failed_seed_places() {
+    use shielded_transport_pigeon::pump::ConnectFailure;
+    let start = Instant::now();
+    let mut rng = ChaCha20Rng::seed_from_u64(360);
+    let addresses: Vec<_> = (0..36)
+        .map(|g| address(in_group(g, &mut rng), &mut rng))
+        .collect();
+    let (mut h, _pump) = node(32, 32);
+    h.configured = addresses[31..35]
+        .iter()
+        .map(STPAddress::connection_key)
+        .collect();
+    h.joint_policy = Some(Default::default());
+    for a in &addresses[..31] {
+        h.initiate(a.clone(), start);
+        assert!(connect(&mut h, a, [1; 64], start));
+    }
+    let loss = start + EVICTION_GRACE;
+    h.recovery.lost_at = Some(loss);
+    for a in &addresses[31..35] {
+        h.initiate(a.clone(), loss + Duration::from_millis(9999));
+    }
+    assert!(h.connecting.is_empty());
+    let now = loss + Duration::from_secs(10);
+    for a in &addresses[31..35] {
+        h.initiate(a.clone(), now);
+    }
+    assert_eq!(h.stats.borrowed_live_recalls, 4);
+    assert_eq!(h.connecting.len(), 4);
+    h.flush_controls();
+    for a in &addresses[31..35] {
+        h.handle_event(
+            Event::ConnectFailed {
+                address: a.clone(),
+                reason: ConnectFailure::TimedOut,
+            },
+            &mut SessionMessages::new(),
+            now,
+        );
+    }
+    h.initiate(addresses[35].clone(), now);
+    assert!(h.connecting.is_empty());
+    for a in &addresses[31..35] {
+        h.initiate(a.clone(), now);
+    }
+    assert_eq!(h.connecting.len(), 4);
+    assert_eq!(h.stats.borrowed_live_recalls, 4);
+}
+
+#[test]
+fn joint_dials_match_minimum_release_relation() {
+    use slots::{Grant, Joint};
+    let (mut h, _pump) = node(32, 32);
+    let mut rng = ChaCha20Rng::seed_from_u64(361);
+    let addresses: Vec<_> = (0..33)
+        .map(|g| address(in_group(g, &mut rng), &mut rng))
+        .collect();
+    let start = Instant::now();
+    let seed = &addresses[32];
+    h.configured = [seed.connection_key()].into_iter().collect();
+    h.joint_policy = Some(Default::default());
+    let mut counts = [0; 4];
+    for pending in [25, 28, 31] {
+        for live in 0..=31 {
+            for queued in 0..=32 - live {
+                for started in 0..=(32 - live - queued).min(2) {
+                    for grace_elapsed in [false, true] {
+                        h.limits.max_pending_connects = pending + 1;
+                        h.peers.clear();
+                        h.connecting.clear();
+                        h.pending_connects.clear();
+                        h.joint_seed_demand = 0;
+                        for (i, a) in addresses.iter().take(live + queued + started).enumerate() {
+                            h.connecting.insert(a.connection_key(), start);
+                            if i < live {
+                                assert!(connect(&mut h, a, [1; 64], start));
+                            } else if i < live + queued {
+                                h.pending_connects.push_back(a.clone());
+                            }
+                        }
+                        let case = Joint {
+                            outbound: 31,
+                            pending,
+                            minimum: 8,
+                            live,
+                            queued,
+                            started,
+                            grace_elapsed,
+                        };
+                        let before = h.connectivity();
+                        h.initiate(
+                            seed.clone(),
+                            if grace_elapsed {
+                                start + EVICTION_GRACE
+                            } else {
+                                start
+                            },
+                        );
+                        let after = h.connectivity();
+                        let granted = h.connecting.contains_key(&seed.connection_key());
+                        let (decision, index) = match (
+                            granted,
+                            after.withdrawn - before.withdrawn,
+                            after.recalled - before.recalled,
+                        ) {
+                            (true, 0, 0) => (Grant::Free, 0),
+                            (true, 1, 0) => (Grant::Withdraw, 1),
+                            (true, 0, 1) => (Grant::Close, 2),
+                            (false, 0, 0) => (Grant::Blocked, 3),
+                            other => panic!("unexpected side effect {other:?} {case:?}"),
+                        };
+                        assert_eq!(decision, case.grant(), "{case:?}");
+                        counts[index] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(counts.iter().sum::<usize>(), 9504);
+    assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+}

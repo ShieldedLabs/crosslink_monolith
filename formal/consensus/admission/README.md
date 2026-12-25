@@ -678,7 +678,7 @@ honest availability and bounded service still need separate evidence.
 
 ### Configurable public peer budgets
 
-The staged Tenderlink `capacity_plan.rs` validates disjoint reservation
+Tenderlink `capacity_plan.rs` validates disjoint reservation
 assignments and simultaneous pending and outbound occupancy. At 32 places
 and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
 and 4 flexible places including one trial. A pending dial consumes both
@@ -689,7 +689,29 @@ window calculation. Both classes spend reserved counts and bytes before
 sharing slack. An absent owner retains its turn. Empty offers spend nothing.
 The bound assumes a stable authenticated roster and work fitting its share.
 It starts after offers become visible, excluding earlier receive ring drops.
-Neither planner drives the live queues.
+The admission planner does not drive the live queues.
+
+The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
+plan in `initiate`. The node leaves this switch off. It overrides one-place
+recovery and withholds trial room. It classifies a seed with a finalizer
+address as a finalizer, even before proof, for accounting only. Excess
+seeds compete for flexible room. Public ordinary peers can borrow idle
+places. A seed or finalizer below its share may withdraw an unsent loan
+or recall a live borrower after grace. Started ordinary dials delay live
+recall. Observed seed demand stays reserved through failures until policy
+or seed configuration changes. An advertised address is not evidence of
+current roster membership.
+
+`slots.rs` searches for a minimum release on 9,504 public snapshots with
+one protected seed demand. The transport tests also exercise four seed
+places, sixteen finalizer places, overlapping roles, started commands
+and retry after failed grants. Lean `JointDials` proves the arithmetic for
+each dimension under stable classifications, valid initial shares and
+actual release. Local expiry does not establish STP release. Roster
+changes, trial promotion and command completion need separate checks.
+The ignored loopback test `joint_dials_reach_second_seed_while_first_is_still_pending`
+requires a complete HELLO and an outstanding silent dial. It does not
+exercise public prefix recall or useful protocol verification.
 
 Live one-place recovery remains opt-in. On loss of a visible configured
 session, including local close, established recall waits ten seconds by

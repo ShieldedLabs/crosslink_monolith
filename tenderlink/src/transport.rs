@@ -67,6 +67,7 @@ use shielded_transport_pigeon::stp::{
 pub(crate) mod protocol;
 pub mod admission_plan;
 pub mod capacity_plan;
+mod joint_dials;
 mod seed_recovery;
 mod seed_rotation;
 
@@ -397,6 +398,10 @@ pub struct TransportStats {
     pub seed_queue_recalls: u64,
     /// Live outbound sessions recalled for seed recovery, included in evicted.
     pub seed_live_recalls: u64,
+    /// Unsent loans withdrawn under joint accounting.
+    pub borrowed_queue_recalls: u64,
+    /// Established loans recalled under joint accounting.
+    pub borrowed_live_recalls: u64,
     /// Connections closed to make room for another.
     pub evicted: u64,
     /// Dials not made because their address group already holds its share of outbound slots.
@@ -493,6 +498,8 @@ pub struct NetworkThreadHandle {
     /// Peers the operator configured: outside the group shares, and never evicted.
     configured: seed_rotation::ConfiguredPeers,
     recovery: seed_recovery::Recovery,
+    joint_policy: Option<capacity_plan::CapacityPolicy>,
+    joint_seed_demand: usize,
     /// Where finalizers last proved their keys. Dials to them have their own share of the
     /// outbound slots.
     finalizer_addresses: HashMap<ConnectionKey, PeerTier>,
@@ -747,6 +754,7 @@ impl SharedTransport {
         let configured = keys.into_iter().collect();
         let mut hub = lock(&self.0);
         hub.handle.configured = configured;
+        hub.handle.joint_seed_demand = 0;
         hub.handle.recovery.connected();
     }
 
@@ -759,6 +767,22 @@ impl SharedTransport {
     /// many ordinary outbound peers during live recall. None disables it.
     pub fn set_seed_recovery_floor(&self, floor: Option<std::num::NonZeroUsize>) {
         lock(&self.0).handle.recovery.configure(floor);
+    }
+
+    /// Experimentally account for public seed, finalizer and ordinary dials
+    /// together. Overrides one-place recovery while enabled. Validate before
+    /// changing policy. Use before the first dial to avoid legacy overbooking.
+    pub fn set_joint_dial_policy(
+        &self,
+        policy: Option<capacity_plan::CapacityPolicy>,
+    ) -> Result<(), capacity_plan::CapacityError> {
+        let mut hub = lock(&self.0);
+        if let Some(policy) = policy {
+            hub.handle.joint_plan(policy)?;
+        }
+        hub.handle.joint_policy = policy;
+        hub.handle.joint_seed_demand = 0;
+        Ok(())
     }
 
     /// Delay established recall after a configured session disappears.
@@ -1131,6 +1155,8 @@ impl NetworkThreadHandle {
             connecting: HashMap::new(),
             configured: Default::default(),
             recovery: Default::default(),
+            joint_policy: None,
+            joint_seed_demand: 0,
             finalizer_addresses: HashMap::new(),
             pending_connects: VecDeque::new(),
             stats: TransportStats::default(),
@@ -1379,7 +1405,9 @@ impl NetworkThreadHandle {
                     state.reconnecting = false;
                 }
                 if state.is_connected() && self.configured.contains(&peer) {
-                    self.recovery.connected();
+                    if self.joint_policy.is_none() {
+                        self.recovery.connected();
+                    }
                 }
             }
             Event::ConnectFailed { address, .. } => {
@@ -1427,8 +1455,8 @@ impl NetworkThreadHandle {
             pending_seeds: self.connecting.keys().filter(|k| self.configured.contains(k)).count(),
             pending: self.connecting.len(),
             queued: self.pending_connects.len(),
-            withdrawn: self.stats.seed_queue_recalls,
-            recalled: self.stats.seed_live_recalls,
+            withdrawn: self.stats.seed_queue_recalls + self.stats.borrowed_queue_recalls,
+            recalled: self.stats.seed_live_recalls + self.stats.borrowed_live_recalls,
             ..Default::default()
         };
         for (key, session) in &self.peers {
@@ -1604,26 +1632,37 @@ impl NetworkThreadHandle {
         if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) {
             return;
         }
-        let holdback = self.seed_holdback(peer, now);
-        if self.connecting.len() >= self.limits.max_pending_connects.saturating_sub(holdback) {
-            self.stats.connects_skipped += 1;
-            return;
+        if let Some(policy) = self.joint_policy {
+            let granted = self.joint_plan(policy).is_ok_and(|plan| self.joint_grant(plan, peer, now));
+            if !granted {
+                self.stats.connects_skipped += 1;
+                return;
+            }
+        } else {
+            let holdback = self.seed_holdback(peer, now);
+            if self.connecting.len() >= self.limits.max_pending_connects.saturating_sub(holdback) {
+                self.stats.connects_skipped += 1;
+                return;
+            }
+            // Dials to finalizers may go past the total: `make_room` settles it once one connects,
+            // so an address that no longer answers costs no other peer its slot.
+            let slots = self.limits.max_outbound_connections;
+            let to_finalizer = self.finalizer_addresses.contains_key(&peer);
+            let live = || self.peers.iter().filter(|(_, s)| !s.inbound && !s.closing);
+            let (held, allowed) = if to_finalizer {
+                (live().filter(|(_, s)| s.tier > PeerTier::Other).count(), finalizer_share(slots))
+            } else {
+                (live().count(), slots.saturating_sub(holdback))
+            };
+            let pending = self.connecting.keys().filter(|key| self.finalizer_addresses.contains_key(key) == to_finalizer);
+            if held.saturating_add(pending.count()) >= allowed {
+                self.stats.connects_skipped += 1;
+                return;
+            }
         }
-        // Dials to finalizers may go past the total: `make_room` settles it once one connects,
-        // so an address that no longer answers costs no other peer its slot.
         let slots = self.limits.max_outbound_connections;
         let to_finalizer = self.finalizer_addresses.contains_key(&peer);
         let live = || self.peers.iter().filter(|(_, s)| !s.inbound && !s.closing);
-        let (held, allowed) = if to_finalizer {
-            (live().filter(|(_, s)| s.tier > PeerTier::Other).count(), finalizer_share(slots))
-        } else {
-            (live().count(), slots.saturating_sub(holdback))
-        };
-        let pending = self.connecting.keys().filter(|key| self.finalizer_addresses.contains_key(key) == to_finalizer);
-        if held.saturating_add(pending.count()) >= allowed {
-            self.stats.connects_skipped += 1;
-            return;
-        }
         if let Some(group) = address_group(peer.ip).filter(|_| !to_finalizer && !self.configured.contains(&peer)) {
             let protected = self.protected(false);
             let in_group = live()

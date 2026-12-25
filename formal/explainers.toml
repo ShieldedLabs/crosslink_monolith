@@ -1050,8 +1050,10 @@ leaves handed-off commands alone. If live peers fill the outbound table,
 it can close one ordinary session above the configured floor after grace.
 After losing a configured session, live recall waits ten seconds by default.
 Retries cannot spend that claim again until a configured seed connects.
-The staged 32-place plan protects eight ordinary and sixteen finalizer
+The experimental 32-place dial plan protects eight ordinary and sixteen finalizer
 places, up to four seeds and a trial within the flexible remainder.
+It counts every pending dial toward both limits. Once requested, a seed
+place stays reserved across failures until configuration changes.
 The staged monitor requires three consecutive windows of verified replies.
 A stored address, heartbeat or change of prefix alone cannot clear isolation.
 Zebra selects up to two extra addresses separately from configured seeds.

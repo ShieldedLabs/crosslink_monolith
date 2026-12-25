@@ -4607,8 +4607,9 @@ It compares constructed snapshots and synthetic sessions, excluding private depl
 Shared local seed reservations rotate in configured order after each grant. The bounded
 comparison covers two keys with both consumers. Grant timing and fresh packet dispatch
 remain assumptions. Opt-in one-place recovery preserves a configured ordinary floor
-during live recall. General class service, multi-place capacity and independent discovery
-recovery remain open.
+during live recall. Experimental joint dial accounting compares minimum release
+on 9,504 public snapshots. A loopback HELLO can arrive while another dial is pending.
+General class service, live roster changes and independent discovery recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 The deterministic discovery bound additionally needs per-window attempt caps for
 controlled sources and groups, and a bound on other ineligible opportunities.
@@ -4625,7 +4626,8 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
-"Staged capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
+"Experimental joint dial path" = "tenderlink/src/transport/joint_dials.rs"
+"Capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
 "Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
 "Recovery monitor" = "zebra-crosslink/peer-networking/src/isolation.rs"
 "Peer identity records" = "zebra-crosslink/peer-networking/src/records.rs"
