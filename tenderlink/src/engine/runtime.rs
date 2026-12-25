@@ -53,6 +53,7 @@ use super::metrics::{AtomicWallTime, measure};
 use super::validator::{Answer, Refused, ValidationPort};
 pub use super::metrics::WallTimeSnapshot;
 
+mod receive_admission;
 mod payload;
 pub use payload::{PayloadMetricsSnapshot, PayloadMode};
 
@@ -435,6 +436,9 @@ pub struct RuntimeConfig {
     /// Upper bound on authenticated message processing (including signature
     /// checks) per tick. Sources and control/body classes get round-robin turns.
     pub max_receive_per_tick: usize,
+    /// Reorder visible current-session heads after bounded receive refusals.
+    /// Disabled by default; this establishes no upstream delivery deadline.
+    pub fair_receive_admission: bool,
     /// The most finalizer addresses the published address map holds. Zero publishes none.
     pub max_bft_addresses: usize,
     /// Optional shared cumulative application counters; disabled by default.
@@ -487,6 +491,7 @@ impl RuntimeConfig {
             max_outgoing: 2,
             max_incoming: 1,
             max_receive_per_tick: 32,
+            fair_receive_admission: false,
             max_bft_addresses: crate::DEFAULT_MAX_BFT_ADDRESSES,
             metrics: None,
             #[cfg(test)]
@@ -1328,6 +1333,7 @@ struct Network {
     rotate_at: u64,
     rx_cursor: usize,
     rx_evict_cursor: usize,
+    rx_admission: receive_admission::RefusedHeads,
     rx_usage: [ReceiveUsage; 2],
     rx_limit: ReceiveUsage,
     rx_peer_limit: ReceiveUsage,
@@ -1423,6 +1429,7 @@ impl Network {
             rotate_at: 0,
             rx_cursor: 0,
             rx_evict_cursor: 0,
+            rx_admission: Default::default(),
             rx_usage: Default::default(),
             rx_limit: ReceiveUsage { messages: transport.consumer_inbox_messages, bytes: transport.consumer_inbox_bytes },
             rx_peer_limit: ReceiveUsage { messages: transport.consumer_inbox_peer_messages, bytes: transport.consumer_inbox_peer_bytes },
@@ -1602,15 +1609,23 @@ impl Network {
         Ok(())
     }
     fn retain_received(&mut self, index: usize, bytes: Vec<u8>, config: &RuntimeConfig) {
-        let bulk = bytes.first() == Some(&wire::BODY_RESPONSE_TAG)
-            || bytes.first() == Some(&payload::merkle_wire::LEAF)
-            || (bytes.first() == Some(&wire::FRAME_TAG) && bytes.len() > 160);
-        let class = usize::from(bulk);
+        let class = receive_admission::class(&bytes);
         if !self.make_receive_room(index, class, &bytes, config) {
+            if config.fair_receive_admission {
+                let peer = &self.peers[index];
+                if peer.address.key.len() == 32 && peer.pending[class].usage.messages == 0
+                    && !bytes.is_empty() && bytes.len() <= self.rx_limit.bytes
+                    && bytes.len() <= self.rx_peer_limit.bytes {
+                    self.rx_admission.refused(peer.generation, class);
+                }
+            }
             if let Some(metrics) = &config.metrics {
                 metrics.scheduler_budget_discarded.record(bytes.len());
             }
             return;
+        }
+        if config.fair_receive_admission {
+            self.rx_admission.accepted(self.peers[index].generation, class);
         }
         self.rx_usage[class].add(bytes.len());
         self.peers[index].pending[class].push(bytes);
@@ -1701,6 +1716,7 @@ impl Network {
         }
     }
     fn discard_inactive_inbox(&mut self, config: &RuntimeConfig) {
+        self.rx_admission = Default::default();
         for peer in &mut self.peers {
             peer.discard_pending(&mut self.rx_usage, config.metrics.as_deref());
         }
@@ -1733,8 +1749,16 @@ impl Network {
         // Move, never copy, bytes into a bounded session-owned carry queue. All
         // decoding, authentication and core work still happen below, at service
         // time, under the same per-tick budget (including cached completions).
+        if config.fair_receive_admission {
+            self.pull.received_unreliable_messages = self.rx_admission.reorder(
+                &self.peers, std::mem::take(&mut self.pull.received_unreliable_messages));
+        }
+        // Index the bounded current session table once, rather than scanning it
+        // for every packet in a saturated pull.
+        let current: HashMap<_, _> = self.peers.iter().enumerate()
+            .map(|(index, peer)| (peer.address.connection_key(), index)).collect();
         while let Some((connection, bytes)) = self.pull.received_unreliable_messages.pop_front() {
-            let Some(index) = self.peers.iter().position(|p| p.address.connection_key() == connection) else {
+            let Some(&index) = current.get(&connection) else {
                 if let Some(metrics) = &config.metrics {
                     metrics.rejected.record(bytes.len());
                 }

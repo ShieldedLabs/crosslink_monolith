@@ -761,6 +761,17 @@ The live tests include mixed roles on one key, stale sessions, transactional
 byte recall, later consumer attachment and a real one-message loopback
 window. A delivery to the consumer may still be dropped by the runtime.
 
+In the opt-in runtime, `receive_admission.rs` remembers refused session
+generations separately for control and bulk. In a later bounded pull it
+moves visible refused heads first, alternating classes and preserving FIFO
+within each peer and class. Missing peers hold no room. Existing admission
+limits and the finalizer status exception still apply. At a one-message
+budget the runtime test compares three authenticated HELLO participants
+on synthetic sessions. Fixed order excludes the third. Rotating reoffers
+admit all three for status and bulk decode turns. The bulk records are
+invalid and cannot establish successful validation. Transport claims
+and runtime reordering operate on different inputs and clocks.
+
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
 plan in `initiate`. Zebra enables it only with the public peer table. It overrides one-place
 recovery and withholds trial room. It classifies a seed with a finalizer

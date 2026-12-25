@@ -2522,7 +2522,7 @@ pub fn sync(
     let mut bft = bft;
     if let Some(launch) = bft.as_mut() {
         launch.network = Some(bft::BftNetwork {
-            persistent_payload_repair: config.network_public_peer_policy.is_some(),
+            public_peer_policy: config.network_public_peer_policy.is_some(),
             transport: shared_transport.clone(),
             keypair: network_keypair.clone(),
             port: actual_network_local_port,

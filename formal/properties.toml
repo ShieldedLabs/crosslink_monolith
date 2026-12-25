@@ -4484,6 +4484,7 @@ review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 "Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
 "Refused authenticated offers" = "formal/consensus/admission/RefusedOffers.tla"
 "Opt-in Hub admission" = "tenderlink/src/transport/live_admission.rs"
+"Runtime visible reoffers" = "tenderlink/src/engine/runtime/receive_admission.rs"
 "Hub refusal comparison" = "tenderlink/src/transport/refused_projection.rs"
 "Recurring ring opportunities" = "formal/consensus/admission/AdmissionWindows.tla"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"

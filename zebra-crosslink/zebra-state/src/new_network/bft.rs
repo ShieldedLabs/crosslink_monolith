@@ -1059,7 +1059,7 @@ impl NodeFinalizerKeys {
 }
 
 pub struct BftNetwork {
-    pub persistent_payload_repair: bool,
+    pub public_peer_policy: bool,
     pub transport: tenderlink::transport::SharedTransport,
     pub keypair: tenderlink::stp::IdentityKeyPair,
     pub port: u16,
@@ -4082,7 +4082,8 @@ impl BftRunner {
         config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
-        config.persistent_payload_repair = network.persistent_payload_repair;
+        config.persistent_payload_repair = network.public_peer_policy;
+        config.fair_receive_admission = network.public_peer_policy;
         config.metrics = Some(Arc::clone(&TENDERLINK_METRICS));
         launch.hot_keys.watch().log_evidence_to(launch.evidence_log.clone());
         warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
@@ -5111,7 +5112,7 @@ mod tests {
             let transport = tenderlink::transport::SharedTransport::new(
                 vec![keypair.clone()], 0, None, (1_000_000, 512 * 1024, 8 << 20),
             );
-            launch.network = Some(BftNetwork { persistent_payload_repair: false, transport, keypair, port: 0, seeds: vec![] });
+            launch.network = Some(BftNetwork { public_peer_policy: false, transport, keypair, port: 0, seeds: vec![] });
             let mut runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
                 &f.read, &mut f.writer, f.runtime.handle().clone());
             runner.catching_up = false;
