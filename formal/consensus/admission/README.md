@@ -498,3 +498,9 @@ Tenderlink library tests matching `transport::eclipse_tests::recovery_`
 compare 648 live-table cases and exercise queued versus handed-off work,
 failure, timeout, refill, roster protection and reset. These use constructed
 events. The loopback rotation test runs with recall disabled.
+
+The Tenderlink test `recovery_waits_for_disconnect_control_before_handing_off_seed`
+fills a real one-entry STP control ring after constructing two ordinary sessions.
+Three blocked passes retain one closing session. The first drain permits only
+its disconnect command. The second permits one seed handoff. The pump stops
+before processing the dial, so this checks command order only.

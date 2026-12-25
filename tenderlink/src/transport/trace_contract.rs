@@ -160,3 +160,45 @@ fn close_now_and_close_unwanted_report_loss_at_the_first_visibility_change() {
         probe.expect(&[], || handle.flush_controls());
     }
 }
+
+#[test]
+fn recovery_waits_for_disconnect_control_before_handing_off_seed() {
+    let (mut handle, mut pump, mut seed, _) = fixture();
+    seed.ip = "2600:1::1".parse().unwrap();
+    let probe = TraceProbe::new(&seed);
+    handle.seed_trace = Some(probe.observer());
+    handle.limits.max_outbound_connections = 2;
+    handle.configured = [seed.connection_key()].into_iter().collect();
+    handle.recovery.configure(std::num::NonZeroUsize::new(1));
+    let start = Instant::now();
+    for ip in ["2600:2::1", "2600:3::1"] {
+        let mut ordinary = seed.clone();
+        ordinary.ip = ip.parse().unwrap();
+        handle.initiate(ordinary.clone(), start);
+        handle.handle_event(connected(&ordinary), &mut SessionMessages::new(), start);
+        assert!(handle.is_connected(ordinary.connection_key()));
+    }
+    assert_eq!(handle.peers.len(), 2);
+    assert!(handle.pending_connects.is_empty());
+    assert!(handle.endpoint.try_disconnect(seed.connection_key()));
+    let now = start + EVICTION_GRACE;
+    probe.expect(&["Queued"], || handle.initiate(seed.clone(), now));
+    for _ in 0..3 {
+        probe.expect(&[], || {
+            handle.flush_controls();
+            handle.initiate(seed.clone(), now);
+        });
+        assert_eq!(handle.peers.values().filter(|s| s.closing).count(), 1);
+        assert_eq!(handle.stats.seed_live_recalls, 1);
+    }
+    // Drain only disconnects. The pump never processes the public dial.
+    pump.run_for(Duration::from_millis(1));
+    probe.expect(&[], || handle.flush_controls());
+    assert_eq!(handle.peers.len(), 1);
+    assert_eq!(handle.pending_connects.front(), Some(&seed));
+    pump.run_for(Duration::from_millis(1));
+    probe.expect(&["HandedOff"], || handle.flush_controls());
+    assert!(handle.pending_connects.is_empty());
+    assert!(handle.connecting.contains_key(&seed.connection_key()));
+    probe.expect(&[], || handle.flush_controls());
+}
