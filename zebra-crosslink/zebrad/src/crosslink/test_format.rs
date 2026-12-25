@@ -2234,7 +2234,41 @@ pub(crate) async fn handle_instr(
                         slots.retain(|(taken, _)| *taken != slot);
                         slots.push((slot, block.hash()));
                     }
+                    // This is the actual block returned to the harness mining
+                    // instruction, distinct from the preceding RPC template.
+                    // Test networks disable PoW solving; serialization and ingest
+                    // still use the real block and production admission path.
+                    let mined_hash = block.hash();
+                    network_trace::finality::feedback(|| format!("Mine {}", serde_json::json!({
+                        "hash": mined_hash.to_string(),
+                        "parent": block.header.previous_block_hash.to_string(),
+                        "height": block.coinbase_height().map(|height| height.0),
+                        "citation": block.fat_pointer_to_tfc.points_at_block_hash().to_string(),
+                        "citation_height": block.fat_pointer_to_tfc.get_vote_template().height.0,
+                        "citation_round": block.fat_pointer_to_tfc.get_vote_template().round,
+                        "fat_pointer_digest": hex::encode(zebra_chain::block::fat_pointer_digest(&block.fat_pointer_to_tfc)),
+                        "coinbase_hash": block.transactions.first().map(|tx| tx.hash().to_string()),
+                        "merkle_serialized": hex::encode(block.header.merkle_root.0),
+                        "commitment_serialized": hex::encode(*block.header.commitment_bytes),
+                    })));
+                    if let Some(directory) = std::env::var_os("BFT_FEEDBACK_EXPORT") {
+                        let directory = std::path::PathBuf::from(directory);
+                        std::fs::create_dir_all(&directory).expect("create feedback export directory");
+                        let path = directory.join("mined.bin");
+                        // One export per capture, with no overwrite of prior evidence.
+                        let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+                            .open(&path).expect("one mined block per feedback export directory");
+                        block.zcash_serialize(&mut file).expect("serialize actual mined block");
+                        file.sync_all().expect("finish actual mined block export");
+                        network_trace::finality::feedback(|| format!("MineExport {}", serde_json::json!({
+                            "hash": mined_hash.to_string(), "file": "mined.bin",
+                            "bytes": file.metadata().expect("export metadata").len(),
+                        })));
+                    }
                     let outcome = zebra_state::new_network::submit_block_to_new_network(Arc::new(block), options.verdict_wait).await;
+                    network_trace::finality::feedback(|| format!("MineVerdict {}", serde_json::json!({
+                        "hash": mined_hash.to_string(), "outcome": format!("{outcome:?}"),
+                    })));
                     check_ingest(flags, &label, outcome);
                 }
             },
@@ -3563,7 +3597,16 @@ async fn bft_settle() -> Result<(), String> {
         Ok(())
     };
     let start = passes();
-    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
+    // The single-signer feedback fixture settles the entire activation backlog
+    // in one logical tick. Only its wall-clock harness watchdog is longer.
+    let settle_wait = if network_trace::finality::feedback_enabled()
+        && crate::crosslink::TEST_NAME.lock().unwrap().starts_with("crosslink_branch_feedback_")
+    {
+        Duration::from_secs(600)
+    } else {
+        NODE_ANSWER_WAIT
+    };
+    let waited = tokio::time::timeout(settle_wait, async {
         pass_after(start + 2).await.map_err(parked_error)?;
         loop {
             if let Some(height) = parked() {
@@ -3585,7 +3628,7 @@ async fn bft_settle() -> Result<(), String> {
     .await;
     let settled = match waited {
         Ok(settled) => settled,
-        Err(_) => Err(format!("the BFT engine and the node did not settle within {NODE_ANSWER_WAIT:?}")),
+        Err(_) => Err(format!("the BFT engine and the node did not settle within {settle_wait:?}")),
     };
     let _ = bft_engine_view();
     record_bft_sent();
@@ -4701,6 +4744,8 @@ pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
     // #[cfg(feature = "viz_gui")]
     // tokio::time::sleep(Duration::from_secs(120)).await;
 
+    // Seal only after every instruction and its success assertions completed.
+    network_trace::finality::feedback(|| "End".into());
     TEST_SHUTDOWN_FN.lock().unwrap()();
 }
 

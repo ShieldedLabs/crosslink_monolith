@@ -679,13 +679,15 @@ TLC checks decisions on the best and competing branches with and without an exis
 A subsequent winning PoW block can change both values. Three faulty policies must fail.
 Replay compares actual writer state before admission of a BFT decision and after publication."""
 limitation = """
-The two binary tests import decisions through the shared production path. They do not check
+The two original binary tests import decisions through the shared production path. They omit
 voting, recovery, rejection or an intervening change that disappears before the second sample.
-Eligibility is a scenario assumption. The tests contain no waiting PoW blocks at decision time."""
+Eligibility is a scenario assumption. There are no waiting PoW blocks at decision time.
+Feedback reuses one bonded key in alternate executions. Observer imports do not establish
+network delivery or independent validator agreement. Sign-time state is the last writer sample."""
 
 [property.human_review]
 spec = "formal/fork_choice/spec/DecisionIndependence.tla"
-statements = ["DecisionOnly"]
+statements = ["DecisionOnly", "FreshConstruction", "ValueVote"]
 definitions = []
 
 [property.correspondence.model]
@@ -732,7 +734,30 @@ inspect = ["BFT runner#store_decision", "BFT runner#apply_decision", "BFT runner
            "State writer#handle_commit", "Binary scenario#crosslink_finality_diagram_1_candidate",
            "Binary scenario#crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"]
 
+[property.correspondence.feedback]
+title = "Two live branch histories and an importing observer"
+origin = "Existing code"
+model = "traces/FeedbackReplay.tla"
+configs = ["traces/Feedback.cfg"]
+
+[[property.correspondence.feedback.claims]]
+id = "FC-S006-C04"
+kind = "behaviour"
+invariant = "ObservedFeedback"
+claim = """
+Replay the two sole-validator histories and observer imports. Compare best and fin across
+each decision, then check fork choice and local finality on competing and citing blocks.
+Require live value signatures and distinct subjective checks only in the validator runs."""
+inspect = ["Branch join#feedback_rows", "Branch join#scene", "Branch join#mining",
+           "Branch fixture#live", "Feedback rules", "Branch controls#test_tlc_negative_controls"]
+
 [property.artifacts]
+"Branch join" = "formal/fork_choice/traces/feedback.py"
+"Feedback rules" = "formal/fork_choice/spec/DecisionIndependence.tla"
+"Branch fixture" = "zebra-crosslink/zebrad/tests/crosslink/feedback.rs"
+"Branch capture" = "formal/fork_choice/traces/capture_feedback.py"
+"Branch controls" = "formal/fork_choice/traces/test_feedback.py"
+"Proposal interleaving" = "tenderlink/src/engine/tests/proposal_view.rs"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"

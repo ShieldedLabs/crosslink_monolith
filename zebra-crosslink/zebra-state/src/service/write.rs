@@ -679,6 +679,8 @@ impl WriteBlockWorkerTask {
                 (tx.staking_action()?.kind() == StakingActionKind::Create)
                     .then_some((child_height, index))
             }).collect();
+            network_trace::finality::feedback(|| format!("Accepted {child_height} {child_hash} {parent_hash} {}",
+                fin::pointer_id(&block.fat_pointer_to_tfc)));
             self.trace_finality(Event::Commit(child_hash, parent_hash, cited, created));
         }
 

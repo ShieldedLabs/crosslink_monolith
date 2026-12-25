@@ -1462,6 +1462,17 @@ impl<S: Storage> Engine<S> {
                 let signed = sink.with_signing_permit(Some(k), || {
                     observe::signing_call(self.d(), intent);
                     let vote = Vote::try_sign(self.c(), &self.key, intent)?;
+                    if matches!(k, VoteKind::Prevote | VoteKind::Precommit) {
+                        network_trace::finality::feedback(|| format!(
+                            "{} {} {} {} {} {}",
+                            if k == VoteKind::Prevote { "SignedPrevote" } else { "SignedPrecommit" },
+                            network_trace::choice::value(Some(self.c().hash())),
+                            vote.content.height.0,
+                            vote.content.round,
+                            vote.content.signer,
+                            network_trace::choice::value(vote.content.id),
+                        ));
+                    }
                     observe::signed_vote("Signed", &vote);
                     Ok(vote)
                 });
@@ -1854,7 +1865,16 @@ impl<S: Storage> Engine<S> {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
                 let h = match sink.with_signing_permit(None, || {
-                    Header::try_sign(self.c(), &self.key, content)
+                    let header = Header::try_sign(self.c(), &self.key, content)?;
+                    network_trace::finality::feedback(|| format!(
+                        "SignedProposal {} {} {} {} {}",
+                        network_trace::choice::value(Some(self.c().hash())),
+                        header.content.height.0,
+                        header.content.round,
+                        header.content.signer,
+                        network_trace::choice::value(Some(header.content.id)),
+                    ));
+                    Ok(header)
                 }) {
                     // A pause can overtake validation or recovery. Keep the durable
                     // intent reserved and let this round time out normally.

@@ -46,6 +46,48 @@ static CAPTURE: LazyLock<io::Result<Option<Mutex<File>>>> = LazyLock::new(|| {
     Ok(Some(Mutex::new(file)))
 });
 
+// One sequence per node process. The ordinal orders local observations only.
+// Cross-node causality must come from an actual shared decision or block.
+struct Feedback {
+    file: File,
+    sequence: u64,
+    sealed: bool,
+}
+
+static FEEDBACK: LazyLock<io::Result<Option<Mutex<Feedback>>>> = LazyLock::new(|| {
+    let Some(path) = std::env::var_os("BFT_FEEDBACK_TRACE") else {
+        return Ok(None);
+    };
+    let node = std::env::var("BFT_FEEDBACK_NODE").map_err(io::Error::other)?;
+    if node.is_empty() || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(io::Error::other("invalid feedback node label"));
+    }
+    let mut file = File::create_new(path)?;
+    writeln!(file, "Feedback 1 {node}")?;
+    Ok(Some(Mutex::new(Feedback { file, sequence: 0, sealed: false })))
+});
+
+/// Whether this process has a writable branch feedback trace.
+pub fn feedback_enabled() -> bool {
+    matches!(&*FEEDBACK, Ok(Some(_)))
+}
+
+/// Append one local observation, evaluating its payload only for an active capture.
+pub fn feedback(row: impl FnOnce() -> String) {
+    let Ok(Some(capture)) = &*FEEDBACK else { return };
+    // Never acquire application locks while holding the trace lock.
+    let row = row();
+    let mut trace = capture.lock().unwrap();
+    if trace.sealed { return; }
+    trace.sequence += 1;
+    let ordinal = trace.sequence;
+    trace.sealed = row == "End";
+    if let Err(error) = writeln!(trace.file, "{ordinal} {row}") {
+        trace.sealed = true;
+        tracing::warn!(%error, "incomplete branch feedback trace");
+    }
+}
+
 pub struct FinalityTrace(&'static Mutex<File>);
 
 #[derive(Debug)]
@@ -96,6 +138,7 @@ impl FinalityTrace {
             return Ok(None);
         };
         // Version 4 opens the lifetime before the runner can emit any output.
+        feedback(|| format!("Begin {limit} {sigma}"));
         writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")?;
         Ok(Some(Self(file)))
     }
@@ -134,6 +177,7 @@ impl FinalityTrace {
             hash(state.record),
             hash(state.pending)
         );
+        feedback(|| format!("Writer {}", row.trim_end()));
         self.0.lock().unwrap().write_all(row.as_bytes())
     }
 }
