@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) const QUEUED_ROWS: usize = 128;
-const MAX_ROW_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_ROW_BYTES: usize = 256 * 1024;
 
 pub(crate) enum Footer {
     Count,

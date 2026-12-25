@@ -4,9 +4,12 @@
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{
+    LazyLock, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
-use crate::trace_writer::{Finish, Footer, QUEUED_ROWS, Writer};
+use crate::trace_writer::{Finish, Footer, MAX_ROW_BYTES, QUEUED_ROWS, Writer};
 
 pub type Locations = Vec<(u32, usize)>;
 
@@ -73,41 +76,101 @@ impl Feedback {
     }
 }
 
-static FEEDBACK: LazyLock<Option<Mutex<Option<Feedback>>>> =
-    LazyLock::new(|| match Feedback::from_env() {
-        Ok(feedback) => feedback.map(|trace| Mutex::new(Some(trace))),
-        Err(error) => {
-            tracing::warn!(%error, "cannot start branch feedback trace");
-            None
+struct FeedbackCapture {
+    active: AtomicBool,
+    trace: Mutex<Option<Feedback>>,
+}
+
+impl FeedbackCapture {
+    fn new(trace: Feedback) -> Self {
+        Self {
+            active: AtomicBool::new(true),
+            trace: Mutex::new(Some(trace)),
         }
-    });
+    }
+
+    fn record(&self, row: impl FnOnce() -> String) {
+        if !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        // Never acquire application locks while holding the trace lock.
+        let row = row();
+        let mut guard = self.trace.lock().unwrap();
+        let Some(trace) = guard.as_mut() else { return };
+        trace.sequence += 1;
+        let mut line = format!("{} ", trace.sequence);
+        let result = if row.len() > MAX_ROW_BYTES - line.len() - 1 {
+            Err(io::Error::other("branch feedback row exceeds size limit"))
+        } else {
+            line.push_str(&row);
+            line.push('\n');
+            trace.writer.enqueue(line.into_bytes())
+        };
+        if let Err(error) = result {
+            self.active.store(false, Ordering::Release);
+            guard.take();
+            drop(guard);
+            tracing::warn!(%error, "incomplete branch feedback trace");
+        }
+    }
+
+    fn seal(&self) -> Option<Finish> {
+        let mut guard = self.trace.lock().unwrap();
+        let trace = guard.take()?;
+        self.active.store(false, Ordering::Release);
+        drop(guard);
+        trace.writer.seal()
+    }
+}
+
+static FEEDBACK: LazyLock<Option<FeedbackCapture>> = LazyLock::new(|| match Feedback::from_env() {
+    Ok(feedback) => feedback.map(FeedbackCapture::new),
+    Err(error) => {
+        tracing::warn!(%error, "cannot start branch feedback trace");
+        None
+    }
+});
 
 /// Whether this process has a writable branch feedback trace.
 pub fn feedback_enabled() -> bool {
     FEEDBACK
         .as_ref()
-        .is_some_and(|trace| trace.lock().unwrap().is_some())
+        .is_some_and(|capture| capture.active.load(Ordering::Acquire))
 }
 
 /// Append one local observation, evaluating its payload only for an active capture.
 pub fn feedback(row: impl FnOnce() -> String) {
-    let Some(capture) = &*FEEDBACK else { return };
-    // Never acquire application locks while holding the trace lock.
-    let row = row();
-    let mut guard = capture.lock().unwrap();
-    let Some(trace) = guard.as_mut() else { return };
-    trace.sequence += 1;
-    let line = format!("{} {row}\n", trace.sequence);
-    if let Err(error) = trace.writer.enqueue(line.into_bytes()) {
-        guard.take();
-        drop(guard);
-        tracing::warn!(%error, "incomplete branch feedback trace");
+    if let Some(capture) = &*FEEDBACK {
+        capture.record(row);
     }
 }
 
 /// Cut off branch feedback and let its file writer finish the admitted rows.
 pub fn seal_feedback() -> Option<Finish> {
-    FEEDBACK.as_ref()?.lock().unwrap().take()?.writer.seal()
+    FEEDBACK.as_ref()?.seal()
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+
+    #[test]
+    fn closed_feedback_skips_payloads() -> io::Result<()> {
+        for oversized in [false, true] {
+            let capture = FeedbackCapture::new(Feedback {
+                writer: Writer::start(io::sink(), 1, Footer::Ordinal)?,
+                sequence: 0,
+            });
+            if oversized {
+                capture.record(|| "x".repeat(MAX_ROW_BYTES));
+                assert!(capture.seal().is_none());
+            } else {
+                capture.seal().expect("active feedback").wait()?;
+            }
+            capture.record(|| panic!("closed capture evaluated a payload"));
+        }
+        Ok(())
+    }
 }
 
 pub struct FinalityTrace(Option<&'static Mutex<File>>);
