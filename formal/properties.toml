@@ -915,12 +915,22 @@ inspect = ["BFT runner#apply_decision", "BFT runner#store_decision", "BFT runner
            "TFC#snapshot_block_hash",
            "Binary scenario#crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S008-C04"
+kind = "manual"
+claim = """
+Match a stored TFC to its exact snapshot and roster after that PoW block returns.
+Check that the control restores the same TFC at startup without a late publication."""
+inspect = ["Recovery contract#check_publications", "Recovery contract#check_writer",
+           "Recovery contract#check_roster", "Binary scenario#restart_losing_a_decided_snapshot_scene"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"
 "Replay" = "formal/fork_choice/traces/replay.py"
 "Trace contract" = "formal/fork_choice/traces/snapshot_contract.py"
+"Recovery contract" = "formal/fork_choice/traces/snapshot_recovery.py"
 "Replay tests" = "formal/fork_choice/traces/test_snapshot.py"
 "Recorder" = "zebra-crosslink/network-trace/src/snapshot.rs"
 "BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"

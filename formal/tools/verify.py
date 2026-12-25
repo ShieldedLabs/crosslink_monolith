@@ -744,7 +744,7 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
         elif rule in ("B2", "B3", "B4", "R1"):
             run_participation_checks(directory, run, out, rows, tier, rule)
         elif rule == "B1":
-            run_snapshot_checks(directory, run, out, rows, tier)
+            run_snapshot_checks(directory, run, out, rows, tier, planning)
         elif tier in ("extensive", "all"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
@@ -1186,7 +1186,7 @@ def run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, 
             PYTHON + [traces / "compare_b4_modes.py", "--scene", scene, *witnesses])
 
 
-def run_snapshot_checks(directory, run, out, rows, tier):
+def run_snapshot_checks(directory, run, out, rows, tier, planning):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "Snapshot replay and trace contract regressions",
@@ -1227,6 +1227,28 @@ def run_snapshot_checks(directory, run, out, rows, tier):
             run("Medium", f"TLC B1 snapshot replay · {scene}",
                 PYTHON + [traces / "replay.py", path, "--rule", "B1"],
                 require="Model checking completed. No error has been found.")
+    run_snapshot_recovery(traces, run, out, rows, binary, planning)
+
+
+def run_snapshot_recovery(traces, run, out, rows, binary, planning):
+    case = "crosslink_bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back"
+    witnesses = []
+    for mode, name in (("missing", case), ("control", case + "_control")):
+        path = out / f"late-snapshot-{mode}"
+        if not planning:
+            path.mkdir()
+        channels = ("BFT_SNAPSHOT_TRACE", "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE")
+        env = {key: str(path / key) for key in channels}
+        env.update(CROSSLINK_TEST_TIMINGS=str(path / "timings.jsonl"), CROSSLINK_TEST_RUN_ID=f"b1-late-{mode}")
+        if run("Medium", f"B1 stored decision recovery · {mode}",
+               binary + [name, "--", "--exact", "--nocapture"], extra=env, require="EXPECT_BFT_RESTORES"):
+            witnesses.extend([path, out / rows[-1]["log"]])
+            run("Medium", f"TLC B1 restored snapshot replay · {mode}",
+                PYTHON + [traces / "replay.py", path / "BFT_SNAPSHOT_TRACE", "--rule", "B1"],
+                require="Model checking completed. No error has been found.")
+    if len(witnesses) == 4:
+        run("Medium", "Match missing snapshot admission and the exact late publication",
+            PYTHON + [traces / "snapshot_recovery.py", *witnesses])
 
 
 def run_writer_checks(directory, run, out, rows, paired=False):

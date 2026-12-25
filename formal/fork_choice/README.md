@@ -381,6 +381,12 @@ after the decided branch fell outside the reorganization limit. In both cases
 an earlier height. The B1 invariant checks identity. The node test separately checks that
 BFT stays stopped, local fin stays fixed and mining continues.
 
+The [late replay contract](traces/snapshot_recovery.py) pairs a restart missing the newest
+TFC's PoW snapshot with a restart that retains it. The missing snapshot keeps the node
+at a three-TFC prefix until the exact PoW block returns. Both readers then report the
+same fourth TFC as the control, with the same installed next roster. The control
+publishes the fourth TFC at startup and records no later replay.
+
 Set `BFT_SNAPSHOT_TRACE` to a fresh absolute file path and reuse it across restarts of that
 database. Each startup appends a header. BFT heights start at zero in each section.
 

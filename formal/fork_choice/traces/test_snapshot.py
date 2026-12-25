@@ -4,6 +4,7 @@ import unittest
 
 from replay import replay, snapshot_rows
 from snapshot_contract import compare_snapshot_modes, snapshot_contract
+from snapshot_recovery import check_publications, check_writer
 
 G, A, B, T, U, V, C, D, W = (digit * 64 for digit in "012345678")
 START = "BftSnapshot 1\n"
@@ -138,3 +139,45 @@ class SnapshotTests(unittest.TestCase):
             compare_snapshot_modes(log, log[:log.rfind(" P ")], failed)
         with self.assertRaisesRegex(ValueError, "open failure"):
             compare_snapshot_modes(log, log, log)
+
+    def test_stored_publication_rejects_omission_duplicate_or_wrong_parent(self):
+        expected = [(T, G), (U, A), (V, B), (W, C)]
+        rows = snapshot_rows("".join(
+            START + "".join(f"{event} {i} {tfc} {parent} {parent} {tfc} {parent}\n"
+                            for i, (tfc, parent) in enumerate(expected))
+            for event in ("Applied", "Restored")
+        ))
+        check_publications(rows, expected)
+        for damaged in (rows[:-1], rows + [rows[-1]], rows[:-1] + [dict(rows[-1], firstParent=B)]):
+            with self.assertRaisesRegex(ValueError, "exact admitted TFC history"):
+                check_publications(damaged, expected)
+
+    def test_late_replay_requires_exact_pending_identity_and_earlier_admission(self):
+        tfc = "01234567" * 8
+        writer_id = bytes.fromhex(tfc)[::-1].hex()
+        expected = [(T, G), (U, A), (V, B), (tfc, C)]
+        original = [(A, G), (B, A), (C, B)]
+
+        def row(sequence, event, *, args=None, snapshot="-", **fields):
+            return dict(boot=event == "Boot", commit=event == "Commit", decided=event == "Decision",
+                        event=event, sequence=sequence, args=args, snapshot=snapshot, **fields)
+
+        original_run = [
+            row(1, "Boot"), row(2, "Commit", args=[A, G]), row(3, "Commit", args=[B, A]),
+            row(4, "Commit", args=[C, B]),
+            *[row(i, "Decision", snapshot=parent) for i, (_, parent) in enumerate(expected, 5)],
+        ]
+        boot = row(9, "Boot", snapshot=B, best=[G, A, B], suspended=True, pending=writer_id)
+        restored = row(10, "Commit", args=[C, B])
+        replayed = row(11, "Replay", args=[writer_id], snapshot=C, held=True,
+                       aggregate=True, suspended=False, pending="-")
+        check_writer(original_run + [boot, restored, replayed], expected, original, [C], "missing")
+        for damaged in ([boot, restored], [dict(boot, pending=tfc), restored, replayed],
+                        [boot, dict(replayed, sequence=10), dict(restored, sequence=11)],
+                        [boot, restored, dict(replayed, aggregate=False)], [boot, restored, replayed, replayed]):
+            with self.assertRaises(ValueError):
+                check_writer(original_run + damaged, expected, original, [C], "missing")
+        control = dict(boot, snapshot=C, best=[G, A, B, C], suspended=False, pending="-")
+        check_writer(original_run + [control], expected, original, [C], "control")
+        with self.assertRaisesRegex(ValueError, "control did not hold"):
+            check_writer(original_run + [control, replayed], expected, original, [C], "control")
