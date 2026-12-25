@@ -42,7 +42,9 @@ STP is opaque. A command accepted by STP is not evidence of a fresh packet.
 The loopback check uses receive times as approximations of send times.
 For simultaneous silent reservations the shared hub can exceed 90 seconds
 between local handoffs even when every command is accepted immediately.
-The conditional provisioning calculation and bounded schedules are under NET-R002."""
+Four protected places with five silent seeds and 60-second release can produce
+120-second handoff gaps under pressure. The scaled loopback sample used shorter
+release times. The provisioning calculation and bounded schedules are under NET-R002."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]

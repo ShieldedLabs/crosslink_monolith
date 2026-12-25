@@ -272,3 +272,155 @@ fn second_seed_hello(joint: bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// Actual loopback UDP Noise hellos, with one ordinary and one finalizer held.
+/// Seven scaled places = one ordinary + one finalizer + four seed + one trial.
+/// This tests the four-seed bottleneck without claiming the default 32-place
+/// distribution or realistic internet timing has been validated.
+#[test]
+#[ignore = "real loopback STP timeouts, up to 110 seconds"]
+fn four_protected_places_rotate_fifth_silent_seed_on_wire() {
+    use std::collections::HashMap;
+    use tenderlink::transport::{capacity_plan::CapacityPolicy, PeerTier};
+    let (client, local) = with_limits(TransportLimits {
+        max_pending_connects: 7,
+        max_outbound_connections: 7,
+        ..Default::default()
+    });
+    let (_ordinary_node, ordinary) = node();
+    let (_finalizer_node, finalizer) = node();
+    let mut base = client.attach(Consumer::Base);
+    base.set_finalizers(
+        &[],
+        HashMap::from([(finalizer.connection_key(), PeerTier::CurrentRoster)]),
+    );
+    let mut sinks = Vec::new();
+    let mut seeds = Vec::new();
+    for _ in 0..5 {
+        let sink = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        sink.set_nonblocking(true).unwrap();
+        let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+        seeds.push(STPAddress::from(
+            Ipv6Addr::LOCALHOST,
+            sink.local_addr().unwrap().port(),
+            &key,
+        ));
+        sinks.push(sink);
+    }
+    client.set_configured_seed_order(seeds.iter().map(STPAddress::connection_key));
+    let policy = CapacityPolicy {
+        ordinary_basis_points: 1_000,
+        finalizer_basis_points: 1_000,
+        ..Default::default()
+    };
+    let plan = policy.resolve(7, 7, seeds.len()).unwrap();
+    assert_eq!(
+        (
+            plan.outbound.ordinary,
+            plan.outbound.finalizers,
+            plan.outbound.seeds,
+            plan.outbound.flexible
+        ),
+        (1, 1, 4, 1)
+    );
+    client.set_joint_dial_policy(Some(policy)).unwrap();
+    let mut live = base
+        .service(NetworkThreadPush {
+            initiate_connections: vec![ordinary.clone(), finalizer.clone()],
+            ..Default::default()
+        })
+        .unwrap()
+        .current_connections;
+    let setup = Instant::now();
+    while live.len() != 2 {
+        assert!(
+            setup.elapsed() < Duration::from_secs(10),
+            "held class sessions failed to authenticate"
+        );
+        live = base
+            .service(NetworkThreadPush {
+                wanted_connections: live,
+                ..Default::default()
+            })
+            .unwrap()
+            .current_connections;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let manager = PeerManager::new(local, seeds, 0);
+    let start = Instant::now();
+    let mut fresh: Vec<Vec<Duration>> = vec![vec![]; 5];
+    let mut previous: Vec<Option<Vec<u8>>> = vec![None; 5];
+    let mut repeated = 0;
+    let mut observed_four = false;
+    let mut packet = [0; 2048];
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(110),
+            "two fresh batches missing: {fresh:?}"
+        );
+        let mut push = NetworkThreadPush {
+            wanted_connections: live,
+            ..Default::default()
+        };
+        manager.reconnect_seeds(&push.wanted_connections, &mut push.initiate_connections);
+        live = base.service(push).unwrap().current_connections;
+        assert_eq!(
+            live.len(),
+            2,
+            "held ordinary/finalizer sessions were displaced"
+        );
+        assert!(live
+            .iter()
+            .all(|(a, _)| a.connection_key() == ordinary.connection_key()
+                || a.connection_key() == finalizer.connection_key()));
+        let counts = client.connectivity();
+        assert!(
+            counts.pending_seeds <= 4,
+            "fifth seed bypassed protected capacity: {counts:?}"
+        );
+        observed_four |= counts.pending_seeds == 4;
+        for (index, sink) in sinks.iter().enumerate() {
+            loop {
+                let size = match sink.recv(&mut packet) {
+                    Ok(size) => size,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("loopback receive: {error}"),
+                };
+                let hello = &packet[..size];
+                assert!(
+                    hello.starts_with(&CRYPTO_MAGIC.to_le_bytes()[..6]),
+                    "unexpected wire packet"
+                );
+                if previous[index].as_deref() == Some(hello) {
+                    repeated += 1;
+                    continue;
+                }
+                let at = start.elapsed();
+                let before = fresh[index].last().copied().unwrap_or_default();
+                assert!(
+                    at - before <= Duration::from_secs(90),
+                    "fresh wire deadline seed {index}: {fresh:?}"
+                );
+                fresh[index].push(at);
+                previous[index] = Some(hello.to_vec());
+                eprintln!(
+                    "loopback seed {index} fresh hello at {:.3}s",
+                    at.as_secs_f64()
+                );
+            }
+        }
+        if fresh.iter().all(|batch| batch.len() >= 2) {
+            assert!(
+                observed_four,
+                "never exercised four simultaneous seed places"
+            );
+            assert!(
+                repeated > 0,
+                "never distinguished retransmission from fresh hello"
+            );
+            eprintln!("loopback four-place batches {fresh:?}; repeated={repeated}");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

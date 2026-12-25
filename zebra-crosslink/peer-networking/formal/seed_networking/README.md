@@ -690,6 +690,34 @@ queued ordinary request can be withdrawn. A handed-off command remains
 untouched. Trace counts must match the simulated endpoint. These checks
 do not run the STP pump.
 
+## Four protected places and a 90-second deadline
+
+The joint_32 simulation in `tests/seed_scenarios.rs` holds eight ordinary and
+16 finalizer addresses plus one trial place out of 32. Pending limits are
+32 or 256. Both consumers run every g seconds. Silent dials release locally
+after T = 60 seconds or get an injected terminal event at 30 seconds.
+The latter models churn, with no guarantee STP supplies such an event.
+
+With K available places, n persistent seeds and synchronized service,
+a wave takes W = g × ceil(T / g). The largest recurring handoff gap in
+these runs is ceil(n / K) × W. The first round needs one fewer wave plus
+the initial wait for already-started loans. Unsent loans return immediately.
+Of 160 schedules, 84 meet both handoff limits and 76 miss at least one.
+These counts describe the matrix, not a probability.
+
+At g = 1, 3 or 30 and T = 60, four places under pressure serve four
+seeds per minute. Five can wait 120 seconds between turns. Even with
+three spare flexible places, eight can wait 120 seconds. At g = 46 one
+wave takes 92 seconds. A blocked endpoint can independently delay service.
+A packet bound also needs finite dispatch and observation margins.
+
+In a separate loopback run with seven outbound places (one ordinary, one
+advertised finalizer, four seeds and one trial), five silent UDP listeners
+each saw two distinct hellos. The fifth first arrived at 30.013 seconds.
+The largest repeat gap was about 60.01 seconds, excluding 96 duplicate
+packets. This sample neither bounds STP release time nor measures delivery
+on the public internet. The 90-second property remains open under pressure.
+
 ## Staged public peer policies
 
 Run the independent monitor comparison from this directory with

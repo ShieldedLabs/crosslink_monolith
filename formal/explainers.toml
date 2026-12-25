@@ -1040,7 +1040,9 @@ With simultaneous silent dials, count how many batches fit after allowing
 time to send a fresh packet. Each batch needs room in both the pending
 and outbound limits after protecting other work. If only one batch fits,
 every waiting seed needs a place in that batch. Rotation alone cannot
-supply the places or ensure a fresh packet leaves the node.
+supply the places or ensure a fresh packet leaves the node. With four places,
+five silent seeds can take two 60-second turns under pressure. A faster
+loopback run with five seeds does not establish the deadline.
 
 An ordinary pending dial already uses outbound room. If the node needs
 one more place in each budget, releasing one borrowed pending dial can

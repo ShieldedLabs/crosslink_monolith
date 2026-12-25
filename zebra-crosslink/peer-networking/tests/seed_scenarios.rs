@@ -466,3 +466,188 @@ fn recovery_claim_is_shared_across_both_consumers() {
         }
     }
 }
+
+#[test]
+fn joint_32_ninety_second_feasibility_with_floors_pressure_and_churn() {
+    // Dormant STP pump: observations are local command handoffs only.
+    let public = |id| {
+        let mut p = address(id);
+        p.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        p
+    };
+    let seeds: Vec<_> = (2..14).map(public).collect();
+    let ordinary: Vec<_> = (20..35).map(public).collect();
+    let finalizers: Vec<_> = (40..56).map(public).collect();
+    let (mut cases, mut within, mut beyond) = (0, 0, 0);
+    for pending in [32, 256] {
+        for n in [4usize, 5, 7, 8, 12] {
+            for pass in [1u64, 3, 30, 46] {
+                for pressure in [false, true] {
+                    for churn in [false, true] {
+                        let probe = TraceProbe::new(&seeds[0]);
+                        let mut sim = SeedSimulation::new(seeds[0].clone(), probe.observer());
+                        sim.configure_dials(seeds[..n].to_vec(), pending, 32);
+                        sim.configure_joint(&finalizers);
+                        sim.base(finalizers.iter().chain(&ordinary[..8]).cloned().collect());
+                        // Roster addresses are simulated eligibility, not session-proved consensus membership.
+                        let expected: std::collections::HashSet<_> = finalizers
+                            .iter()
+                            .chain(&ordinary[..8])
+                            .map(STPAddress::connection_key)
+                            .collect();
+                        let initial = sim.take_commands();
+                        assert_eq!(initial.len(), 24);
+                        for p in initial {
+                            sim.authenticate_peer(p);
+                        }
+                        if pressure {
+                            // A separate service hands off loans before seed demand:
+                            // those started dials must survive until terminal/expiry.
+                            sim.base(ordinary[8..].to_vec());
+                            assert_eq!(sim.take_commands().len(), 7);
+                        }
+                        let mut seen = vec![Vec::new(); n];
+                        let timeout = if churn { 30u64 } else { 60 };
+                        let period = timeout.div_ceil(pass) * pass;
+                        let places = if pressure { 4usize } else { 7 }.min(n);
+                        let horizon = 4 * n as u64 * period;
+                        for now in (0..=horizon).step_by(pass as usize) {
+                            sim.advance_to(now);
+                            if churn && now > 0 && now % period == 0 {
+                                for p in &seeds[..n] {
+                                    if sim.reservations().contains(&p.connection_key()) {
+                                        sim.fail_peer(p.clone());
+                                    }
+                                }
+                            }
+                            let mut requests = if pressure {
+                                ordinary[8..].to_vec()
+                            } else {
+                                vec![]
+                            };
+                            requests.extend_from_slice(&seeds[..n]);
+                            sim.base(requests);
+                            // Both consumers share the production dial cursor/capacity.
+                            sim.bft();
+                            for p in sim.take_commands() {
+                                if let Some(i) = seeds[..n].iter().position(|s| *s == p) {
+                                    seen[i].push(now);
+                                }
+                            }
+                            assert!(sim.reservations().len() <= 7);
+                            let actual: std::collections::HashSet<_> = sim
+                                .base_snapshot()
+                                .iter()
+                                .map(|(a, _)| a.connection_key())
+                                .collect();
+                            assert_eq!(actual, expected, "exact class floor keys changed");
+                        }
+                        assert!(
+                            seen.iter().all(|s| s.len() >= 3),
+                            "n={n} pass={pass} pressure={pressure} churn={churn} seen={seen:?}"
+                        );
+                        let worst = seen
+                            .iter()
+                            .flat_map(|s| s.windows(2))
+                            .map(|p| p[1] - p[0])
+                            .max()
+                            .unwrap();
+                        let predicted = n.div_ceil(places) as u64 * period;
+                        assert_eq!(
+                            worst, predicted,
+                            "n={n} pass={pass} pressure={pressure} churn={churn}"
+                        );
+                        let first = seen.iter().map(|s| s[0]).max().unwrap();
+                        let initial_delay = if pressure {
+                            60u64.div_ceil(pass) * pass
+                        } else {
+                            0
+                        };
+                        assert_eq!(
+                            first,
+                            initial_delay + (n.div_ceil(places) as u64 - 1) * period
+                        );
+                        let outage_gap = first.max(worst);
+                        if outage_gap <= 90 {
+                            within += 1;
+                        } else {
+                            beyond += 1;
+                        }
+                        eprintln!("joint32 pending={pending} n={n} pass={pass} pressure={pressure} churn={churn} seed_places={places} first_all={first}s recurring={worst}s outage_gap={outage_gap}s");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 160);
+    assert!(within > 0 && beyond > 0);
+    eprintln!("joint32 handoff scenarios={cases} within90={within} beyond90={beyond}");
+}
+
+#[test]
+fn joint_32_ninety_second_endpoint_pressure_negative_control() {
+    let public = |id| {
+        let mut p = address(id);
+        p.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        p
+    };
+    let seeds: Vec<_> = (2..6).map(public).collect();
+    let ordinary: Vec<_> = (20..28).map(public).collect();
+    let finalizers: Vec<_> = (40..56).map(public).collect();
+    for stalled_until in [90, 91] {
+        let probe = TraceProbe::new(&seeds[0]);
+        let mut sim = SeedSimulation::new(seeds[0].clone(), probe.observer());
+        sim.configure_dials(seeds.clone(), 32, 32);
+        sim.configure_joint(&finalizers);
+        sim.base(finalizers.iter().chain(&ordinary).cloned().collect());
+        for p in sim.take_commands() {
+            sim.authenticate_peer(p);
+        }
+        sim.set_full(true);
+        for now in 0..=stalled_until {
+            sim.advance_to(now);
+            if now == stalled_until {
+                sim.set_full(false);
+            }
+            sim.base(seeds.clone());
+            let accepted = sim.take_commands();
+            if now < stalled_until {
+                assert!(accepted.is_empty());
+            } else {
+                assert_eq!(accepted.len(), 4);
+            }
+            assert_eq!(sim.base_snapshot().len(), 24);
+        }
+        eprintln!("joint32 four-seed endpoint stall={stalled_until}s first_handoff={stalled_until}s within90={}", stalled_until <= 90);
+    }
+}
+
+#[test]
+fn joint_32_ninety_second_unsent_loans_recall_before_handoff() {
+    let public = |id| {
+        let mut p = address(id);
+        p.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        p
+    };
+    let seeds: Vec<_> = (2..6).map(public).collect();
+    let ordinary: Vec<_> = (20..35).map(public).collect();
+    let finalizers: Vec<_> = (40..56).map(public).collect();
+    let probe = TraceProbe::new(&seeds[0]);
+    let mut sim = SeedSimulation::new(seeds[0].clone(), probe.observer());
+    sim.configure_dials(seeds.clone(), 256, 32);
+    sim.configure_joint(&finalizers);
+    sim.base(finalizers.iter().chain(&ordinary[..8]).cloned().collect());
+    for p in sim.take_commands() {
+        sim.authenticate_peer(p);
+    }
+    // Same-batch ordinary loans are unsent when seeds request their places.
+    sim.base(ordinary[8..].iter().chain(&seeds).cloned().collect());
+    let handed = sim.take_commands();
+    assert_eq!(handed.iter().filter(|p| seeds.contains(p)).count(), 4);
+    assert_eq!(
+        handed.iter().filter(|p| ordinary[8..].contains(p)).count(),
+        3
+    );
+    assert_eq!(handed.len(), 7);
+}
