@@ -534,13 +534,15 @@ through discovery into the actual relay gate. Controlled heights expose the
 request-only false-priority case. These are transport/attribution observations
 with supplied reports, not ledger validation or consensus-delivery evidence.
 
-The isolated public-record test saves the endpoint of a real authenticated peer,
-reopens its checkpoint, and observes the exact dial offer and a new session's
-decoded HELLO. The offer earns credit once on the outbound run. The inbound
-run, a different port and the historical session hash cannot spend the offer.
-The test supplies the historical discovery source and checks that it survives
-the restart. It exercises local attribution through the transport's accepted
-command and authenticated session boundaries.
+The isolated public-record test receives an address list over real STP from an
+authenticated advertiser and checks the exact candidate dial. The candidate
+sends the same address list from its own session. Its checkpoint record retains
+the first advertiser as the original source and appears only after candidate
+authentication. The reopened checkpoint supplies the same exact endpoint, and
+a new session delivers a decoded HELLO. The offer earns credit once on the
+outbound run. The inbound run, a different port and the historical session hash
+cannot spend the offer. The test joins the transport's received sender and
+session to the production discovery decoder and checkpoint code.
 
 From `zebra-crosslink/`, run the ignored test on public-classified loopback
 aliases inside a fresh Linux network namespace:

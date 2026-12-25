@@ -1308,6 +1308,31 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn receive_attribution_packet(
+        receiver: &mut ConsumerHandle,
+        live: &[Connection],
+    ) -> (ConnectionKey, Vec<u8>) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let pull = receiver
+                .service(NetworkThreadPush {
+                    wanted_connections: live.to_vec(),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(pull.current_connections, live);
+            if let Some(packet) = pull.received_unreliable_messages.into_iter().next() {
+                return packet;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the real peer must deliver its packet"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "run with the two public-classified aliases on isolated Linux loopback"]
     fn reopened_public_record_credits_only_its_fresh_outbound_session() {
@@ -1350,12 +1375,40 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("peers-v1");
-        let source = [19; 32]; // The historical discovery source is a fixture input.
+        let receive_gossip = |manager: &mut PeerManager,
+                              caller: &mut ConsumerHandle,
+                              live: &[Connection],
+                              expected_sender: &STPAddress,
+                              sent: &[u8]| {
+            let (from, bytes) = receive_attribution_packet(caller, live);
+            assert_eq!(bytes, sent);
+            assert_eq!(bytes[0], PACKET_TYPE_PEER_ADDRESS_LIST);
+            // Resolve the sender from the delivered packet and the current
+            // authenticated snapshot before calling the discovery decoder.
+            let (observed, _) = live
+                .iter()
+                .find(|(address, _)| address.connection_key() == from)
+                .expect("packet belongs to a current session");
+            assert_eq!(observed, expected_sender);
+            assert!(matches!(
+                manager.receive_discovery(
+                    bytes[0],
+                    &bytes[1..],
+                    observed,
+                    live,
+                    &mut StdRng::seed_from_u64(17),
+                ),
+                Some(Ok(None))
+            ));
+        };
 
         for native_outbound in [true, false] {
             let (local, local_key) = make_endpoint(local_ip);
             let (remote, remote_key) = make_endpoint(remote_ip);
+            let (advertiser, advertiser_key) = make_endpoint(local_ip);
+            let source: [u8; 32] = advertiser.key.as_slice().try_into().unwrap();
             let remote_id: [u8; 32] = remote.key.as_slice().try_into().unwrap();
+            assert_ne!(source, remote_id);
             let group = u64::from(0xffff_0000 | (u32::from(remote_ip) >> 16));
             let path = path.with_extension(if native_outbound {
                 "outbound"
@@ -1367,12 +1420,58 @@ mod tests {
                 let remote_transport = bind(&remote, &remote_key);
                 let mut caller = local_transport.attach(Consumer::Base);
                 let mut listener = remote_transport.attach(Consumer::Base);
-                let (old, _) = connect_attribution_pair(
-                    &mut caller,
-                    &mut listener,
-                    vec![remote.clone()],
-                    vec![],
-                );
+                let mut manager = PeerManager::new(local.clone(), vec![], 17);
+                manager
+                    .enable_records(path.clone(), Default::default(), 100)
+                    .unwrap();
+                let (advertisement, dials) = {
+                    let source_transport = bind(&advertiser, &advertiser_key);
+                    let mut source_link = source_transport.attach(Consumer::Base);
+                    let (live, source_live) = connect_attribution_pair(
+                        &mut caller,
+                        &mut source_link,
+                        vec![],
+                        vec![local.clone()],
+                    );
+                    let mut source_manager = PeerManager::new(advertiser.clone(), vec![], 17);
+                    source_manager.mark_recent(remote.clone(), 0);
+                    let mut messages = Vec::new();
+                    source_manager.gossip(
+                        &source_live,
+                        &mut StdRng::seed_from_u64(17),
+                        &mut messages,
+                    );
+                    let [(to, advertisement)] = messages.as_slice() else {
+                        panic!("exactly one gossip datagram is required")
+                    };
+                    assert_eq!(*to, local.connection_key());
+                    source_link
+                        .service(NetworkThreadPush {
+                            wanted_connections: source_live,
+                            send_unreliable: messages.clone(),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    receive_gossip(&mut manager, &mut caller, &live, &advertiser, advertisement);
+                    assert_eq!(manager.record_source(&remote), Some(source));
+                    manager.flush_records(100).unwrap();
+                    assert_eq!(
+                        std::fs::read_to_string(&path).unwrap(),
+                        "peer-records-v1 0\n"
+                    );
+                    let mut dials = Vec::new();
+                    manager.select_peers(
+                        Instant::now(),
+                        &live,
+                        &mut StdRng::seed_from_u64(17),
+                        &mut dials,
+                        &mut vec![],
+                    );
+                    assert_eq!(dials.as_slice(), std::slice::from_ref(&remote));
+                    (advertisement.clone(), dials)
+                };
+                let (old, candidate_live) =
+                    connect_attribution_pair(&mut caller, &mut listener, dials, vec![]);
                 let [(authenticated, epoch)] = old.as_slice() else {
                     panic!("one historical session required")
                 };
@@ -1382,11 +1481,19 @@ mod tests {
                         .outbound_admitted_at(authenticated, *epoch)
                         .is_some()
                 );
-                let mut manager = PeerManager::new(local.clone(), vec![], 17);
-                manager
-                    .enable_records(path.clone(), Default::default(), 100)
+                // The same bytes now arrive from a distinct authenticated peer.
+                // Neither the advertised key nor this later sender may replace
+                // the recorded first sender.
+                listener
+                    .service(NetworkThreadPush {
+                        wanted_connections: candidate_live,
+                        send_unreliable: vec![(local.connection_key(), advertisement.clone())],
+                        ..Default::default()
+                    })
                     .unwrap();
-                manager.authenticated_session_success(authenticated, Some(source), 100);
+                receive_gossip(&mut manager, &mut caller, &old, &remote, &advertisement);
+                assert_eq!(manager.record_source(&remote), Some(source));
+                manager.authenticated_session_success(authenticated, None, 100);
                 manager.flush_records(100).unwrap();
                 let contents = std::fs::read_to_string(&path).unwrap();
                 let (header, row) = contents.split_once('\n').unwrap();
@@ -1462,30 +1569,13 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
-            let deadline = Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let pull = caller
-                    .service(NetworkThreadPush {
-                        wanted_connections: current.clone(),
-                        ..Default::default()
-                    })
-                    .unwrap();
-                assert_eq!(pull.current_connections, current);
-                if let Some((from, hello)) = pull.received_unreliable_messages.into_iter().next() {
-                    assert_eq!(from, remote.connection_key());
-                    assert_eq!(hello.first(), Some(&crate::PACKET_TYPE_HELLO));
-                    let (version, _) = crate::PeerProtocol::default()
-                        .receive_hello(&hello[1..])
-                        .expect("the real HELLO decodes");
-                    assert_eq!(version, crate::PROTOCOL_VERSION);
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the attributed session must deliver a real HELLO"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            let (from, hello) = receive_attribution_packet(&mut caller, &current);
+            assert_eq!(from, remote.connection_key());
+            assert_eq!(hello.first(), Some(&crate::PACKET_TYPE_HELLO));
+            let (version, _) = crate::PeerProtocol::default()
+                .receive_hello(&hello[1..])
+                .expect("the real HELLO decodes");
+            assert_eq!(version, crate::PROTOCOL_VERSION);
 
             let admitted = local_transport.outbound_admitted_at(authenticated, *epoch);
             let sessions = local_transport.recovery_sessions();
