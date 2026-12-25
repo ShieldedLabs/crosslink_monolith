@@ -639,7 +639,10 @@ def execute(tier, property_id="NET-S001"):
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1", FORMAL_EVIDENCE_DIR=str(out))
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
-                "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
+                "CROSSLINK_TEST_SNAPSHOT_EVIDENCE",
+                "BFT_FEEDBACK_TRACE", "BFT_FEEDBACK_NODE", "BFT_FEEDBACK_EXPORT", "BFT_FEEDBACK_IMPORT",
+                "ANCESTRY_TRACE", "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE",
+                "BLOCK_STATUS_TRACE", "CITATION_TRACE", "FP_HISTORY_TRACE", "STAKING_TRACE",
                 "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SIGNING_TRACE",
                 "CHECKPOINT_TRACE", "IMAGE_VALIDATION_TRACE", "RETENTION_TRACE", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
@@ -936,21 +939,35 @@ def run_ancestry_checks(directory, run, out, rows, tier, rule):
     if tier in ("extensive", "all"):
         run("Extensive", "Forked histories and malformed captures",
             PYTHON + ["-m", "unittest", "-v", "test_ancestry.AncestryTests.test_incomplete",
-                      "test_ancestry.AncestryTests.test_" + rule.lower()], traces, require=python_tests_passed)
+                      "test_ancestry.AncestryTests.test_" + rule.lower(),
+                      "test_ancestry.ContractTests"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     path = out / "ancestry.trace"
     name = "crosslink_bidirectional_ancestry"
-    if run("Medium", name, cargo("test", "-p", "zebrad", "--test", "crosslink",
-                               name, "--", "--exact", "--nocapture"),
-           extra={"ANCESTRY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+    scene = cargo("test", "-p", "zebrad", "--test", "crosslink", name, "--", "--exact", "--nocapture")
+    timing = out / "ancestry-on.jsonl"
+    if run("Medium", name, scene,
+           extra={"ANCESTRY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": str(timing),
+                  "CROSSLINK_TEST_RUN_ID": "ancestry-trace-on"},
            require="EXPECT_POS_CHAIN_LENGTH"):
         log = out / rows[-1]["log"]
         run("Medium", "Match gate verdicts and publications to the harness",
-            PYTHON + [traces / "ancestry.py", path, log])
+            PYTHON + [traces / "ancestry.py", path, log, timing])
         run("Medium", f"TLC {rule} ancestry replay",
             PYTHON + [traces / "replay.py", path, "--rule", rule],
             require="Model checking completed. No error has been found.")
+        witnesses = [log, timing]
+        for mode, recorder in (("off", {}), ("open-failure", {"ANCESTRY_TRACE": str(out)})):
+            timing = out / f"ancestry-{mode}.jsonl"
+            if not run("Medium", f"Check ancestry with recorder {mode}", scene,
+                       extra={"CROSSLINK_TEST_TIMINGS": str(timing),
+                              "CROSSLINK_TEST_RUN_ID": f"ancestry-trace-{mode}", **recorder},
+                       require="EXPECT_POS_CHAIN_LENGTH"):
+                return
+            witnesses.extend((out / rows[-1]["log"], timing))
+        run("Medium", "Compare ancestry outcomes across recorder modes",
+            PYTHON + [traces / "ancestry.py", "--compare-modes", *witnesses])
 
 
 def run_storage_checks(directory, run, out, rows, tier):
@@ -962,18 +979,31 @@ def run_storage_checks(directory, run, out, rows, tier):
         return
     path = out / "fin.trace"
     binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    scene = binary + ["crosslink_fin_survives_restarts", "--", "--exact", "--nocapture"]
+    timing = out / "fin-on.jsonl"
     if not run("Medium", "Restore fin after abort and exit",
-               binary + ["crosslink_fin_survives_restarts", "--", "--exact", "--nocapture"],
-               extra={"FIN_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               scene, extra={"FIN_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": str(timing),
+                             "CROSSLINK_TEST_RUN_ID": "l2-restart-trace-on"},
                require="EXPECT_FINALIZED_TIP"):
         return
     log = out / rows[-1]["log"]
     run("Medium", "Match L2 probes to restart scenario",
-        PYTHON + [traces / "storage_contract.py", path, log])
+        PYTHON + [traces / "storage_contract.py", path, log, timing])
     replay = PYTHON + [traces / "replay.py", path, "--rule", "L2"]
     success = "Model checking completed. No error has been found."
     run("Medium", "Process restart diagnostic", replay + ["--process-only"], require=success)
     run("Medium", "Require durable storage before publication", replay, require=success)
+    witnesses = [log, timing]
+    for mode, recorder in (("off", {}), ("open-failure", {"FIN_TRACE": str(out)})):
+        timing = out / f"fin-{mode}.jsonl"
+        if not run("Medium", f"Restore fin with recorder {mode}", scene,
+                   extra={"CROSSLINK_TEST_TIMINGS": str(timing),
+                          "CROSSLINK_TEST_RUN_ID": f"l2-restart-trace-{mode}", **recorder},
+                   require="EXPECT_FINALIZED_TIP"):
+            return
+        witnesses.extend((out / rows[-1]["log"], timing))
+    run("Medium", "Compare L2 finality reads across recorder modes",
+        PYTHON + [traces / "storage_contract.py", "--compare-modes", *witnesses])
 
 
 def run_activation_checks(directory, run, out, rows, tier):
@@ -1057,15 +1087,40 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
             # The first marker appears on the last admission. No L1 step follows.
             continue
         path = out / (scene + ".trace")
-        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
-               extra={"BFT_FINALITY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+        audit_drop = rule == "B4" and scene == "drop"
+        timings = out / "drop-trace-on.jsonl"
+        command = binary + [name, "--", "--exact", "--nocapture"]
+        harness_env = ({"CROSSLINK_TEST_TIMINGS": str(timings), "CROSSLINK_TEST_RUN_ID": "b4-depth-stop-trace-on"}
+                       if audit_drop else {"CROSSLINK_TEST_TIMINGS": "off"})
+        if run("Medium", name, command,
+               extra={"BFT_FINALITY_TRACE": str(path), **harness_env},
                require="SET_PARAMS"):
             log = out / rows[-1]["log"]
+            harness = ["--harness", timings] if audit_drop else []
             run("Medium", f"Match admissions, decisions and restarts · {scene}",
-                PYTHON + [traces / "participation.py", path, log, scene])
+                PYTHON + [traces / "participation.py", path, log, scene, *harness])
             run("Medium", f"TLC {rule} replay · {scene}",
                 PYTHON + [traces / "replay.py", path, "--rule", rule],
                 require="Model checking completed. No error has been found.")
+            if audit_drop:
+                run_b4_recorder_modes(run, out, rows, traces, command, timings, log)
+
+
+def run_b4_recorder_modes(run, out, rows, traces, command, timings, log):
+    bad_trace = out / "absent-trace-directory" / "drop.trace"
+    witnesses = [timings, log]
+    all_passed = True
+    for mode, trace_env in (("off", {}), ("open-failure", {"BFT_FINALITY_TRACE": str(bad_trace)})):
+        witness = out / f"drop-trace-{mode}.jsonl"
+        passed = run("Medium", f"B4 depth stop with trace {mode}", command,
+                     extra={"CROSSLINK_TEST_TIMINGS": str(witness),
+                            "CROSSLINK_TEST_RUN_ID": f"b4-depth-stop-trace-{mode}", **trace_env},
+                     require="SET_PARAMS")
+        witnesses.extend((witness, out / rows[-1]["log"]))
+        all_passed &= passed
+    if all_passed:
+        run("Medium", "B4 depth stop recorder-mode equivalence",
+            PYTHON + [traces / "compare_b4_modes.py", *witnesses])
 
 
 def run_snapshot_checks(directory, run, out, rows, tier):
@@ -1086,12 +1141,26 @@ def run_snapshot_checks(directory, run, out, rows, tier):
         ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
     ):
         path = out / (scene + ".trace")
-        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
-               extra={"BFT_SNAPSHOT_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+        command = binary + [name, "--", "--exact", "--nocapture"]
+        timing = {"CROSSLINK_TEST_TIMINGS": "off"}
+        evidence = {}
+        if scene == "bootstrap":
+            evidence = {"CROSSLINK_TEST_SNAPSHOT_EVIDENCE": "1", "CROSSLINK_TEST_PAYLOAD_MODE": "inline"}
+        if run("Medium", name, command,
+               extra={**timing, **evidence, "BFT_SNAPSHOT_TRACE": str(path)},
                require="SET_PARAMS"):
             log = out / rows[-1]["log"]
-            run("Medium", f"Match snapshot inputs to the harness · {scene}",
-                PYTHON + [traces / "snapshot_contract.py", path, log, scene])
+            contract = PYTHON + [traces / "snapshot_contract.py", path, log, scene]
+            if scene == "fork":
+                bad_trace = out / "absent-snapshot-directory" / "fork.trace"
+                recorder_controls = []
+                for mode, env in (("disabled", {}), ("open failure", {"BFT_SNAPSHOT_TRACE": str(bad_trace)})):
+                    if run("Medium", f"B1 competing fork with snapshot trace {mode}", command,
+                           extra={**timing, **env}, require="SET_PARAMS"):
+                        recorder_controls.append(out / rows[-1]["log"])
+                if len(recorder_controls) == 2:
+                    contract.extend(["--recorder-controls", *recorder_controls])
+            run("Medium", f"Match snapshot inputs to the harness · {scene}", contract)
             run("Medium", f"TLC B1 snapshot replay · {scene}",
                 PYTHON + [traces / "replay.py", path, "--rule", "B1"],
                 require="Model checking completed. No error has been found.")

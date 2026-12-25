@@ -1,8 +1,10 @@
 """Replay the same short history with individual writer observations corrupted."""
 
+import json
 import unittest
 
-from participation import contract, history
+from compare_b4_modes import compare
+from participation import DROP_TEST, audit_drop, contract, harness_effects, history
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
@@ -19,6 +21,58 @@ MINE = f"Commit {Y} {X} {H} - | {Y} {G} {B} false false - false true false {B}\n
 TRACE = PREFIX + STOP + RESTART + MINE
 ERROR = f"StopWriteFailed {B}\n"
 FAILED = STOP.replace("Output Stop\n", "Output Stop\n" + ERROR)
+
+
+def drop_audit_fixture():
+    mined = "6" * 64
+    restart = RESTART.removeprefix("Output Stop\n").replace(HEADER, HEADER + "Output Stop\n")
+    text = PREFIX + STOP + restart + MINE
+    text += f"Commit {mined} {Y} - - | {mined} {G} {B} false false - false true false {B}\n"
+    text += restart.replace(f"Boot | {X}", f"Boot | {mined}")
+    v4 = []
+    for line in text.splitlines():
+        if " | " in line:
+            event, state = line.split(" | ")
+            fields = state.split()
+            fields.insert(8, "false")
+            v4.append(f"{event} | {' '.join(fields)} -")
+        else:
+            v4.append(line.replace("BftFinality 2 ", "BftFinality 4 "))
+
+    def tip(block):
+        return "EXPECT_POW_TIP", f"PoW tip: expected Some(block::Hash(\"{block}\")), actually {block} @ 2"
+
+    def stop(stopped, record):
+        database = f'Some((Height(2), block::Hash("{record}")))' if record else "None"
+        return ("EXPECT_BFT_DROPPED", f"EXPECT_BFT_DROPPED: BFT dropped in memory: {stopped}; "
+                f"database record: {database}")
+
+    fin = "EXPECT_FINALIZED_TIP", f'finalized tip: expected Some(block::Hash("{G}")), actually Some((0, block::Hash("{G}")))'
+    load = "LOAD_POW", "accepted: PoW ingest ok"
+    decided = "LOAD_POS", "accepted: PoS force feed ok"
+    mine = (
+        "LOAD_POW", f"LOAD_POW from the template {mined} @ Some(5), 1 transaction(s), "
+        f"parent {Y}: accepted: PoW ingest ok",
+    )
+    instructions = [
+        ("SET_PARAMS", "params"), load, load, decided, load,
+        tip(A), fin, stop("false", None), load, tip(X), stop("true", B),
+        None, tip(X), stop("true", B), load, tip(Y), fin, mine, tip(mined), fin,
+        None, tip(mined), stop("true", B), fin,
+    ]
+    records, restarts = [], []
+    identity = dict(run="run", test=DROP_TEST, failed=False)
+    for index, instruction in enumerate(instructions):
+        if instruction is None:
+            mode = "exiting" if restarts else "aborting"
+            restarts.append(f"RESTART at instruction {index}: {mode}")
+        else:
+            kind, message = instruction
+            records.append(dict(identity, type="instr", index=index, kind=kind,
+                                message=message, accepted=True, should_fail=False))
+    records.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=3))
+    timing = "".join(json.dumps(row) + "\n" for row in records)
+    return "\n".join(v4) + "\n", "\n".join(restarts) + "\n", timing, mined
 
 
 def with_pending(text):
@@ -48,6 +102,63 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_depth_stop_recorder_modes_require_matching_effects(self):
+        _, log, timing, _ = drop_audit_fixture()
+        witnesses = {
+            mode: (
+                timing.replace('"run": "run"', f'"run": "b4-depth-stop-trace-{mode}"'),
+                log,
+            )
+            for mode in ("on", "off", "open-failure")
+        }
+        failed_timing, clean_log = witnesses["open-failure"]
+        witnesses["open-failure"] = failed_timing, clean_log + "cannot start BFT finality trace\n" * 3
+        compare(witnesses)
+        off_timing, off_log = witnesses["off"]
+        for faulty in (
+            {mode: capture for mode, capture in witnesses.items() if mode != "off"},
+            dict(witnesses, off=witnesses["on"]),
+            dict(witnesses, off=(off_timing.replace(f"actually {X} @ 2", f"actually {H} @ 2", 1), off_log)),
+            dict(witnesses, **{"open-failure": (failed_timing, clean_log)}),
+        ):
+            with self.subTest(faulty=faulty), self.assertRaises(ValueError):
+                compare(faulty)
+
+    def test_depth_stop_audit_checks_ordered_harness_reads(self):
+        text, log, timing, mined = drop_audit_fixture()
+        audit_drop(history(text), log, timing)
+        self.assertEqual(
+            harness_effects(timing, log, "drop"),
+            harness_effects(timing.replace('"accepted": true', '"us": 15, "accepted": true'), log, "drop"),
+        )
+        header = "BftFinality 4 1 1\n"
+        for fault in (
+            text.replace("Output Stop\n", "", 1),
+            text.replace("Output Stop\n", "Output Stop\nOutput Stop\n", 1),
+            text.replace(header + "Output Stop\n", "Output Stop\n" + header, 1),
+            text + "Output Handoff\n",
+            text.replace(f"Boot | {X} {G}", f"Boot | {H} {G}"),
+            text.replace(f"Boot | {mined} {G}", f"Boot | {mined} {H}"),
+            text.replace(f"false true false false {B}", f"false true false false {H}", 1),
+            text + f"Need {X} | {mined} {G} {B} false false - false true false false {B} -\n",
+        ):
+            with self.subTest(trace=fault), self.assertRaises(ValueError):
+                audit_drop(history(fault), log, timing)
+
+        records = timing.splitlines(keepends=True)
+        for fault in (
+            "".join(records[:-1]),
+            "".join(records[:6] + records[7:]),
+            "".join(records[:6] + records[5:]),
+            "".join(records[:5] + records[5:7][::-1] + records[7:]),
+            timing.replace('"kind": "EXPECT_POW_TIP"', '"kind": "EXPECT_NODE_ALIVE"', 1),
+            timing.replace(f"actually {X} @ 2", f"actually {H} @ 2", 1),
+            timing.replace(f"template {mined}", f"template {X}"),
+            timing.replace(f"parent {Y}:", f"parent {X}:"),
+        ):
+            with self.subTest(timing=fault), self.assertRaises(ValueError):
+                audit_drop(history(text), log, fault)
+
     def test_reacquired_block_and_exact_delayed_replay(self):
         data = with_pending(PREFIX) + f"""BftFinality 3 1 1
 Boot | {H} {G} - false false - false false true false - {X}
@@ -94,6 +205,11 @@ Replay {X} | {B} {G} {B} true true 1:1 false false false false - -
             contract(text, log + rejected + "\n", "fork")
         with self.assertRaises(ValueError):
             contract(text, log.replace(f"parent: {G}", f"parent: {X}"), "fork")
+        mined = text + f"Commit {Y} {A} - - | {Y} {H} {H} true true 1:1 false false true -\n"
+        for slot in ("", ", into slot 1"):
+            contract(mined, log + f" P LOAD_POW (from the node's template{slot})\n", "fork")
+        with self.assertRaises(ValueError):
+            contract(mined, log, "fork")
 
 
 class Replay(unittest.TestCase):

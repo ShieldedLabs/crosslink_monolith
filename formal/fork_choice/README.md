@@ -254,7 +254,11 @@ python3 -B formal/fork_choice/traces/replay.py "$FIN_TRACE" --rule L2
 `--process-only` credits ordinary writes too, assuming the operating system survives. A
 process restart can recover data from the OS cache even if a machine failure could lose it.
 Neither run cuts power or checks underlying hardware. Tracing assumes complete observations.
-Sequence gaps and partial lines are rejected, but a missing tail cannot always be detected.
+Sequence gaps and partial lines are rejected. In the restart fixture, the harness also
+requires the full sequence of writes and publications and reads the exact finalized height
+and hash in each lifetime. Those reads and instruction outcomes must agree with tracing on,
+off and after a failed open. The fixture recovers the last write; it does not cut power or
+interrupt each write. Standalone replay lacks the fixture's independent tail check.
 
 The [trace contract](traces/storage_contract.py) checks the binary scenario against the
 independent harness log. Three snapshots advance fin. An abort and a normal process exit
@@ -358,8 +362,11 @@ chain's `bft_final_snapshot()` and the current value of the decided-tip watch ch
 publication. The [contract](traces/snapshot_contract.py) matches imported TFC hashes to the
 harness and resolves the first header's parent from the corresponding PoW admission. This
 avoids relying on the snapshot field printed by the harness, which uses the node's accessor.
-For chain-derived genesis it checks the roster block at h1. For the first voted decision
-it checks that the snapshot is known and that the harness reached the next BFT height.
+For chain-derived genesis it checks the roster block at h1. For the first voted decision,
+the harness decodes the TFC from actual inline proposal bytes sent to the synthetic peer.
+The contract matches that decision identity and uses earlier PoW admissions to identify
+the parent of its first carried header. The competing-fork scene also compares the actual
+harness outcomes with tracing on, off and unable to open its destination.
 
 The restart scenarios exercise ordinary recovery and [historical replay][dropped-replay]
 after the decided branch fell outside the reorganization limit. In both cases
@@ -430,6 +437,9 @@ for the three invalid blocks and a passing, completed harness instruction for th
 pending block; it still matches every positive gate, TFC check and publication. The
 pending outcome is **not** a gate observation, and this capture cannot show how the
 pending block would be judged at the later gate.
+The audit matches each publication's parent and reference to the preceding accepted
+verdict. It checks the completed harness outcomes and retained certificate count with
+recording enabled, disabled and after a failed open.
 TLC checks successful validations and publications. An absent rejection without
 independent pre-gate evidence cannot establish that the node saw an invalid candidate.
 
@@ -630,6 +640,11 @@ the writer's header. Replay includes trailing events after the last writer obser
 The signing scenario checks that both vote phases actually produce observations.
 `Handoff` covers any nonempty BFT batch, including status and evidence. It records the
 offer, without claiming acceptance or delivery.
+
+The depth-stop audit matches the ordered admissions, decisions and restarts to actual
+harness observations. It checks the finalized marker, PoW tip, durable stop reason and
+the mined block's parent in all three recorder modes. The separate signing scene still
+supplies the active finalizer observations.
 
 On a database error, `StopWriteFailed <hash>` follows the stop. A visible write can still
 be absent after a crash. Replay remembers the conflict across restarts in either case and

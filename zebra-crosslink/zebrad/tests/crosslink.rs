@@ -2617,6 +2617,7 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     }
     gen.next_block(&miner_addr);
     tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_check_pos(&next, 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
@@ -2624,10 +2625,13 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     // This commit discards branch B.
     gen.next_block(&miner_addr);
     tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
+    let depth_tip = gen.tip.hash();
+    tf.push_instr_expect_pow_tip(&depth_tip, 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
     // A new process must recover the same reason for stopping BFT before doing more work.
     tf.push_instr_restart(true);
+    tf.push_instr_expect_pow_tip(&depth_tip, 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
     // Pending because BFT is dropped, with no block named: nothing on the dropped branch can arrive.
@@ -2641,13 +2645,18 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     // Rule B4 freezes it even though the cited decision is still available.
     gen.next_block(&miner_addr);
     tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &common_decision.0.fat_ptr), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
     tf.push_instr_expect_pow_chain_length(REORG_LIMIT as usize + 12 + BONDED_SHIFT, 0);
-    tf.push_instr_mine_from_template(0);
+    // Keep the template's time identical across recorder-mode runs.
+    tf.push_instr_set_time((gen.tip.header.time.timestamp() + 70) as u64, 0);
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
     tf.push_instr_expect_pow_chain_length(REORG_LIMIT as usize + 13 + BONDED_SHIFT, 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
     tf.push_instr_restart(false);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
     tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
     tf.push_instr_expect_pos_chain_length(4, 0);

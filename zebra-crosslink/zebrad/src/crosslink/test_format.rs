@@ -2224,10 +2224,11 @@ pub(crate) async fn handle_instr(
                 Err(err) => check_ingest(flags, "LOAD_POW from the template: ", Err(err)),
                 Ok(block) => {
                     let label = format!(
-                        "LOAD_POW from the template {} @ {:?}, {} transaction(s): ",
+                        "LOAD_POW from the template {} @ {:?}, {} transaction(s), parent {}: ",
                         block.hash(),
                         block.coinbase_height().map(|height| height.0),
-                        block.transactions.len()
+                        block.transactions.len(),
+                        block.header.previous_block_hash,
                     );
                     if slot != 0 {
                         let mut slots = TEST_BLOCK_SLOTS.lock().unwrap();
@@ -3769,12 +3770,16 @@ fn record_bft_sent() {
     use tenderlink::engine::{runtime::SentConsensus, VoteKind};
     // A frame is read under its height's limits, which the engine publishes with its first pass.
     let Some(limits) = tenderlink::engine::runtime::engine_view().map(|view| view.limits) else { return };
+    let snapshot_evidence = std::env::var_os("CROSSLINK_TEST_SNAPSHOT_EVIDENCE").is_some();
     let mut votes = Vec::new();
     {
         let mut sent = TEST_BFT_SENT.lock().unwrap();
         let mut cosigned = TEST_BFT_COSIGNED.lock().unwrap();
         for peer in TEST_BFT_PEERS.lock().unwrap().iter() {
             while let Ok(packet) = peer.link.outbound.try_recv() {
+                if snapshot_evidence {
+                    record_snapshot_proposal(&packet, limits);
+                }
                 for (item, cosig) in tenderlink::engine::runtime::sent_consensus(&packet, limits) {
                     if let Some(version) = cosig.filter(|&version| !cosigned.contains(&(item, version))) {
                         cosigned.push((item, version));
@@ -3795,6 +3800,35 @@ fn record_bft_sent() {
     }
     for (vote, roster_i) in votes {
         note_node_vote(vote, roster_i);
+    }
+}
+
+/// Decode the actual inline proposal body delivered to a synthetic peer.
+/// The snapshot checker recovers its parent from the separate PoW admission log.
+fn record_snapshot_proposal(packet: &[u8], limits: tenderlink::engine::wire::Limits) {
+    fn observation(frame: tenderlink::engine::Frame<'_>) -> Option<String> {
+        let proposal = frame.proposal?;
+        let mut bytes = proposal.body;
+        let tfc = TFC::zcash_deserialize(&mut bytes).ok()?;
+        let at = proposal.header.content;
+        if !bytes.is_empty() || u64::from(tfc.height.0) != at.height.0 {
+            return None;
+        }
+        let first = zcash_primitives::block::BlockHash::from_header_data(tfc.headers.first()?);
+        Some(format!(
+            "BFT_SNAPSHOT_HARNESS_PROPOSAL {}.{} {} {first}",
+            at.height, at.round, tfc.blake3_hash()
+        ))
+    }
+
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let Ok(decoded) = tenderlink::engine::wire::decode_frame(packet, limits) else { return };
+    if let Some(row) = decoded.with_frame(observation) {
+        let mut seen = SEEN.lock().unwrap();
+        if !seen.contains(&row) {
+            println!("{row}");
+            seen.push(row);
+        }
     }
 }
 

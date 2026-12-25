@@ -1,9 +1,10 @@
 """Negative controls must fail specifically at the L2 invariant."""
 
+import json
 import unittest
 
 from replay import replay, storage_rows
-from storage_contract import storage_contract
+from storage_contract import TEST, compare_modes, storage_contract
 
 A, B, C = (f"{n}:" + s * 64 for n, s in zip((1, 2, 2), "abc"))
 START = f"1 Load -\n2 Synced {A}\n3 Cache {A}\n4 Notify {A}\n"
@@ -44,7 +45,7 @@ class StorageTests(unittest.TestCase):
 
     def test_contract_detects_missing_publication(self):
         keys = [c * 64 for c in "abc"]
-        log = "RESTART at instruction 1: aborting\nRESTART at instruction 2: exiting\n"
+        log = "RESTART at instruction 7: aborting\nRESTART at instruction 9: exiting\n"
         text = "1 Load -\n"
         for i, key in enumerate(keys, 1):
             log += f" P LOAD_POW ({i} - {key},\n P LOAD_POS ({key}, snapshot: {key},\n"
@@ -53,6 +54,41 @@ class StorageTests(unittest.TestCase):
         log += f" P EXPECT_FINALIZED_TIP ({keys[-1]})\n" * 3
         text += "".join(f"{j} {event} 3:{keys[-1]}\n" for j, event in
                         enumerate(("Load", "Cache", "Notify"), 1)) * 2
-        storage_contract(text, log)
-        with self.assertRaises(ValueError):
-            storage_contract(text[:text.rindex("3 Notify")], log)
+        for bad in (text[:text.rindex("3 Notify")],
+                    text.replace("3 Cache", "3 Notify", 1),
+                    text.replace("2 Synced", "2 Cache", 1),
+                    text.replace("3 Cache 1:", "3 Cache 2:", 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                storage_contract(bad, log)
+        self.check_harness_results(text, log, keys[-1])
+
+    def check_harness_results(self, text, log, key):
+        read = (f'finalized tip: expected Some(block::Hash("{key}")), '
+                f'actually Some((3, block::Hash("{key}")))')
+        kinds = ["SET_PARAMS", "LOAD_POW", "LOAD_POS", "LOAD_POW", "LOAD_POS", "LOAD_POS",
+                 "EXPECT_FINALIZED_TIP", None, "EXPECT_FINALIZED_TIP", None, "EXPECT_FINALIZED_TIP"]
+        rows = [
+            dict(type="instr", test=TEST, index=index, kind=kind, accepted=True,
+                 failed=False, should_fail=False,
+                 message=read if kind == "EXPECT_FINALIZED_TIP" else "ok")
+            for index, kind in enumerate(kinds) if kind is not None
+        ]
+        rows.append(dict(type="test", test=TEST, passed=True, instr_count=1, failed_count=0))
+
+        def timing(mode, records=rows):
+            return "".join(json.dumps(dict(row, run=f"l2-restart-trace-{mode}")) + "\n"
+                           for row in records)
+
+        storage_contract(text, log, timing("on"))
+        wrong_read = dict(rows[7], message=read.replace("((3,", "((4,"))
+        for bad in (rows[:-1], rows[:7] + rows[8:], rows[:8] + rows[7:],
+                    rows[:7] + [wrong_read] + rows[8:]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                storage_contract(text, log, timing("on", bad))
+        on, off = (log, timing("on")), (log, timing("off"))
+        failed = (log + "cannot open finality trace\n" * 3, timing("open-failure"))
+        compare_modes(on, off, failed)
+        with self.assertRaisesRegex(ValueError, "recorder mode off"):
+            compare_modes(on, on, failed)
+        with self.assertRaisesRegex(ValueError, "recorder-open failure"):
+            compare_modes(on, off, (log, failed[1]))

@@ -619,6 +619,7 @@ claim = """
 Check which RocksDB write options the marker uses and whether the recorded event matches
 the guarantee. Compare the probes with the three advances and two restarts in the binary test."""
 inspect = ["Database#write_synced", "Marker row#crosslink_fin", "Trace contract#storage_contract",
+           "Trace contract#compare_modes",
            "Binary scenario#crosslink_fin_survives_restarts"]
 
 [property.artifacts]
@@ -896,9 +897,9 @@ id = "FC-S008-C02"
 kind = "behaviour"
 invariant = "ObservedB1"
 claim = """
-Check both readers after each publication. For imported decisions, reconstruct each first
-header's parent from the PoW admissions in the binary harness. At bootstrap, independently
-identify the roster block from the configured h1."""
+Check both readers after publication. Resolve the first carried header's parent from earlier
+PoW admissions for imported decisions and the inline voted bootstrap proposal. Identify
+the genesis roster block from h1."""
 inspect = ["BFT runner#trace_snapshot", "Recorder#observe", "Replay#snapshot_rows",
            "Trace contract#snapshot_contract", "BFT runner#bft_final_snapshot", "BFT runner#publish_tip"]
 
@@ -985,6 +986,7 @@ claim = """
 Reconstruct the path from admitted parent hashes. Keep the path across restarts, even when
 Zebra has discarded that branch. Compare the observed marker with the full path."""
 inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "Replay#audit_drop",
            "Writer#crosslink_update_fin", "BFT runner#apply_decision"]
 
 [property.artifacts]
@@ -1401,6 +1403,7 @@ hashes. Check accepted gates and commits. Match the skip, repeat, three rejectio
 the sibling's among them, and the deferred citation of an undecided TFC to the harness."""
 inspect = ["Sync#sync", "BFT#admit_fat_pointer", "BFT#apply_decision", "Writer#handle_commit",
            "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Replay#compare_modes",
            "Scenario#crosslink_bidirectional_ancestry"]
 
 [property.artifacts]
@@ -1475,6 +1478,7 @@ siblings before one is decided. Match rejection of a repeat, an earlier snapshot
 and a higher snapshot on another branch to the harness."""
 inspect = ["BFT#validate_with_hash", "BFT#check_tfc", "BFT#apply_decision", "Writer#handle_commit",
            "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Replay#compare_modes",
            "Scenario#crosslink_bidirectional_ancestry"]
 
 [property.artifacts]

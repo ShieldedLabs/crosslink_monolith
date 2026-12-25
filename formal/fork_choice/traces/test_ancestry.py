@@ -147,6 +147,10 @@ class ContractTests(unittest.TestCase):
     def test_unmatched_verdicts_and_publications(self):
         for mutated in (
             CONTRACT_TRACE.replace(f"Commit {I} {F} {L}\n", ""),
+            CONTRACT_TRACE.replace(f"Commit {I} {F} {L}", f"Commit {I} {F} {K}"),
+            CONTRACT_TRACE.replace(f"Commit {I} {F} {L}", f"Commit {I} {B} {L}"),
+            CONTRACT_TRACE.replace(f"Decide {L} {K} {B}", f"Decide {L} {K} {G}"),
+            CONTRACT_TRACE.replace(f"Decide {L} {K} {B}", f"Decide {L} {J} {B}"),
             CONTRACT_TRACE.replace(f"Check {U} {K} {E} Reject",
                                    f"Check {U} {K} {E} Accept"),
             CONTRACT_TRACE + f"Gate {Z} {O} {L} {M} Defer\n",

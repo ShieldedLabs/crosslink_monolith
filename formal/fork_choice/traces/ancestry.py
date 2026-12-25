@@ -1,10 +1,15 @@
 """Replay both directions of ancestry from a fresh node's validation and publication log."""
 
+import argparse
+import json
 from pathlib import Path
 import re
-import sys
+
+from harness_observations import ordered_observations
 
 HASH = r"[0-9a-f]{64}"
+TEST = "crosslink_bidirectional_ancestry"
+VERDICTS = {"LOAD_POW", "LOAD_POS", "CHECK_POS"}
 
 
 def events(text):
@@ -66,13 +71,42 @@ def ancestry_rows(text, rule):
     return rows
 
 
-def contract(text, log):
-    """Match each instruction to a gate or proven earlier outcome and its publication."""
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    instructions = re.findall(
+def instruction_summary(log):
+    return re.findall(
         rf"^ +P +(LOAD_POW|LOAD_POS|CHECK_POS) \((?:\d+ - )?({HASH})"
         rf"(?:, (?:parent|snapshot): ({HASH})[^)]*)?\)(?: \[ (SHOULD_FAIL|SHOULD_DEFER) \])?$",
-        log, re.M)
+        re.sub(r"\x1b\[[0-9;]*m", "", log), re.M)
+
+
+def harness_effects(log, timing):
+    rows, restarts = ordered_observations(timing, log, TEST)
+    if restarts:
+        raise ValueError("ancestry scene must complete in one lifetime")
+    instructions = instruction_summary(log)
+    outcomes = [row for row in rows if row["kind"] in VERDICTS]
+    if len(instructions) != len(outcomes):
+        raise ValueError("instruction summary and outcome counts differ")
+    for (kind, _, _, flag), row in zip(instructions, outcomes, strict=True):
+        if (row["kind"] != kind or row["accepted"] is not (not flag)
+                or row["should_fail"] is not (flag == "SHOULD_FAIL")):
+            raise ValueError("ancestry outcome disagrees with the completed harness instruction")
+        if flag == "SHOULD_DEFER" and not (row["message"] or "").startswith("pending: "):
+            raise ValueError("deferral requires an actual pending outcome")
+    chain_lengths = [row for row in rows if row["kind"] == "EXPECT_POS_CHAIN_LENGTH"]
+    if (len(chain_lengths) != 1 or chain_lengths[0]["accepted"] is not True
+            or chain_lengths[0]["message"] != "PoS chain length: expected 4, actually 4"):
+        raise ValueError("missing independent check of four retained certificates")
+    return [(row["index"], row["kind"], row["accepted"], row["should_fail"],
+             row["message"] if row["kind"] in VERDICTS | {"EXPECT_POS_CHAIN_LENGTH"} else None)
+            for row in rows]
+
+
+def contract(text, log, timing=None):
+    """Match each instruction to a gate or proven earlier outcome and its publication."""
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    instructions = instruction_summary(log)
+    if timing is not None:
+        harness_effects(log, timing)
     expected = []
     for action, child, _, flag in instructions:
         verdict = {"": "Accept", "SHOULD_FAIL": "Reject", "SHOULD_DEFER": "Defer"}[flag]
@@ -80,11 +114,18 @@ def contract(text, log):
         if not flag and action != "CHECK_POS":
             expected.append(("Commit" if action == "LOAD_POW" else "Decide", child, "Accept"))
     actual, gates, checks, parents = [], [], [], {}
+    previous = None
     for _, kind, child, parent, args, verdict in events(text):
         # A pending block may be retried while the harness waits for its verdict.
-        if (kind == "Gate" and verdict == "Defer" and gates
-                and gates[-1] == (child, parent, args, verdict)):
+        current = (kind, child, parent, args, verdict)
+        if kind == "Gate" and verdict == "Defer" and previous == current:
             continue
+        if kind in {"Commit", "Decide"}:
+            check_kind = "Gate" if kind == "Commit" else "Check"
+            if (previous is None or previous[:3] != (check_kind, child, parent)
+                    or previous[3][-1] != args[0] or previous[4] != "Accept"):
+                raise ValueError("publication differs from the preceding accepted verdict")
+        previous = current
         actual.append((kind, child, verdict))
         if kind == "Gate":
             gates.append((child, parent, args, verdict))
@@ -156,5 +197,33 @@ def contract(text, log):
         print(f"Matched {len(gates)} PoW gates, eight TFC checks and their publications.")
 
 
+def compare_modes(on, off, failure):
+    runs = []
+    for (log, timing), mode in zip((on, off, failure), ("on", "off", "open-failure"), strict=True):
+        rows = timing.splitlines()
+        if not rows or json.loads(rows[-1]).get("run") != f"ancestry-trace-{mode}":
+            raise ValueError(f"missing evidence for recorder mode {mode}")
+        runs.append((instruction_summary(log), harness_effects(log, timing)))
+    if not runs[0] == runs[1] == runs[2]:
+        raise ValueError("ancestry inputs or node outcomes differ across recorder modes")
+    if failure[0].count("cannot open ancestry trace") != 1:
+        raise ValueError("expected a recorder-open failure")
+    print("Matched ancestry instructions, outcomes and retained certificate count across recorder modes.")
+
+
 if __name__ == "__main__":
-    contract(Path(sys.argv[1]).read_text(), Path(sys.argv[2]).read_text())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inputs", nargs="+", type=Path)
+    parser.add_argument("--compare-modes", action="store_true")
+    args = parser.parse_args()
+    expected = (6,) if args.compare_modes else (2, 3)
+    if len(args.inputs) not in expected:
+        parser.error(
+            "expected TRACE LOG [TIMING] or --compare-modes "
+            "ON_LOG ON_TIMING OFF_LOG OFF_TIMING FAIL_LOG FAIL_TIMING"
+        )
+    contents = [path.read_text() for path in args.inputs]
+    if args.compare_modes:
+        compare_modes(contents[:2], contents[2:4], contents[4:])
+    else:
+        contract(*contents)
