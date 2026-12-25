@@ -898,6 +898,7 @@ mod tests {
     use super::*;
     use rand::{rngs::StdRng, SeedableRng};
 
+    use tenderlink::transport::{ConsumerHandle, NetworkThreadPush};
     use tenderlink::SliceWrite;
 
     fn test_address(id: u8) -> STPAddress {
@@ -1207,12 +1208,56 @@ mod tests {
         eprintln!("durable independent relation: {checked} selections including disk restart; {nonempty} nonempty");
     }
 
+    fn connect_attribution_pair(
+        caller: &mut ConsumerHandle,
+        listener: &mut ConsumerHandle,
+        caller_dials: Vec<STPAddress>,
+        listener_dials: Vec<STPAddress>,
+    ) -> (Vec<Connection>, Vec<Connection>) {
+        let mut caller_live = caller
+            .service(NetworkThreadPush {
+                initiate_connections: caller_dials,
+                ..Default::default()
+            })
+            .unwrap()
+            .current_connections;
+        let mut listener_live = listener
+            .service(NetworkThreadPush {
+                initiate_connections: listener_dials,
+                ..Default::default()
+            })
+            .unwrap()
+            .current_connections;
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while caller_live.is_empty() || listener_live.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "real STP admission did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            caller_live = caller
+                .service(NetworkThreadPush {
+                    wanted_connections: caller_live,
+                    ..Default::default()
+                })
+                .unwrap()
+                .current_connections;
+            listener_live = listener
+                .service(NetworkThreadPush {
+                    wanted_connections: listener_live,
+                    ..Default::default()
+                })
+                .unwrap()
+                .current_connections;
+        }
+        (caller_live, listener_live)
+    }
+
     #[test]
     fn real_stp_selection_attribution_controls_preferred_relay_tip() {
         use tenderlink::{stp::new_keypair_from_connect_magic1,
-            transport::{Consumer, NetworkThreadPush, SharedTransport}};
+            transport::{Consumer, SharedTransport}};
         use std::net::{IpAddr, Ipv6Addr, UdpSocket};
-        use std::time::Duration;
         let node = || {
             let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
             let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
@@ -1236,24 +1281,12 @@ mod tests {
             manager.select_peers(Instant::now(), &[], &mut StdRng::seed_from_u64(17),
                 &mut requests, &mut vec![]);
             assert_eq!(requests, vec![remote.clone()]);
-            let mut live = Vec::new();
-            let mut remote_live = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                live = caller.service(NetworkThreadPush {
-                    wanted_connections: live,
-                    initiate_connections: if native_outbound { requests.clone() } else { vec![] },
-                    ..Default::default()
-                }).unwrap().current_connections;
-                remote_live = listener.service(NetworkThreadPush {
-                    wanted_connections: remote_live,
-                    initiate_connections: if native_outbound { vec![] } else { vec![local.clone()] },
-                    ..Default::default()
-                }).unwrap().current_connections;
-                if !live.is_empty() && !remote_live.is_empty() { break; }
-                assert!(Instant::now() < deadline, "real STP admission did not complete");
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            let (caller_dials, listener_dials) = if native_outbound {
+                (requests, vec![])
+            } else {
+                (vec![], vec![local])
+            };
+            let (live, _) = connect_attribution_pair(&mut caller, &mut listener, caller_dials, listener_dials);
             assert_eq!(live.len(), 1);
             assert_eq!(live[0].0, remote);
             let admission = transport.outbound_admitted_at(&remote, live[0].1);
@@ -1271,6 +1304,225 @@ mod tests {
                     "negative control: request-only attribution lets inbound reports dominate");
                 assert_eq!(manager.pending_selected.len(), 1, "inbound cannot spend the pending claim");
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run with the two public-classified aliases on isolated Linux loopback"]
+    fn reopened_public_record_credits_only_its_fresh_outbound_session() {
+        use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+        use tenderlink::{
+            stp::{IdentityKeyPair, new_keypair_from_connect_magic1},
+            transport::{Consumer, SharedTransport},
+        };
+
+        let parent =
+            std::env::var_os("P110_PARENT_NETNS").expect("set the parent network namespace");
+        let netns = std::fs::read_link("/proc/self/ns/net").unwrap();
+        assert_ne!(
+            netns.as_os_str(),
+            parent,
+            "run inside a fresh network namespace"
+        );
+        let local_ip = Ipv4Addr::new(45, 1, 1, 1);
+        let remote_ip = Ipv4Addr::new(45, 2, 1, 1);
+        let make_endpoint = |ip: Ipv4Addr| {
+            let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+            let socket = UdpSocket::bind((ip, 0)).expect("bind the fixture's isolated alias");
+            let address = STPAddress::from(
+                ip.to_ipv6_mapped(),
+                socket.local_addr().unwrap().port(),
+                &key,
+            );
+            (address, key)
+        };
+        let bind = |address: &STPAddress, key: &IdentityKeyPair| {
+            let ip = address.ip.to_ipv4_mapped().unwrap();
+            SharedTransport::with_bind_ip(
+                vec![key.clone()],
+                address.port,
+                None,
+                (1_000_000, 512 * 1024, 8 << 20),
+                Default::default(),
+                ip.into(),
+            )
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("peers-v1");
+        let source = [19; 32]; // The historical discovery source is a fixture input.
+
+        for native_outbound in [true, false] {
+            let (local, local_key) = make_endpoint(local_ip);
+            let (remote, remote_key) = make_endpoint(remote_ip);
+            let remote_id: [u8; 32] = remote.key.as_slice().try_into().unwrap();
+            let group = u64::from(0xffff_0000 | (u32::from(remote_ip) >> 16));
+            let path = path.with_extension(if native_outbound {
+                "outbound"
+            } else {
+                "inbound"
+            });
+            let first_epoch = {
+                let local_transport = bind(&local, &local_key);
+                let remote_transport = bind(&remote, &remote_key);
+                let mut caller = local_transport.attach(Consumer::Base);
+                let mut listener = remote_transport.attach(Consumer::Base);
+                let (old, _) = connect_attribution_pair(
+                    &mut caller,
+                    &mut listener,
+                    vec![remote.clone()],
+                    vec![],
+                );
+                let [(authenticated, epoch)] = old.as_slice() else {
+                    panic!("one historical session required")
+                };
+                assert_eq!(authenticated, &remote);
+                assert!(
+                    local_transport
+                        .outbound_admitted_at(authenticated, *epoch)
+                        .is_some()
+                );
+                let mut manager = PeerManager::new(local.clone(), vec![], 17);
+                manager
+                    .enable_records(path.clone(), Default::default(), 100)
+                    .unwrap();
+                manager.authenticated_session_success(authenticated, Some(source), 100);
+                manager.flush_records(100).unwrap();
+                let contents = std::fs::read_to_string(&path).unwrap();
+                let (header, row) = contents.split_once('\n').unwrap();
+                assert_eq!(header, "peer-records-v1 1");
+                let record: crate::records::Record = serde_json::from_str(row).unwrap();
+                assert_eq!(record.identity, remote_id);
+                assert_eq!(
+                    record.endpoint,
+                    SocketAddr::new(remote.ip.into(), remote.port)
+                );
+                assert_eq!(record.public_address_group, Some(group));
+                assert_eq!(record.original_source, source);
+                assert_eq!(record.last_success, 100);
+                *epoch
+            };
+
+            let local_transport = bind(&local, &local_key);
+            let remote_transport = bind(&remote, &remote_key);
+            let mut caller = local_transport.attach(Consumer::Base);
+            let mut listener = remote_transport.attach(Consumer::Base);
+            let mut reopened = PeerManager::new(local.clone(), vec![], 17);
+            reopened
+                .enable_records(path, Default::default(), 101)
+                .unwrap();
+            assert!(local_transport.recovery_sessions().is_empty());
+            assert_eq!(reopened.record_source(&remote), Some(source));
+            assert!(
+                !reopened.has_selected_offer(&remote),
+                "restart restores only a hint"
+            );
+
+            let offered_at = Instant::now();
+            let available = local_transport.dial_availability(offered_at);
+            let mut offers = Vec::new();
+            reopened.select_peers_with_availability(
+                offered_at,
+                &[],
+                &mut StdRng::seed_from_u64(17),
+                &mut offers,
+                &mut vec![],
+                |address| !available.known_dial_unavailable(address),
+            );
+            assert_eq!(offers.as_slice(), std::slice::from_ref(&remote));
+            assert!(reopened.has_selected_offer(&remote));
+            assert!(
+                !reopened.take_selected(&remote, None, Instant::now()),
+                "offer alone is insufficient"
+            );
+            let (caller_dials, listener_dials) = if native_outbound {
+                (offers, vec![])
+            } else {
+                (vec![], vec![local.clone()])
+            };
+            let (current, remote_live) =
+                connect_attribution_pair(&mut caller, &mut listener, caller_dials, listener_dials);
+            let [(authenticated, epoch)] = current.as_slice() else {
+                panic!("one current session required")
+            };
+            assert_eq!(authenticated, &remote);
+            assert_ne!(*epoch, first_epoch);
+
+            let mut sender = PeerManager::new(remote.clone(), vec![], 17);
+            let mut hellos = Vec::new();
+            sender.queue_hellos(
+                remote_live.iter().map(|(a, h)| (a.connection_key(), *h)),
+                &mut hellos,
+            );
+            assert_eq!(hellos.len(), 1);
+            listener
+                .service(NetworkThreadPush {
+                    wanted_connections: remote_live,
+                    send_unreliable: hellos,
+                    ..Default::default()
+                })
+                .unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let pull = caller
+                    .service(NetworkThreadPush {
+                        wanted_connections: current.clone(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                assert_eq!(pull.current_connections, current);
+                if let Some((from, hello)) = pull.received_unreliable_messages.into_iter().next() {
+                    assert_eq!(from, remote.connection_key());
+                    assert_eq!(hello.first(), Some(&crate::PACKET_TYPE_HELLO));
+                    let (version, _) = crate::PeerProtocol::default()
+                        .receive_hello(&hello[1..])
+                        .expect("the real HELLO decodes");
+                    assert_eq!(version, crate::PROTOCOL_VERSION);
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the attributed session must deliver a real HELLO"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+
+            let admitted = local_transport.outbound_admitted_at(authenticated, *epoch);
+            let sessions = local_transport.recovery_sessions();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].address, remote);
+            assert_eq!(sessions[0].handshake, *epoch);
+            assert_eq!(sessions[0].accepted_dial, admitted);
+            assert_eq!(sessions[0].outbound, native_outbound);
+            assert_eq!(admitted.is_some(), native_outbound);
+            assert!(admitted.is_none_or(|at| offered_at <= at && at <= Instant::now()));
+
+            let mut alias = remote.clone();
+            alias.port = if alias.port == u16::MAX {
+                alias.port - 1
+            } else {
+                alias.port + 1
+            };
+            assert_eq!(local_transport.outbound_admitted_at(&alias, *epoch), None);
+            assert!(!reopened.take_selected(&alias, admitted, Instant::now()));
+            assert_eq!(
+                local_transport.outbound_admitted_at(authenticated, first_epoch),
+                None
+            );
+            assert!(!reopened.take_selected(authenticated, None, Instant::now()));
+            assert!(
+                reopened.has_selected_offer(authenticated),
+                "invalid inputs cannot consume the offer"
+            );
+            assert_eq!(
+                reopened.take_selected(authenticated, admitted, Instant::now()),
+                native_outbound
+            );
+            assert_eq!(reopened.has_selected_offer(authenticated), !native_outbound);
+            assert!(
+                !reopened.take_selected(authenticated, admitted, Instant::now()),
+                "credit cannot repeat"
+            );
         }
     }
 

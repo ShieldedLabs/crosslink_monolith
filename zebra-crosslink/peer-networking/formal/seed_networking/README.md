@@ -534,6 +534,27 @@ through discovery into the actual relay gate. Controlled heights expose the
 request-only false-priority case. These are transport/attribution observations
 with supplied reports, not ledger validation or consensus-delivery evidence.
 
+The isolated public-record test saves the endpoint of a real authenticated peer,
+reopens its checkpoint, and observes the exact dial offer and a new session's
+decoded HELLO. The offer earns credit once on the outbound run. The inbound
+run, a different port and the historical session hash cannot spend the offer.
+The test supplies the historical discovery source and checks that it survives
+the restart. It exercises local attribution through the transport's accepted
+command and authenticated session boundaries.
+
+From `zebra-crosslink/`, run the ignored test on public-classified loopback
+aliases inside a fresh Linux network namespace:
+
+```sh
+P110_PARENT_NETNS=$(readlink /proc/self/ns/net) unshare --user --map-root-user --net -- sh -c '
+  ip link set lo up &&
+  ip address add 45.1.1.1/32 dev lo &&
+  ip address add 45.2.1.1/32 dev lo &&
+  cargo test --locked --offline -p peer-networking --lib -- --ignored --exact \
+    discovery::tests::reopened_public_record_credits_only_its_fresh_outbound_session
+'
+```
+
 Another 64 snapshots compare expiry and reconstruction. Recent entries
 survive exactly ten minutes, then expire. Alleged entries lack that timer.
 Reconstruction retains supplied seeds only. On 24 seed order/live-set
