@@ -1243,15 +1243,34 @@ def run_writer_checks(directory, run, out, rows, paired=False):
         path = out / (case + ".trace")
         series = case == "basic_finality"
         name = "crosslink_test_basic_finality" if series else "crosslink_finality_diagram_" + case
+        audit = case == "2_benign_reorg"
+        timing = out / "writer-on.jsonl"
         env = {"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"}
+        if audit:
+            env.update(CROSSLINK_TEST_TIMINGS=str(timing), CROSSLINK_TEST_RUN_ID="fork-writer-trace-on")
         if paired:
             env["BFT_FINALITY_TRACE"] = str(path.with_suffix(".bft"))
         if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
                extra=env, require="EXPECT_POW_BLOCK_FINALITY" if series else "EXPECT_FINALIZED_TIP"):
             log = out / rows[-1]["log"]
             run("Medium", "Trace contract · " + case,
-                PYTHON + [traces / "contract.py", path, log] + (["--series"] if series else []))
+                PYTHON + [traces / "contract.py", path, log]
+                + (["--series"] if series else []) + (["--harness", timing] if audit else []))
             captures.append(path)
+            if audit:
+                witnesses = [log, timing]
+                for mode, recorder in (("off", {}), ("open-failure", {"FORK_TRACE": str(out)})):
+                    timing = out / f"writer-{mode}.jsonl"
+                    if not run("Medium", f"Benign reorg with writer recorder {mode}",
+                               binary + [name, "--", "--exact", "--nocapture"],
+                               extra={"CROSSLINK_TEST_TIMINGS": str(timing),
+                                      "CROSSLINK_TEST_RUN_ID": f"fork-writer-trace-{mode}", **recorder},
+                               require="EXPECT_FINALIZED_TIP"):
+                        break
+                    witnesses.extend((out / rows[-1]["log"], timing))
+                else:
+                    run("Medium", "Compare writer outcomes across recorder modes",
+                        PYTHON + [traces / "contract.py", "--compare-modes", *witnesses])
     return captures
 
 

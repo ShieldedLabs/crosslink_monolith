@@ -1,8 +1,9 @@
 """Contract and replay regressions, including deliberate corruptions."""
 
+import json
 import unittest
 
-from contract import contract
+from contract import AUDITED_SCENE, compare_modes, contract
 from replay import observations, replay, transitions
 
 
@@ -56,6 +57,39 @@ class WriterTests(unittest.TestCase):
             contract(PREFIX.replace(f"2 Commit 1 {A} {G} 1 {A} -\n", ""), log)
         with self.assertRaises(ValueError):
             contract(PREFIX.replace(f"1 {A} {A}\n", f"1 {X} {A}\n"), log)
+
+    def test_writer_fidelity_checks_actual_heights_and_recorder_modes(self):
+        log = (f" P LOAD_POW (1 - {A}, parent: {G})\n"
+               f" P LOAD_POW (2 - {B}, parent: {A})\n"
+               f" P EXPECT_POW_TIP ({B})\n P EXPECT_FINALIZED_TIP ({A})\n")
+        kinds = ("LOAD_POW", "LOAD_POW", "EXPECT_POW_TIP", "EXPECT_FINALIZED_TIP")
+        messages = ("accepted", "accepted",
+                    f'PoW tip: expected Some(block::Hash("{B}")), actually {B} @ 2',
+                    f'finalized tip: expected Some(block::Hash("{A}")), actually Some((1, block::Hash("{A}")))')
+        witness = [dict(type="instr", test=AUDITED_SCENE, kind=kind, index=i, accepted=True,
+                        failed=False, should_fail=False, message=messages[i],
+                        height=i + 1 if i < 2 else None)
+                   for i, kind in enumerate(kinds)]
+        witness.append(dict(type="test", test=AUDITED_SCENE, passed=True,
+                            failed_count=0, instr_count=4))
+
+        def evidence(mode, records=witness):
+            return "".join(json.dumps(dict(row, run=f"fork-writer-trace-{mode}")) + "\n"
+                           for row in records)
+
+        contract(PREFIX, log, timing=evidence("on"))
+        wrong_height = dict(witness[2], message=messages[2][:-1] + "3")
+        for changed in (witness[:-1], witness[:2] + witness[3:],
+                        witness[:2] + [wrong_height] + witness[3:]):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                contract(PREFIX, log, timing=evidence("on", changed))
+        on, off = (log, evidence("on")), (log, evidence("off"))
+        failed = (log + "cannot start fork trace\n", evidence("open-failure"))
+        compare_modes(on, off, failed)
+        with self.assertRaisesRegex(ValueError, "recorder mode off"):
+            compare_modes(on, on, failed)
+        with self.assertRaisesRegex(ValueError, "recorder-open failure"):
+            compare_modes(on, off, (log, failed[1]))
 
 
 class DecisionTests(unittest.TestCase):
