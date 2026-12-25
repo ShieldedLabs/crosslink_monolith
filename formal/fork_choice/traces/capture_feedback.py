@@ -91,12 +91,15 @@ def outputs(root):
 
 
 def run_scenes(binary, root, timeout, environment, runner, mode):
-    for role in ROLES:
+    roles = ROLES[:1] if mode == "feedback-only" else ROLES
+    for role in roles:
         directory = root / role
         directory.mkdir(parents=True)
         env = dict(environment, BFT_FEEDBACK_NODE=role)
         if mode != "off":
             for key, stem in TRACE_FILES.items():
+                if mode == "feedback-only" and key != "BFT_FEEDBACK_TRACE":
+                    continue
                 path = directory / stem
                 if mode == "failed-open":
                     path.mkdir()
@@ -113,10 +116,15 @@ def run_scenes(binary, root, timeout, environment, runner, mode):
         log = directory / "log"
         if result.returncode or SCENE_SUCCESS not in log.read_text(encoding="utf-8", errors="replace"):
             raise ValueError(f"{name} did not complete successfully; see {log}")
-        if mode == "on":
+        if mode in ("on", "feedback-only"):
             require_end(directory / "feedback")
         elif mode == "failed-open" and not all((directory / p).is_dir() for p in TRACE_FILES.values()):
             raise ValueError(f"failed-open targets changed: {directory}")
+
+
+def accepted(path):
+    return [row.split(maxsplit=1)[1] for row in path.read_text(encoding="utf-8").splitlines()
+            if row.split()[1:2] == ["Accepted"]]
 
 
 def capture(binary, destination, timeout=600, *, audit=False, runner=subprocess.run):
@@ -152,7 +160,18 @@ def capture(binary, destination, timeout=600, *, audit=False, runner=subprocess.
             if outputs(destination / mode) != observed:
                 raise ValueError(f"exported decisions or mined block differ with tracing {mode}")
             modes.append(mode)
-        print("Feedback transparency passed in all three modes.", flush=True)
+        standalone = destination / "feedback-only"
+        run_scenes(binary, standalone, timeout, environment, runner, "feedback-only")
+        left = standalone / "left"
+        baseline = accepted(destination / "left/feedback")
+        if not baseline or accepted(left / "feedback") != baseline:
+            raise ValueError("feedback-only acceptance history differs from the complete capture")
+        if any((left / stem).exists() for stem in ("finality", "fork")):
+            raise ValueError("feedback-only run produced a companion capture")
+        if any(sha256(left / name) != digest for name, digest in observed["left"].items()):
+            raise ValueError("feedback-only run changed exported decisions or mined block")
+        modes.append("feedback-only")
+        print("Feedback transparency and standalone acceptance checks passed.", flush=True)
     if identity != provenance(binary):
         raise ValueError("source, binary or checker changed during feedback capture")
     identity.update(modes=modes, outputs=observed,

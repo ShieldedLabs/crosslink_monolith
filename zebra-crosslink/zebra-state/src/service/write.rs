@@ -564,12 +564,14 @@ impl WriteBlockWorkerTask {
         queued_child: SemanticallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
         // Keep the input block only when tracing. A losing block can be pruned during commit.
-        let trace_input = (self.fork_trace.is_some() || network_trace::citation::enabled())
+        let trace_input = (self.fork_trace.is_some()
+            || network_trace::citation::enabled()
+            || self.finality_trace.is_some()
+            || network_trace::finality::feedback_enabled())
             .then(|| queued_child.block.clone());
         let citation = network_trace::ancestry::enabled().then(||
             crate::new_network::bft::trace_pointer(&queued_child.block.fat_pointer_to_tfc)
         );
-        let trace_block = self.finality_trace.as_ref().map(|_| queued_child.block.clone());
         let wallet_txs = network_trace::wallet::enabled().then(|| queued_child.transaction_hashes.clone());
         let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
@@ -650,38 +652,39 @@ impl WriteBlockWorkerTask {
                 let id = fin::pointer_id(pointer);
                 format!("Commit {child_height} {child_hash} {parent_hash} {id} {}", tip_block.hash)
             });
-            let snapshot = if *pointer == FatPointerToTFC::null() {
-                Snapshot::Null
-            } else {
-                let chain = crate::new_network::bft::bft_chain().read().unwrap();
-                crate::new_network::fin::cited_snapshot(&chain, &self.finalized_state.db, pointer)
-                    .map_or(Snapshot::Unresolved, Snapshot::Hash)
-            };
-            let input = Admission {
-                child: Block(child_height, child_hash),
-                parent: parent_hash,
-                work: input_block.header.difficulty_threshold.to_work().map_or(0, |w| w.as_u128()),
-                limit: MAX_BLOCK_REORG_HEIGHT,
-                sigma: self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma,
-                snapshot,
-            };
-            self.trace_fork(Some(input), (tip_block.height, tip_block.hash));
-        }
-
-        if let Some(block) = trace_block {
-            use zcash_primitives::transaction::StakingActionKind;
-            let cited = fin::cited_snapshot(
-                &crate::new_network::bft::bft_chain().read().unwrap(),
-                &self.finalized_state.db,
-                &block.fat_pointer_to_tfc,
-            );
-            let created = block.transactions.iter().enumerate().filter_map(|(index, tx)| {
-                (tx.staking_action()?.kind() == StakingActionKind::Create)
-                    .then_some((child_height, index))
-            }).collect();
+            if self.fork_trace.is_some() {
+                let snapshot = if *pointer == FatPointerToTFC::null() {
+                    Snapshot::Null
+                } else {
+                    let chain = crate::new_network::bft::bft_chain().read().unwrap();
+                    fin::cited_snapshot(&chain, &self.finalized_state.db, pointer)
+                        .map_or(Snapshot::Unresolved, Snapshot::Hash)
+                };
+                let input = Admission {
+                    child: Block(child_height, child_hash),
+                    parent: parent_hash,
+                    work: input_block.header.difficulty_threshold.to_work().map_or(0, |w| w.as_u128()),
+                    limit: MAX_BLOCK_REORG_HEIGHT,
+                    sigma: self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma,
+                    snapshot,
+                };
+                self.trace_fork(Some(input), (tip_block.height, tip_block.hash));
+            }
             network_trace::finality::feedback(|| format!("Accepted {child_height} {child_hash} {parent_hash} {}",
-                fin::pointer_id(&block.fat_pointer_to_tfc)));
-            self.trace_finality(Event::Commit(child_hash, parent_hash, cited, created));
+                fin::pointer_id(pointer)));
+            if self.finality_trace.is_some() {
+                use zcash_primitives::transaction::StakingActionKind;
+                let cited = fin::cited_snapshot(
+                    &crate::new_network::bft::bft_chain().read().unwrap(),
+                    &self.finalized_state.db,
+                    pointer,
+                );
+                let created = input_block.transactions.iter().enumerate().filter_map(|(index, tx)| {
+                    (tx.staking_action()?.kind() == StakingActionKind::Create)
+                        .then_some((child_height, index))
+                }).collect();
+                self.trace_finality(Event::Commit(child_hash, parent_hash, cited, created));
+            }
         }
 
         // Publish only after depth/BFT finalization has pruned the writer's chains. A
