@@ -893,16 +893,29 @@ def run_status_checks(directory, run, out, rows, tier):
     run("Medium", "Block depth and transaction lookups while storage passes the sampled tip",
         cargo("test", "-p", "zebra-state", "--lib", regression, "--", "--exact"),
         require=f"test {regression} ... ok")
-    trace, status = out / "status.trace", out / "status.reads"
+    trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
-    if run("Medium", name,
-           cargo("test", "-p", "zebrad", "--test", "crosslink", name,
-                 "--", "--exact", "--nocapture"),
+    command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
+                    "--", "--exact", "--nocapture")
+    if run("Medium", name, command,
            extra={"FORK_TRACE": str(trace), "BLOCK_STATUS_TRACE": str(status),
-                  "CROSSLINK_TEST_TIMINGS": "off"}, require="EXPECT_POW_BLOCK_FINALITY"):
+                  "CROSSLINK_TEST_TIMINGS": str(timings), "CROSSLINK_TEST_RUN_ID": "s1-status-trace-on"},
+           require="EXPECT_POW_BLOCK_FINALITY"):
         log = out / rows[-1]["log"]
+        contract = PYTHON + [traces / "status.py", trace, status, log, "--timings", timings]
+        bad_trace = out / "absent-block-status-directory" / "status.reads"
+        controls = []
+        for mode, env in (("off", {}), ("open-failure", {"BLOCK_STATUS_TRACE": str(bad_trace)})):
+            writer, witness = out / f"status-{mode}.trace", out / f"status-{mode}.jsonl"
+            if run("Medium", f"S1 with block status trace {mode}", command,
+                   extra={"FORK_TRACE": str(writer), "CROSSLINK_TEST_TIMINGS": str(witness),
+                          "CROSSLINK_TEST_RUN_ID": f"s1-status-trace-{mode}", **env},
+                   require="EXPECT_POW_BLOCK_FINALITY"):
+                controls.extend([f"--{mode}", writer, out / rows[-1]["log"], witness])
+        if len(controls) == 8:
+            contract.extend(controls)
         run("Medium", "Match ordered queries and status responses",
-            PYTHON + [traces / "status.py", trace, status, log])
+            contract)
         run("Medium", "TLC S1 status replay",
             PYTHON + [traces / "replay.py", trace, "--rule", "S1", "--status", status],
             require="Model checking completed. No error has been found.")

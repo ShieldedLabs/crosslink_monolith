@@ -1654,13 +1654,13 @@ or one of its ancestors."""
 assumptions = []
 proof = """
 The finite model compares every query on two sibling branches, every marker position,
-and an absent marker. Replay compares 450 actual block-status responses with the
-ancestry of the marker recorded by the writer."""
+and an absent marker. Replay checks 450 actual read-service responses against the
+writer's marker ancestry. The harness independently checks when each marker advances."""
 limitation = """
-The recorded run is one node history. Concurrent reads need a coherent marker and
-selected-chain snapshot. The model includes a faulty mixed-snapshot policy. A Rust
-regression checks block depth and transaction lookups when finalized storage grows past a cached chain
-tip. This covers the stale-tip arithmetic boundary, not arbitrary concurrent reads."""
+Recorder-mode equivalence covers one serial node scene and failure to open the
+recorder. The Rust stale-tip regression checks block depth and transaction lookups
+when finalized storage grows past a cached tip. Concurrent reads and midstream
+recorder failures need separate evidence."""
 
 [property.rule]
 id = "S1"
@@ -1700,9 +1700,11 @@ id = "FC-S018-C02"
 kind = "behaviour"
 invariant = "ObservedS1"
 claim = """
-Join each status read to its marker's ancestry in the writer trace. Match the
-trace to 450 ordered status queries and their answers in the Zebra test harness."""
+Match 450 status rows to actual read-service responses and the marker expected
+after each cited TFC. Compare all responses and the writer history with the
+recorder enabled, disabled and failing to open."""
 inspect = ["Status replay#status_rows", "Status replay#status_contract",
+           "Status replay#compare_recorder_modes",
            "Reader#block_finality_with_marker", "Reader#marker_on_best",
            "Scenario#crosslink_test_basic_finality"]
 

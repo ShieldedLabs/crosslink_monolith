@@ -151,9 +151,10 @@ scene](../../zebra-crosslink/zebrad/tests/crosslink.rs#L1696) queries the node's
 real status service 450 times, before and after local finality appears.
 
 The `BLOCK_STATUS_TRACE` probe records the queried hash, observed marker and actual
-answer. The adapter joins each marker to its ancestry in the matching `FORK_TRACE`
-writer history and checks the order and responses against the test harness. TLC
-then compares every answer with [ReportsFinal][spec].
+answer. The harness reconstructs each marker from the cited TFC's first header
+and matches the exact ordered read-service responses. TLC compares the answers
+with the marker's ancestry using [ReportsFinal][spec]. The same 450 responses and
+writer history agree with recording enabled, disabled and failing to open.
 
 ```sh
 python3 -B formal/fork_choice/traces/replay.py writer.trace --rule S1 --status reads.trace
