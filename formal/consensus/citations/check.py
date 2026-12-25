@@ -16,7 +16,7 @@ from observations import readings
 from replay import replay
 from roots import split_pointer
 from s2_ledger.traces.ledger import Ledger
-from wallet.check import check_capture, contract
+from wallet.check import check_capture
 import test_roots
 
 SCENES = (
@@ -101,7 +101,8 @@ def nodes(capture=scene, selected_scene=None):
                         (FORK, ("STAKING_TRACE",)), (DELAY, ())):
         if selected_scene is not None and name != selected_scene:
             continue
-        data = capture(name, *INPUTS, *extra, capture_log=True)
+        options = {"run_id": "citations-wallet-rpc"} if name == WALLET else {}
+        data = capture(name, *INPUTS, *extra, capture_log=True, **options)
         rows, stakes, roots = readings(data)
         check(rows, name)
         if name == SIBLINGS:
@@ -110,8 +111,8 @@ def nodes(capture=scene, selected_scene=None):
         elif name == FORK:
             staking(data, stakes, rows)
         elif name == WALLET:
-            contract(data["WALLET_TRACE"], data["log"])
-            check_capture(data["WALLET_TRACE"], data["BFT_FINALITY_TRACE"], data["FIN_TRACE"])
+            check_capture(data["WALLET_TRACE"], data["BFT_FINALITY_TRACE"], data["FIN_TRACE"],
+                          workload=(data["log"], data["timing"]))
         elif sum(r["kind"] == "Boot" for r in rows) != 2 or roots.bft.tree.count != 2:
             raise ValueError("missing re-admission and delayed BFT replay")
 

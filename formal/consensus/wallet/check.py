@@ -30,7 +30,9 @@ def check_storage(rows):
                records=list(map(tla, rows)))
 
 
-def check_capture(wallet, finality, storage):
+def check_capture(wallet, finality, storage, *, workload=None):
+    if workload is not None:
+        contract(wallet, *workload)
     rows, durable = wallet_rows(wallet, finality, storage)
     expect(check_storage(durable), "L2 before notification", states=len(durable))
     expect(check_rows(rows), "Wallet RPC results", states=len(rows))
@@ -123,6 +125,16 @@ def audit_node(data, off, failed):
     compare_modes(data, off, failed)
     lines = wallet.splitlines(keepends=True)
     first = next(index for index, line in enumerate(lines) if line.startswith("Rpc "))
+    # Removing a complete ordinary lookup leaves parseable state and RPC rows.
+    # Only the independent workload proves that the missing lookup happened.
+    absent_tx = next(index for index, line in enumerate(lines)
+                     if line.startswith(f"Tx {'ab' * 32} "))
+    if not lines[absent_tx + 1].startswith("Rpc get_tfl_tx_finality_from_hash "):
+        raise ValueError("missing the ordinary unknown-transaction lookup")
+    omitted = lines[:absent_tx] + lines[absent_tx + 2:]
+    truncated = wallet_rows("".join(omitted), data["BFT_FINALITY_TRACE"], data["FIN_TRACE"])[0]
+    if len(truncated) != len(trace_replies(wallet)) - 1:
+        raise ValueError("complete-lookup omission did not leave a parseable partial trace")
     wrong_result = re.sub(r' "[0-9a-f]{64}"\n$', ' "' + "0" * 64 + '"\n', lines[first])
     if wrong_result == lines[first]:
         raise ValueError("the first RPC is no longer a best hash")
@@ -130,13 +142,14 @@ def audit_node(data, off, failed):
         lines[:first] + lines[first + 1:],
         lines[:first] + lines[first:first + 1] + lines[first:],
         lines[:first] + [wrong_result] + lines[first + 1:],
+        omitted,
     )
     for bad in faults:
         try:
             contract("".join(bad), data["log"], data["timing"])
         except ValueError:
             continue
-        raise ValueError("a missing, repeated or misleading RPC probe passed")
+        raise ValueError("a missing, repeated or misleading RPC probe passed workload comparison")
     rows, durable = check_capture(wallet, data["BFT_FINALITY_TRACE"], data["FIN_TRACE"])
     txs = [r for r in rows if r["kind"] == "Tx" and not r["notify"]]
     blocks = [r for r in rows if r["kind"] == "Block"]
@@ -176,9 +189,16 @@ def main():
     mode.add_argument("--node", action="store_true", help="also run and mutate a live node trace")
     mode.add_argument("--replay", type=Path, nargs=3,
                       metavar=("WALLET_TRACE", "BFT_FINALITY_TRACE", "FIN_TRACE"))
+    parser.add_argument("--workload", type=Path, nargs=2, metavar=("HARNESS_LOG", "TIMING_JSONL"),
+                        help="require the actual ordered RPC workload and replies during replay")
     args = parser.parse_args()
+    if args.workload and not args.replay:
+        parser.error("--workload requires --replay")
     if args.replay:
-        check_capture(*(p.read_text(encoding="utf-8") for p in args.replay))
+        workload = tuple(p.read_text(encoding="utf-8") for p in args.workload) if args.workload else None
+        check_capture(*(p.read_text(encoding="utf-8") for p in args.replay), workload=workload)
+        if workload is None:
+            print("Checked captured rows. A paired harness log and timing file are required for workload completeness.")
         return
     for name, states in (("WalletCases", 2100), ("WalletReads", 240)):
         expect(tlc(MODELS / f"{name}.tla", MODELS / f"{name}.cfg", *MODULES), name, states=states)

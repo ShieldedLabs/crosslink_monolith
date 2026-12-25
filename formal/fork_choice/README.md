@@ -145,7 +145,8 @@ The replay joins the state service's answers with the actual RPC results, the wr
 block and transaction identities, and L2's durability trace. `WALLET_TRACE` contains
 requested hashes. The RPC rows come from the in-process test client only. To replay a
 saved run, pass `--replay` followed by the wallet, BFT finality and fin storage files.
-Only the live run compares the full workload with the harness log.
+Add `--workload HARNESS_LOG TIMING_JSONL` to match every call and actual reply.
+The wallet and citation node checks both include this comparison.
 
 Routine reads here are quiescent. `BeginTx` marks an additional lookup paused across
 a publication for a controlled concurrency test. Reading a marker separately after

@@ -5099,7 +5099,8 @@ review_with = ["FC-S018"]
 limitation = """
 Agreed design. A unified RPC is preferred for Zebra. Dev obtains depth separately and the
 existing model and probes cover only part of the intended response. The fork fixture compares
-ordered probe replies with actual in-process RPC responses and checks recorder modes."""
+the complete harness workload and actual in-process RPC responses with the probe records.
+Standalone capture replay needs the paired harness log and timings for this comparison."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
