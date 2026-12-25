@@ -60,6 +60,8 @@ python3 -B formal/consensus/s2_roster/traces/roster.py "$BFT_ROSTER_TRACE" "$BFT
 Replay trusts the post-block balances, raw key ordering and configured schedule. For dropped
 history with unavailable balances, it checks only carry-forward. A successful manual replay
 checks supplied observations. It cannot establish that a missing engine sample was unchanged.
+The frozen-roster probe audit joins the cutoff to two separately sampled engine configurations,
+before and after the higher stake arrives, and compares harness results across recorder modes.
 
 ## Ledger state (S2 clauses 2–4)
 
@@ -87,6 +89,10 @@ semantic validation, then compares transfers with post-action balances. It assum
 signatures, addresses and transaction balance rules. Only a first contextual rejection or a
 commit is supported. The node suite also compares the post-reward balances with the snapshot
 inputs in `BFT_ROSTER_TRACE` and checks the actual WD5 candidate in isolated withdrawals.
+The branch-sensitive recorder audit joins contextual attempts to actual block verdicts
+and checks a bank and a reverted bond against the read service. It compares enabled,
+disabled and failed-open runs. Failures after opening and other scene paths need separate
+evidence.
 
 The model uses natural numbers. [Wide](../consensus/s2_ledger/traces/Wide.tla) replaces
 only arithmetic in reward replay to fit real balances and products into TLC. Python supplies

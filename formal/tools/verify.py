@@ -641,7 +641,7 @@ def execute(tier, property_id="NET-S001"):
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1", FORMAL_EVIDENCE_DIR=str(out))
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
-                "CROSSLINK_TEST_SNAPSHOT_EVIDENCE",
+                "CROSSLINK_TEST_SNAPSHOT_EVIDENCE", "CROSSLINK_TEST_LEDGER_EVIDENCE",
                 "BFT_FEEDBACK_TRACE", "BFT_FEEDBACK_NODE", "BFT_FEEDBACK_EXPORT", "BFT_FEEDBACK_IMPORT",
                 "ANCESTRY_TRACE", "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE",
                 "BLOCK_STATUS_TRACE", "CITATION_TRACE", "FP_HISTORY_TRACE", "STAKING_TRACE",
@@ -730,7 +730,7 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
         elif rule == "S1":
             run_status_checks(directory, run, out, rows, tier)
         elif rule == "S2":
-            run_objective_checks(directory, run, out, tier)
+            run_objective_checks(directory, run, out, rows, tier, planning)
         elif rule in ("C2", "C3"):
             run_agreement_checks(directory, run, out, rows, tier, rule)
         elif rule in ("C1", "C4"):
@@ -861,10 +861,13 @@ def run_fork_choice(prop, run, out, planning=False):
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
 
 
-def run_objective_checks(directory, run, out, tier):
+def run_objective_checks(directory, run, out, rows, tier, planning):
     if tier in ("extensive", "all"):
         run("Extensive", "S2 comparison premises and individual output fields",
             PYTHON + ["-m", "unittest", "-v", "test_objective"], directory / "traces", require=python_tests_passed)
+        run("Extensive", "S2 probe and harness correspondence controls",
+            PYTHON + ["-m", "unittest", "-v", "test_consensus_probe_audit"],
+            directory / "traces", require=python_tests_passed)
     for suite, label in (("s2_roster", "Roster"), ("s2_ledger", "Ledger")):
         folder = ROOT / "formal/consensus" / suite
         if tier in ("fast", "all"):
@@ -879,6 +882,37 @@ def run_objective_checks(directory, run, out, tier):
         run("Medium", "TLC S2 paired node replay and four output mutations",
             PYTHON + [directory / "traces/objective.py", "--capture", out / "pairs"],
             require="S2 paired TFC and PoW inputs:")
+        run_s2_probe_audits(directory, run, out, rows, planning)
+
+
+def run_s2_probe_audits(directory, run, out, rows, planning):
+    channels = ("BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "STAKING_TRACE")
+    for family, scene, probe in (
+        ("roster", "crosslink_voting_roster_frozen_while_pow_advances", "BFT_ROSTER_TRACE"),
+        ("staking", "crosslink_staking_actions_follow_their_branch", "STAKING_TRACE"),
+    ):
+        command = cargo("test", "-p", "zebrad", "--test", "crosslink", scene,
+                        "--", "--exact", "--nocapture")
+        witnesses = []
+        for mode in ("on", "off", "open-failure"):
+            path = out / f"{family}-audit-{mode}"
+            if not planning:
+                path.mkdir()
+            env = {channel: str(path / channel) for channel in channels}
+            env.update(CROSSLINK_TEST_TIMINGS=str(path / "timings.jsonl"),
+                       CROSSLINK_TEST_RUN_ID=f"s2-{family}-trace-{mode}",
+                       CROSSLINK_TEST_LEDGER_EVIDENCE="1")
+            if family == "roster":
+                env["BFT_SNAPSHOT_TRACE"] = str(path / "BFT_SNAPSHOT_TRACE")
+            if mode == "off":
+                del env[probe]
+            elif mode == "open-failure":
+                env[probe] = str(path / "absent-directory" / probe)
+            if run("Medium", f"S2 {family} with recorder {mode}", command, extra=env, require="SET_PARAMS"):
+                witnesses.extend([path, out / rows[-1]["log"]])
+        if len(witnesses) == 6:
+            run("Medium", f"S2 {family} probe and recorder-mode correspondence",
+                PYTHON + [directory / "traces/consensus_probe_audit.py", family, *witnesses])
 
 
 def run_status_checks(directory, run, out, rows, tier):

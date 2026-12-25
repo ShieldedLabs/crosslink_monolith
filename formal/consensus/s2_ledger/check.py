@@ -12,9 +12,9 @@ STAKING = (SPEC / "Staking.tla", SPEC / "Finality.tla", SPEC / "Slashing.tla")
 sys.path.insert(0, str(HERE.parent))
 from checks import expect, scene, tla, tlc
 from s2_roster.traces.roster import members
-from traces.actions import ledger_rows, nonzero
-from traces.ledger import Ledger
-from traces.rewards import arithmetic, reward_row, wide
+from s2_ledger.traces.actions import ledger_rows, nonzero
+from s2_ledger.traces.ledger import Ledger
+from s2_ledger.traces.rewards import arithmetic, reward_row, wide
 
 BOUNDARY = "withdrawal_waits_for_finality"
 FORK = "withdrawal_uses_its_own_parent"

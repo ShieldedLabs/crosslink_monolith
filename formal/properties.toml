@@ -1823,6 +1823,22 @@ boundary on the parent path, including the same transaction on two branches."""
 inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
            "Validation#chain_finalized_height", "Validation#validate_withdrawal_finality"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C07"
+kind = "manual"
+claim = """
+Match roster probes to two engine views around a heavier newcomer bond. Check
+the configured bootstrap ancestor, exact installed voters and recorder modes."""
+inspect = ["Probe audit#check_roster", "Probe audit#audit"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C08"
+kind = "manual"
+claim = """
+Match staking attempts to independent block verdicts. Check a finalizer bank and
+a reverted bond by identity and compare recorder modes through a branch change."""
+inspect = ["Probe audit#attempts", "Probe audit#check_staking", "Probe audit#audit"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
@@ -1830,6 +1846,7 @@ inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"
 "Pairing" = "formal/fork_choice/traces/objective.py"
+"Probe audit" = "formal/fork_choice/traces/consensus_probe_audit.py"
 "Roster spec" = "formal/consensus/spec/Roster.tla"
 "Roster checks" = "formal/consensus/s2_roster/check.py"
 "Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"

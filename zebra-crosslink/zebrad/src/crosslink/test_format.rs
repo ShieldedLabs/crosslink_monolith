@@ -2514,8 +2514,16 @@ pub(crate) async fn handle_instr(
                     tenderlink::engine::Step::PreRound | tenderlink::engine::Step::Decided => TF_BFT_ANY_STEP - 1,
                 };
                 let holds = view.height == height && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
+                let evidence = if ledger_evidence() {
+                    let roster = view.engine.config.members().iter().map(|member| {
+                        format!("{}:{}", blake3::hash(&member.identity), member.weight)
+                    }).collect::<Vec<_>>().join(",");
+                    format!("; installed roster {}", if roster.is_empty() { "-" } else { &roster })
+                } else {
+                    String::new()
+                };
                 test_check(flags, holds, &format!(
-                    "BFT step: expected {height}.{round} step {step}, the engine is at {}.{} {:?}",
+                    "BFT step: expected {height}.{round} step {step}, the engine is at {}.{} {:?}{evidence}",
                     view.height, view.round, view.step,
                 ));
             }
@@ -2880,7 +2888,8 @@ pub(crate) async fn handle_instr(
                     };
                     (
                         status_holds && amount_holds,
-                        format!("bond {}: expected status {} amount {}, actually {actual}", BondKey(key), stake_expectation(status), stake_expectation(amount)),
+                        format!("bond {}: expected status {} amount {}, actually {actual}{}",
+                            BondKey(key), stake_expectation(status), stake_expectation(amount), ledger_identity(&key)),
                     )
                 }
                 Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", BondKey(key))),
@@ -2899,7 +2908,7 @@ pub(crate) async fn handle_instr(
             let finalizer = PubKeyID(pub_key);
             let (holds, message) = match answer {
                 Ok(Ok(StateResponse::FinalizerRewardBalance(bank))) => {
-                    (bank == amount, format!("finalizer {finalizer} bank: expected {amount}, actually {bank}"))
+                    (bank == amount, format!("finalizer {finalizer} bank: expected {amount}, actually {bank}{}", ledger_identity(&pub_key)))
                 }
                 Ok(Ok(other)) => (false, format!("finalizer {finalizer} bank: the request answered {other:?}")),
                 Ok(Err(err)) => (false, format!("finalizer {finalizer} bank: the request failed: {err}")),
@@ -3827,6 +3836,18 @@ fn record_snapshot_proposal(packet: &[u8], limits: tenderlink::engine::wire::Lim
             println!("{row}");
             seen.push(row);
         }
+    }
+}
+
+fn ledger_evidence() -> bool {
+    std::env::var_os("CROSSLINK_TEST_LEDGER_EVIDENCE").is_some()
+}
+
+fn ledger_identity(key: &[u8; 32]) -> String {
+    if ledger_evidence() {
+        format!("; identity {}", blake3::hash(key))
+    } else {
+        String::new()
     }
 }
 
