@@ -1154,6 +1154,119 @@ fn reproposal_checks_prior_round_against_the_lock() {
 }
 
 #[test]
+fn reproposal_proof_groups_and_actual_justification() {
+    // Two verified groups can share a frame only if their allocated rows
+    // fit its n+1 bound. These two-seat quorums have weight seven of ten.
+    let c = config([1, 6, 2, 1]);
+    let (mut e, mut out) = engine(&c, 0, 4, 0);
+    let audit = std::env::var("CHOICE_PROOF_AUDIT").ok();
+    if let Some(mode) = &audit {
+        assert_eq!(network_trace::choice::enabled(), mode == "on");
+    }
+    let enters = [1, 3].map(|seat| vote(&c, seat, 2, VoteKind::Enter, None));
+    let jump = [Group {
+        kind: CertKind::Jump { round: 2 },
+        votes: Votes::Dense(&enters),
+    }];
+    e.receive(ordinary(None, None, &jump), None, &mut out)
+        .unwrap();
+    assert_eq!((e.d().round, e.d().step), (2, Step::Propose));
+
+    let h = header(&c, 2, Some(0), b"body");
+    let stale = header(&c, 1, Some(0), b"body");
+    let other = body_id(b"unrelated");
+    let polka = |id| [1, 3].map(|seat| vote(&c, seat, 0, VoteKind::Prevote, Some(id)));
+    let matching = polka(h.content.id);
+    let unrelated = polka(other);
+    let group = |id, votes| Group {
+        kind: CertKind::Polka { round: 0, id },
+        votes: Votes::Dense(votes),
+    };
+    let unrelated_only = [group(other, &unrelated)];
+    let short = [group(h.content.id, &matching[..1])];
+    let both = [group(other, &unrelated), group(h.content.id, &matching)];
+    let matching_only = [group(h.content.id, &matching)];
+
+    for (stage, proposed, groups, observed, justified) in [
+        ("unrelated", &h, unrelated_only.as_slice(), &[0][..], false),
+        ("below_quorum", &h, short.as_slice(), &[][..], false),
+        ("matching", &h, both.as_slice(), &[0, 1][..], true),
+        ("repeat", &h, matching_only.as_slice(), &[0][..], true),
+        (
+            "wrong_round",
+            &stale,
+            matching_only.as_slice(),
+            &[][..],
+            true,
+        ),
+    ] {
+        if audit.is_some() {
+            let prior = proposed.content.valid_round.unwrap();
+            for &index in observed {
+                let group = groups[index];
+                let CertKind::Polka { round, id } = group.kind else {
+                    panic!("fixture uses prior-round prevote groups");
+                };
+                let ballots = group
+                    .votes
+                    .iter()
+                    .map(|vote| {
+                        let v = vote.content;
+                        assert_eq!(v.kind, VoteKind::Prevote);
+                        format!(
+                            "{}:{}:V:{}:{}",
+                            v.height,
+                            v.round,
+                            v.signer,
+                            hex::encode(v.id.unwrap())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!(
+                    "CHOICE_PROOF_INPUT {stage} Proof {} {} {} {:?} {}:{}:{}:{prior}:{} V:{round}:{}/{ballots}",
+                    e.d().height,
+                    e.d().round,
+                    e.local_index().unwrap(),
+                    e.d().step,
+                    proposed.content.height,
+                    proposed.content.round,
+                    proposed.content.signer,
+                    hex::encode(proposed.content.id),
+                    hex::encode(id),
+                );
+            }
+        }
+        let proposal = Proposal {
+            header: proposed,
+            body: b"body",
+        };
+        e.receive(
+            ordinary(None, Some(proposal), groups),
+            Some(Status::Valid),
+            &mut out,
+        )
+        .unwrap();
+        let slot = e.d().slot.unwrap();
+        let installed = e.proposal(slot);
+        assert_eq!(installed.header, &h);
+        assert_eq!(installed.body, b"body");
+        assert_eq!(e.d().justified, justified);
+        let choice = e.own_current(VoteKind::Prevote).map(|v| v.content.id);
+        assert_eq!(choice, justified.then_some(Some(h.content.id)));
+        if audit.is_some() {
+            let own = choice.flatten().map_or_else(|| "-".into(), hex::encode);
+            println!(
+                "CHOICE_PROOF_OUTCOME {stage} {} {} {}",
+                e.d().justified,
+                hex::encode(body_id(installed.body)),
+                own,
+            );
+        }
+    }
+}
+
+#[test]
 fn form_b_waits_then_late_polka_updates_valid_without_second_precommit() {
     let c = config([1; 4]);
     let (mut e, mut o) = engine(&c, 3, 4, 0);

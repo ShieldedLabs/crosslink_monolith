@@ -220,12 +220,86 @@ def audit_proposed():
     print("Matched fresh and same-body re-proposals across three modes; rejected eight controls.")
 
 
+def proof_witness(log):
+    def rows(prefix):
+        return [line.split(prefix, 1)[1] for line in log.splitlines() if prefix in line]
+    return rows("CHOICE_PROOF_INPUT "), rows("CHOICE_PROOF_OUTCOME ")
+
+
+def match_proofs(trace, witness):
+    """Join raw verified group probes to fixture inputs and actual justification."""
+    inputs, outcomes = witness
+    frames = [line.split(maxsplit=1) for line in inputs]
+    require([label for label, _ in frames] == ["unrelated", "matching", "matching", "repeat"],
+            "missing or misordered independent proof inputs")
+    outcomes = [line.split() for line in outcomes]
+    require(len(outcomes) == 5 and all(len(row) == 4 for row in outcomes),
+            "missing independent proposal outcomes")
+    body = outcomes[0][2]
+    require(outcomes == [
+        ["unrelated", "false", body, "-"],
+        ["below_quorum", "false", body, "-"],
+        ["matching", "true", body, body],
+        ["repeat", "true", body, body],
+        ["wrong_round", "true", body, body],
+    ], "independent install, justification or own vote outcome differs")
+
+    lines = trace.splitlines()
+    probes = [(i, line) for i, line in enumerate(lines) if line.startswith("Proof ")]
+    require([line for _, line in probes] == [line for _, line in frames],
+            "proof probes differ from ordered verified input groups")
+    votes = [(i, line.split()[-1]) for i, line in enumerate(lines)
+             if line.startswith("Signed ") and ":V:" in line.split()[-1]]
+    require(len(votes) == 1 and votes[0][1] == f"4:2:V:0:{body}"
+            and probes[2][0] < votes[0][0] < probes[3][0],
+            "matching proof and actual prevote differ in identity or order")
+    data = project(trace)
+    require(len(data.get(4, ())) == 1 and data[4][0]["p"]["justified"],
+            "missing justified prior-round vote")
+    return data
+
+
+def audit_proofs():
+    captures = [
+        engine_capture(["reproposal_proof_groups_and_actual_justification"], "CHOICE_TRACE",
+                       capture_log=True, mode=mode, extra={"CHOICE_PROOF_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witnesses = [proof_witness(capture["log"]) for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2],
+            "proof inputs or actual proposal outcomes differ across recorder modes")
+    trace = captures[0]["CHOICE_TRACE"]
+    data = match_proofs(trace, witnesses[0])
+    lines = trace.splitlines(keepends=True)
+    unrelated, first, matching, repeat = (i for i, line in enumerate(lines) if line.startswith("Proof "))
+    omitted_unrelated = "".join(lines[:unrelated] + lines[unrelated+1:])
+    omitted_repeat = "".join(lines[:repeat] + lines[repeat+1:])
+    require(project(omitted_unrelated) == project(omitted_repeat) == data,
+            "omitting an unused proof no longer preserves the model projection")
+    reordered = lines.copy()
+    reordered[first], reordered[matching] = lines[matching], lines[first]
+    changed = lines.copy()
+    changed[unrelated] = changed[unrelated].replace(":V:3:", ":V:0:", 1)
+    require(changed != lines, "proof signer control changed nothing")
+    for bad in (omitted_unrelated, omitted_repeat, "".join(reordered), "".join(changed),
+                "".join(lines[:matching+1] + lines[matching:])):
+        try:
+            match_proofs(bad, witnesses[0])
+        except ValueError:
+            continue
+        raise ValueError("accepted missing, duplicate, reordered or substituted proof")
+    replay(4, data[4], "P110 prior-round proof witness")
+    print("Matched ordered proof groups and actual justification across three modes; rejected five controls.")
+
+
 def engine(rules):
     text = engine_capture(ENGINE, "CHOICE_TRACE")["CHOICE_TRACE"]
     records = project(text)
     damaged_capture(text)
     if 2 in rules:
         audit_proposed()
+    if 4 in rules:
+        audit_proofs()
     for rule in sorted(rules):
         rows = records[rule]
         replay(rule, rows, "Engine")

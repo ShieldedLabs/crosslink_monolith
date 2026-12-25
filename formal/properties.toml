@@ -2093,11 +2093,13 @@ id = "TL-S004-C02"
 kind = "behaviour"
 invariant = "ObservedTL4"
 claim = """Bind evidence to the same proposal header. Reject the wrong value or round,
-a repeated signer, a missing quorum and a vote that bypasses a newer lock."""
-inspect = ["Replay#project", "Checks#faults",
+a repeated signer, a missing quorum and a vote that bypasses a newer lock.
+Match fixture proof groups to the actual justification and prevote."""
+inspect = ["Replay#project", "Checks#audit_proofs", "Checks#faults",
            "Probe#observe_evidence",
            "Core#receive_inner",
            "Engine tests#reproposal_checks_prior_round_against_the_lock",
+           "Engine tests#reproposal_proof_groups_and_actual_justification",
            "Zebra#bft_after_nil_precommit"]
 
 [property.artifacts]
