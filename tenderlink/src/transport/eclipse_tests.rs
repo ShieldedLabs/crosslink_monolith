@@ -1380,3 +1380,39 @@ fn joint_dials_match_minimum_release_relation() {
     assert_eq!(counts.iter().sum::<usize>(), 9504);
     assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
 }
+
+#[test]
+fn spare_trial_rechecks_current_donor_and_session_at_swap() {
+    let mut rng = ChaCha20Rng::seed_from_u64(375);
+    let peers: Vec<_> = (0..16).map(|g| address(in_group(g.max(1), &mut rng), &mut rng)).collect();
+    let start = Instant::now();
+    for case in 0..7 {
+        let (mut h, _pump) = node(16, 16);
+        h.joint_policy = Some(Default::default());
+        for (i, p) in peers[..15].iter().enumerate() {
+            h.initiate(p.clone(), start);
+            assert!(connect(&mut h, p, [i as u8; 64], start));
+        }
+        let now = start + EVICTION_GRACE;
+        let trial = &peers[15];
+        assert!(!h.start_trial(trial, start));
+        assert!(h.start_trial(trial, now));
+        assert!(!h.start_trial(trial, now));
+        assert!(connect(&mut h, trial, [15; 64], now));
+        let donor = peers[0].connection_key();
+        let key = trial.connection_key();
+        let mut at = now + Duration::from_secs(30);
+        match case {
+            1 => { h.finalizer_addresses.insert(donor, PeerTier::NextRoster); }
+            2 => { h.configured.insert(donor); }
+            3 => { assert!(connect(&mut h, &peers[0], [40;64], now)); }
+            4 => { at += Duration::from_millis(1); }
+            5 => { assert!(connect(&mut h, trial, [41;64], now)); }
+            _ => {}
+        }
+        assert_eq!(h.finish_trial([15;64], (case != 6).then_some([0;64]), at), case == 0);
+        assert_eq!(h.is_connected(donor), case != 0);
+        assert_eq!(h.is_connected(key), case == 0 || case == 5);
+        assert!(h.trial.is_none());
+    }
+}

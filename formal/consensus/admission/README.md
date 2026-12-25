@@ -689,7 +689,7 @@ and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
 and 4 flexible places including one trial. A pending dial consumes both
 budgets. A role label alone cannot prove eligibility or safe recall.
 
-The staged `admission_plan.rs` compares 65,536 two-peer schedules and
+The Rust planner `admission_plan.rs` compares 65,536 two-peer schedules and
 32,768 three-peer schedules. Both classes spend reserved counts and bytes
 before sharing slack. Empty offers spend nothing. With three peers, a
 silent owner and fixed borrower order can exclude the third forever.
@@ -702,7 +702,18 @@ opportunities if each miss removes at least one predecessor and none join
 ahead. Count only windows where the session offers a visible whole head
 fitting its protected count and bytes. Silent peers need no visibility
 assumption. Earlier receive ring drops can still hide every offer.
-The admission planner does not drive the live queues.
+The opt-in `SharedTransport::set_authenticated_admission` uses the planner
+on both consumer inboxes, with a shared FIFO head per full transport key.
+The head's current handshake must itself have proved the roster role to
+use consensus priority. Unused budgets fund additional passes. On ingress,
+a first offer may reclaim surplus whole records while protecting first
+heads and both class floors. If first heads alone saturate a queue, later
+offers still need renewed visibility after service. New sessions depend
+on the STP key authentication contract. No independence inference follows.
+
+The live tests include mixed roles on one key, stale sessions, transactional
+byte recall, later consumer attachment and a real one-message loopback
+window. A delivery to the consumer may still be dropped by the runtime.
 
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
 plan in `initiate`. The node leaves this switch off. It overrides one-place
@@ -721,7 +732,11 @@ places, sixteen finalizer places, overlapping roles, started commands
 and retry after failed grants. Lean `JointDials` proves the arithmetic for
 each dimension under stable classifications, valid initial shares and
 actual release. Local expiry does not establish STP release. Roster
-changes, trial promotion and command completion need separate checks.
+changes and command completion need separate checks. A trial can start only
+in the spare place with a full incumbent set, no pending dials and a new
+public group. Promotion rechecks both handshakes, group counts, incumbent
+protection and the 30-second limit under the hub lock. The caller is
+responsible for verification. Stale or ineligible donors cannot be retired.
 The ignored loopback test `joint_dials_reach_second_seed_while_first_is_still_pending`
 requires a complete HELLO and an outstanding silent dial. It does not
 exercise public prefix recall or useful protocol verification.

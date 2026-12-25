@@ -990,7 +990,7 @@ at both transport and runtime inboxes. The runtime regression uses default limit
 transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
-The staged planner protects a turn for an authenticated peer and lends unused
+The opt-in inbox planner protects a turn for an authenticated peer and lends unused
 bytes and message slots after both classes have had a chance to spend their share.
 If A is silent, B and C must take turns borrowing. Always starting at B
 could exclude C. Each admitted borrower moves behind the waiters.
