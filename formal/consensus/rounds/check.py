@@ -207,12 +207,16 @@ def match_deadlines(text, witnesses):
             "missing isolated deadline case")
 
 
-def audit_deadlines():
-    captures = [
-        engine_capture(DEADLINES, "ROUND_TRACE", capture_log=True, mode=mode,
+def round_modes(cases):
+    return [
+        engine_capture(cases, "ROUND_TRACE", capture_log=True, mode=mode,
                        extra={"ROUND_AUDIT": mode})
         for mode in ("on", "off", "open-failure")
     ]
+
+
+def audit_deadlines():
+    captures = round_modes(DEADLINES)
     witnesses = [deadline_witness(capture["log"]) for capture in captures]
     require(witnesses[0] == witnesses[1] == witnesses[2], "deadline effects differ across recorder modes")
     text = captures[0]["ROUND_TRACE"]
@@ -236,6 +240,53 @@ def audit_deadlines():
     print("P110 deadline audit matched four clock cases and rejected four capture faults.")
 
 
+def match_timeout_advance(text, witness):
+    require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete round capture")
+    fired, armed, near, repeated, height, new_round, proof = witness.split()
+    require(fired == "false" and near == repeated == "1" and new_round == "1",
+            "invalid independent timeout witness")
+    records = [line.split() for line in text.splitlines()[1:]]
+    selected = [row for row in records if row[0] in {"Height", "Arm", "Tick", "Enter"}]
+    require([row[0] for row in selected] == ["Height", "Enter", "Arm", "Tick", "Tick", "Enter"],
+            "missing, duplicated or reordered timeout observations")
+    _, first, arm, tick, expiry, entered = selected
+    require(first[1:3] == [height, "0"] and entered[1:3] == [height, new_round],
+            "timeout entered the wrong height or round")
+    initial, last, zero = (f"{height}:0:{remaining}" for remaining in (armed, near, "0"))
+    require(arm[-1] == "3" and arm[-2].split(",")[3] == "-"
+            and arm[7].split(",")[3] == initial, "precommit timer arm differs from actual effect")
+    require(tick[7].split(",")[3] == last and tick[-2].split(",")[3] == initial
+            and tick[-1] == str(int(armed) - 1) and expiry[7].split(",")[3] == zero
+            and expiry[-2].split(",")[3] == last and expiry[-1] == "1",
+            "clock or repeated-precommit behavior differs")
+    require(entered[-1] == proof, "timeout certificate differs from retained evidence")
+
+
+def audit_timeout_advance(rules):
+    captures = round_modes(("precommit_quorum_in_propose_advances_once",))
+    prefix = "ROUND_ADVANCE_AUDIT "
+    observed = [[line.split(prefix, 1)[1] for line in capture["log"].splitlines() if prefix in line]
+                for capture in captures]
+    require(len(observed[0]) == 1 and observed[0] == observed[1] == observed[2],
+            "timeout advance differs across recorder modes")
+    text = captures[0]["ROUND_TRACE"]
+    match_timeout_advance(text, observed[0][0])
+    lines = text.splitlines(keepends=True)
+    arm = next(i for i, line in enumerate(lines) if line.startswith("Arm "))
+    entry = next(i for i, line in enumerate(lines) if " Timeout:" in line)
+    for bad in (lines[:arm] + lines[arm+1:], lines[:arm] + lines[arm:arm+1] + lines[arm:],
+                lines[:entry] + [lines[entry].replace("Timeout:", "Jump:")] + lines[entry+1:]):
+        try:
+            match_timeout_advance("".join(bad), observed[0][0])
+        except ValueError:
+            continue
+        raise ValueError("incomplete or misleading timeout capture passed")
+    data = project(text)
+    for rule in sorted(rules):
+        replay(rule, data[rule], "P110 timeout advance witness")
+    print("P110 timeout advance matched the armed clock, round entry and retained certificate.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -245,6 +296,8 @@ def engines(rules):
     if 6 in rules:
         unanswered()
         audit_deadlines()
+    if rules & {9, 10}:
+        audit_timeout_advance(rules & {9, 10})
 
 
 def main():

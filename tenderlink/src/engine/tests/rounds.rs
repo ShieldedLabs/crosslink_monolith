@@ -144,19 +144,50 @@ fn equal_two_thirds_does_not_arm_either_timer() {
 #[test]
 fn precommit_quorum_in_propose_advances_once() {
     let (c, mut e, mut out) = guided();
+    let was_active = e.d().timers[3].active;
     for i in [0, 2, 3] {
         let v = vote(&c, i, 0, VoteKind::Precommit, None);
         e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
             .unwrap();
     }
+    let armed = e.d().timers[3];
     e.elapse_coalesced(c.timeouts.precommit - 1, &mut out)
         .unwrap();
     assert_eq!(e.d().timers[3].remaining, 1);
     let v = vote(&c, 0, 0, VoteKind::Precommit, None);
+    let before_repeat = e.d().timers[3];
     e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
         .unwrap();
     assert_eq!(e.d().timers[3].remaining, 1);
+    let after_repeat = e.d().timers[3];
     e.elapse_coalesced(1, &mut out).unwrap();
     assert_eq!((e.d().round, e.d().step), (1, Step::Propose));
     assert!(e.own_current(VoteKind::Prevote).is_none());
+    if let Ok(mode) = std::env::var("ROUND_AUDIT") {
+        assert_eq!(network_trace::rounds::enabled(), mode == "on");
+        let cert = e.group(e.d().entry.expect("retained timeout certificate"));
+        let CertKind::Timeout { round } = cert.kind else {
+            panic!("round entry did not keep its timeout certificate");
+        };
+        let votes = cert
+            .votes
+            .iter()
+            .map(|v| {
+                let c = v.content;
+                assert_eq!(c.kind, VoteKind::Precommit);
+                assert_eq!(c.id, None);
+                format!("{}:{}:C:{}:-", c.height, c.round, c.signer)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(armed.active && before_repeat.active && after_repeat.active);
+        println!(
+            "ROUND_ADVANCE_AUDIT {was_active} {} {} {} {} {} Timeout:{round}/{votes}",
+            armed.remaining,
+            before_repeat.remaining,
+            after_repeat.remaining,
+            e.d().height,
+            e.d().round,
+        );
+    }
 }
