@@ -245,9 +245,9 @@ def slot_witness(fields, ref):
 
 def match_reproposal(trace, witness):
     rows = parse(trace)
-    if [row.split()[0] for row in witness] != ["before", "after", "restored"]:
-        raise ValueError("expected three independent observations of retained proposals")
-    before, after, restored = [row.split()[1:] for row in witness]
+    if [row.split()[0] for row in witness] != ["before", "copy", "after", "restored"]:
+        raise ValueError("expected proposal state and immediate physical copy observations")
+    before, physical_copy, after, restored = [row.split()[1:] for row in witness]
     if (len(before) != 4 or len(after) != 4 or after != restored
             or before[:2] != ["0", "0"] or after[:2] != ["1", "0"]
             or before[2] != before[3] or before[3] != after[3]):
@@ -257,6 +257,8 @@ def match_reproposal(trace, witness):
     if (old_slot == new_slot or old_header == new_header or old_body != new_body
             or (old_round, new_round) != ("0", "1")):
         raise ValueError("fixture did not copy the same body under a distinct signed header")
+    if physical_copy != [old_slot, new_slot, "true", "false", old_body, new_body]:
+        raise ValueError("physical copy did not clear a previously present header and keep the body")
 
     observed_before, observed_after, copies, restores = [], [], [], []
     for i, (row, raw) in enumerate(zip(rows, trace.splitlines()[1:], strict=True)):
@@ -288,7 +290,7 @@ def match_reproposal(trace, witness):
 
 
 def audit_reproposal():
-    trace, witness = audited_capture(REPROPOSAL, "RETENTION_LIVE ", 3)
+    trace, witness = audited_capture(REPROPOSAL, "RETENTION_LIVE ", 4)
     match_reproposal(trace, witness)
     events = [row.split(maxsplit=1)[1] for row in trace.splitlines()[1:]]
     copy = next(i for i, row in enumerate(events) if row.startswith("Copy "))
@@ -303,7 +305,10 @@ def audit_reproposal():
         events[:copy] + [" ".join(wrong_body)] + events[copy+1:],
         events[:restore] + events[restore+1:],
     )))
-    print("Matched real retained proposal identities across three modes; rejected three controls.")
+    missed_clear = witness[1].replace(" true false ", " true true ", 1)
+    require_rejected(lambda rows: match_reproposal(trace, rows),
+                     [[witness[0], missed_clear, *witness[2:]]])
+    print("Matched physical copy and retained proposal identities across three modes; rejected four controls.")
 
 
 def controls(matrix, rows):

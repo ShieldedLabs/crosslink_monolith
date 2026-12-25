@@ -1000,6 +1000,9 @@ impl Storage for MemoryStore {
         if from == to || from >= 3 {
             return Err(Error::Corrupt);
         }
+        #[cfg(test)]
+        let copy_witness = std::env::var_os("RETENTION_AUDIT")
+            .map(|_| (self.headers[to].is_some(), body_id(&self.bodies[from])));
         self.write()?;
         self.headers[to] = None;
         let [a, b, c] = &mut self.bodies;
@@ -1011,6 +1014,15 @@ impl Storage for MemoryStore {
             (2, 0) => a.clone_from(c),
             (2, 1) => b.clone_from(c),
             _ => return Err(Error::Corrupt),
+        }
+        #[cfg(test)]
+        if let Some((had_header, source_hash)) = copy_witness {
+            eprintln!(
+                "RETENTION_LIVE copy {from} {to} {had_header} {} {} {}",
+                self.headers[to].is_some(),
+                hex::encode(source_hash),
+                hex::encode(body_id(&self.bodies[to])),
+            );
         }
         Ok(())
     }
