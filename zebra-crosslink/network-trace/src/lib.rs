@@ -27,6 +27,7 @@ pub mod snapshot;
 pub mod staking;
 pub mod status;
 pub mod tally;
+mod queued_trace;
 mod trace_writer;
 pub mod wallet;
 mod wire;

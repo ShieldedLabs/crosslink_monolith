@@ -20,19 +20,22 @@ def tlc_budget(rule, observations):
     return 120
 
 
+def sealed_rows(data):
+    """Return the complete body of a capture with a counted footer."""
+    if not data.endswith("\n"):
+        raise ValueError("partial trace")
+    rows, sep, footer = data[:-1].rpartition("\n")
+    count = rows.count("\n") + 1
+    if not sep or footer != f"End {count}":
+        raise ValueError("missing or inconsistent trace completion")
+    return rows + "\n"
+
+
 def fork_capture(text):
     """Validate the completion boundary before using the existing raw row checks."""
     header, _, data = text.partition("\n")
     legacy = {"ForkChoice 4": "ForkChoice 2", "ForkChoice 5": "ForkChoice 3"}.get(header)
-    if legacy is None:
-        return text
-    if not data.endswith("\n"):
-        raise ValueError("partial fork trace")
-    rows, sep, footer = data[:-1].rpartition("\n")
-    count = rows.count("\n") + 1
-    if not sep or footer != f"End {count}":
-        raise ValueError("missing or inconsistent fork trace completion")
-    return f"{legacy}\n{rows}\n"
+    return text if legacy is None else f"{legacy}\n" + sealed_rows(data)
 
 
 def observations(text, allow_undefined=False):

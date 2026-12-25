@@ -27,6 +27,14 @@ READS = f"""BlockStatus 1
 
 
 class StatusTests(unittest.TestCase):
+    def test_new_capture_must_complete_the_status_rows(self):
+        writer = transitions(WRITER, "S1")
+        current = READS.replace("BlockStatus 1", "BlockStatus 2", 1)
+        self.assertEqual(status_rows(writer, current + "End 6\n"), status_rows(writer, READS))
+        for missing in ("", "End 5\n", "End 6"):
+            with self.subTest(footer=missing), self.assertRaises(ValueError):
+                status_rows(writer, current + missing)
+
     def test_concurrent_rpc_requires_an_observed_switch_and_exact_answers(self):
         witness = dict(
             before=dict(tip=A, at_ns=1, fin=None),

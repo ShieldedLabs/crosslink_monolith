@@ -168,6 +168,8 @@ answer. The harness reconstructs each marker from the cited TFC's first header
 and matches the exact ordered read-service responses. TLC compares the answers
 with the marker's ancestry using [ReportsFinal][spec]. The same 450 responses and
 writer history agree with recording enabled, disabled and failing to open.
+Version 2 queues rows without waiting on the file and requires a counted `End`
+footer. Older version 1 captures retain their recorded-prefix scope.
 
 ```sh
 python3 -B formal/fork_choice/traces/replay.py writer.trace --rule S1 --status reads.trace

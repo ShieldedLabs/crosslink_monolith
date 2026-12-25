@@ -825,7 +825,7 @@ fn bft_startup_holding(peers: &HashMap<ConnectionKey, Peer>, our_len: u64, until
         && !(!reported.is_empty() && reported.iter().all(|peer| peer.their_bft_len <= our_len + BFT_CATCH_UP_SLACK))
 }
 
-type SealedTraces = [Option<network_trace::fork::Finish>; 2];
+type SealedTraces = [Option<network_trace::fork::Finish>; 3];
 
 /// What reaches the sync thread while it waits out the idle part of its tick.
 pub(crate) enum SyncWake {
@@ -867,7 +867,8 @@ pub(crate) fn wake_sync_thread_now() {
 pub async fn finish_test_trace(feedback: bool) {
     let fork_active = std::env::var_os("FORK_TRACE").is_some();
     let feedback_active = feedback && std::env::var_os("BFT_FEEDBACK_TRACE").is_some();
-    if !fork_active && !feedback_active {
+    let status_active = std::env::var_os("BLOCK_STATUS_TRACE").is_some();
+    if !fork_active && !feedback_active && !status_active {
         return;
     }
     let Some(sync) = SYNC_WAKE_SENDER.get() else { return };
@@ -890,11 +891,12 @@ fn seal_traces(
     [
         block_writer.seal_fork_trace(),
         if feedback { network_trace::finality::seal_feedback() } else { None },
+        network_trace::status::seal(),
     ]
 }
 
-fn wait_for_trace_writers([fork, feedback]: SealedTraces) {
-    for (trace, writer) in [("fork", fork), ("branch feedback", feedback)] {
+fn wait_for_trace_writers([fork, feedback, status]: SealedTraces) {
+    for (trace, writer) in [("fork", fork), ("branch feedback", feedback), ("block status", status)] {
         if let Some(writer) = writer {
             if let Err(error) = writer.wait() {
                 tracing::warn!(trace, %error, "cannot finish trace");
@@ -2592,6 +2594,7 @@ pub fn sync(
         });
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
+    network_trace::status::start();
     let lifetime = block_writer.begin_finality_trace();
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
     block_writer.start_fork_trace(lifetime);

@@ -7,6 +7,7 @@ import re
 
 from contract import check_admissions
 from harness_observations import ordered_observations
+from replay import sealed_rows
 
 HASH = r"[0-9a-f]{64}"
 ANSWER = r"Finalized|NotYetFinalized|CantBeFinalized"
@@ -15,11 +16,14 @@ LOAD_POS = re.compile(rf"LOAD_POS \({HASH}, snapshot: {HASH}, hdrs: \[({HASH}) \
 
 
 def status_rows(writer, text):
-    if not text.startswith("BlockStatus 1\n") or not text.endswith("\n"):
+    header, _, body = text.partition("\n")
+    if header == "BlockStatus 2":
+        body = sealed_rows(body)
+    elif header != "BlockStatus 1" or not body.endswith("\n"):
         raise ValueError("wrong block status header or truncated read")
     paths = {r["fin"]: r["finalized"] for r in writer}
     rows = []
-    for n, line in enumerate(text.splitlines()[1:], 1):
+    for n, line in enumerate(body.splitlines(), 1):
         if not re.fullmatch(rf"{n} {HASH} (?:-|{HASH}) (?:{ANSWER})", line):
             raise ValueError(f"invalid block status read {n}")
         _, query, marker, answer = line.split()
