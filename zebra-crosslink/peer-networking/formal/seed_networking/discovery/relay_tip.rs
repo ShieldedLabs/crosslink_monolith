@@ -61,3 +61,44 @@ fn selected_reporting_and_lower_rank() {
         (0, true)
     );
 }
+
+#[path = "../../../../zebra-state/src/new_network/block_observation.rs"]
+mod block_observation;
+
+#[test]
+fn only_matching_recent_commits_count() {
+    use block_observation::{fresh, Request};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let window = Duration::from_secs(20);
+    let mut outcomes = [0; 2];
+    // A zero label means absence. All three nonzero labels must agree.
+    for code in 0..27 {
+        let labels = [code % 3, code / 3 % 3, code / 9];
+        let [begin, received, end] = labels.map(|i| (i != 0).then_some([i; 64]));
+        for flags in 0..16 {
+            for age in [0, 1, 19_999, 20_000, 20_001] {
+                let mut latest = None;
+                let stamp = Request::start(start, begin, flags & 1 != 0, flags & 2 != 0);
+                if let Some(completed) = stamp.and_then(|r| r.completed(received?)) {
+                    completed.committed(end, flags & 4 != 0, flags & 8 == 0, &mut latest);
+                }
+                let valid = matches!(labels, [1, 1, 1] | [2, 2, 2]) && flags == 0;
+                assert_eq!(latest.is_some(), valid);
+                let actual = fresh(latest, start + Duration::from_millis(age), window);
+                assert_eq!(actual, valid && age < 20_000);
+                outcomes[usize::from(actual)] += 1;
+            }
+        }
+    }
+    assert_eq!(outcomes, [2154, 6]);
+    // A late commit cannot replace the time of a more recent request.
+    let mut latest = Some(start + window);
+    Request::start(start, Some([1; 64]), false, false)
+        .unwrap()
+        .completed([1; 64])
+        .unwrap()
+        .committed(Some([1; 64]), false, true, &mut latest);
+    assert_eq!(latest, Some(start + window));
+    assert!(!fresh(latest, start, window));
+}

@@ -603,6 +603,20 @@ Ignoring selection and using the upper median each change outcomes.
 Inputs supply origin and height directly. The test excludes packet parsing,
 the peer map lifecycle and transaction delivery.
 
+The same test binary checks `block_observation.rs` on 2,160 combinations
+of sessions, outcome and age. Zebra's aggregate `recent_block_sessions`
+counts currently observed sessions whose block committed after verification
+and whose first local request was less than 20 seconds ago. Request,
+completion and commit must have the same observed handshake. Retries
+cannot refresh the clock. Synthetic requests, preexisting partial data,
+trusted submissions and duplicate commits earn no credit. The comparison
+tests the predicate, excluding the real verifier and commit path.
+
+An old response could match a new slot for the same block. No wire request
+identifier proves causality. This rolling diagnostic cannot supply the three
+independent witnesses in a recovery window. A healthy node at the tip may
+need no new blocks.
+
 ### Repeated selection and reputation
 
 `contested_passes_give_three_recent_requests_and_one_gossip_request`
