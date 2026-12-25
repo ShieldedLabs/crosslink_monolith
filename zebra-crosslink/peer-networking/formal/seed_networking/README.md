@@ -372,7 +372,14 @@ grep SendFresh "$SEED_TRACE"
 python3 peer-networking/formal/seed_networking/traces/check_trace.py "$SEED_TRACE"
 ```
 
-The test establishes a real session, replaces the seed with a silent UDP receiver and requests
+The separate two-seed test sets pending and outbound limits to one. A silent
+loopback socket must receive the initial handshake. After the place reopens,
+the second seed must establish a real session and deliver a decodable base
+HELLO to the client. This checks application delivery on loopback only.
+It makes no claim about public group limits, BFT evidence or deadlines in
+other schedules.
+
+The single-seed packet test establishes a real session, replaces the seed with a silent UDP receiver and requests
 a local drop. It records each dial request and distinguishes the first two client hellos by
 their bytes. STP 7 retransmits a saved hello verbatim. If the test times out waiting for a
 fresh hello, it writes an `End` row before failing so TLC can check the period of silence.
@@ -420,3 +427,126 @@ Tenderlink's concurrent use of the transport and eventual recovery outside this 
 [runtime]: ../../../../tenderlink/src/engine/runtime.rs
 [transport]: ../../../../tenderlink/src/transport.rs
 [wire]: ../../tests/seed_reconnect.rs
+
+## Discovery functional policy checks
+
+Run `python3 -B discovery/check_policy.py` from `seed_networking`. This is a
+small exhaustive Python reference check, separate from the existing seed
+deadline TLA+ models. It makes no network connections and modifies no node.
+It is neither a refinement proof nor a measurement of production recovery.
+
+### Inventory of `src/discovery.rs`
+
+| Surface | Actual behavior in this module | Desired policy checked separately |
+| --- | --- | --- |
+| Selection | Samples one representative per recent bucket, filters live identities, prefers an unheld address group, then selects up to two; alleged selection uses remaining capacity and its own preference pass | Sampled candidates respect live exclusion, cap, and first unheld group preference |
+| Diversity | Recent buckets use prefix and selector; alleged buckets use sender prefix and selector; recent table has priority | Group and source controls are separate model parameters; different groups alone imply no ownership guarantee |
+| Ongoing discovery | `select_peers`, `gossip`, and seed reconnect are callable operations; this module supplies no scheduler guarantee | A service round continues querying even with existing records |
+| Records | `new` creates empty recent, alleged and pending maps; recent entries expire after ten minutes; seeds are separately configured | Records and provenance survive restart, transient failures reset |
+| Provenance | Alleged entries retain a relay connection key in a sender bucket; recent entries retain reception time and a failure field | Model stores identity/source pairs, without treating them as live connection evidence |
+| Reputation | `failure_count` is marked TODO; `mark_recent` sets it to zero | Failed service rounds increment a transient observation counter; no scoring or trust inference is claimed |
+| Isolation/recovery | This module contains no isolation detector or bounded independent-source recovery mechanism | A bounded quiet interval triggers a diagnostic; bounded independent public service restores independent evidence |
+
+### Production selection and origin
+
+Run `cargo test --locked -p peer-networking --lib selection_checks` from Zebra.
+[The relation](discovery/selection.rs) accepts a dial sequence only if some
+one-per-bucket sample explains the whole sequence, including recent-table
+priority, live-key filtering and the first preference in each table. Rust
+draws one sample for each of 2,048 four-key snapshots across both tables.
+The tests include overlapping prefixes, bucket collisions and a live peer
+outside the tables. They check that earlier requests survive, and that only
+a recent dial earns a one-use selection marker just before 30 seconds.
+The existing expiry test checks its removal at 30 seconds. Controls reject
+truncated, duplicate, live, foreign, reordered and over-capacity outputs.
+Bucket assignment and randomness quality are outside this comparison.
+
+Another 64 snapshots compare expiry and reconstruction. Recent entries
+survive exactly ten minutes, then expire. Alleged entries lack that timer.
+Reconstruction retains supplied seeds only. On 24 seed order/live-set
+combinations two successive calls append the same disconnected subsequence,
+including any duplicates supplied to the manager. The [shared transport](../../../../formal/consensus/admission/README.md#configured-requests-and-grants)
+rotates configured requests later, at local reservation time.
+
+[Zebra's loop](../../../zebra-state/src/new_network.rs) requests seed
+reconnects every pass, checks selection every 6 seconds and gossip every
+2.5 seconds, resetting each deadline from the current clock after work.
+Loop delay adds to those intervals. A response to a selected recent key can
+mark peer origin for the reported-tip median. An alleged dial does not earn
+that marker. Neither the marker nor a fresh prefix proves ownership.
+
+The Python selection check abstracts one table after bucket sampling. It does not claim
+every stored new group is sampled, a global first preference across recent and
+alleged tables, group uniqueness of both dials, or independent-source selection
+in Rust. No changes to these implementation behaviors are proposed here.
+
+### Assumptions and composition
+
+Only public internet candidates are usable in the desired model. The `public`
+flag is an explicit environment input, not a tested IP classification routine.
+Controlled source IDs and controlled group IDs are independently parameterized.
+The model uses these labels for functional eligibility; it discovers no real
+operator ownership or adversarial resource bounds.
+
+A successful recovery case requires either a configured honest seed that
+provides an independent public endpoint or eventual independent public source
+service. An honest seed's existence alone does not imply that its endpoint is
+available, delivered, selected, authenticated or independent of current groups.
+One service round abstracts all those bounded local and transport steps. After
+the environment stabilizes, the checked bound is three service rounds when an
+independent endpoint is actually served within those rounds. There may be an
+arbitrary unavailable prefix; the enumerated prefixes are zero to two rounds.
+The quiet diagnostic appears after two unsuccessful independent-evidence rounds.
+Thus diagnosis followed by such a service window composes to at most five rounds,
+conditional on the service assumption. These are reference parameters, not
+seconds, Rust deadlines, or unconditional public internet guarantees.
+
+Restart retains desired durable observations, clears live evidence and resets
+the quiet timer. The bound starts again after restart; unrestricted recurring
+restarts invalidate a wall-clock recovery bound. Permanently unavailable sources
+permit a quiet diagnostic but no recovery conclusion. A quiet diagnostic is not
+proof of malicious isolation: normal outages have the same observable outcome.
+
+Negative controls disable the detector, stop querying once records exist,
+discard durable records on restart, and withhold source availability. The suite
+asserts that the corresponding desired conclusions are absent. Private candidates
+also fail the independent public evidence condition. None is a vulnerability
+reproduction or a trace against an implementation.
+
+The separate composition check accepts only an ordered request, admission,
+transport acceptance, authentication and verified delivery for one attempt.
+It rejects every truncated prefix, missing event and mixed attempt. With
+one failed prefix and a successful retry, each stage taking at most its
+given gap including retry waits, twice the sum of gaps suffices. This
+arithmetic assumes bounded success and says nothing about STP internals.
+
+The single-identity reputation check varies five observations and lifetimes
+of one through three turns. Transient availability costs decay or reset.
+Only independent evidence starts a durable penalty, which expires according
+to elapsed turns even through restart. Attribution, durable storage, bounded
+record replacement, scoring and operational recovery budgets remain open.
+
+[The record model](discovery/policy_model.py) bounds observations by
+(identity, source), including provenance in the storage budget. Its
+100,842 five-event histories vary capacity, expiry, refresh, restart and
+ineligible observations. Restart preserves absolute expiry. Controls disable
+expiry, capacity, source retention or clock retention. Admission is an input.
+Full stores decline new observations in this experiment. Replacement and
+the policy for selecting sources remain open. These durable records are a
+policy experiment separate from Zebra's in-memory ten-minute table.
+
+### Diagnostic cooldown
+
+The separate `Monitor` experiment observes fresh independently verified
+responses each interval. After a quiet threshold it requests extra discovery
+at most once per spacing interval while quiet. Ordinary discovery continues.
+It leaves elevated mode after consecutive confirmations even if the chain
+tip has not moved. A quiet signal changes neither voting nor peer penalties.
+The checker compares 3,072 eight-interval histories against suffix conditions,
+including continuous outages and a control that bypasses cooldown. No Rust
+detector, numeric policy or authentication guarantee follows from this model.
+
+For the general [conditional composition proof](../../../../formal/consensus/admission/Recovery.lean),
+an available source alone supplies no admission, accepted dial or verified
+message. The monitor consumes evidence after verification. It cannot
+establish its own input premise.

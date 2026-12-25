@@ -21,11 +21,12 @@ impl Control {
     }
 }
 
-/// A single configured seed, a virtual clock and two independent consumer snapshots.
+/// One observed seed, a virtual clock and two independent consumer snapshots.
 pub struct SeedSimulation {
     hub: Hub,
     _pump: Pump,
     seed: STPAddress,
+    bft_seeds: Vec<STPAddress>,
     origin: Instant,
     now: Instant,
     dial_at: u64,
@@ -68,6 +69,7 @@ impl SeedSimulation {
         Self {
             hub,
             _pump: pump,
+            bft_seeds: vec![seed.clone()],
             seed,
             origin,
             now: origin,
@@ -75,6 +77,26 @@ impl SeedSimulation {
             snapshots: Default::default(),
             generation: 0,
         }
+    }
+
+    /// Set the synthetic capacity and configured keys before servicing either consumer.
+    pub fn configure_dials(&mut self, seeds: Vec<STPAddress>, pending: usize, outbound: usize) {
+        let handle = &mut self.hub.handle;
+        assert!(handle.connecting.is_empty() && handle.peers.is_empty());
+        handle.configured = seeds.iter().map(STPAddress::connection_key).collect();
+        handle.limits.max_pending_connects = pending;
+        handle.limits.max_outbound_connections = outbound;
+        self.bft_seeds = seeds;
+    }
+
+    /// Local reservations include commands already handed to the simulated endpoint.
+    pub fn reservations(&self) -> HashSet<ConnectionKey> {
+        self.hub.handle.connecting.keys().copied().collect()
+    }
+
+    /// FIFO commands still awaiting endpoint acceptance.
+    pub fn queued(&self) -> Vec<STPAddress> {
+        self.hub.handle.pending_connects.iter().cloned().collect()
     }
 
     pub fn advance_to(&mut self, seconds: u64) {
@@ -147,7 +169,7 @@ impl SeedSimulation {
         };
         if consumer == Consumer::Bft {
             crate::engine::runtime::request_missing_seeds(
-                std::slice::from_ref(&self.seed),
+                &self.bft_seeds,
                 &mut push,
                 &mut self.dial_at,
                 (self.now - self.origin).as_millis().try_into().unwrap(),

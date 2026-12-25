@@ -2,11 +2,15 @@
 use std::net::{Ipv6Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use peer_networking::{PeerManager, CRYPTO_MAGIC};
-use tenderlink::stp::{new_keypair_from_connect_magic1, STPAddress};
+use peer_networking::{CRYPTO_MAGIC, PeerManager};
+use tenderlink::stp::{STPAddress, new_keypair_from_connect_magic1};
 use tenderlink::transport::{Consumer, NetworkThreadPush, SharedTransport, TransportLimits};
 
 fn node() -> (SharedTransport, STPAddress) {
+    with_limits(TransportLimits::default())
+}
+
+fn with_limits(limits: TransportLimits) -> (SharedTransport, STPAddress) {
     let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
     // Only Linux binds loopback alone: elsewhere the port has to be free on every address.
     let port = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
@@ -20,7 +24,7 @@ fn node() -> (SharedTransport, STPAddress) {
         port,
         None,
         (1_000_000, 512 * 1024, 32 << 20),
-        TransportLimits::default(),
+        limits,
         Ipv6Addr::LOCALHOST.into(),
     );
     (transport, address)
@@ -83,7 +87,7 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                continue
+                continue;
             }
             Err(e) => panic!("seed receive failed: {e}"),
         };
@@ -175,4 +179,77 @@ fn production_observers_follow_seed_selection_and_shared_transport() {
             "End",
         ]
     );
+}
+
+/// Observe a real first handshake, then a session and a decoded base HELLO
+/// from the second seed. No simulated endpoint or synthetic terminal events.
+#[test]
+#[ignore = "IPv6 loopback, waits for a real silent handshake timeout"]
+fn single_place_reaches_second_seed_after_silent_first() {
+    use peer_networking::{PACKET_TYPE_HELLO, PROTOCOL_VERSION, PeerProtocol};
+    let (client, local) = with_limits(TransportLimits {
+        max_pending_connects: 1,
+        max_outbound_connections: 1,
+        ..Default::default()
+    });
+    let sink = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+    sink.connect((local.ip, local.port)).unwrap();
+    sink.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+    let silent = STPAddress::from(Ipv6Addr::LOCALHOST, sink.local_addr().unwrap().port(), &key);
+    let (server, responsive) = node();
+    let seeds = vec![silent, responsive.clone()];
+    client.set_configured_seed_order(seeds.iter().map(STPAddress::connection_key));
+    let mut base = client.attach(Consumer::Base);
+    let mut remote = server.attach(Consumer::Base);
+    let manager = PeerManager::new(local.clone(), seeds, 0);
+    let mut sender = PeerManager::new(responsive.clone(), Vec::new(), 0);
+    let start = Instant::now();
+    let mut first = NetworkThreadPush::default();
+    manager.reconnect_seeds(&[], &mut first.initiate_connections);
+    assert_eq!(first.initiate_connections.len(), 2);
+    assert!(base.service(first).unwrap().current_connections.is_empty());
+    let mut packet = [0; 2048];
+    let size = sink
+        .recv(&mut packet)
+        .expect("first seed must receive a handshake");
+    assert!(packet[..size].starts_with(&CRYPTO_MAGIC.to_le_bytes()[..6]));
+
+    let mut client_live = Vec::new();
+    let mut server_live: Vec<(STPAddress, [u8; 64])> = Vec::new();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "second seed HELLO missing"
+        );
+        let mut push = NetworkThreadPush::default();
+        manager.reconnect_seeds(&client_live, &mut push.initiate_connections);
+        push.wanted_connections = client_live;
+        let result = base.service(push).unwrap();
+        client_live = result.current_connections;
+        assert!(client_live.len() <= 1);
+        if let Some((peer, bytes)) = result.received_unreliable_messages.into_iter().next() {
+            assert_eq!(peer, responsive.connection_key());
+            assert_eq!(client_live.len(), 1);
+            assert_eq!(client_live[0].0.connection_key(), peer);
+            assert_eq!(bytes.first(), Some(&PACKET_TYPE_HELLO));
+            let mut protocol = PeerProtocol::default();
+            let (version, _) = protocol.receive_hello(&bytes[1..]).expect("complete HELLO");
+            assert_eq!(version, PROTOCOL_VERSION);
+            return;
+        }
+        let mut reply = NetworkThreadPush::default();
+        sender.queue_hellos(
+            server_live.iter().map(|(a, h)| (a.connection_key(), *h)),
+            &mut reply.send_unreliable,
+        );
+        reply.wanted_connections = server_live;
+        server_live = remote.service(reply).unwrap().current_connections;
+        assert!(
+            server_live
+                .iter()
+                .all(|(a, _)| a.connection_key() == local.connection_key())
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

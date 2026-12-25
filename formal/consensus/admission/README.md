@@ -37,6 +37,42 @@ or time between receive turns. A record can be rejected or evicted before the
 modeled service interval; a processed record can fail validation or have no
 current semantic use. These are separate obligations.
 
+### Recurring opportunities before scheduling
+
+[AdmissionWindows.tla](AdmissionWindows.tla) weakens the original admission
+experiment's always-visible premise. Two authenticated sources offer status
+every poll. Each must pass the upstream ring at least once in every G polls.
+One inbox place is available per poll and drains before the next. The policy
+under study remembers whose turn it is. If that peer is absent, other work
+may use the place without consuming the absent peer's turn.
+
+TLC checks admission of each source within every 2G polls for G = 2 and 3.
+The claim owner must appear within G polls, then its successor within another
+G. For G = 2 a three-poll limit fails. Other controls advance every poll,
+always prefer the first source, or remove the ring premise. Each loses the
+bound. Recurring visibility and a rotating priority can miss one another
+when their timing is independent. This experiment assumes two fixed
+contenders and actual polls. It supplies no STP premise or production policy.
+Run `python3 -B formal/consensus/admission/check_policy.py` with TLC on PATH.
+
+### Conditional bound for arbitrary peer counts
+
+[Rotation.lean](Rotation.lean) proves `peerService` for a stable ring of n
+peers. A retained record at one-based FIFO rank r reaches rank zero within
+2nr pops. While the target waits, skipping its peer decreases cyclic distance.
+Choosing the peer decreases its remaining class turns. This assumes unchanged
+rank and preference on other peers' turns, preference for the opposite class
+after a pop, and no overtaking, eviction or session replacement. A pop may
+reject the packet. Processing success and elapsed time require other premises.
+
+`retained_status_reaches_runtime_within_peer_class_bound` calls the real
+receive loop for 768 schedules over two to four peers and ranks one to four.
+It varies the cursor, initial preference and subsets carrying bulk work.
+The status must update the target member's sequence. Invalid bulk occupies
+turns. The checker observes one pop per call and requires equality in 12
+fully busy boundary schedules. Membership is supplied by the fixture here.
+The HELLO check below covers identity separately.
+
 ### Checked Rust selection projection
 
 Run `python3 -B formal/consensus/admission/selection_projection.py` from the
@@ -176,3 +212,250 @@ versus evidence of misconduct remain outside these capacity schedules.
 Run `python3 -B formal/consensus/admission/check.py` from the repository root
 with TLC and `rustc` available; it runs both the models and the guarded Rust
 selection fixture.
+
+## Public connection slots (#342)
+
+Run `cargo test --locked --lib transport::eclipse_tests::slot_` in Tenderlink.
+`slots.rs` defines a finite relation over ordered seats. Protection counts
+better-ranked incumbents. Replacement requires absence of a dominating
+competitor. The test adapter supplies public IPv4 /16 and IPv6 /32 groups
+and compares the protected set, acceptance and exact closing keys against
+production. Private addresses and group exemptions remain outside scope.
+
+The 6,912 full-table cases vary three roles per incumbent, eligibility masks,
+operator membership, direction and arrival kind on one three-seat layout.
+128 further cases vary pending classification and limits with one same-group
+pending dial and no live outbound peers. Another 240 compare one live
+outbound seat and one pending dial in a different group. Separate repeated handshakes check
+stale proof rejection, retained admission age, renewed address grace and
+sticky close intent. These are synthetic transitions from constructed
+snapshots, including states that may be unreachable. No network delivery,
+equal-time tie coverage or general refinement proof follows.
+
+Defaults are 64 inbound, 32 outbound and 256 pending. In each direction
+configured peers and the top ceil(slots/2) proved finalizers are protected
+from make_room, current before next, then oldest and lowest key. Reconnecting
+peers occupy slots but cannot be victims. Ordinary inbound arrivals at
+ceil(slots/8) exposed peers in their prefix need a local replacement even
+with total space. Otherwise a full table ranks lower tiers then larger
+groups first. Ordinary arrivals cannot skip a winning rank in grace. Known
+arrivals can. Among eligible ties the newest, then greatest key goes.
+Grace lasts 20 seconds from admission or, for advertised finalizer addresses,
+from connection. A new handshake clears proof without resetting admission.
+
+Outbound group checks happen at initiation. Advertised finalizers use a
+separate share under the common pending cap. A configured ordinary dial
+bypasses the prefix check but still needs total space. Protection from
+eviction reserves neither a pending dial nor an outbound seat for a seed.
+
+## Conditional service experiments
+
+ServicePipeline separates admission, peer/class selection and completion.
+TLC checks both target classes under continuous eligibility with admission
+by tick two and one or two work ticks per selection. A second-in-class
+record needs at most eight selections, hence 18 ticks including admission.
+This means at most 18G elapsed only with a supplied maximum gap G including
+work and initial delay. Controls remove admission or progress, conflate
+selection with completion or demand completion one tick earlier. A full
+upstream ring can exclude a peer before any scheduler turn. Current-roster
+status priority in transport and runtime only covers specific inbox pressure.
+
+The [network ZIP](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
+requires periodic identical round messages and proposals, and decision
+resends until peer decision or height change. Request-driven delivery in
+[Tenderlink](../../../tenderlink/PROOF.md) needs useful pairwise service
+within the relevant window. Neither bounded local turns nor a single
+successful reconnect establishes those retransmissions or that premise.
+
+These are desired policy experiments. They do not establish actual STP behavior,
+implemented seed reservations, handshake completion, identity authentication,
+message delivery, or evidence processing.
+
+`SeedLifecycle.tla` keeps a configured desired key separate from its actual
+opaque Absent/Pending/Connected observation. A failed attempt and one later
+session loss retain the desired key. Weakly fair local retry assumes capacity
+and a local attempt opportunity; strongly fair connection separately assumes
+an honest reachable remote eventually succeeds among repeated pending attempts.
+The latter is an environmental premise, not a consequence of retry fairness.
+There is no finite retry, connection, or wall-clock bound. `Fair` checks eventual
+connection and reconnection after the modeled loss. `NoRetry` permits infinite
+absence, while `Unreachable` permits an infinite failed-attempt cycle. A pending
+key represents one attempt; it does not refine STP's internal attempt machinery.
+
+`SeedRecallService.tla` supplies the class floor missing from the earlier
+`SeedPressure` schedule. At each independent synthetic Pending/Outbound stage,
+four units contain three ordinary units and one finalizer unit. The seed needs
+two units, initially borrowed by ordinary records. Two one-unit recalls preserve
+one ordinary and one finalizer unit, then one admission advances the seed;
+the two stages therefore need six completed opportunities. The next two turns
+process a retained record of each class, in either order. `Fair` checks both
+class floors throughout, seed placement by six turns, and both services by
+eight. `NoRecall` refutes the seed bound, and `NoFloor` removes a finalizer unit
+and immediately refutes its floor. Processing is a synthetic service mark;
+there are no concurrent arrivals, record removal/replenishment, real byte
+sizes, or dispatcher refinement. These bounds hold in completed decisions,
+not in elapsed time, and do not establish ordinary/finalizer service under
+continuing pressure.
+
+Existing `SeedCapacity` covers reserved versus borrowed capacity and explicit
+recall; `SeedPressure` covers variable-size whole-tail recall and the ordinary
+floor; `SeedRotation` covers fair two-key selection, the opportunity cost of
+failure, and retention of another connected key. Rotation is separate from
+reachability: selecting every key cannot establish successful connection.
+
+Run `python3 -B formal/consensus/admission/check_policy.py` with `tlc` on PATH.
+
+## Conditional recovery proof
+
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Recovery.lean`
+from the repository root. The proof uses Lean Std. It is independent of TLC
+and supplies no Rust refinement.
+
+In [Recovery.lean](Recovery.lean), each stage must supply an event for the
+same candidate and attempt within its own gap, on a common clock after
+stabilization. Bind authenticated and later events to the resulting session.
+Use an honest configured seed at bootstrap or an eventual independent honest
+offer after loss. The offer must actually occur. The local policy still owes
+a request, capacity, ingress and scheduling. Transport acceptance, successful
+authentication, completed work and verification are separate premises.
+
+* `useful` proves the sum of eight gaps from such an offer to verified work.
+  Converting turns to time requires a bound on gaps between turns.
+* `afterRetries` adds at most n times the per-round cost when a finite
+  sequence of n bounded waits leads to an eligible offer. Include failure
+  detection, cleanup and cooldown in that cost. The lemma assumes the chain.
+* `eventual` requires no deadline on the offer. Countermodels cover empty
+  ingress, a different session, and arbitrarily late independent supply.
+
+These are general implications. A link can fail before service, queues can
+stay full and discovery can be unavailable. The 90-second fresh-handshake
+rule supplies none of the downstream premises. The six-decision schedule
+and 18-tick example cannot be substituted without matching clocks, workload
+and identities. Useful pairwise delivery remains stronger than one recovery.
+
+### Current-roster status correspondence
+
+`status_admission.rs` gives an independent finite eligibility relation for a
+well-formed status after session identification: the sender is a current
+member, its sequence exceeds any previous sequence, and any request token is
+at most that sequence. The runtime sibling test
+`status_admission_correspondence.rs` executes real HELLO and status receive
+handling for 144 combinations, including next-roster-only identities. It checks
+processed/rejected metrics, retained sequence and height, and drained receive
+accounting. Capacity and completed service are premises; this does not assert
+admission under queue pressure or a wall-clock service bound.
+
+Run from `tenderlink`:
+`CARGO_PROFILE_TEST_DEBUG=0 cargo test --offline --locked --lib status_admission_correspondence`.
+
+### Configured requests and grants
+
+Run `cargo test --locked -p peer-networking --features seed-simulation --test seed_scenarios configured_requests_through_shared_admission`
+from Zebra. The [dial model](../../../zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs)
+predicts three observations per service call. Compare the reservation set,
+waiting FIFO and ordered commands with the real shared hub and a simulated
+command endpoint. All keys are in distinct public groups. There are no live
+peers, allow-list restrictions, kills or advertised finalizers in this slice.
+
+The test varies pending and outbound limits from one to three, consumer
+order, seed order, earlier ordinary requests, terminal failures, blocked
+handoff and service at 59 versus 60 seconds. Across 576 seven-call schedules,
+80 have just one effective place, no earlier ordinary request and no injected
+failure. Prior to rotation, all 80 repeatedly reserved the first key. With
+[shared rotation](../../../tenderlink/src/transport/seed_rotation.rs) they
+alternate. The simulation cannot observe packets or remote authentication.
+
+The shared handle permutes configured positions after both hub filters.
+First occurrence fixes a key's ring position. Only a new local reservation
+advances the cursor, including one awaiting command acceptance. A duplicate,
+a refusal or a terminal failure does not move it. Configuration replacement
+or process restart resets the cursor. Ordinary requests keep their positions.
+A separate check compares all 15,624 request lists of length zero to five
+over four configured keys and one ordinary key across all four cursors.
+No extra capacity is reserved and no existing connection is displaced.
+
+[Rotation.lean](Rotation.lean) proves the abstract scan rule. Given a
+stable ring of n distinct keys and actual grants, choosing the nearest
+eligible position and advancing past it serves each continuously eligible
+target within n grants. The proof includes fixed-priority and intermittent
+eligibility countermodels. Eligibility includes being requested and passing
+the local filters and capacity checks at the grant. No time bound follows
+from rotation alone.
+
+The separate `deadline` theorem uses b batches of c grants covering n keys
+(b × c ≥ n). The first c grants must arrive within one period of loss or a
+fresh packet. Each subsequent grant must arrive within one period of the
+grant c places earlier. The target must remain eligible until selected.
+With an independent bound on fresh packet dispatch after selection, the
+sufficient deadline is b × period + dispatch. Include any old reservation
+and wait for a pass in the first period. Count only grants where the scan
+premises apply. With one place and two 60-second turns, 120 seconds already
+exceeds 90 seconds. A local timeout is neither a grant guarantee nor a wire
+observation. The Rust checks are bounded comparisons, not a refinement proof.
+
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Rotation.lean`
+from the repository root.
+
+### Whole-message admission
+
+Run the Tenderlink library tests filtered by `inbox_status_priority` and
+`status_admission_correspondence`. [Inbox](inbox.rs) predicts the full
+transport BFT inbox after a third record with a one-message peer limit.
+10,368 cases vary tiers, stale sessions, structure, repeated keys, count
+and bytes. Both possible victims, append and rejection must occur.
+
+[Runtime carry](receive_room.rs) independently recomputes hypothetical
+post-state occupancy from two peers' FIFO contents. 184,320 cases compare
+retained lengths, queue accounting and the donor cursor for append, rejection,
+cross-class reclaim from either peer and same-class status priority.
+A single tail must suffice. Reservations constrain the pressured resources.
+Transport protects matching next-roster messages from status displacement.
+Runtime uses current membership. These are different predicates.
+
+The fixtures call individual admission functions directly with synthetic
+record sizes, including sizes too small for wire decoding. The separate
+HELLO/status test covers well-formed records. None of these experiments
+establishes a waiting-time bound during continuous overload.
+
+### Conditional risk
+
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/RecoveryRisk.lean`.
+For a finite population of weighted histories, assume the conditional
+chance of no useful independent delivery in each window after all prior
+misses is at most q/d with positive d. Then n consecutive misses have
+probability at most (q/d)^n. The proof permits overlapping source-control,
+group-control and residual service events using a union bound. It requires
+bounds on their conditional probability mass. Counts of keys, groups or
+sources alone supply no such bounds. A common outage can make successive
+misses perfectly correlated. The counterexample checks that marginal rates
+alone do not multiply. This provides no numerical estimate for the node.
+
+### Shared pending and outbound capacity
+
+For a configured key **without** a finalizer address, each grant consumes
+one pending place and one outbound place. Pending advertised finalizers
+count only against the first limit for this test. Live outbound finalizers
+count against the second. The two-independent-stage experiments above
+explore alternatives. [Capacity.lean](Capacity.lean) models this joint
+accounting directly. Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/Capacity.lean`.
+
+For k distinct eligible requests, retain all fixed commitments including
+ordinary and finalizer floors. Each limit must cover its own fixed usage
+plus k. When both do, the minimum number of confirmed releases is the
+larger of the two deficits with k added, floored at zero. Release borrowed
+pending ordinary dials first because each frees both resources. Lean proves
+feasibility, minimal total release and minimal live closures. A borrowed
+dial becoming live cannot increase this deficit. If each completed recall
+reduces it and intervening churn does not undo the reduction, capacity
+becomes available within the initial deficit in completed recalls. A refill
+can invalidate that premise. Keeping slots alone gives no class service.
+
+Run the Tenderlink library test `configured_capacity_after_confirmed_release`.
+It compares 3,120 grant decisions to enumeration of possible release sets.
+It retains a live ordinary peer, a current finalizer and an ordinary pending
+dial, varies both limits and optionally includes a pending finalizer.
+It injects terminal events, then calls the production admission path.
+It does not test a production recall scheduler. A local cancellation request
+or local timeout supplies no evidence about STP's internal resource usage.
+To apply the timing theorem, separately bound recall latency, prevent
+refill from reclaiming the places and establish recurring grants.

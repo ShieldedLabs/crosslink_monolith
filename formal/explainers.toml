@@ -923,14 +923,20 @@ Eventual fairness says a continuously eligible job gets a turn. Bounded fairness
 also says how long it may wait, measured in admissions or time. Look for a peer,
 source, validator request or sync job that remains ready while others keep winning.
 A bound on turns becomes a clock bound only when each turn has a time bound.
-The Tenderlink runtime's saturation test shows peer and control/body turns
-alternating under a fixed two-peer backlog and one processing turn per tick;
-timers keep advancing. But a useful packet cannot be served if it is dropped
-before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
+With four stable peers, the third retained status in its class needs at
+most 24 FIFO pops. Each peer gets a turn within four pops and a waiting
+class gets at least every second turn of its peer. Lean proves this bound
+for arbitrary positive peer counts and ranks. Rust reaches the boundary
+in small schedules. Cached work can use up a tick without a single pop.
+A useful packet can also be dropped before queueing. A tiny-budget Rust schedule repeatedly offers a busy peer's
 plausible status first, filling the queue before another peer's status arrives.
 The TLA model confirms an infinite starvation schedule despite fair processing;
-its successful case explicitly assumes admission on every modeled honest offer. At
-default limits, one busy peer cannot fill the entire queue, but eight separate
+its successful case explicitly assumes admission on every modeled honest offer.
+A separate two-peer model lets either source miss a poll. If the absent
+peer keeps its turn while the other borrows the place, visibility every
+two polls gives admission within four. Rotating on every poll can miss
+a peer each time it appears. This alternative is unimplemented.
+At default limits, one busy peer cannot fill the entire queue, but eight separate
 unauthenticated sessions can. A regression first demonstrated that pressure;
 the transport and runtime inboxes now admit one status from a current-roster finalizer
 by reclaiming an unauthenticated control tail when the finalizer has no queued message. This
@@ -969,7 +975,7 @@ def accept_event(live, event):
 [NET-R001]
 next = "NET-R002"
 explanation = """
-Issue #342 asks what happens when one source monopolizes requests.
+Issue #342 concerns connection slots. Service can also fail after admission.
 One peer advertises useful evidence but never answers. A second peer has it.
 After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
@@ -1011,8 +1017,31 @@ At startup, try a reachable honest configured seed. Keep discovering peers durin
 normal operation and increase discovery when the peer set shrinks or becomes less
 diverse. After a disconnect, even an independent source that finds a reachable
 honest peer needs a free pending slot and a free outbound slot. Reserve both for
-several distinct seeds, rotate among them and retain room to try new peers without
-evicting healthy ones.
+several distinct seeds and rotate among them. A responsive ordinary peer may
+give back a borrowed slot for a seed or a more diverse peer within a bounded
+time. Preserve minimum ordinary and finalizer service during recall.
+
+Today the transport can protect an existing configured connection while
+refusing a new configured dial at the pending limit. Public prefix shares
+apply to exposed slots. A finalizer address can get fresh handshake grace,
+but only a matching session proof counts toward roster protection. The
+bounded comparisons observe local decisions, not authenticated delivery.
+
+Zebra asks for disconnected seeds in configuration order each pass. Both
+consumers share a cursor. If A gets the only place, B has the next turn
+when both are eligible again. A full queue or duplicate request cannot
+spend B's turn. With two 60-second turns the wait can exceed 90 seconds.
+Rotation supplies neither the place nor a fresh packet deadline.
+
+An ordinary pending dial already uses outbound room. If the node needs
+one more place in each budget, releasing one borrowed pending dial can
+satisfy both needs. Closing a live ordinary peer alone would still leave
+the pending budget full. This calculation assumes confirmed release and
+preserved class minimums. Automatic recall remains a policy proposal.
+Zebra’s additional selection gives recent addresses first use of two requests.
+A live key can consume a bucket draw without producing a dial. A recent
+selection can mark the responding peer as selected for tip reporting.
+Unconfirmed gossip alone earns no such marker.
 
 Record where peers came from and keep a bounded set of successful identities and
 addresses across restarts. Authenticate them again and expire stale entries.
@@ -1029,8 +1058,11 @@ what the relay or author could and should have checked.
 When isolation is suspected, increase discovery and dialing within bounded
 steps and cooldowns. Preserve useful connections and consensus checks. A
 genuine chain stall can leave the tip old even after connectivity recovers.
-These are design decisions. Conditional recovery and the likelihood of
-eclipse still need separate verification.
+If every stage meets its time bound for the same attempt, those bounds
+add from the honest offer to verified delivery. An independent source may
+appear arbitrarily late. No uniform deadline starts at the original loss
+without a separate bound on that wait. Eclipse probabilities also require
+a model of correlated failures and ownership.
 
 The existing node protects connections to prospective finalizers. Its roster
 depends on both the best PoW tip and the prospective BFT height: a slashfork can

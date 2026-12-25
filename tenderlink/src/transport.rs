@@ -65,6 +65,7 @@ use shielded_transport_pigeon::stp::{
 
 #[cfg(feature = "bench")]
 pub(crate) mod protocol;
+mod seed_rotation;
 
 /// Advisory send capacity for one connected peer and channel.
 ///
@@ -465,7 +466,7 @@ pub struct NetworkThreadHandle {
     peers: HashMap<ConnectionKey, PeerState>,
     connecting: HashMap<ConnectionKey, Instant>,
     /// Peers the operator configured: outside the group shares, and never evicted.
-    configured: HashSet<ConnectionKey>,
+    configured: seed_rotation::ConfiguredPeers,
     /// Where finalizers last proved their keys. Dials to them have their own share of the
     /// outbound slots.
     finalizer_addresses: HashMap<ConnectionKey, PeerTier>,
@@ -709,7 +710,16 @@ impl SharedTransport {
 
     /// Exempt the operator's own `keys` from the address group shares and from eviction.
     pub fn set_configured_peers(&self, keys: HashSet<ConnectionKey>) {
-        lock(&self.0).handle.configured = keys;
+        let mut ordered: Vec<_> = keys.into_iter().collect();
+        ordered.sort_unstable();
+        self.set_configured_seed_order(ordered);
+    }
+
+    /// Preserve the first occurrence of each configured key. Base and BFT
+    /// share one cursor. Replacing the configuration restarts the rotation.
+    pub fn set_configured_seed_order(&self, keys: impl IntoIterator<Item = ConnectionKey>) {
+        let configured = keys.into_iter().collect();
+        lock(&self.0).handle.configured = configured;
     }
 
     /// Attach `consumer`. Attaching it again replaces the earlier handle, which from then on
@@ -1075,7 +1085,7 @@ impl NetworkThreadHandle {
             limits,
             peers: HashMap::new(),
             connecting: HashMap::new(),
-            configured: HashSet::new(),
+            configured: Default::default(),
             finalizer_addresses: HashMap::new(),
             pending_connects: VecDeque::new(),
             stats: TransportStats::default(),
@@ -1225,7 +1235,7 @@ impl NetworkThreadHandle {
         let connecting = &self.connecting;
         self.pending_connects
             .retain(|a| connecting.contains_key(&a.connection_key()));
-        for address in push.initiate_connections {
+        for address in self.configured.order(push.initiate_connections) {
             self.initiate(address, now);
         }
         self.flush_controls();
@@ -1534,6 +1544,9 @@ impl NetworkThreadHandle {
             }
         }
         self.connecting.insert(peer, now);
+        // One turn per reservation, even if the control ring is full.
+        // Coalesced or refused requests above never move the cursor.
+        self.configured.granted(&peer);
         self.pending_connects.push_back(address);
         if let Some(trace) = &self.seed_trace {
             trace.queued(self.pending_connects.back().unwrap());

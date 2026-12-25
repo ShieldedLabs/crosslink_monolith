@@ -134,7 +134,9 @@ pub struct Config {
     pub network_identity_seed_string: Option<String>,
     /// UDP port this node listens on for the crosslink peer protocol.
     pub network_local_port: u16,
-    /// Addresses of peers to connect to on startup.
+    /// Addresses of peers to connect to on startup. Both protocols share a
+    /// rotation in first-listed order among distinct configured connection
+    /// keys. Each new local dial reservation advances the rotation.
     pub network_initial_peers: Vec<String>,
     /// Dial only `network_initial_peers`, for both protocols: addresses learned from peers, and
     /// hole-punch requests, are not dialled. Peers may still dial us. For fixed test topologies,
