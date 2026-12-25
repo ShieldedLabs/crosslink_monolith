@@ -28,9 +28,11 @@ python3 -B formal/tools/verify.py --property P-026 --strict
 python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
-For manual capture, set `SIGNING_TRACE` to a fresh path. Replay a complete `Signing 3`
-capture containing all 105 cases with
-`python3 -B formal/consensus/signing/check.py --replay PATH`.
+For manual capture, set `SIGNING_TRACE` and `SIGNING_WITNESS_TRACE` to fresh paths.
+Replay all 105 cases with
+`python3 -B formal/consensus/signing/check.py --replay TRACE --witness MANIFEST`.
+The separate manifest checks completeness even if a checkpoint probe and its adjacent
+witness both disappear from the trace.
 The tests use one signing key, a fixed roster and simulated atomic storage. Physical disk
 failures, torn writes, rollback, key replacement and network delivery are outside their scope.
 P-059 and P-065 remain open obligations. P-109 tracks the stronger correspondence between

@@ -2,12 +2,110 @@
 use super::*;
 use durable::{DurableStore, Limits};
 use network_trace::signing::record;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    io::Write,
+    rc::Rc,
+};
 
 const LIMITS: Limits = Limits {
     max_members: 4,
     max_body: 1024,
 };
+
+thread_local! {
+    // The test runs each case on this thread. Keep the independent witness
+    // even when the production recorder is disabled or drops a write.
+    static MANIFEST: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn witness(row: impl FnOnce() -> String) {
+    MANIFEST.with_borrow_mut(|capture| {
+        if let Some(capture) = capture {
+            let text = row();
+            capture.push_str(&text);
+            capture.push('\n');
+            record(|| text);
+        } else {
+            record(row);
+        }
+    });
+}
+
+fn value(id: Option<Id>) -> String {
+    id.map_or_else(|| "-".into(), hex::encode)
+}
+
+fn phase(kind: VoteKind) -> Option<char> {
+    match kind {
+        VoteKind::Enter => None,
+        VoteKind::Prevote => Some('V'),
+        VoteKind::Precommit => Some('C'),
+    }
+}
+
+fn vote_identity(vote: VoteContent) -> String {
+    let phase = phase(vote.kind).expect("vote has a signing observation");
+    format!(
+        "{}:{}:{phase}:{}:{}",
+        vote.height,
+        vote.round,
+        vote.signer,
+        value(vote.id),
+    )
+}
+
+fn signature_identity(vote: &Vote) -> String {
+    format!(
+        "{}:{}",
+        vote_identity(vote.content),
+        blake3::hash(vote.signature.as_bytes()),
+    )
+}
+
+/// The witness reads the installed bytes and uses no production observation
+/// helpers. A change to the probe's field selection cannot change this row.
+fn checkpoint_witness(label: &str, image: &impl Storage) {
+    let descriptor = image.descriptor().expect("writing a descriptor");
+    witness(|| {
+        let lock = descriptor
+            .locked_round
+            .map_or_else(|| "-".into(), |n| n.to_string());
+        let phases = [VoteKind::Prevote, VoteKind::Precommit];
+        let intents = phases
+            .iter()
+            .filter_map(|k| descriptor.intents[k.index()])
+            .map(vote_identity);
+        let own = phases
+            .iter()
+            .filter_map(|k| image.own(*k))
+            .filter(|v| {
+                (v.content.height, v.content.round) == (descriptor.height, descriptor.round)
+            })
+            .map(signature_identity);
+        fn tokens(values: impl Iterator<Item = String>) -> String {
+            let text = values.collect::<Vec<_>>().join(",");
+            if text.is_empty() { "-".into() } else { text }
+        }
+        format!(
+            "{label} {} {} {} {lock}:{} {} {}",
+            hex::encode(descriptor.config),
+            descriptor.height,
+            descriptor.round,
+            value(descriptor.locked_id),
+            tokens(intents),
+            tokens(own),
+        )
+    });
+}
+
+fn run_signer<T>(kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T> {
+    let signed = sign()?;
+    if let Some(phase) = kind.and_then(phase) {
+        witness(|| format!("SignerReturned {phase}"));
+    }
+    Ok(signed)
+}
 
 #[derive(Clone, Copy)]
 enum FailAt {
@@ -55,9 +153,9 @@ impl AtomicBlockStore for Disk {
                 // The engine gets the same error in either case.
                 if self.apply_on_error {
                     self.bytes = Some(next.to_vec());
-                    observe::signing_image("Applied", &image);
+                    checkpoint_witness("Applied", &image);
                 } else {
-                    record(|| "Retained".into());
+                    witness(|| "Retained".into());
                 }
                 self.failed.set(true);
                 self.fail_write = None;
@@ -65,7 +163,7 @@ impl AtomicBlockStore for Disk {
             }
         }
         self.bytes = Some(next.to_vec());
-        observe::signing_image("Installed", &image);
+        checkpoint_witness("Installed", &image);
         Ok(())
     }
 }
@@ -97,7 +195,7 @@ impl Sink for Interrupt {
     ) -> Result<T> {
         assert!(!self.failed.get(), "signer requested after a write error");
         if kind != Some(self.phase) {
-            return sign();
+            return run_signer(kind, sign);
         }
         assert_ne!(
             self.cut,
@@ -105,7 +203,7 @@ impl Sink for Interrupt {
             "signer reached before durable authorization"
         );
         if self.cut != Cut::BeforeSign {
-            let vote = sign()?;
+            let vote = run_signer(kind, sign)?;
             self.calls.set(self.calls.get() + 1);
             if self.cut != Cut::AfterSign {
                 return Ok(vote);
@@ -118,7 +216,9 @@ impl Sink for Interrupt {
     fn send(&mut self, _: Target, f: Frame<'_>) {
         assert!(!self.failed.get(), "sent a frame after a write error");
         if let Some(v) = f.outer {
-            observe::signed_vote("Handoff", v);
+            if phase(v.content.kind).is_some() {
+                witness(|| format!("Handoff {}", signature_identity(v)));
+            }
             if v.content.kind == self.phase {
                 self.sent.push(v.clone());
             }
@@ -132,7 +232,7 @@ impl Sink for Interrupt {
 fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) {
     let c = config(weights);
     let pair = c.quorum(weights[0]);
-    record(|| {
+    witness(|| {
         if pair {
             return format!("Pair {mode:?}");
         }
@@ -223,9 +323,9 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
             engine.receive(ordinary(Some(&v), None, &[]), None, &mut sink),
             Err(Error::Inactive)
         );
-        record(|| "Stopped".into());
+        witness(|| "Stopped".into());
     }
-    record(|| "Crash".into());
+    witness(|| "Crash".into());
     let disk = engine.into_storage().into_backend();
     assert!(disk.fail_write.is_none());
     // A new process has only the stored bytes, with no injected fault.
@@ -289,11 +389,11 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
         if published {
             assert_eq!(out.sent, [sink.sent[0].clone()]);
             // Check retransmission on the periodic grid and in a targeted reply.
-            record(|| "Periodic".into());
+            witness(|| "Periodic".into());
             recovered.elapse(c.rho, &mut out).unwrap();
             let sent = out.sent.len();
             assert!(sent > 1);
-            record(|| "Service".into());
+            witness(|| "Service".into());
             let mut peer = recovered.status().unwrap();
             peer.step = Step::Propose;
             peer.prevote_quorum = true;
@@ -309,7 +409,7 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
             assert_eq!(recovered.vote(phase, None, &mut out), Err(Error::Corrupt));
         }
     }
-    record(|| "End".into());
+    witness(|| "End".into());
 }
 
 // Use public inputs to enter rounds, including the actual jump evidence needed on recovery.
@@ -358,7 +458,7 @@ enum Advance {
 }
 
 fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
-    record(|| format!("Advance {height} {round} {outcome:?} {mode:?}"));
+    witness(|| format!("Advance {height} {round} {outcome:?} {mode:?}"));
     let c = config([1; 4]);
     let disk = Disk {
         fail_write: (outcome != Advance::Success).then_some(FailAt::Position(height, round)),
@@ -394,9 +494,9 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
         assert_eq!(result, Err(Error::Storage));
         assert!(!engine.is_active());
         assert_eq!(engine.checkpoint(), Err(Error::Inactive));
-        record(|| "Stopped".into());
+        witness(|| "Stopped".into());
     }
-    record(|| "Crash".into());
+    witness(|| "Crash".into());
     let disk = Disk {
         bytes: engine.into_storage().into_backend().bytes,
         ..Disk::default()
@@ -425,11 +525,20 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
     let v = recovered.own_current(VoteKind::Precommit).unwrap();
     assert_eq!((v.content.height.0, v.content.round), expected);
     assert!(v.verify(&c));
-    record(|| "End".into());
+    witness(|| "End".into());
 }
 
 #[test]
 fn signing_recovery_boundaries() {
+    let witness_file = std::env::var_os("SIGNING_WITNESS_TRACE").map(|path| {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("open a fresh signing witness manifest");
+        MANIFEST.with_borrow_mut(|capture| *capture = Some("SigningWitness 1\n".into()));
+        file
+    });
     let modes = [Emission::Reference, Emission::CompactLive, Emission::Guided];
     for phase in [VoteKind::Prevote, VoteKind::Precommit] {
         for nil in [false, true] {
@@ -457,5 +566,10 @@ fn signing_recovery_boundaries() {
     }
     for mode in modes {
         run(VoteKind::Prevote, true, Cut::BeforeSign, mode, [7, 1, 1, 1]);
+    }
+    if let Some(mut file) = witness_file {
+        let manifest = MANIFEST.with_borrow_mut(|capture| capture.take().unwrap());
+        file.write_all(manifest.as_bytes())
+            .expect("write signing witness manifest");
     }
 }
