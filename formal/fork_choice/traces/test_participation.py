@@ -4,7 +4,10 @@ import json
 import unittest
 
 from compare_participation_modes import compare
-from participation import DROP_TEST, PARKED_TEST, REORG_TEST, SIGNING_TEST, audit_drop, audit_reorg, contract, harness_effects, history
+from participation import (
+    DROP_TEST, PARKED_TEST, PREFIX_TEST, REORG_TEST, SIGNING_TEST,
+    audit_drop, audit_prefix, audit_reorg, contract, harness_effects, history,
+)
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
@@ -197,6 +200,63 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_prefix_audit_requires_independent_off_best_common_marker(self):
+        identity = dict(run="run", test=PREFIX_TEST, failed=False)
+        rows = [dict(event="Boot", outputs=[], stopped=False, suspended=False)]
+        instructions = []
+
+        def record(kind, message, accepted=True):
+            instructions.append(dict(identity, type="instr", index=len(instructions), kind=kind,
+                                     message=message, accepted=accepted, should_fail=False))
+
+        def commit(best, fin):
+            record("LOAD_POW", "accepted: PoW ingest ok")
+            rows.append(dict(rows[0], event="Commit", best=[best], fin=fin))
+
+        def read_cycle(best, fin, eligibility=None):
+            if eligibility:
+                record("EXPECT_POW_BLOCK_FINALITY", f"PoW block finality at hash={B}, height=None: "
+                       f"expected Some({eligibility}), actually Some({eligibility})")
+            record("EXPECT_POW_TIP", f"PoW tip: expected {best}, actually {best} @ 3")
+            actual = "None" if fin == "-" else f'Some((1, block::Hash("{fin}")))'
+            record("EXPECT_FINALIZED_TIP", f"finalized tip: expected {fin}, actually {actual}")
+            record("EXPECT_POS_CHAIN_LENGTH", "PoS chain length: expected 4, actually 4")
+
+        commit(H, "-")
+        commit(A, "-")
+        commit(A, "-")
+        for _ in range(4):
+            record("LOAD_POS", "accepted: PoS force feed ok")
+            rows.append(dict(rows[0], event="Decision", decided=True, snapshot=B, best=[A], fin="-"))
+        read_cycle(A, "-", "CantBeFinalized")
+        commit(X, H)
+        read_cycle(X, H, "CantBeFinalized")
+        commit(Y, B)
+        read_cycle(Y, B, "Finalized")
+        record("LOAD_POW", "pending: obsolete branch", accepted=False)
+        read_cycle(Y, B)
+        instructions.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(instructions)))
+
+        def timing(records):
+            return "".join(json.dumps(row) + "\n" for row in records)
+
+        parents = {H: G, A: H, B: H, X: A, Y: B}
+        audit_prefix(rows, "", timing(instructions), parents)
+        common = next(i for i, r in enumerate(instructions)
+                      if r.get("kind") == "EXPECT_FINALIZED_TIP" and f'block::Hash("{H}")' in r["message"])
+        for wrong in (A, Y):
+            changed = instructions[:common] + [dict(
+                instructions[common], message=instructions[common]["message"].replace(H, wrong),
+            )] + instructions[common + 1:]
+            changed_rows = rows[:-2] + [dict(rows[-2], fin=wrong)] + rows[-1:]
+            with self.assertRaises(ValueError):
+                audit_prefix(changed_rows, "", timing(changed), parents)
+        for incorrect in (timing(instructions).replace("pending: obsolete branch", "rejected: obsolete branch"),
+                          timing(instructions).replace("actually Some(CantBeFinalized)", "actually Some(Finalized)", 1),
+                          timing(instructions[:-1])):
+            with self.assertRaises(ValueError):
+                audit_prefix(rows, "", incorrect, parents)
+
     def test_reorg_audit_checks_live_replies_and_bracketing_state(self):
         returned = "6" * 64
         log = " P SET_PARAMS (1 Supplied, roster 4)\n"

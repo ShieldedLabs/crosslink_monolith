@@ -216,6 +216,7 @@ DROP_TEST = "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_
 PARKED_TEST = "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"
 SIGNING_TEST = "crosslink_bft_round_decides_the_nodes_proposal"
 REORG_TEST = "crosslink_reorg_below_decided_snapshot"
+PREFIX_TEST = "crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch"
 
 
 def drop_observations(timing, log):
@@ -248,6 +249,13 @@ def reorg_observations(timing, log):
     return instructions, restarts
 
 
+def prefix_observations(timing, log):
+    instructions, restarts = ordered_observations(timing, log, PREFIX_TEST)
+    if restarts:
+        raise ValueError("decided-prefix test must stay in one process")
+    return instructions, restarts
+
+
 def harness_effects(timing, log, scene):
     """Comparable effects of the script with timing-dependent fields removed."""
     detailed = {
@@ -268,6 +276,9 @@ def harness_effects(timing, log, scene):
     elif scene == "reorg":
         observations, restarts = reorg_observations(timing, log)
         detailed.add("EXPECT_PROPOSAL_SNAPSHOT")
+    elif scene == "prefix":
+        observations, restarts = prefix_observations(timing, log)
+        detailed.add("EXPECT_POW_BLOCK_FINALITY")
     else:
         raise ValueError("unknown BFT audit scene")
     effects = [
@@ -599,6 +610,85 @@ def audit_reorg(rows, log, timing, parents):
             raise ValueError("candidate differs from the independently reconstructed PoW ancestry")
 
 
+def audit_prefix(rows, log, timing, parents):
+    """Check a nonempty common fin while the selected chain excludes the snapshot."""
+    instructions, _ = prefix_observations(timing, log)
+    final_decision = max(i for i, row in enumerate(rows) if row["event"] == "Decision")
+    # The outer contract has already bound each published snapshot to the
+    # parent of the first header in its admitted TFC.
+    snapshot = rows[final_decision]["snapshot"]
+
+    def path_to(tip):
+        path = set()
+        while tip is not None:
+            if tip in path:
+                raise ValueError("cycle in the independently admitted PoW path")
+            path.add(tip)
+            tip = parents.get(tip)
+        return path
+
+    decided_path = path_to(snapshot)
+    anchor = 0
+    samples, eligibility, deferred = [], [], []
+    for entry in instructions:
+        kind, index = entry["kind"], entry["index"]
+        if kind in ("LOAD_POW", "LOAD_POS"):
+            if kind == "LOAD_POW" and entry["accepted"] is False:
+                if not (entry["message"] or "").startswith("pending: "):
+                    raise ValueError("obsolete-branch delivery lacked a pending verdict")
+                deferred.append((index, anchor))
+                continue
+            observed = ("Commit", "accepted: PoW ingest ok") if kind == "LOAD_POW" else (
+                "Decision", "accepted: PoS force feed ok",
+            )
+            anchor += 1
+            if (anchor >= len(rows) or rows[anchor]["event"] != observed[0]
+                    or entry["accepted"] is not True or entry["message"] != observed[1]):
+                raise ValueError(f"trace admission differs from harness instruction {index}")
+        elif kind == "EXPECT_POW_TIP":
+            samples.append((index, anchor, "best", observed_best(entry)))
+        elif kind == "EXPECT_FINALIZED_TIP":
+            samples.append((index, anchor, "fin", observed_fin(entry)))
+        elif kind == "EXPECT_POS_CHAIN_LENGTH":
+            count = matched_read(entry, r"PoS chain length: expected 4, actually (\d+)", "applied chain count")[1]
+            samples.append((index, anchor, "count", count))
+        elif kind == "EXPECT_POW_BLOCK_FINALITY":
+            observed = matched_read(
+                entry, rf"PoW block finality at hash=({HASH}), height=[^:]+: expected .+, actually "
+                r"Some\((CantBeFinalized|Finalized)\)", "snapshot eligibility",
+            )
+            eligibility.append((index, anchor, *observed.groups()))
+
+    last = len(rows) - 1
+    if (anchor != last or len(samples) != 12 or len(deferred) != 1
+            or any(row["outputs"] or row["stopped"] or row["suspended"] for row in rows)
+            or [(n, kind) for _, n, kind, _ in samples]
+            != [(n, kind) for n in (final_decision, final_decision + 1, last, last)
+                for kind in ("best", "fin", "count")]
+            or not samples[8][0] < deferred[0][0] < samples[9][0]
+            or deferred[0][1] != last):
+        raise ValueError("missing or reordered decided-prefix observations")
+    for start in range(0, len(samples), 3):
+        index, n, _, best = samples[start]
+        _, _, _, fin = samples[start + 1]
+        if (samples[start + 1][0] != index + 1 or samples[start + 2][0] != index + 2
+                or samples[start + 2][3] != "4"
+                or rows[n]["best"][-1] != best or rows[n]["fin"] != fin
+                or (fin != "-" and (fin not in decided_path or fin not in path_to(best)))):
+            raise ValueError("trace, selected chain or fin differs from the independent prefix reads")
+    choices = [path_to(samples[i][3]) for i in (0, 3, 6, 9)]
+    fins = [samples[i][3] for i in (1, 4, 7, 10)]
+    if ([snapshot in path for path in choices] != [False, False, True, True]
+            or fins[0] != "-" or fins[1] in ("-", snapshot) or fins[2:] != [snapshot, snapshot]
+            or samples[6][3] != samples[9][3]
+            or eligibility != [
+                (samples[0][0] - 1, final_decision, snapshot, "CantBeFinalized"),
+                (samples[3][0] - 1, final_decision + 1, snapshot, "CantBeFinalized"),
+                (samples[6][0] - 1, last, snapshot, "Finalized"),
+            ]):
+        raise ValueError("missing off-best common marker, finalization or unchanged post-deferral state")
+
+
 def contract(text, log, scene, timing=None):
     rows = history(text)
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
@@ -659,13 +749,13 @@ def contract(text, log, scene, timing=None):
                 or not any(r["prior"] == last and r["commit"] and r["cited"] == decisions[-2]
                            and r["before"] == decisions[-3] for r in rows)):
             raise ValueError("missing restart or a citation that challenges the freeze")
-    elif scene != "fork" or rows[-1]["fin"] != decisions[-1]:
+    elif scene not in ("fork", "prefix") or rows[-1]["fin"] != decisions[-1]:
         raise ValueError("missing switch to the decided branch")
     if not any(r["required"] for r in rows):
         raise ValueError("no bond created on the snapshot path")
     if timing is not None:
         audits = {"drop": audit_drop, "parked": audit_parked}
-        with_parents = {"signing": audit_signing, "reorg": audit_reorg}
+        with_parents = {"signing": audit_signing, "reorg": audit_reorg, "prefix": audit_prefix}
         if scene not in audits.keys() | with_parents.keys() or not text.startswith("BftFinality 4 "):
             raise ValueError("independent harness audit requires a version 4 trace")
         if scene in with_parents:

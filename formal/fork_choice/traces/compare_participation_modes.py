@@ -14,6 +14,7 @@ SCENES = {
     "parked": ("B4", "parked-decision"),
     "signing": ("B4", "live-signing"),
     "reorg": ("R1", "proposal-gating"),
+    "prefix": ("B2", "decided-prefix"),
 }
 
 

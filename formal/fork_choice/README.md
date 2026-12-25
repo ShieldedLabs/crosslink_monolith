@@ -672,6 +672,11 @@ The fixtures create bonds without withdrawals or redelegating. B3 checks creatio
 on the snapshot path and aggregate availability. B4 checks the task handle, stop record,
 decisions and marker at writer boundaries. Neither check establishes network liveness.
 
+The B2 audit checks an earlier cited marker on the common prefix while the latest
+snapshot still lies off the best chain. It reconstructs both ancestry paths from
+admissions and reads fin and snapshot eligibility independently. All three recorder
+modes agree when the decided branch wins and the obsolete branch is deferred.
+
 ### B4 signing and transport
 
 Aborting an async task can leave a synchronous operation in progress. Tenderlink shares a

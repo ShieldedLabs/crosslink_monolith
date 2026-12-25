@@ -1164,12 +1164,15 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
         ("reorg", "crosslink_reorg_below_decided_snapshot"),
         ("signing", "crosslink_bft_round_decides_the_nodes_proposal"),
         ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("prefix", "crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch"),
         ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
         ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
     ):
         if (scene == "reorg") != (rule == "R1"):
             continue
         if scene == "signing" and rule != "B4":
+            continue
+        if (scene == "prefix" and rule != "B2") or (scene == "fork" and rule == "B2"):
             continue
         if rule == "L1" and scene == "fork":
             # The first marker appears on the last admission. No L1 step follows.
@@ -1180,6 +1183,7 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
             ("B4", "parked"): "parked decision",
             ("B4", "signing"): "live signing",
             ("R1", "reorg"): "proposal gating",
+            ("B2", "prefix"): "decided prefix",
         }.get((rule, scene))
         timings = out / f"{scene}-trace-on.jsonl"
         command = binary + [name, "--", "--exact", "--nocapture"]

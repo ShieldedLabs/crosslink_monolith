@@ -2491,7 +2491,24 @@ fn crosslink_reorg_below_decided_snapshot() {
 #[test]
 fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch() {
     set_test_name(function_name!());
+    test_bytes(pow_branches_follow_the_decision(false));
+}
+
+#[test]
+fn crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch() {
+    set_test_name(function_name!());
+    test_bytes(pow_branches_follow_the_decision(true));
+}
+
+fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
     let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let read_prefix = |tf: &mut TF, tip: &BlockHash, fin: Option<&BlockHash>| {
+        if check_prefix {
+            tf.push_instr_expect_pow_tip(tip, 0);
+            tf.push_instr_expect_finalized_tip(fin, 0);
+            tf.push_instr_expect_pos_chain_length(4, 0);
+        }
+    };
 
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
     let network = regtest_network(&HARNESS_PARAMETERS);
@@ -2514,6 +2531,7 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
         let bft = next_signed_pos(pos_h, fat_ptr, &pow[i..i + 3]);
         push_decided_pos(&mut tf, &bft, 0);
     }
+    let common = fat_ptr.clone();
 
     // Branch A: the nine blocks after pow[8], the heaviest chain for most of this test.
     let mut genb = gen.clone(); // fork
@@ -2540,10 +2558,21 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
         Some(TFLBlockFinality::CantBeFinalized),
         0,
     );
+    read_prefix(&mut tf, &gen.tip.hash(), None);
 
     // Branch A still extends, because `fin` is below the fork.
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+    gen.next_block(&miner_addr);
+    if check_prefix {
+        // Advance fin to the earlier common snapshot while best still excludes
+        // the newest decision's snapshot.
+        point_tip_at_bft(&mut gen, &common);
+    }
+    tf.push_instr_load_pow(&gen.tip, 0);
     tf.push_instr_expect_pow_chain_length(20 + BONDED_SHIFT, 0);
+    if check_prefix {
+        tf.push_instr_expect_pow_block_finality(&pow[9].hash(), Some(TFLBlockFinality::CantBeFinalized), 0);
+    }
+    read_prefix(&mut tf, &gen.tip.hash(), Some(&pow[1].hash()));
 
     // Branch B overtakes: eight more blocks, the last of them citing the decided bft-block. Only
     // the tip's pointer matters, since `candidate` reads the best tip.
@@ -2559,13 +2588,15 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
     // Branch B is now the best chain and its tip cites the decision, so `fin` reaches pow[9].
     tf.push_instr_expect_pow_chain_length(22 + BONDED_SHIFT, 0);
     tf.push_instr_expect_pow_block_finality(&pow[9].hash(), Some(TFLBlockFinality::Finalized), 0);
+    read_prefix(&mut tf, &genb.tip.hash(), Some(&pow[9].hash()));
 
     // With `fin` on branch B, branch A is gone: a block extending it forks below the finalized
     // tip, which is the fork-choice floor as Zebra enforces it (§4.3, §6.3).
     tf.push_instr_load_pow(&gen.next_block(&miner_addr), SHOULD_DEFER);
     tf.push_instr_expect_pow_chain_length(22 + BONDED_SHIFT, 0);
+    read_prefix(&mut tf, &genb.tip.hash(), Some(&pow[9].hash()));
 
-    test_bytes(tf.write_to_bytes());
+    tf.write_to_bytes()
 }
 
 /// The depth commit runs past a fork from the decided snapshot: the node drops BFT, records why in
