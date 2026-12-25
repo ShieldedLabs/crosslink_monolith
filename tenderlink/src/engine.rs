@@ -956,6 +956,17 @@ impl Storage for MemoryStore {
     }
     fn write_descriptor(&mut self, d: &Descriptor) -> Result<()> {
         self.write()?;
+        #[cfg(test)]
+        let audit_adoption = self.descriptor.as_ref().is_some_and(|old| {
+            old.round == 1
+                && old.step == Step::Prevote
+                && d.step == Step::Precommit
+                && std::env::var_os("CHOICE_REPLACEMENT_AUDIT").is_some()
+        });
+        #[cfg(test)]
+        if audit_adoption {
+            tests::agreement::audit_replacement_roles(self, "before");
+        }
         let changed = self
             .descriptor
             .as_ref()
@@ -975,6 +986,10 @@ impl Storage for MemoryStore {
                 region.resize(n, None);
                 region.shrink_to_fit();
             }
+        }
+        #[cfg(test)]
+        if audit_adoption {
+            tests::agreement::audit_replacement_roles(self, "after");
         }
         Ok(())
     }
@@ -1043,8 +1058,19 @@ impl Storage for MemoryStore {
         {
             return Err(Error::Corrupt);
         }
+        #[cfg(test)]
+        let audit_reuse = self.header(s).is_some()
+            && std::env::var_os("CHOICE_REPLACEMENT_AUDIT").is_some();
+        #[cfg(test)]
+        if audit_reuse {
+            tests::agreement::audit_reused_slot(self, s, "before");
+        }
         self.write_body(s, p.body)?;
         self.headers[s] = Some(p.header.clone());
+        #[cfg(test)]
+        if audit_reuse {
+            tests::agreement::audit_reused_slot(self, s, "after");
+        }
         Ok(())
     }
     fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {

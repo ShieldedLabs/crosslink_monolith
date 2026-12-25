@@ -358,11 +358,25 @@ def audit_refused_proofs():
     # A real nil deadline used to fail correspondence: the older proof
     # format carried the verified group but could not convey local refusal.
     legacy = "Choice 1\n" + "".join(
-        line.rsplit(maxsplit=2)[0] + "\n" if line.startswith("Proof ") else line
+        line.rsplit(maxsplit=3)[0] + "\n" if line.startswith("Proof ") else line
         for line in lines[1:]
     )
     expect(check(4, project(legacy)[4][:1]), "Raw verified quorum misrepresents refusal",
            violation="ObservedTL4")
+    # The recorder can open while a restored engine is already proposing.
+    resumed = lines[0] + "".join(lines[first:])
+    resumed_cases = project(resumed)[4]
+    require(resumed_cases == project(trace)[4],
+            "a capture starting at Proof lost its refusal or justification observations")
+    mismatched = lines.copy()
+    mismatched[first] = mismatched[first].replace(" 1,6,2,1 ", " 2,12,4,2 ", 1)
+    require(mismatched != lines, "roster disagreement control changed nothing")
+    try:
+        project("".join(mismatched))
+    except ValueError as exc:
+        require("proof roster differs from its context" in str(exc), str(exc))
+    else:
+        raise ValueError("accepted a proof with a different active roster")
     print("Matched refused and surviving quorums across three modes; reproduced the legacy replay fault.")
 
 
@@ -379,7 +393,7 @@ def change_lifetimes(trace):
                 lifetimes.append([])
         require(lifetimes, "choice capture starts after round entry")
         lifetimes[-1].append(row)
-    require(len(lifetimes) == 2, "expected veto and late-approval cases")
+    require(len(lifetimes) == 2, "expected two independent fixture lifetimes")
     return lifetimes
 
 
@@ -457,6 +471,74 @@ def audit_late_changes():
     print("Matched veto and late-adoption descriptor roles across three modes; rejected five controls.")
 
 
+def replacement_witness(log):
+    return [line[start:].split() for line in log.splitlines()
+            if (start := line.find("CHOICE_SLOT_")) >= 0]
+
+
+def replacement_promotions(lifetime):
+    return [row for row in lifetime if row[0] == "Change" and row[2] == "1"
+            and row[4] == "Prevote" and row[19] == "Precommit"]
+
+
+def match_replacement_roles(trace, witness):
+    require([row[:2] for row in witness] == [
+        ["CHOICE_SLOT_WRITE", "before"], ["CHOICE_SLOT_WRITE", "after"],
+        ["CHOICE_SLOT_ROLES", "before"], ["CHOICE_SLOT_ROLES", "after"],
+        ["CHOICE_SLOT_OUTCOME", "true"], ["CHOICE_SLOT_OUTCOME", "false"],
+    ] and list(map(len, witness)) == [6, 6, 10, 10, 4, 4],
+            "missing or unordered physical slot and descriptor snapshots")
+    before_write, after_write, before, after, adopt, decline = [row[2:] for row in witness]
+    current, evicted, retained, valid = before_write
+    require(current != retained and after_write == [current, adopt[0], retained, valid]
+            and evicted == decline[0] and adopt[0] != evicted
+            and decline[1] == valid and adopt[1] == adopt[0] + ":Valid"
+            and before[2:4] == after[2:4] == [current, adopt[1]],
+            "fixture did not reuse only the unreferenced slot")
+
+    adopted, declined = map(replacement_promotions, change_lifetimes(trace))
+    require(len(adopted) == 1 and not declined,
+            "expected one round-1 adoption and none without quorum")
+    row = adopted[0]
+    old = [row[2], row[4], current, row[6], row[11], row[12], row[13].rsplit("/", 1)[0], row[16]]
+    new = [row[18], row[19], current, row[6], row[20], row[21], row[22].rsplit("/", 1)[0], row[25]]
+    require(old == before and new == after
+            and [row[14], row[17], row[23], row[26]] == ["-"] * 4
+            and row[15] == row[24] == f"{row[1]}:{row[2]}:V:{row[3]}:-"
+            and old[6].split("/", 1)[0] == valid and new[6].split("/", 1)[0] == adopt[1],
+            "Change differs from the storage-boundary roles")
+    data = project(trace)
+    require(len(data.get(7, ())) == 3 and sum(r["round"] == 1 for r in data[7]) == 1,
+            "missing replacement proof or initial lock")
+    return data
+
+
+def audit_replacement():
+    captures = [
+        engine_capture(["later_lock_reuses_only_the_unreferenced_physical_slot"], "CHOICE_TRACE",
+                       capture_log=True, mode=mode, extra={"CHOICE_REPLACEMENT_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witness = [replacement_witness(capture["log"]) for capture in captures]
+    require(witness[0] == witness[1] == witness[2], "physical observations differ across recorder modes")
+    trace = captures[0]["CHOICE_TRACE"]
+    data = match_replacement_roles(trace, witness[0])
+    adopted = replacement_promotions(change_lifetimes(trace)[0])[0]
+    original = " ".join(adopted) + "\n"
+    stale = adopted.copy()
+    stale[6] = witness[0][0][3] + ":Valid"
+    false_prior = adopted.copy()
+    false_prior[11:14] = ["-:-", "-", "-"]
+    for bad in ("", original * 2, " ".join(stale) + "\n", " ".join(false_prior) + "\n"):
+        try:
+            match_replacement_roles(trace.replace(original, bad, 1), witness[0])
+        except ValueError:
+            continue
+        raise ValueError("accepted missing or incorrect replacement adoption")
+    replay(7, data[7], "P110 physical replacement descriptor witness")
+    print("Matched physical reuse and lock adoption across three modes; rejected four controls.")
+
+
 def engine(rules):
     text = engine_capture(ENGINE, "CHOICE_TRACE")["CHOICE_TRACE"]
     records = project(text)
@@ -468,6 +550,7 @@ def engine(rules):
         audit_refused_proofs()
     if 7 in rules:
         audit_late_changes()
+        audit_replacement()
     for rule in sorted(rules):
         rows = records[rule]
         replay(rule, rows, "Engine")

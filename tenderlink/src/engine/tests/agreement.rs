@@ -109,6 +109,175 @@ fn replacement_and_two_decision_rounds() {
     y.decided(1, a);
 }
 
+fn physical_proposal(store: &MemoryStore, index: usize) -> String {
+    let h = store.header(index).unwrap().content;
+    let prior = h.valid_round.map_or_else(|| "-".into(), |r| r.to_string());
+    format!(
+        "{}:{}:{}:{prior}:{}:{}",
+        h.height,
+        h.round,
+        h.signer,
+        hex::encode(h.id),
+        hex::encode(body_id(store.body(index))),
+    )
+}
+
+fn retained_proposal(store: &MemoryStore, slot: SlotRef) -> String {
+    assert_eq!(
+        slot.header,
+        store
+            .header(slot.index)
+            .unwrap()
+            .identity(store.config().unwrap())
+    );
+    format!(
+        "{}:{:?}",
+        physical_proposal(store, slot.index),
+        store.descriptor().unwrap().statuses[slot.index],
+    )
+}
+
+pub(in crate::engine) fn audit_reused_slot(store: &MemoryStore, slot: usize, boundary: &str) {
+    let d = store.descriptor().unwrap();
+    let retained = d.vc.unwrap().proposal;
+    assert!(d.slot.is_none() && d.pending.is_none() && d.reservation() != Some(slot));
+    assert_ne!(retained.index, slot);
+    eprintln!(
+        "CHOICE_SLOT_WRITE {boundary} {slot} {} {} {}",
+        physical_proposal(store, slot),
+        retained.index,
+        retained_proposal(store, retained),
+    );
+}
+
+pub(in crate::engine) fn audit_replacement_roles(store: &MemoryStore, boundary: &str) {
+    let d = store.descriptor().unwrap();
+    let current = d.slot.unwrap();
+    let vc = d.vc.unwrap();
+    let CertKind::Polka { round, id } = store.region_header(vc.certificate.index).unwrap().kind
+    else {
+        panic!("expected stored polka");
+    };
+    let pc = d.intents[2].map_or_else(
+        || "-".into(),
+        |v| {
+            assert_eq!(v.kind, Precommit);
+            format!(
+                "{}:{}:C:{}:{}",
+                v.height,
+                v.round,
+                v.signer,
+                hex::encode(v.id.unwrap())
+            )
+        },
+    );
+    assert_eq!(d.intents[1].unwrap().id, None);
+    assert!(d.pending.is_none() && d.proposal_intent.is_none());
+    eprintln!(
+        "CHOICE_SLOT_ROLES {boundary} {} {:?} {} {} {}:{} {} {}/V:{round}:{} {pc}",
+        d.round,
+        d.step,
+        current.index,
+        retained_proposal(store, current),
+        d.locked_round.unwrap(),
+        hex::encode(d.locked_id.unwrap()),
+        d.valid_round.unwrap(),
+        retained_proposal(store, vc.proposal),
+        hex::encode(id),
+    );
+}
+
+#[test]
+fn later_lock_reuses_only_the_unreferenced_physical_slot() {
+    let c = config([1; 4]);
+    let audit = std::env::var("CHOICE_REPLACEMENT_AUDIT").ok();
+    if let Some(mode) = &audit {
+        assert_eq!(network_trace::choice::enabled(), mode == "on");
+    }
+    for has_quorum in [true, false] {
+        let mut peer = Peer::new(&c, 3);
+        peer.first(&c, b"A");
+        let a = body_id(b"A");
+        peer.learn(&[0, 1].map(|i| vote(&c, i, 0, Prevote, Some(a))));
+        assert_eq!(peer.signed(Precommit).content.id, Some(a));
+        let a_slot = peer.0.d().vc.unwrap().proposal;
+        let a_header = peer.0.proposal(a_slot).header.clone();
+
+        let entries = [0, 1].map(|i| vote(&c, i, 1, VoteKind::Enter, None));
+        let jump = [Group {
+            kind: CertKind::Jump { round: 1 },
+            votes: Votes::Dense(&entries),
+        }];
+        peer.0
+            .receive(ordinary(None, None, &jump), None, &mut peer.1)
+            .unwrap();
+        let b = header(&c, 1, None, b"B");
+        let b_proposal = Proposal {
+            header: &b,
+            body: b"B",
+        };
+        peer.0
+            .receive(
+                ordinary(None, Some(b_proposal), &[]),
+                Some(Status::Valid),
+                &mut peer.1,
+            )
+            .unwrap();
+        let b_slot = peer.0.d().slot.unwrap();
+        assert_ne!(a_slot.index, b_slot.index);
+        assert_eq!(peer.signed(Prevote).content.id, None);
+        assert_eq!(peer.0.d().vc.unwrap().proposal, a_slot);
+        assert_eq!(peer.0.d().locked_id, Some(a));
+
+        let replacement = header(&c, 1, None, b"C");
+        let subject = replacement.content.id;
+        let votes = [0, 1, 2].map(|i| vote(&c, i, 1, Prevote, Some(subject)));
+        let polka = [Group {
+            kind: CertKind::Polka {
+                round: 1,
+                id: subject,
+            },
+            votes: Votes::Dense(&votes),
+        }];
+        let proposal = Proposal {
+            header: &replacement,
+            body: b"C",
+        };
+        peer.0
+            .receive(
+                ordinary(None, Some(proposal), if has_quorum { &polka } else { &[] }),
+                Some(Status::Valid),
+                &mut peer.1,
+            )
+            .unwrap();
+        let d = peer.0.d();
+        let current = d.slot.unwrap();
+        assert_eq!(current.index, b_slot.index);
+        assert_eq!(peer.0.proposal(a_slot).header, &a_header);
+        assert_eq!(peer.0.proposal(a_slot).body, b"A");
+        if has_quorum {
+            assert_eq!(d.vc.unwrap().proposal, current);
+            assert_eq!(d.locked_id, Some(subject));
+            assert_eq!(peer.0.proposal(current).header, &replacement);
+            assert_eq!(peer.0.proposal(current).body, b"C");
+            assert_eq!(peer.signed(Precommit).content.id, Some(subject));
+        } else {
+            assert_eq!(d.vc.unwrap().proposal, a_slot);
+            assert_eq!(d.locked_id, Some(a));
+            assert_eq!(peer.0.proposal(current).header, &b);
+            assert_eq!(peer.0.proposal(current).body, b"B");
+            assert!(peer.0.own_current(Precommit).is_none());
+        }
+        if audit.is_some() {
+            println!(
+                "CHOICE_SLOT_OUTCOME {has_quorum} {} {}",
+                physical_proposal(&peer.0.store, current.index),
+                retained_proposal(&peer.0.store, d.vc.unwrap().proposal),
+            );
+        }
+    }
+}
+
 #[test]
 fn later_certificate_unlocks_a_conflicting_prevote() {
     let c = config([1; 4]);

@@ -64,12 +64,18 @@ def project(text, *, history=None):
         phase, r, v = descriptor.split(":")
         return dict(phase=phase, round=number(r), value=value(v), votes=votes(rows))
 
-    def local_proof(cert, subset, claimed):
+    def observed_roster(powers):
+        parsed = tuple(map(number, powers.split(",")))
+        require(all(parsed) and me <= len(parsed), "invalid weight or signer outside roster")
+        return parsed
+
+    def local_proof(cert, powers, subset, claimed):
         """Verify the observed local quorum without consulting Rust's key policy."""
         accepted = votes(subset)
         raw = cert["votes"]
-        w = rosters.get((height, me))
-        require(w and cert["phase"] == "V", "proof lacks its active roster or prevote phase")
+        w = observed_roster(powers)
+        require(rosters.setdefault((height, me), w) == w, "proof roster differs from its context")
+        require(cert["phase"] == "V" and cert["value"], "proof lacks a prevote subject")
         require(raw and len({v["signer"] for v in raw}) == len(raw)
                 and all(1 <= v["signer"] <= len(w) and v["phase"] == "V"
                         and v["round"] == cert["round"] and v["value"] == cert["value"] for v in raw)
@@ -104,7 +110,12 @@ def project(text, *, history=None):
         r, next_step = number(rest[7]), rest[8]
         before, after = roles(old), roles(new)
         w = weights(powers)
-        rosters[height, me] = w
+        if records_unrefused:
+            known = rosters.get((height, me))
+            raw_weights = observed_roster(powers)
+            require(step == "PreRound" or known is None or known == raw_weights,
+                    "change roster differs from its context")
+            rosters[height, me] = raw_weights
         require(me <= len(w), "signer outside roster")
         require(step != "Decided" and r >= current, "change after decision or regression")
         if history is not None:
@@ -205,8 +216,9 @@ def project(text, *, history=None):
             elif action == "Proof":
                 key, group, *local = fields
                 p, cert = header(key), certificate(group)
-                require(len(local) == (2 if records_unrefused else 0), "wrong proof observation fields")
+                require(len(local) == (3 if records_unrefused else 0), "wrong proof observation fields")
                 if records_unrefused:
+                    require(not p["fresh"], "prior-round proof for a fresh proposal")
                     cert = local_proof(cert, *local)
                 if cert is not None and cert["round"] == p["prior"] and cert["value"] == p["value"]:
                     proofs.setdefault((height, me), {})[key] = cert

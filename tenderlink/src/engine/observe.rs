@@ -263,10 +263,11 @@ impl<S: Storage> Engine<S> {
                 if self.group_ok[i] && matches!(group.kind, CertKind::Polka { .. }) {
                     choice::record(|| {
                         format!(
-                            "Proof {} {} {} {} {}",
+                            "Proof {} {} {} {} {} {}",
                             self.context(self.d()),
                             Self::observed_header(p),
                             Self::observed_group(*group),
+                            self.roster(),
                             choice::votes(self.unrefused_group_votes(frame, i).map(ballot)),
                             self.group_holds_quorum_unrefused(frame, i),
                         )

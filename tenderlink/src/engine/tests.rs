@@ -1,6 +1,6 @@
 use super::*;
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
-mod agreement;
+pub(super) mod agreement;
 mod guided_repair;
 mod proposal_view;
 mod retention;
@@ -1285,7 +1285,7 @@ fn reproposal_proof_groups_and_actual_justification() {
                     .collect::<Vec<_>>()
                     .join(",");
                 println!(
-                    "CHOICE_PROOF_INPUT {stage} Proof {} {} {} {:?} {}:{}:{}:{prior}:{} V:{round}:{}/{ballots} {ballots} true",
+                    "CHOICE_PROOF_INPUT {stage} Proof {} {} {} {:?} {}:{}:{}:{prior}:{} V:{round}:{}/{ballots} 1,6,2,1 {ballots} true",
                     e.d().height,
                     e.d().round,
                     e.local_index().unwrap(),
@@ -1469,7 +1469,7 @@ fn prior_round_proof_distinguishes_locally_refused_votes() {
                     .map(|&i| c.members()[votes[i].content.signer as usize].weight)
                     .sum();
                 println!(
-                    "CHOICE_REFUSAL {stage} Proof {height} 2 0 Propose {height}:2:2:0:{value} V:0:{value}/{raw} {local} {}",
+                    "CHOICE_REFUSAL {stage} Proof {height} 2 0 Propose {height}:2:2:0:{value} V:0:{value}/{raw} 1,6,2,1 {local} {}",
                     3 * weight > 20,
                     value = hex::encode(id),
                 );
