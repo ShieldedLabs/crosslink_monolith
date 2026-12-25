@@ -4871,8 +4871,10 @@ signed-header identity and acquisition generation. A same-header reacquisition r
 compares the candidate's rejection with the real engine's stale-tag rejection; two
 generation mutations detect loss of matching. A runtime test reacquires the same signed
 decision before an old validation completes; only a fresh answer may complete it. A
-request-identity mutation triggers premature decision. Descriptor retirement is explicit
-in this fixture, so protocol reachability of that schedule remains open. A fixed decision callback
+request-identity mutation triggers premature decision. The original fixture forces
+retirement. Separate finite runtime tests reach retirement and same-header reacquisition
+through public inputs, preserve exact old-round header/body/certificate binding, and check
+retained-live sharing and repeated request/reply/push ordering. A fixed decision callback
 is compared with the production probe; general admission, all effects and decisions,
 arbitrary rosters and runtime scheduling remain open;
 the candidate still needs human fidelity review."""
@@ -4883,6 +4885,7 @@ the candidate still needs human fidelity review."""
 "Differential tests" = "tenderlink/src/engine/tests/refinement_pilot_rounds.rs"
 "Reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
 "Delayed runtime validation" = "tenderlink/src/engine/runtime.rs"
+"Runtime retirement witness" = "tenderlink/src/engine/runtime/p108_public_retirement.rs"
 "Candidate mutations" = "formal/consensus/p108_pilot/check_models.py"
 "Crash-cut tests" = "tenderlink/src/engine/tests/refinement_pilot_buffered.rs"
 "Refinement notes" = "formal/consensus/p108_pilot/REFINEMENT.md"

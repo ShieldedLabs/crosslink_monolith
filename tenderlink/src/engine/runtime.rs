@@ -4646,6 +4646,8 @@ mod tests {
         }
     }
 
+    include!("runtime/p108_public_retirement.rs");
+
     #[test]
     fn hello_admission_requires_a_distinct_remote_identity_and_current_session() {
         let local = SigningKey::from([1; 32]);

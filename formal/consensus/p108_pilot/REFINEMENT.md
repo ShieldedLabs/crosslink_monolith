@@ -74,8 +74,13 @@ answer. This is a selected correspondence check, not a proof for all acquisition
 before the old validator answer arrives, in all three emission modes. The real host scheduler and validator channel
 ignore that answer, then admit a fresh check that completes the decision. A mutation
 relabels the outstanding request with the replacement tag and causes premature decision.
-The fixture explicitly removes descriptor references to force same-header reacquisition;
-it does not establish protocol reachability of that retirement schedule.
+The original fixture explicitly removes descriptor references to force same-header reacquisition.
+Separate public-input runtime tests reach retirement through authenticated round advancement
+and reacquire the exact old-round decision using peer-engine votes, without descriptor edits.
+They check stale and fresh answers, retained-live sharing and a request-identity mutation.
+Repeated state and ordered request, reply and push observations match in three emission modes.
+This is a finite four-finalizer/nonmember-observer witness under the fixture's initial
+conditions, not general admission or decision refinement.
 
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.

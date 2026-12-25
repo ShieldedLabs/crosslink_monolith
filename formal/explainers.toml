@@ -1243,9 +1243,11 @@ generation distinction. A runtime test now retains the replacement while the old
 answer is still outstanding. That answer must free the validation channel without
 completing the replacement. Only its fresh check may complete the decision. A
 negative control assigns the old answer the new identity and demonstrates the
-premature decision this protects against. The test forces retirement of retained
-references; general reachability of that schedule remains open. Full admission and
-decision refinement remains open."""
+premature decision this protects against. That original test forces retirement of
+retained references. A separate finite runtime witness reaches retirement and same-header
+reacquisition through authenticated round advancement and a real old-round decision.
+It checks retained-live sharing and ordered request, reply and push observations.
+Full admission and decision refinement remains open."""
 
 [P-109]
 next = "P-110"
