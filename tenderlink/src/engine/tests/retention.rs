@@ -351,6 +351,15 @@ fn recovery_rejects_an_unpublished_slot_shared_with_a_decision() {
         fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
             panic!("delivered a decision from an inconsistent checkpoint");
         }
+        fn acquire(&mut self, _: ProposalTag) {
+            panic!("requested a proposal from an inconsistent checkpoint");
+        }
+        fn retry(&mut self, _: BodyTag, _: Proposal<'_>) {
+            panic!("requested validation from an inconsistent checkpoint");
+        }
+        fn votes_for(&mut self, _: Proposal<'_>) -> bool {
+            panic!("requested voting approval from an inconsistent checkpoint");
+        }
     }
 
     let e = delayed_decision(b"old");
@@ -362,11 +371,18 @@ fn recovery_rejects_an_unpublished_slot_shared_with_a_decision() {
     let mut store = e.into_storage();
     store.write_descriptor(&d).unwrap();
     store.flush().unwrap();
-    let reopened = DurableStore::open_buffered(store.into_backend(), LIMITS).unwrap();
+    let backend = store.into_backend();
+    let writes_before = backend.write_count();
+    let reopened = DurableStore::open_buffered(backend.clone(), LIMITS).unwrap();
+    reopen_witness("overlap", &reopened);
     assert!(matches!(
         Engine::recover(reopened, key, &mut NoOutput),
         Err(Error::Corrupt)
     ));
+    assert_eq!(backend.write_count(), writes_before);
+    if std::env::var_os("RETENTION_AUDIT").is_some() {
+        eprintln!("RETENTION_REOPEN rejected Corrupt");
+    }
 }
 
 #[test]
@@ -500,9 +516,78 @@ fn stale_slot_cleanup_preserves_the_reservation_and_delayed_decision() {
     }
 }
 
+fn reopen_witness(stage: &str, store: &impl Storage) {
+    if std::env::var_os("RETENTION_AUDIT").is_none() {
+        return;
+    }
+    let d = store
+        .descriptor()
+        .expect("fixture checkpoint has a descriptor");
+    let c = store
+        .config()
+        .expect("fixture checkpoint has its configuration");
+    let intent = d.proposal_intent.expect("fixture reserved a proposal slot");
+    let pending = d.pending.expect("fixture retained a decision");
+    let reference = |r: SlotRef| format!("{}:{}", r.index, hex::encode(r.header));
+    let physical_header = |slot| {
+        store
+            .header(slot)
+            .map_or_else(|| "-".into(), |h| hex::encode(h.identity(c)))
+    };
+    let body = |slot| hex::encode(c.body_id(store.body(slot)));
+    let index = pending.certificate.index;
+    let region = store
+        .region_header(index)
+        .expect("fixture retained a proof header");
+    let CertKind::Decision { id, round } = region.kind else {
+        panic!("expected a decision certificate");
+    };
+    let votes: Vec<_> = store.region_rows(index).iter().flatten().collect();
+    assert_eq!(
+        votes
+            .iter()
+            .map(|vote| vote.content.signer)
+            .collect::<Vec<_>>(),
+        [0, 2, 3]
+    );
+    assert!(votes.iter().all(|vote| vote.content.height == d.height
+        && vote.content.round == round
+        && vote.content.kind == VoteKind::Precommit
+        && vote.content.id == Some(id)));
+    assert_eq!(pending.certificate.digest, region.digest);
+    assert_eq!(region.count, votes.len());
+    let current = d.slot.map_or_else(|| "-".into(), reference);
+    let own = store
+        .own_header()
+        .map_or_else(|| "-".into(), |h| hex::encode(h.identity(c)));
+    eprintln!(
+        "RETENTION_REOPEN {stage} {} {} {} {current} {} {}:{} {} {} {} {} {} \
+         {index}:{} {} {} {} {round} {own}",
+        d.height,
+        d.round,
+        d.proposal_published,
+        reference(pending.proposal),
+        intent.slot,
+        hex::encode(intent.content.id),
+        physical_header(pending.proposal.index),
+        body(pending.proposal.index),
+        physical_header(intent.slot),
+        body(intent.slot),
+        votes.len(),
+        hex::encode(pending.certificate.digest),
+        hex::encode(region.digest),
+        region.count,
+        hex::encode(id),
+    );
+}
+
 #[test]
 fn restart_after_signing_reuses_the_saved_signature() {
-    struct NoNewProposal;
+    struct NoNewProposal {
+        backend: Disk,
+        vote_signers: std::cell::Cell<usize>,
+        sends: usize,
+    }
     impl Sink for NoNewProposal {
         fn with_signing_permit<T>(
             &self,
@@ -510,9 +595,24 @@ fn restart_after_signing_reuses_the_saved_signature() {
             sign: impl FnOnce() -> Result<T>,
         ) -> Result<T> {
             assert!(kind.is_some(), "proposal already signed");
+            self.vote_signers.set(self.vote_signers.get() + 1);
             sign()
         }
-        fn send(&mut self, _: Target, _: Frame<'_>) {}
+        fn send(&mut self, _: Target, frame: Frame<'_>) {
+            let saved = DurableStore::open(self.backend.clone(), LIMITS).unwrap();
+            let d = saved.descriptor().unwrap();
+            assert!(d.proposal_published);
+            let reserved = d.proposal_intent.unwrap().slot;
+            assert_eq!(saved.header(reserved), saved.own_header());
+            if let Some(vote) = frame.outer {
+                assert_eq!(saved.own(vote.content.kind), Some(vote));
+            }
+            if let Some(proposal) = frame.proposal {
+                assert_eq!(saved.header(reserved), Some(proposal.header));
+                assert_eq!(saved.body(reserved), proposal.body);
+            }
+            self.sends += 1;
+        }
         fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
             panic!("decision before the pending body check");
         }
@@ -527,14 +627,26 @@ fn restart_after_signing_reuses_the_saved_signature() {
         let pending = e.d().pending.unwrap().proposal;
         let old = e.proposal(pending).header.clone();
         let signed = header(e.c(), 1, None, b"old");
-        let backend = e.into_storage().edited_image(|m| {
+        let mut backend = e.into_storage().edited_image(|m| {
             *m.own_header = Some(signed.clone());
             m.headers[reserved] = copied.then_some(signed.clone());
         });
+        if std::env::var_os("RETENTION_AUDIT").is_some() {
+            let mut image = vec![0; backend.block_size()];
+            assert!(backend.load(&mut image).unwrap());
+            eprintln!("RETENTION_REOPEN image {copied} {}", blake3::hash(&image));
+        }
+        let mut sink = NoNewProposal {
+            backend: backend.clone(),
+            vote_signers: std::cell::Cell::new(0),
+            sends: 0,
+        };
+        let writes_before = backend.write_count();
         let store = DurableStore::open(backend, LIMITS).unwrap();
         assert!(store.header(reserved).is_none());
         assert_eq!(store.own_header(), Some(&signed));
-        let e = Engine::recover(store, key, &mut NoNewProposal).unwrap();
+        reopen_witness("opened", &store);
+        let e = Engine::recover(store, key, &mut sink).unwrap();
         assert!(e.d().proposal_published);
         assert_eq!(e.store.header(reserved), Some(&signed));
         assert_eq!(e.proposal(pending).header, &old);
@@ -542,6 +654,15 @@ fn restart_after_signing_reuses_the_saved_signature() {
         assert!(saved.descriptor().unwrap().proposal_published);
         assert_eq!(saved.header(reserved), Some(&signed));
         assert_eq!(saved.header(pending.index), Some(&old));
+        reopen_witness("published", &saved);
+        if std::env::var_os("RETENTION_AUDIT").is_some() {
+            let writes = sink.backend.write_count() - writes_before;
+            eprintln!(
+                "RETENTION_REOPEN effects {} {} {writes}",
+                sink.vote_signers.get(),
+                sink.sends
+            );
+        }
     }
 }
 

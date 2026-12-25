@@ -3699,8 +3699,9 @@ kind = "consistency"
 invariant = "RetainedReferences"
 claim = """
 P-073. Inspect writes and copies before signing, including reuse with identical bytes.
-Check header identities, body hashes, rounds and vote groups through recovery. A delayed
-decision must retain its original proposal. Reject an overlap before signing."""
+Match two reopened checkpoint images to the retained proof, publication writes and
+local sink effects. A delayed decision must retain its original proposal. Reject an
+overlapping reservation before a Restore row or any output."""
 inspect = ["Engine#commit_with_header", "Engine#slot_referenced", "Core#recover_inner",
            "Store#open_mode", "Store#write_received", "Engine#matches_body",
            "Recovery#validate_descriptor", "Probes#observe_retention", "Tests#delayed_decision",
@@ -3710,7 +3711,7 @@ inspect = ["Engine#commit_with_header", "Engine#slot_referenced", "Core#recover_
            "Tests#stale_slot_cleanup_preserves_the_reservation_and_delayed_decision",
            "Tests#live_conflicts_are_never_repaired",
            "Tests#reproposal_cannot_replace_the_certified_round_with_an_identical_body",
-           "Checks#audit_reproposal", "Checks#image", "Checks#controls"]
+           "Checks#audit_reproposal", "Checks#audit_reopen", "Checks#image", "Checks#controls"]
 
 [property.artifacts]
 "Retention predicates" = "formal/consensus/spec/Retention.tla"

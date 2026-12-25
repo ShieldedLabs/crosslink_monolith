@@ -2650,6 +2650,11 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         fail: Option<(usize, bool)>,
         failed: bool,
     }
+    impl Disk {
+        pub(super) fn write_count(&self) -> usize {
+            self.0.borrow().writes
+        }
+    }
     impl AtomicBlockStore for Disk {
         fn block_size(&self) -> usize {
             image_size(LIMITS).unwrap()

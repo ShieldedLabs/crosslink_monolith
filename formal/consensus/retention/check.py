@@ -30,6 +30,8 @@ ENGINE = (
     "lone_heavy_self_insertion_decides",
 )
 REPROPOSAL = "reproposal_cannot_replace_the_certified_round_with_an_identical_body"
+REOPEN = "restart_after_signing_reuses_the_saved_signature"
+OVERLAP = "recovery_rejects_an_unpublished_slot_shared_with_a_decision"
 
 
 def number(s):
@@ -344,6 +346,126 @@ def audit_body_writes():
     print("Matched nine physical buffered writes and installs; rejected two controls.")
 
 
+def reopen_fields(witness, stage):
+    label, *fields = witness.split()
+    names = ("height round published current pending intent pending_header pending_body "
+             "reserved_header reserved_body votes certificate digest count value proof_round own").split()
+    if label != stage or len(fields) != len(names):
+        raise ValueError(f"missing or malformed {stage} checkpoint witness")
+    return dict(zip(names, fields, strict=True))
+
+
+def retained_image(row):
+    """Project only roles and physical data separately checked from backend bytes."""
+    _, _, *f = row.split()
+    pending_slot = number(f[2].split(":")[0])
+    reserved_slot = number(f[6].split(":")[0])
+    region_slot = number(f[5].split(":")[0])
+    if pending_slot >= 3 or reserved_slot >= 3 or region_slot >= 4:
+        raise ValueError("out-of-range retained role")
+    pending_header, _, pending_body, *_ = f[12 + pending_slot].split(":")
+    reserved_header, _, reserved_body, *_ = f[12 + reserved_slot].split(":")
+    digest, actual, count, votes, kind, value, proof_round, verified = f[15 + region_slot].split(":")
+    if digest != actual or verified != "true" or kind != "Decision":
+        raise ValueError("retention probe did not observe a complete retained decision proof")
+    return dict(height=f[8], round=f[9], published=f[7], current=f[0], pending=f[2], intent=f[6],
+                pending_header=pending_header, pending_body=pending_body, reserved_header=reserved_header,
+                reserved_body=reserved_body, votes=votes, certificate=f[5], digest=digest, count=count,
+                value=value, proof_round=proof_round)
+
+
+def match_reopen(trace, witness):
+    rows = parse(trace)
+    raw = trace.splitlines()[1:]
+    restores = [i for i, row in enumerate(rows) if row["event"] == "Restore"]
+    if len(restores) != 2 or len(witness) != 8:
+        raise ValueError("expected two complete reopen and publication observations")
+    images = []
+    for case, (copied, at) in enumerate(zip(("false", "true"), restores, strict=True)):
+        image, opened, saved, effects = witness[4 * case:4 * case + 4]
+        image_fields = image.split()
+        outcome = effects.split()
+        if (len(image_fields) != 3 or image_fields[:2] != ["image", copied]
+                or not re.fullmatch(r"[0-9a-f]{64}", image_fields[2])
+                or len(outcome) != 4 or outcome[:3] != ["effects", "1", "3"]):
+            raise ValueError("missing distinct checkpoint case or wrong recovery effects")
+        # The eager store writes once per descriptor commit and once for the
+        # single new own vote in this fixture. The latter has no Retention row.
+        publications = number(outcome[3]) - number(outcome[1])
+        if publications <= 0:
+            raise ValueError("recovery made no durable descriptor writes")
+        images.append(image_fields[2])
+        before = reopen_fields(opened, "opened")
+        after = reopen_fields(saved, "published")
+        saved_signature = before.pop("own")
+        reserved, _ = before["intent"].split(":")
+        pending, header = before["pending"].split(":")
+        if (before["published"] != "false" or before["current"] != "-" or before["reserved_header"] != "-"
+                or reserved == pending or header != before["pending_header"] or saved_signature in ("-", header)
+                or before["pending_body"] != before["reserved_body"]
+                or before["count"] != "3" or before["votes"] != "3"):
+            raise ValueError("checkpoint did not preserve distinct roles and the prior signed header")
+        expected_publication = dict(before, published="true", current=f"{reserved}:{saved_signature}",
+                                    reserved_header=saved_signature)
+        if after.pop("own") != saved_signature or after != expected_publication:
+            raise ValueError("reopened publication changed retained evidence or the saved header")
+        if retained_image(raw[at]) != before:
+            raise ValueError("Restore disagrees with the reopened checkpoint witness")
+        observed = []
+        for row, line in zip(rows[at + 1:], raw[at + 1:], strict=True):
+            if row["event"] != "Commit" or line.split()[9] != "true":
+                break
+            observed.append(retained_image(line))
+        if observed != [after] * publications:
+            raise ValueError("publication rows disagree with the durable images or write count")
+    if images[0] == images[1]:
+        raise ValueError("both reopen cases used the same input bytes")
+
+
+def match_overlap(trace, witness):
+    rows = parse(trace)
+    if len(witness) != 2 or witness[1] != "rejected Corrupt":
+        raise ValueError("missing corrupt recovery outcome")
+    if any(row["event"] == "Restore" for row in rows) or rows[-1]["event"] != "Commit":
+        raise ValueError("a corrupt checkpoint produced a recovery observation")
+    corrupt = reopen_fields(witness[0], "overlap")
+    before = retained_image(trace.splitlines()[-1])
+    old_slot, header = before["pending"].split(":")
+    reserved, _ = before["intent"].split(":")
+    expected = dict(before, pending=f"{reserved}:{header}", pending_header=before["reserved_header"],
+                    pending_body=before["reserved_body"])
+    if (old_slot == reserved or before["published"] != "false" or before["reserved_header"] != "-"
+            or header != before["pending_header"] or corrupt.pop("own") != "-" or corrupt != expected):
+        raise ValueError("corrupt witness did not put the retained decision in the unpublished slot")
+
+
+def audit_reopen():
+    trace, witness = audited_capture(REOPEN, "RETENTION_REOPEN ", 8)
+    match_reopen(trace, witness)
+    events = [line.split(maxsplit=1)[1] for line in trace.splitlines()[1:]]
+    restore = next(i for i, row in enumerate(events) if row.startswith("Restore "))
+    wrong_proof = events[restore].split()
+    index, digest = wrong_proof[6].split(":")
+    altered = ("0" if digest[0] != "0" else "1") + digest[1:]
+    wrong_proof[6] = f"{index}:{altered}"
+    region = 16 + number(index)
+    wrong_proof[region] = wrong_proof[region].replace(digest, altered)
+    require_rejected(lambda bad: match_reopen(bad, witness), map(resequence, (
+        events[:restore] + events[restore + 1:],
+        events[:restore + 1] + events[restore:],
+        events[:restore] + events[restore:restore + 2][::-1] + events[restore + 2:],
+        events[:restore] + [" ".join(wrong_proof)] + events[restore + 1:],
+        events[:restore + 1] + events[restore + 2:],
+        events[:restore + 2] + events[restore + 1:],
+    )))
+    corrupt, rejected = audited_capture(OVERLAP, "RETENTION_REOPEN ", 2)
+    match_overlap(corrupt, rejected)
+    events = [line.split(maxsplit=1)[1] for line in corrupt.splitlines()[1:]]
+    require_rejected(lambda bad: match_overlap(bad, rejected),
+                     [resequence(events + [events[-1].replace("Commit ", "Restore ", 1)])])
+    print("Matched two durable reopen cases and one rejected overlap across three modes; rejected seven controls.")
+
+
 def controls(matrix, rows):
     for event in ("Body", "Certificate"):
         held = next(r for r in matrix if r["event"] == event and r["roles"][0] and r["result"])
@@ -429,6 +551,7 @@ def engines():
     replay(matrix, "Tenderlink allocation cases")
     audit_reproposal()
     audit_body_writes()
+    audit_reopen()
     rows = parse(engine_capture(ENGINE, "RETENTION_TRACE")["RETENTION_TRACE"])
     if not {"Write", "Copy", "Install", "Commit", "Restore"} <= {r["event"] for r in rows}:
         raise ValueError("missing proposal write, publication or recovery observation")
