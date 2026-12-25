@@ -280,9 +280,9 @@ class Common(unittest.TestCase):
         rows = [dict(event="Boot", outputs=[], stopped=False, suspended=False)]
         instructions = []
 
-        def record(kind, message, accepted=True):
+        def record(kind, message, accepted=True, should_fail=False):
             instructions.append(dict(identity, type="instr", index=len(instructions), kind=kind,
-                                     message=message, accepted=accepted, should_fail=False))
+                                     message=message, accepted=accepted, should_fail=should_fail))
 
         def commit(best, fin):
             record("LOAD_POW", "accepted: PoW ingest ok")
@@ -308,6 +308,15 @@ class Common(unittest.TestCase):
         read_cycle(X, H, "CantBeFinalized")
         commit(Y, B)
         read_cycle(Y, B, "Finalized")
+        rows[-1].update(held=True, aggregate=True, bonds=["1:1"])
+        observed = dict(snapshot=B, prefix=[G, H, B],
+                        bonds=[dict(key=X, txid=Y, target=A, amount=7, status=0, location=[1, 1])],
+                        stakes=[[A, 9]])
+        inventory_kind = "EXPECT_STAKING_REPLAY_MATCHES"
+        record(inventory_kind, f"staking snapshot {H} is not the finalized DB tip {B}",
+               accepted=False, should_fail=True)
+        inventory = len(instructions)
+        record(inventory_kind, "finalized staking inventory " + json.dumps(observed))
         record("LOAD_POW", "pending: obsolete branch", accepted=False)
         read_cycle(Y, B)
         instructions.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(instructions)))
@@ -331,6 +340,16 @@ class Common(unittest.TestCase):
                           timing(instructions[:-1])):
             with self.assertRaises(ValueError):
                 audit_prefix(rows, "", incorrect, parents)
+        for fault in (dict(snapshot=A), dict(prefix=[G, A, B]), dict(bonds=[]), dict(stakes=[]),
+                      dict(bonds=observed["bonds"] * 2), dict(stakes=[[A, 6]])):
+            changed = instructions[:inventory] + [dict(
+                instructions[inventory], message="finalized staking inventory " + json.dumps(dict(observed, **fault)),
+            )] + instructions[inventory + 1:]
+            with self.assertRaises(ValueError):
+                audit_prefix(rows, "", timing(changed), parents)
+        for failure in (dict(bonds=[]), dict(held=False), dict(aggregate=False)):
+            with self.assertRaises(ValueError):
+                audit_prefix(rows[:-1] + [dict(rows[-1], **failure)], "", timing(instructions), parents)
 
     def test_reorg_audit_checks_live_replies_and_bracketing_state(self):
         returned = "6" * 64

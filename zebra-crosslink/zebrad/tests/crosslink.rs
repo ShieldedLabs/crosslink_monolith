@@ -2497,6 +2497,8 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
 #[test]
 fn crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch() {
     set_test_name(function_name!());
+    *zebrad::crosslink::test_format::TEST_FINALIZED_BONDS.lock().unwrap() =
+        Some(|state| state.db().all_bonds().collect());
     test_bytes(pow_branches_follow_the_decision(true));
 }
 
@@ -2589,6 +2591,12 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
     tf.push_instr_expect_pow_chain_length(22 + BONDED_SHIFT, 0);
     tf.push_instr_expect_pow_block_finality(&pow[9].hash(), Some(TFLBlockFinality::Finalized), 0);
     read_prefix(&mut tf, &genb.tip.hash(), Some(&pow[9].hash()));
+    if check_prefix {
+        // The earlier snapshot is still finalized but its exact inventory is
+        // no longer the database's current inventory.
+        tf.push_instr_expect_finalized_snapshot_staking(pow[1].hash(), SHOULD_FAIL);
+        tf.push_instr_expect_finalized_snapshot_staking(pow[9].hash(), 0);
+    }
 
     // With `fin` on branch B, branch A is gone: a block extending it forks below the finalized
     // tip, which is the fork-choice floor as Zebra enforces it (§4.3, §6.3).

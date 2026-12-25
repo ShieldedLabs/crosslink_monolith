@@ -2,6 +2,7 @@
 
 import argparse
 from bisect import bisect_left
+import json
 from pathlib import Path
 import re
 
@@ -286,7 +287,7 @@ def harness_effects(timing, log, scene):
         detailed.add("EXPECT_PROPOSAL_SNAPSHOT")
     elif scene == "prefix":
         observations, restarts = prefix_observations(timing, log)
-        detailed.add("EXPECT_POW_BLOCK_FINALITY")
+        detailed.update(("EXPECT_POW_BLOCK_FINALITY", "EXPECT_STAKING_REPLAY_MATCHES"))
     elif scene == "restore":
         observations, restarts = restore_observations(timing, log)
         detailed.update(("EXPECT_BFT_RESTORES", "EXPECT_NODE_ALIVE"))
@@ -621,6 +622,42 @@ def audit_reorg(rows, log, timing, parents):
             raise ValueError("candidate differs from the independently reconstructed PoW ancestry")
 
 
+def observed_finalized_staking(entry):
+    """Read the accepted, hash-pinned bond inventory and nonempty stake aggregate."""
+    text = matched_read(entry, r"finalized staking inventory (\{.*\})", "finalized staking inventory")[1]
+    witness = json.loads(text)
+    bonds, stakes = witness.get("bonds"), witness.get("stakes")
+    if not isinstance(bonds, list) or not bonds or not isinstance(stakes, list) or not stakes:
+        raise ValueError("empty or malformed staking inventory")
+    keys, locations, weights = set(), set(), {}
+    for bond in bonds:
+        if (not isinstance(bond, dict)
+                or any(not isinstance(bond.get(field), str) or not re.fullmatch(HASH, bond[field])
+                       for field in ("key", "txid", "target"))
+                or type(bond.get("amount")) is not int or bond["amount"] <= 0
+                or type(bond.get("status")) is not int or bond["status"] not in (0, 1)
+                or not isinstance(bond.get("location"), list) or len(bond["location"]) != 2
+                or any(type(i) is not int or i < 0 for i in bond["location"])):
+            raise ValueError("malformed bond in finalized inventory")
+        location = tuple(bond["location"])
+        if bond["key"] in keys or location in locations:
+            raise ValueError("duplicated bond in finalized inventory")
+        keys.add(bond["key"])
+        locations.add(location)
+        if bond["status"] == 0:
+            weights[bond["target"]] = weights.get(bond["target"], 0) + bond["amount"]
+    aggregate = {}
+    for stake in stakes:
+        if (not isinstance(stake, list) or len(stake) != 2 or not isinstance(stake[0], str)
+                or not re.fullmatch(HASH, stake[0]) or type(stake[1]) is not int or stake[1] <= 0
+                or stake[0] in aggregate):
+            raise ValueError("malformed or duplicated stake in finalized aggregate")
+        aggregate[stake[0]] = stake[1]
+    if any(aggregate.get(key, 0) < amount for key, amount in weights.items()):
+        raise ValueError("finalized aggregate omits active bond weight")
+    return witness.get("snapshot"), witness.get("prefix"), locations
+
+
 def audit_prefix(rows, log, timing, parents):
     """Check a nonempty common fin while the selected chain excludes the snapshot."""
     instructions, _ = prefix_observations(timing, log)
@@ -630,17 +667,17 @@ def audit_prefix(rows, log, timing, parents):
     snapshot = rows[final_decision]["snapshot"]
 
     def path_to(tip):
-        path = set()
+        path = {}
         while tip is not None:
             if tip in path:
                 raise ValueError("cycle in the independently admitted PoW path")
-            path.add(tip)
+            path[tip] = None
             tip = parents.get(tip)
-        return path
+        return list(reversed(path))
 
     decided_path = path_to(snapshot)
     anchor = 0
-    samples, eligibility, deferred = [], [], []
+    samples, eligibility, deferred, inventory = [], [], [], []
     for entry in instructions:
         kind, index = entry["kind"], entry["index"]
         if kind in ("LOAD_POW", "LOAD_POS"):
@@ -669,6 +706,8 @@ def audit_prefix(rows, log, timing, parents):
                 r"Some\((CantBeFinalized|Finalized)\)", "snapshot eligibility",
             )
             eligibility.append((index, anchor, *observed.groups()))
+        elif kind == "EXPECT_STAKING_REPLAY_MATCHES":
+            inventory.append((index, anchor, entry))
 
     last = len(rows) - 1
     if (anchor != last or len(samples) != 12 or len(deferred) != 1
@@ -698,6 +737,21 @@ def audit_prefix(rows, log, timing, parents):
                 (samples[6][0] - 1, last, snapshot, "Finalized"),
             ]):
         raise ValueError("missing off-best common marker, finalization or unchanged post-deferral state")
+
+    if (len(inventory) != 2
+            or [item[:2] for item in inventory] != [(samples[8][0] + i, last) for i in (1, 2)]):
+        raise ValueError("missing finalized staking witnesses at the successful finalization boundary")
+    stale, current = (item[2] for item in inventory)
+    if (stale["should_fail"] is not True or stale["accepted"] is not False
+            or stale["message"] != f"staking snapshot {fins[1]} is not the finalized DB tip {snapshot}"
+            or current["should_fail"] is not False):
+        raise ValueError("missing rejection of the stale finalized staking snapshot")
+    observed_snapshot, prefix, observed_bonds = observed_finalized_staking(current)
+    if (observed_snapshot != snapshot or prefix != decided_path
+            or any(height >= len(prefix) for height, _ in observed_bonds)
+            or not rows[last]["held"] or not rows[last]["aggregate"]
+            or sorted(f"{height}:{index}" for height, index in observed_bonds) != sorted(rows[last]["bonds"])):
+        raise ValueError("finalized staking inventory differs from the admitted prefix or writer observation")
 
 
 def audit_restore(rows, log, timing):

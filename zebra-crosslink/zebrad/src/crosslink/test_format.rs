@@ -659,6 +659,8 @@ impl TFInstr {
     /// chain's staking actions and rewards from genesis gives, with the node's own slashfork
     /// schedule and slash window. Catches state the node accumulated that the chain does not
     /// imply, such as a reward paid twice.
+    /// Optional data names the exact finalized snapshot to check using the
+    /// integration harness's full bond inventory read.
     pub const EXPECT_STAKING_REPLAY_MATCHES: TFInstrKind = 27;
 
     // BFT rounds. The node's own BFT engine runs once BFT starts (a FromChain bootstrap in
@@ -851,7 +853,11 @@ impl TFInstr {
             Some(TestInstr::CheckPoS(block)) => str += &block.blake3_hash().to_string(),
             Some(TestInstr::SetTime(unix_time)) => str += &unix_time.to_string(),
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
-            Some(TestInstr::ExpectStakingReplayMatches) => {}
+            Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => {
+                if let Some(snapshot) = snapshot {
+                    str += &snapshot.to_string();
+                }
+            }
             Some(TestInstr::BftRecvPacket { packet, finalizer }) => {
                 str += &format!("{} bytes from finalizer {finalizer}", packet.len())
             }
@@ -1398,6 +1404,10 @@ impl TF {
 
     pub fn push_instr_expect_staking_replay_matches(&mut self, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_STAKING_REPLAY_MATCHES, flags, &[0; 0], [0; 2])
+    }
+
+    pub fn push_instr_expect_finalized_snapshot_staking(&mut self, snapshot: ZebBlockHash, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_STAKING_REPLAY_MATCHES, flags, &snapshot.0, [0; 2])
     }
 
     pub fn push_instr_set_time(&mut self, unix_time: u64, flags: u32) {
@@ -2016,7 +2026,11 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             let (method, params) = text.split_once('\n')?;
             Some(TestInstr::CallRpc { method: method.to_string(), params: params.to_string() })
         }
-        TFInstr::EXPECT_STAKING_REPLAY_MATCHES => Some(TestInstr::ExpectStakingReplayMatches),
+        TFInstr::EXPECT_STAKING_REPLAY_MATCHES => {
+            let data = instr.data_slice(bytes);
+            let snapshot = if data.is_empty() { None } else { Some(ZebBlockHash(data.try_into().ok()?)) };
+            Some(TestInstr::ExpectStakingReplayMatches(snapshot))
+        }
         TFInstr::BFT_RECV_PACKET => Some(TestInstr::BftRecvPacket { packet: instr.data_slice(bytes).to_vec(), finalizer: instr.val[0] }),
         TFInstr::BFT_RECV_VOTE => {
             let data = instr.data_slice(bytes);
@@ -2167,7 +2181,7 @@ pub(crate) enum TestInstr {
     CheckPoS(TFC),
     SetTime(u64),
     CallRpc { method: String, params: String },
-    ExpectStakingReplayMatches,
+    ExpectStakingReplayMatches(Option<ZebBlockHash>),
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
     BftRecvVote { finalizer: u64, bits: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]> },
@@ -2225,7 +2239,7 @@ pub(crate) async fn handle_instr(
             | TestInstr::ExpectBond(..)
             | TestInstr::ExpectFinalizerBank(..)
             | TestInstr::ExpectPoolTotals(_)
-            | TestInstr::ExpectStakingReplayMatches
+            | TestInstr::ExpectStakingReplayMatches(_)
     );
     if reads_chain {
         sync_settle().await;
@@ -2380,9 +2394,16 @@ pub(crate) async fn handle_instr(
             },
         },
 
-        TestInstr::ExpectStakingReplayMatches => {
-            let (holds, message) = staking_replay_matches(internal_handle).await;
-            test_check(flags, holds, &message);
+        TestInstr::ExpectStakingReplayMatches(snapshot) => {
+            if let Some(snapshot) = snapshot {
+                match finalized_snapshot_staking(internal_handle, snapshot).await {
+                    Ok(message) => test_check(flags, true, &message),
+                    Err(message) => test_check(flags, false, &message),
+                }
+            } else {
+                let (holds, message) = staking_replay_matches(internal_handle).await;
+                test_check(flags, holds, &message);
+            }
         }
 
         TestInstr::SetTime(unix_time) => {
@@ -3210,11 +3231,109 @@ const NOT_FETCHED_PASSES: u64 = 10;
 /// the download pass forward to within DL_INIT_WOKEN_MIN_MS, so a request would come well within.
 const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
 
+type FinalizedBonds = Vec<(zebra_state::BondKey, zebra_state::Bond, zebra_state::BondStatus)>;
+
+/// Only the integration harness can access the finalized database directly.
+pub static TEST_FINALIZED_BONDS: std::sync::Mutex<Option<fn(&zebra_state::ReadStateService) -> FinalizedBonds>> =
+    std::sync::Mutex::new(None);
+
+async fn finalized_snapshot_staking(internal_handle: &NodeHandle, snapshot: ZebBlockHash) -> Result<String, String> {
+    use zebra_state::{BondStatus, ReadRequest, ReadResponse};
+
+    let bonds_read = TEST_FINALIZED_BONDS.lock().unwrap().ok_or("finalized bond inventory is unavailable")?;
+    let node = &internal_handle.call;
+    let tip = node.read_state_service.finalized_tip();
+    let (height, hash) = tip.ok_or("no finalized DB tip")?;
+    if hash != snapshot {
+        return Err(format!("staking snapshot {snapshot} is not the finalized DB tip {hash}"));
+    }
+    let mut blocks: Vec<Arc<Block>> = Vec::with_capacity(height.0 as usize + 1);
+    for height in 0..=height.0 {
+        let request = ReadRequest::Block(zebra_chain::block::Height(height).into());
+        match tokio::time::timeout(NODE_ANSWER_WAIT, node.read_state(request)).await {
+            Ok(Ok(ReadResponse::Block(Some(block))))
+                if block.coinbase_height() == Some(zebra_chain::block::Height(height))
+                    && blocks.last().map_or(
+                        block.hash() == internal_handle.network.genesis_hash(),
+                        |parent| block.header.previous_block_hash == parent.hash(),
+                    ) =>
+            {
+                blocks.push(block);
+            }
+            other => return Err(format!("finalized staking prefix lacks a matching block at {height}: {other:?}")),
+        }
+    }
+    if blocks.last().map(|block| block.hash()) != Some(snapshot) {
+        return Err(format!("the read prefix does not end at staking snapshot {snapshot}"));
+    }
+    let replay = replay_staking(internal_handle, &blocks)?;
+    let mut actual_bonds = bonds_read(&node.read_state_service);
+    let mut actual_stakes = match tokio::time::timeout(
+        NODE_ANSWER_WAIT,
+        node.read_state(ReadRequest::CrosslinkAggregatedStakes(snapshot)),
+    ).await {
+        Ok(Ok(ReadResponse::CrosslinkAggregatedStakes(Some(stakes)))) => stakes,
+        other => return Err(format!("missing aggregate at staking snapshot {snapshot}: {other:?}")),
+    };
+    if node.read_state_service.finalized_tip() != tip {
+        return Err(format!("the finalized DB moved while reading staking snapshot {snapshot}"));
+    }
+    let mut expected_bonds = replay.bonds.iter().map(|(&key, &(bond, status))| {
+        (key, bond, BondStatus::from(status))
+    }).collect::<FinalizedBonds>();
+    expected_bonds.sort_unstable_by_key(|entry| entry.0);
+    actual_bonds.sort_unstable_by_key(|entry| entry.0);
+    if expected_bonds.is_empty() || actual_bonds != expected_bonds {
+        return Err(format!("bond inventory differs from the replayed prefix at {snapshot}: \
+                           expected {expected_bonds:?}, read {actual_bonds:?}"));
+    }
+    let mut expected_stakes = std::collections::BTreeMap::<PubKeyID, u64>::new();
+    for (_, bond, _) in expected_bonds.iter().filter(|(_, _, status)| status.is_active()) {
+        *expected_stakes.entry(bond.target_finalizer).or_default() += u64::from(bond.amount);
+    }
+    for (identity, bank) in replay.finalizer_rewards.into_iter().filter(|(_, bank)| *bank != 0) {
+        *expected_stakes.entry(identity).or_default() += bank;
+    }
+    actual_stakes.sort_unstable_by_key(|entry| entry.0);
+    if expected_stakes.is_empty() || !actual_stakes.iter().copied().eq(expected_stakes) {
+        return Err(format!("aggregate differs from the replayed prefix at {snapshot}: read {actual_stakes:?}"));
+    }
+    let bonds: Vec<_> = actual_bonds.into_iter().map(|(key, bond, status)| serde_json::json!({
+        "key": key.to_string(),
+        "location": [bond.created_at.height.0 as usize, bond.created_at.index.as_usize()],
+        "txid": bond.bond_txid.to_string(),
+        "target": bond.target_finalizer.to_string(),
+        "amount": u64::from(bond.amount),
+        "status": status.code(),
+    })).collect();
+    let stakes: Vec<_> = actual_stakes.into_iter().map(|(key, power)| (key.to_string(), power)).collect();
+    let prefix: Vec<_> = blocks.iter().map(|block| block.hash().to_string()).collect();
+    let observed = serde_json::json!({ "snapshot": hash.to_string(), "prefix": prefix, "bonds": bonds, "stakes": stakes });
+    Ok(format!("finalized staking inventory {observed}"))
+}
+
+fn replay_staking(internal_handle: &NodeHandle, blocks: &[Arc<Block>]) -> Result<zebra_state::StakingReplay, String> {
+    let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
+    let mut replay = zebra_state::StakingReplay::new(
+        internal_handle.network.genesis_hash().0,
+        &slashfork_schedule,
+        internal_handle.params.staking.slash_analysis_window(),
+    );
+    for (height, block) in blocks.iter().enumerate() {
+        // Variable reward is disabled in Chain::push: every block pays issuance.
+        let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize].clone();
+        let height = zebra_chain::block::Height(height as u32);
+        replay.apply_block(&internal_handle.network, height, block, true, block_at)
+            .map_err(|err| format!("staking replay: the chain does not replay at height {}: {err:?}", height.0))?;
+    }
+    Ok(replay)
+}
+
 /// Replays the best chain's staking from genesis and compares the result with the node's bonds
 /// and finalizer banks. `holds` is false on any difference; a read the node did not answer is a
 /// failure too, since the comparison could not be made.
 async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) {
-    use zebra_state::{BondStatusInChain, StakingReplay};
+    use zebra_state::BondStatusInChain;
 
     let tip = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await {
         Ok(Ok(StateResponse::Tip(Some((height, _))))) => height.0,
@@ -3229,19 +3348,10 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
-    let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
-    let mut replay = StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
-    for (height, block) in blocks.iter().enumerate() {
-        // Every block pays issuance: variable reward is disabled in Chain::push. If that changes,
-        // so must this.
-        let pays_reward = true;
-        let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize].clone();
-        let height = zebra_chain::block::Height(height as u32);
-        match replay.apply_block(&internal_handle.network, height, block, pays_reward, block_at) {
-            Ok(_) => {}
-            Err(err) => return (false, format!("staking replay: the chain does not replay at height {}: {err:?}", height.0)),
-        }
-    }
+    let replay = match replay_staking(internal_handle, &blocks) {
+        Ok(replay) => replay,
+        Err(err) => return (false, err),
+    };
 
     let mut differences = Vec::new();
     for (key, (bond, status)) in &replay.bonds {
@@ -4624,7 +4734,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
             );
             // The staking replay is the harness's computation, which a loaded machine slows past the
             // clock driver's grace.
-            TEST_INSTR_KEEPS_CLOCK.store(matches!(instr, TestInstr::ExpectStakingReplayMatches), std::sync::atomic::Ordering::Release);
+            TEST_INSTR_KEEPS_CLOCK.store(matches!(instr, TestInstr::ExpectStakingReplayMatches(_)), std::sync::atomic::Ordering::Release);
             let failed_before = TEST_FAILED_INSTR_IDXS.lock().unwrap().len();
             *TEST_LAST_CHECK.lock().unwrap() = None;
             let start = std::time::Instant::now();

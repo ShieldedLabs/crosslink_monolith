@@ -677,6 +677,9 @@ The B2 audit checks an earlier cited marker on the common prefix while the lates
 snapshot still lies off the best chain. It reconstructs both ancestry paths from
 admissions and reads fin and snapshot eligibility independently. All three recorder
 modes agree when the decided branch wins and the obsolete branch is deferred.
+At that finalization boundary, the harness reads all bond rows at the exact database
+tip and the stake aggregate keyed by that hash. It compares both with staking replay
+of the admitted prefix and rejects a query for the earlier finalized snapshot.
 
 The B3 restart audit reads the exact applied TFC before the crash, while its
 snapshot is missing, and after recovery. It matches the queued PoW hash to a
