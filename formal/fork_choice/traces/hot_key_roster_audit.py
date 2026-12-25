@@ -103,6 +103,32 @@ def check_installed(observations, accepted, rejected, rosters, target):
     return old[2:], new[2:]
 
 
+def reject_installation_faults(observations, accepted, rejected, rosters, target):
+    """Keep the real certificate verdicts fixed while corrupting roster evidence."""
+    before = rosters[30]
+    after = next(row for row in observations if row["kind"] == "EXPECT_BFT_STEP"
+                 and "expected 31.0" in row["message"])
+    prefix, versions = after["message"].split("key versions ", 1)
+    stale = dict(after, message=prefix + "key versions " + ",".join("0" for _ in versions.split(",")))
+    missing, reordered = rosters.copy(), rosters.copy()
+    missing[30] = dict(before, installed=[])
+    reordered[30] = dict(before, installed=[list(reversed(sample)) for sample in before["installed"]])
+    for label, inputs, records, diagnostic in (
+        ("missing installed roster", observations, missing, "live roster probe differs"),
+        ("reordered installed roster", observations, reordered, "live roster probe differs"),
+        ("stale installed key versions", [stale if row is after else row for row in observations],
+         rosters, "expected only the fixture target"),
+    ):
+        try:
+            check_installed(inputs, accepted, rejected, records, target)
+        except ValueError as error:
+            if diagnostic not in str(error):
+                raise
+        else:
+            raise ValueError(f"accepted {label}")
+    print("Rejected missing/reordered roster probes and stale installed key versions.")
+
+
 def check(directory, log, mode):
     snapshot = (directory / "BFT_SNAPSHOT_TRACE").read_text()
     rows = snapshot_rows(snapshot)
@@ -116,6 +142,8 @@ def check(directory, log, mode):
     if len(targets) != 1:
         raise ValueError("missing or ambiguous fixture rotation target")
     samples = check_installed(observed, accepted, rejected, roster, targets[0])
+    if mode == "rejected":
+        reject_installation_faults(observed, accepted, rejected, roster, targets[0])
     print(f"{mode}: matched both installed rosters to the engine and the certificate verdicts.")
     return expected, rejected, samples
 
