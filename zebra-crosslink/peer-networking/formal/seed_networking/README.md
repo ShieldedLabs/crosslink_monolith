@@ -666,3 +666,30 @@ recovery. Both consumers see the same protected place after expiry. A
 queued ordinary request can be withdrawn. A handed-off command remains
 untouched. Trace counts must match the simulated endpoint. These checks
 do not run the STP pump.
+
+## Staged public peer policies
+
+Run the independent monitor comparison from this directory with
+
+```sh
+rustc --edition=2021 --test discovery/isolation_check.rs -o /tmp/isolation-check
+/tmp/isolation-check
+```
+
+The comparison checks 32,768 observation histories and 4,096 response
+histories. Three consecutive 20-second windows must each contain a
+qualifying triple across three public groups and at least two sources.
+Requests must originate in the same window. Identity, session binding,
+independent selection and verified utility are caller obligations.
+At most 64 identities contribute per window. Overflow can delay recovery.
+Discovery targets are 6 seconds healthy, 3 in repair or degraded mode and
+2 at maximum. Chain progress is separate. No vote or proposal gate follows.
+
+The library tests exercise `records.rs` with `record_file.rs` on a trusted
+local filesystem. The bounded file stores authenticated successes and
+attributable penalties. Restore requires current seed configuration and
+a fresh group classification. A record cannot authenticate a new session.
+`replacement.rs` rechecks protection and group counts before promotion,
+with a 30-second trial and 60 seconds from promotion to the next trial.
+These modules have no live event producer yet. Simulation and restart
+tests cannot establish independent discovery or verified network delivery.

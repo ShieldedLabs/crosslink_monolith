@@ -2,6 +2,10 @@
 
 mod discovery;
 mod protocol;
+pub mod isolation;
+pub mod records;
+pub mod replacement;
+pub mod record_file;
 
 pub use discovery::{
     address_bucket, initial_peer, InitialPeer, PeerAction, PeerManager, PeerOrigin,

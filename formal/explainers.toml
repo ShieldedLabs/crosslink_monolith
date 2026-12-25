@@ -990,6 +990,9 @@ at both transport and runtime inboxes. The runtime regression uses default limit
 transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
+The staged planner protects a turn for an authenticated peer and lends unused
+bytes and message slots after both classes have had a chance to spend their share.
+It cannot restore work lost before that turn.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup
@@ -1045,7 +1048,12 @@ preserved class minimums. With one-place recovery enabled, the transport
 can take back a queued ordinary request while no seed is connected. It
 leaves handed-off commands alone. If live peers fill the outbound table,
 it can close one ordinary session above the configured floor after grace.
+After losing a configured session, live recall waits ten seconds by default.
 Retries cannot spend that claim again until a configured seed connects.
+The staged 32-place plan protects eight ordinary and sixteen finalizer
+places, up to four seeds and a trial within the flexible remainder.
+The staged monitor requires three consecutive windows of verified replies.
+A stored address, heartbeat or change of prefix alone cannot clear isolation.
 Zebra selects up to two extra addresses separately from configured seeds.
 When two recent candidates and a gossip candidate compete, two contested
 passes give three requests to recent peers and one to gossip. Passes

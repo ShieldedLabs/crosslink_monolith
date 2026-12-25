@@ -1,0 +1,151 @@
+//! Single-writer local checkpoint for the experimental record policy.
+//! The operator supplies a private directory and current seed configuration.
+//! Loading a checkpoint grants no live authentication or seed authority.
+use crate::records::{Config, Identity, Record, Records, Snapshot};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn check_endpoint(record: &Record) -> io::Result<()> {
+    let ip = match record.endpoint.ip() {
+        std::net::IpAddr::V4(a) => a.to_ipv6_mapped(),
+        std::net::IpAddr::V6(a) => a,
+    };
+    let group = tenderlink::transport::address_group(ip).map(|g| g as u64);
+    if record.public_address_group != group || record.endpoint.port() == 0 {
+        return Err(invalid("endpoint and address group disagree"));
+    }
+    Ok(())
+}
+
+/// Write in the destination directory and atomically replace only after sync.
+/// No live session, seed list or interval of good behavior is saved.
+pub fn save(path: &Path, records: &Records, now: u64) -> io::Result<()> {
+    let snapshot = records.snapshot(now);
+    let mut file = tempfile::NamedTempFile::new_in(parent(path))?;
+    writeln!(file, "peer-records-v1 {}", snapshot.records.len())?;
+    for record in snapshot.records {
+        check_endpoint(&record)?;
+        if record.last_success > now {
+            return Err(invalid("future success"));
+        }
+        serde_json::to_writer(&mut file, &record)?;
+        file.write_all(b"\n")?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    File::open(parent(path))?.sync_all()?;
+    Ok(())
+}
+
+/// Reject truncated, oversized or malformed files as a unit. Counts are
+/// checked before allocation. The file is local trusted state, not wire input.
+pub fn load(path: &Path, config: Config, seeds: &[Identity], now: u64) -> io::Result<Records> {
+    config.validate().map_err(invalid)?;
+    let mut file = BufReader::new(File::open(path)?);
+    let mut line = String::new();
+    file.by_ref().take(64).read_line(&mut line)?;
+    let count: usize = line
+        .strip_prefix("peer-records-v1 ")
+        .and_then(|s| s.strip_suffix('\n'))
+        .and_then(|s| s.parse().ok())
+        .filter(|&n| n <= config.max_records)
+        .ok_or_else(|| invalid("invalid checkpoint header"))?;
+    // A JSON source is 32 byte values with punctuation. Bound each line
+    // independently so a bogus vector cannot consume the entire file budget.
+    let bound = (config.max_sources as u64)
+        .checked_mul(132)
+        .and_then(|n| n.checked_add(1024))
+        .ok_or_else(|| invalid("source limit"))?;
+    let mut records = Vec::new();
+    for _ in 0..count {
+        line.clear();
+        file.by_ref().take(bound).read_line(&mut line)?;
+        if !line.ends_with('\n') {
+            return Err(invalid("incomplete or oversized record"));
+        }
+        let record: Record = serde_json::from_str(&line)?;
+        check_endpoint(&record)?;
+        if record.recent_sources.len() > config.max_sources {
+            return Err(invalid("too many discovery sources"));
+        }
+        records.push(record);
+    }
+    if !file.fill_buf()?.is_empty() {
+        return Err(invalid("trailing checkpoint data"));
+    }
+    let mut state = Records::restore(
+        config,
+        Snapshot {
+            version: 1,
+            records,
+            seeds: vec![],
+        },
+        now,
+    )
+    .map_err(invalid)?;
+    state.set_seeds(seeds.iter().copied()).map_err(invalid)?;
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restart_preserves_provenance_without_authorizing_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        let mut peers = Records::new(Config::default()).unwrap();
+        let addr = "45.7.2.1:1729".parse().unwrap();
+        let group = tenderlink::transport::address_group("::ffff:45.7.2.1".parse().unwrap())
+            .map(|g| g as u64);
+        peers.set_seeds([[9; 32]]).unwrap();
+        peers.authenticated_success([1; 32], [2; 32], addr, group, 10);
+        peers.gossip_source(&[1; 32], [3; 32]);
+        assert!(peers.verified_authenticated_misconduct(&[1; 32], 11));
+        save(&path, &peers, 11).unwrap();
+        // Reject an inconsistent replacement without losing the previous checkpoint.
+        let mut invalid = peers.clone();
+        invalid.authenticated_success([1; 32], [2; 32], addr, None, 12);
+        assert!(save(&path, &invalid, 12).is_err());
+        let recovered = load(&path, Config::default(), &[[8; 32]], 12).unwrap();
+        assert_eq!(recovered.get(&[1; 32]), peers.get(&[1; 32]));
+        assert!(recovered.candidates(610, true).is_empty());
+        assert_eq!(recovered.candidates(611, false), vec![[1; 32]]);
+        assert_eq!(recovered.snapshot(12).seeds, vec![[8; 32]]);
+        let now_seed = load(&path, Config::default(), &[[1; 32]], 12).unwrap();
+        assert!(now_seed.get(&[1; 32]).is_none());
+        save(&path, &recovered, 10 + 30 * 86400).unwrap();
+        let empty = load(&path, Config::default(), &[], 10 + 30 * 86400).unwrap();
+        assert!(empty.snapshot(10 + 30 * 86400).records.is_empty());
+    }
+
+    #[test]
+    fn incomplete_overlong_and_trailing_files_never_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        for bad in [
+            "",
+            "peer-records-v1 1\n",
+            "peer-records-v1 4097\n",
+            "peer-records-v1 0\nextra",
+            "peer-records-v1 1\n{}",
+            "peer-records-v2 0\n",
+            &format!("peer-records-v1 1\n{}\n", " ".repeat(4096)),
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(load(&path, Config::default(), &[], 3).is_err());
+        }
+    }
+}

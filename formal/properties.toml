@@ -4546,6 +4546,7 @@ source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Staged admission windows" = "tenderlink/src/transport/admission_plan.rs"
 "Retained receive bound" = "formal/consensus/admission/Rotation.lean"
 "Cached completion checks" = "tenderlink/src/engine/runtime/payload/tests.rs"
 "Transport inbox" = "formal/consensus/admission/inbox.rs"
@@ -4617,12 +4618,19 @@ Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
-Discovery intervals, capacity defaults and diversity targets remain open. Strict per-source
-caps are undecided. ASN diversity and whether stronger isolation evidence should suspend
+Staged planners check the proposed capacity split and recovery cadence. Peer records,
+penalties, trials and monitoring still require live session and verification evidence.
+The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend
 proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Staged capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
+"Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
+"Recovery monitor" = "zebra-crosslink/peer-networking/src/isolation.rs"
+"Peer identity records" = "zebra-crosslink/peer-networking/src/records.rs"
+"Peer record storage" = "zebra-crosslink/peer-networking/src/record_file.rs"
+"Verified replacement trial" = "zebra-crosslink/peer-networking/src/replacement.rs"
 "One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
 "Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
 "Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
