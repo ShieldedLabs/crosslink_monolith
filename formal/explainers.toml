@@ -994,7 +994,10 @@ The opt-in inbox planner protects a turn for an authenticated peer and lends unu
 bytes and message slots after both classes have had a chance to spend their share.
 If A is silent, B and C must take turns borrowing. Always starting at B
 could exclude C. Each admitted borrower moves behind the waiters.
-The planner cannot restore work lost before the queue.
+When every place holds a different peer’s first message, the inbox remembers
+a refused peer and reserves a later turn. That peer needs to send again.
+Appearing every other turn can miss every claim. The planner cannot restore
+work lost before the queue.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup

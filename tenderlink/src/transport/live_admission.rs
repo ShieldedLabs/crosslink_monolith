@@ -264,6 +264,17 @@ pub(super) fn reclaim_excess(
     {
         return;
     }
+    if to.ingress_claims.as_ref().is_some_and(|claims| {
+        !claims.allows(
+            peers,
+            incoming,
+            to.inbox.len() - victims.len(),
+            to.inbox_bytes - removed_bytes,
+            limits,
+        )
+    }) {
+        return;
+    }
     for index in victims {
         let (key, _, message) = to.inbox.remove(index).expect("candidate exists");
         to.inbox_bytes -= message.len();
@@ -276,6 +287,256 @@ pub(super) fn reclaim_excess(
         }
         stats.inbox_dropped_messages += 1;
         stats.inbox_dropped_bytes += message.len() as u64;
+    }
+}
+
+/// Recurring ingress reservations after a consumer service releases capacity.
+/// Waiters store no payload and are bounded by exact current STP sessions. A
+/// claim lasts one consumer-service interval; a silent claimant is then removed.
+/// Fairness requires recurring consumer service, positive compatible class
+/// budgets, released fitting capacity and a fitting reoffer in a granted interval.
+/// It provides no guarantee before STP supplies those reoffers.
+pub(super) struct IngressClaims {
+    policy: Policy,
+    waiting: BTreeMap<Vec<u8>, Waiting>,
+    order: [VecDeque<Vec<u8>>; 2],
+    claims: Vec<(Vec<u8>, Waiting)>,
+    first: usize,
+}
+#[derive(Clone)]
+struct Waiting {
+    peer: ConnectionKey,
+    hash: [u8; 64],
+    bytes: usize,
+    class: usize,
+    reoffered: bool,
+}
+fn authenticated(
+    peers: &HashMap<ConnectionKey, PeerState>,
+    peer: ConnectionKey,
+    hash: [u8; 64],
+) -> Option<&PeerState> {
+    peers
+        .get(&peer)
+        .filter(|s| s.is_connected() && s.handshake_hash == hash && s.address.key.len() == 32)
+}
+fn ingress_class(state: &PeerState) -> usize {
+    usize::from(state.tier == PeerTier::Other)
+}
+impl IngressClaims {
+    pub(super) fn new(policy: Policy) -> Self {
+        Self {
+            policy,
+            waiting: BTreeMap::new(),
+            order: Default::default(),
+            claims: Vec::new(),
+            first: 0,
+        }
+    }
+    fn forget(&mut self, key: &[u8]) {
+        self.waiting.remove(key);
+        self.claims.retain(|(k, _)| k != key);
+        for order in &mut self.order {
+            order.retain(|k| k != key);
+        }
+    }
+    pub(super) fn prune(
+        &mut self,
+        peers: &HashMap<ConnectionKey, PeerState>,
+        inbox: &SessionMessages,
+    ) {
+        if self.waiting.is_empty() {
+            self.claims.clear();
+            return;
+        }
+        let represented: BTreeSet<_> = inbox
+            .iter()
+            .filter_map(|(peer, hash, _)| {
+                authenticated(peers, *peer, *hash).map(|s| &s.address.key)
+            })
+            .collect();
+        self.waiting.retain(|key, offer| {
+            !represented.contains(key)
+                && authenticated(peers, offer.peer, offer.hash)
+                    .is_some_and(|s| s.address.key == *key && ingress_class(s) == offer.class)
+        });
+        self.claims.retain(|(key, offer)| {
+            self.waiting.contains_key(key)
+                && authenticated(peers, offer.peer, offer.hash)
+                    .is_some_and(|s| s.address.key == *key && ingress_class(s) == offer.class)
+        });
+        for (class, order) in self.order.iter_mut().enumerate() {
+            order.retain(|key| self.waiting.get(key).is_some_and(|w| w.class == class));
+        }
+    }
+    pub(super) fn allows(
+        &self,
+        peers: &HashMap<ConnectionKey, PeerState>,
+        incoming: (ConnectionKey, [u8; 64], usize),
+        queued: usize,
+        queued_bytes: usize,
+        limits: &TransportLimits,
+    ) -> bool {
+        let (peer, hash, bytes) = incoming;
+        let state = authenticated(peers, peer, hash);
+        let matching = |offer: &Waiting| {
+            state.is_some_and(|s| {
+                offer.peer == peer
+                    && offer.hash == hash
+                    && offer.class == ingress_class(s)
+                    && bytes <= offer.bytes
+            })
+        };
+        let (reserved_count, reserved_bytes) = self
+            .claims
+            .iter()
+            .filter(|(_, offer)| !matching(offer))
+            .fold((0usize, 0usize), |(count, total), (_, offer)| {
+                (count + 1, total.saturating_add(offer.bytes))
+            });
+        queued.saturating_add(1).saturating_add(reserved_count) <= limits.consumer_inbox_messages
+            && queued_bytes
+                .saturating_add(bytes)
+                .saturating_add(reserved_bytes)
+                <= limits.consumer_inbox_bytes
+    }
+    pub(super) fn refused(
+        &mut self,
+        peers: &HashMap<ConnectionKey, PeerState>,
+        inbox: &SessionMessages,
+        incoming: (ConnectionKey, [u8; 64], usize),
+        limits: &TransportLimits,
+    ) {
+        let (peer, hash, bytes) = incoming;
+        let Some(state) = authenticated(peers, peer, hash) else {
+            return;
+        };
+        if bytes == 0
+            || bytes > self.policy.global.bytes
+            || bytes > limits.consumer_inbox_bytes
+            || bytes > limits.consumer_inbox_peer_bytes
+            || self.policy.global.count == 0
+            || limits.consumer_inbox_messages == 0
+            || limits.consumer_inbox_peer_messages == 0
+        {
+            return;
+        }
+        let key = &state.address.key;
+        if inbox
+            .iter()
+            .any(|(p, h, _)| authenticated(peers, *p, *h).is_some_and(|s| s.address.key == *key))
+        {
+            return;
+        }
+        let class = ingress_class(state);
+        let active = self.claims.iter().any(|(k, _)| k == key);
+        if let Some(waiter) = self.waiting.get_mut(key) {
+            if active && !waiter.reoffered {
+                // A too-small claim must not erase a newer larger whole head.
+                // Retain its first new refusal for the next fitting grant.
+                let old_class = waiter.class;
+                *waiter = Waiting {
+                    peer,
+                    hash,
+                    bytes,
+                    class,
+                    reoffered: true,
+                };
+                if old_class != class {
+                    self.order[old_class].retain(|k| k != key);
+                    self.order[class].push_back(key.clone());
+                }
+            }
+            return;
+        }
+        self.waiting.insert(
+            key.clone(),
+            Waiting {
+                peer,
+                hash,
+                bytes,
+                class,
+                reoffered: false,
+            },
+        );
+        self.order[class].push_back(key.clone());
+    }
+    pub(super) fn accepted(
+        &mut self,
+        peers: &HashMap<ConnectionKey, PeerState>,
+        peer: ConnectionKey,
+        hash: [u8; 64],
+    ) {
+        if let Some(state) = authenticated(peers, peer, hash) {
+            self.forget(&state.address.key);
+        }
+    }
+    pub(super) fn boundary(
+        &mut self,
+        peers: &HashMap<ConnectionKey, PeerState>,
+        inbox: &SessionMessages,
+        limits: &TransportLimits,
+    ) {
+        self.prune(peers, inbox);
+        for (key, _) in std::mem::take(&mut self.claims) {
+            if self.waiting.get(&key).is_some_and(|w| w.reoffered) {
+                self.waiting
+                    .get_mut(&key)
+                    .expect("retained reoffer")
+                    .reoffered = false;
+            } else {
+                self.forget(&key);
+            }
+        }
+        let mut remaining = admission_plan::Limit {
+            count: limits
+                .consumer_inbox_messages
+                .saturating_sub(inbox.len())
+                .min(self.policy.global.count),
+            bytes: limits
+                .consumer_inbox_bytes
+                .saturating_sub(inbox.iter().map(|r| r.2.len()).sum())
+                .min(self.policy.global.bytes),
+        };
+        let classes = [self.first, 1 - self.first];
+        self.first = 1 - self.first;
+        for class in classes {
+            let mut budget = self.policy.reserved[class];
+            self.grant(class, &mut budget, &mut remaining);
+        }
+        for class in classes {
+            let mut budget = remaining;
+            self.grant(class, &mut budget, &mut remaining);
+        }
+    }
+    fn grant(
+        &mut self,
+        class: usize,
+        budget: &mut admission_plan::Limit,
+        remaining: &mut admission_plan::Limit,
+    ) {
+        let mut selected = Vec::new();
+        for key in &self.order[class] {
+            if self.claims.iter().any(|(k, _)| k == key) {
+                continue;
+            }
+            let offer = &self.waiting[key];
+            if budget.count == 0
+                || remaining.count == 0
+                || offer.bytes > budget.bytes
+                || offer.bytes > remaining.bytes
+            {
+                continue;
+            }
+            budget.count -= 1;
+            budget.bytes -= offer.bytes;
+            remaining.count -= 1;
+            remaining.bytes -= offer.bytes;
+            self.claims.push((key.clone(), offer.clone()));
+            selected.push(key.clone());
+        }
+        self.order[class].retain(|key| !selected.contains(key));
+        self.order[class].extend(selected);
     }
 }
 
@@ -663,5 +924,308 @@ mod tests {
         );
         assert_eq!(to.inbox.len(), 4);
         assert_eq!(stats.inbox_dropped_messages, 0);
+    }
+    fn recurring_hub(limits: TransportLimits, policy: Option<Policy>) -> Hub {
+        let local =
+            new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
+                .unwrap();
+        let (mut handle, _) = NetworkThreadHandle::new_unstarted(
+            vec![local],
+            0,
+            None,
+            (1_000_000, 512 * 1024, 32 << 20),
+            limits,
+        );
+        handle.admission_policy = policy;
+        let mut hub = Hub {
+            handle,
+            consumers: Default::default(),
+            redial: Default::default(),
+            lock_times: Default::default(),
+            dial_only: None,
+        };
+        hub.consumers[Consumer::Bft as usize].attached = true;
+        hub
+    }
+    fn one_place() -> Policy {
+        Policy {
+            global: Limit { count: 1, bytes: 3 },
+            reserved: [Limit { count: 0, bytes: 0 }, Limit { count: 1, bytes: 3 }],
+        }
+    }
+    fn service_admission(hub: &mut Hub) -> Vec<ConnectionKey> {
+        let wanted_connections = hub
+            .handle
+            .peers
+            .values()
+            .map(|s| (s.address.clone(), s.handshake_hash))
+            .collect();
+        hub.service_with_clock(
+            Consumer::Bft,
+            NetworkThreadPush {
+                wanted_connections,
+                ..Default::default()
+            },
+            Instant::now,
+        )
+        .received_unreliable_messages
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+    }
+    fn assert_claim_bounds(hub: &Hub) {
+        let to = &hub.consumers[Consumer::Bft as usize];
+        let mut reserved = (0, 0);
+        if let Some(claims) = &to.ingress_claims {
+            reserved = (
+                claims.claims.len(),
+                claims.claims.iter().map(|(_, w)| w.bytes).sum::<usize>(),
+            );
+            assert!(claims.waiting.len() <= hub.handle.peers.len());
+            assert_eq!(
+                claims.order.iter().map(VecDeque::len).sum::<usize>(),
+                claims.waiting.len()
+            );
+            assert_eq!(
+                claims
+                    .claims
+                    .iter()
+                    .map(|(key, _)| key)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                claims.claims.len()
+            );
+        }
+        assert!(to.inbox.len() + reserved.0 <= hub.handle.limits.consumer_inbox_messages);
+        assert!(to.inbox_bytes + reserved.1 <= hub.handle.limits.consumer_inbox_bytes);
+        assert_eq!(
+            to.inbox_bytes,
+            to.inbox.iter().map(|r| r.2.len()).sum::<usize>()
+        );
+        let mut per_peer = HashMap::new();
+        for (key, _, message) in &to.inbox {
+            let count = per_peer.entry(*key).or_insert((0, 0));
+            count.0 += 1;
+            count.1 += message.len();
+        }
+        assert_eq!(per_peer, to.inbox_by_peer);
+    }
+    #[test]
+    fn recurring_distinct_overload_rotates_claims_and_fifo_negative_control_starves() {
+        for enabled in [false, true] {
+            let limits = TransportLimits {
+                consumer_inbox_messages: 1,
+                consumer_inbox_bytes: 3,
+                ..Default::default()
+            };
+            let mut hub = recurring_hub(limits, enabled.then_some(one_place()));
+            let mut keys = Vec::new();
+            for port in 1..=4 {
+                let (key, state) = peer(PeerTier::Other, port);
+                keys.push(key);
+                hub.handle.peers.insert(key, state);
+            }
+            let mut last = HashMap::new();
+            let mut served = HashMap::new();
+            for window in 0..24 {
+                for (index, key) in keys.iter().enumerate() {
+                    hub.route(VecDeque::from([(
+                        *key,
+                        [(index + 1) as u8; 64],
+                        vec![0x81; 3],
+                    )]));
+                    assert_claim_bounds(&hub);
+                }
+                let delivered = service_admission(&mut hub);
+                assert_eq!(delivered.len(), 1);
+                for key in delivered {
+                    if let Some(previous) = last.insert(key, window) {
+                        if enabled {
+                            assert!(window - previous <= 4);
+                        }
+                    }
+                    *served.entry(key).or_insert(0) += 1;
+                }
+                assert_claim_bounds(&hub);
+            }
+            if enabled {
+                assert_eq!(served.len(), 4);
+                assert!(keys.iter().all(|key| served[key] == 6));
+            } else {
+                assert_eq!(
+                    served,
+                    HashMap::from([(keys[0], 24)]),
+                    "negative control must expose recurring ingress exclusion"
+                );
+            }
+        }
+    }
+    #[test]
+    fn silent_claim_expires_and_larger_reoffer_gets_a_fitting_claim() {
+        let (key, state) = peer(PeerTier::Other, 1);
+        let peers = HashMap::from([(key, state)]);
+        let empty = SessionMessages::new();
+        let limits = TransportLimits {
+            consumer_inbox_messages: 1,
+            consumer_inbox_bytes: 3,
+            ..Default::default()
+        };
+        let mut claims = IngressClaims::new(one_place());
+        claims.refused(&peers, &empty, (key, [1; 64], 1), &limits);
+        claims.boundary(&peers, &empty, &limits);
+        assert_eq!(claims.claims[0].1.bytes, 1);
+        assert!(!claims.allows(&peers, (key, [1; 64], 3), 0, 0, &limits));
+        claims.refused(&peers, &empty, (key, [1; 64], 3), &limits);
+        claims.boundary(&peers, &empty, &limits);
+        assert_eq!(claims.claims[0].1.bytes, 3);
+        assert!(claims.allows(&peers, (key, [1; 64], 3), 0, 0, &limits));
+        claims.boundary(&peers, &empty, &limits);
+        assert!(claims.claims.is_empty());
+        assert!(claims.waiting.is_empty());
+        assert!(claims.allows(&peers, (key, [1; 64], 3), 0, 0, &limits));
+    }
+    #[test]
+    fn scarce_capacity_alternates_classes_and_joint_capacity_preserves_both_floors() {
+        let (c, pc) = peer(PeerTier::CurrentRoster, 1);
+        let (o, po) = peer(PeerTier::Other, 2);
+        let (sticky, ps) = peer(PeerTier::Other, 3);
+        let peers = HashMap::from([(c, pc), (o, po), (sticky, ps)]);
+        let limits = TransportLimits {
+            consumer_inbox_messages: 2,
+            consumer_inbox_bytes: 6,
+            ..Default::default()
+        };
+        let mut claims = IngressClaims::new(policy());
+        let held = VecDeque::from([(sticky, [3; 64], vec![0x81; 3])]);
+        let mut classes = Vec::new();
+        for _ in 0..8 {
+            claims.refused(&peers, &held, (c, [1; 64], 3), &limits);
+            claims.refused(&peers, &held, (o, [2; 64], 3), &limits);
+            claims.boundary(&peers, &held, &limits);
+            assert_eq!(claims.claims.len(), 1);
+            classes.push(claims.claims[0].1.class);
+            assert_eq!(held.len(), 1, "retained admitted heads are never recalled");
+        }
+        assert_eq!(classes, vec![0, 1, 0, 1, 0, 1, 0, 1]);
+        let mut joint = IngressClaims::new(policy());
+        joint.refused(&peers, &SessionMessages::new(), (c, [1; 64], 3), &limits);
+        joint.refused(&peers, &SessionMessages::new(), (o, [2; 64], 3), &limits);
+        joint.boundary(&peers, &SessionMessages::new(), &limits);
+        assert_eq!(
+            joint
+                .claims
+                .iter()
+                .map(|(_, w)| w.class)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([0, 1])
+        );
+        assert_eq!(joint.claims.iter().map(|(_, w)| w.bytes).sum::<usize>(), 6);
+    }
+    #[test]
+    fn failed_and_churned_claims_are_session_bound_and_metadata_stays_bounded() {
+        let (a, pa) = peer(PeerTier::Other, 1);
+        let (b, pb) = peer(PeerTier::CurrentRoster, 2);
+        let mut peers = HashMap::from([(a, pa), (b, pb)]);
+        let empty = SessionMessages::new();
+        let limits = TransportLimits {
+            consumer_inbox_messages: 1,
+            consumer_inbox_bytes: 3,
+            ..Default::default()
+        };
+        let mut claims = IngressClaims::new(Policy {
+            reserved: [Limit { count: 0, bytes: 0 }; 2],
+            ..one_place()
+        });
+        for generation in 1..=200u8 {
+            peers.get_mut(&a).unwrap().handshake_hash = [generation; 64];
+            claims.prune(&peers, &empty);
+            claims.refused(
+                &peers,
+                &empty,
+                (a, [generation.wrapping_sub(1); 64], 3),
+                &limits,
+            );
+            assert!(!claims.waiting.contains_key(&peers[&a].address.key));
+            claims.refused(&peers, &empty, (a, [generation; 64], 4), &limits);
+            assert!(
+                !claims.waiting.contains_key(&peers[&a].address.key),
+                "oversized offers must not acquire a claim"
+            );
+            claims.refused(&peers, &empty, (a, [generation; 64], 3), &limits);
+            claims.refused(&peers, &empty, (b, [2; 64], 3), &limits);
+            claims.boundary(&peers, &empty, &limits);
+            assert!(claims.waiting.len() <= peers.len());
+            assert!(claims.claims.len() <= 1);
+            if let Some((_, offer)) = claims.claims.first() {
+                assert!(authenticated(&peers, offer.peer, offer.hash).is_some());
+            }
+            // A claim whose matching source fails is immediately released on
+            // the next dispatch's prune; a different session cannot redeem it.
+            peers.get_mut(&a).unwrap().reconnecting = true;
+            claims.prune(&peers, &empty);
+            assert!(!claims.waiting.contains_key(&peers[&a].address.key));
+            assert!(claims.claims.iter().all(|(_, w)| w.peer != a));
+            peers.get_mut(&a).unwrap().reconnecting = false;
+        }
+    }
+    #[test]
+    fn unrelated_claim_prevents_transactional_excess_recall() {
+        let (a, pa) = peer(PeerTier::Other, 1);
+        let (b, pb) = peer(PeerTier::Other, 2);
+        let (c, pc) = peer(PeerTier::CurrentRoster, 3);
+        let mut peers = HashMap::from([(a, pa), (b, pb), (c, pc)]);
+        let limits = TransportLimits {
+            consumer_inbox_messages: 3,
+            consumer_inbox_bytes: 9,
+            ..Default::default()
+        };
+        let policy = Policy {
+            global: Limit { count: 3, bytes: 9 },
+            ..policy()
+        };
+        let mut claims = IngressClaims::new(policy);
+        claims.refused(&peers, &SessionMessages::new(), (c, [3; 64], 3), &limits);
+        claims.boundary(&peers, &SessionMessages::new(), &limits);
+        assert_eq!(claims.claims.len(), 1);
+        let mut to = ConsumerState {
+            attached: true,
+            ingress_claims: Some(claims),
+            ..Default::default()
+        };
+        to.inbox = VecDeque::from([(a, [1; 64], vec![0x81; 3]), (a, [1; 64], vec![0x81; 3])]);
+        to.inbox_bytes = 6;
+        to.inbox_by_peer.insert(a, (2, 6));
+        let mut stats = TransportStats::default();
+        reclaim_excess(
+            &peers,
+            &mut to,
+            (b, [2; 64], 6),
+            policy,
+            &limits,
+            &mut stats,
+        );
+        assert_eq!(to.inbox.len(), 2);
+        assert_eq!(to.inbox_bytes, 6);
+        assert_eq!(to.inbox_by_peer[&a], (2, 6));
+        assert_eq!(
+            stats.inbox_dropped_messages, 0,
+            "a later claim rejection must not recall an incumbent record"
+        );
+        peers.remove(&c);
+        to.ingress_claims.as_mut().unwrap().prune(&peers, &to.inbox);
+        reclaim_excess(
+            &peers,
+            &mut to,
+            (b, [2; 64], 6),
+            policy,
+            &limits,
+            &mut stats,
+        );
+        assert_eq!(
+            to.inbox.len(),
+            1,
+            "after the unrelated claim is retired the true excess is reclaimable"
+        );
+        assert_eq!(stats.inbox_dropped_messages, 1);
     }
 }

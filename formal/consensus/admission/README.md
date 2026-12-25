@@ -53,6 +53,23 @@ always prefer the first source, or remove the ring premise. Each loses the
 bound. Recurring visibility and a rotating priority can miss one another
 when their timing is independent. This experiment assumes two fixed
 contenders and actual polls. It supplies no STP premise or production policy.
+[RefusedOffers.tla](RefusedOffers.tla) checks the separate opt-in ingress
+rule with four stable identities in two classes, all fitting a single free
+place each interval. A refused identity joins its class FIFO. Each service
+boundary alternates class priority and grants the next interval's place.
+Silence expires a claim. Peer 1 must reoffer every interval. In 89 states
+it wins within five intervals. Four can fail. Fixed class priority, losing
+refusals, retaining a silent claim indefinitely or hiding the target even
+for one interval at a time each break the five-interval guarantee.
+
+[The Hub comparison](../../../tenderlink/src/transport/refused_projection.rs)
+checks 16,384 intervals across three or four synthetic authenticated peers
+with a one-record, three-byte inbox. The independent projection predicts
+the actual admitted peer or an unused turn. It checks duplicate refusals,
+silent claims and divergence from three broken policies. Larger messages,
+role changes, transactional recall and two-class shares have separate
+regressions. The proof for fitting visible heads does not give a deadline
+for variable-size arrivals, upstream ring visibility or runtime completion.
 Run `python3 -B formal/consensus/admission/check_policy.py` with TLC on PATH.
 
 ### Conditional bound for arbitrary peer counts
@@ -726,8 +743,10 @@ on both consumer inboxes, with a shared FIFO head per full transport key.
 The head's current handshake must itself have proved the roster role to
 use consensus priority. Unused budgets fund additional passes. On ingress,
 a first offer may reclaim surplus whole records while protecting first
-heads and both class floors. If first heads alone saturate a queue, later
-offers still need renewed visibility after service. New sessions depend
+heads and both class floors. If distinct heads fill the inbox, record
+one refused descriptor per authenticated key and reserve fitting turns
+at service boundaries. Claims expire after one interval. A larger fitting
+reoffer can wait for a new grant. Churn invalidates stale handshakes. New sessions depend
 on the STP key authentication contract. No independence inference follows.
 
 The live tests include mixed roles on one key, stale sessions, transactional

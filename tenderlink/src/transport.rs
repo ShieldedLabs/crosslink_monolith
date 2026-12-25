@@ -67,6 +67,8 @@ use shielded_transport_pigeon::stp::{
 pub(crate) mod protocol;
 pub mod admission_plan;
 mod live_admission;
+#[cfg(test)]
+mod refused_projection;
 pub mod capacity_plan;
 mod joint_dials;
 pub use joint_dials::RecoverySession;
@@ -599,6 +601,7 @@ struct ConsumerState {
     inbox: SessionMessages,
     inbox_bytes: usize,
     admission: Option<live_admission::FairInbox>,
+    ingress_claims: Option<live_admission::IngressClaims>,
     /// Each peer's (messages, bytes) in `inbox`; emptied with it.
     inbox_by_peer: HashMap<ConnectionKey, (usize, usize)>,
 }
@@ -799,8 +802,10 @@ impl SharedTransport {
     /// Established STP sessions provide transport authentication only: this is not
     /// proof of independent operators or application-level authorization. Current
     /// and next proved finalizers use the consensus class; all other live STP
-    /// sessions use the ordinary class. Fairness begins at retained inbox heads,
-    /// after STP and bounded inbox ingress, and does not imply wire delivery.
+    /// sessions use the ordinary class. Refused fitting heads get rotating
+    /// claims on released capacity for one consumer-service interval. This
+    /// requires recurring service and a fitting reoffer during a claimed
+    /// interval; it does not imply STP ingress fairness or wire delivery.
     pub fn set_authenticated_admission(
         &self,
         policy: Option<admission_plan::Policy>,
@@ -818,6 +823,7 @@ impl SharedTransport {
         hub.handle.admission_policy = policy;
         for consumer in &mut hub.consumers {
             consumer.admission = None;
+            consumer.ingress_claims = None;
         }
         Ok(())
     }
@@ -1037,6 +1043,10 @@ impl Hub {
             counts.0 += 1;
             counts.1 += message.len();
         }
+        if let Some(policy) = self.handle.admission_policy {
+            mine.ingress_claims.get_or_insert_with(|| live_admission::IngressClaims::new(policy))
+                .boundary(&self.handle.peers, &mine.inbox, &self.handle.limits);
+        }
         NetworkThreadPull {
             received_unreliable_messages: self.handle.current_session_messages(&current_connections, inbox),
             current_connections,
@@ -1061,6 +1071,7 @@ impl Hub {
     /// consumers received any.
     fn route(&mut self, received: SessionMessages) -> [bool; Consumer::COUNT] {
         let mut got = [false; Consumer::COUNT];
+        let mut claims_pruned = [false; Consumer::COUNT];
         let limits = &self.handle.limits;
         for (peer, session, message) in received {
             let Some(&first) = message.first() else { continue };
@@ -1075,8 +1086,16 @@ impl Hub {
             let peers = &self.handle.peers;
             let to = &mut self.consumers[consumer as usize];
             if let Some(policy) = self.handle.admission_policy {
+                if !claims_pruned[consumer as usize] {
+                    to.ingress_claims.get_or_insert_with(|| live_admission::IngressClaims::new(policy))
+                        .prune(peers, &to.inbox);
+                    claims_pruned[consumer as usize] = true;
+                }
                 live_admission::reclaim_excess(peers, to, (peer, session, message.len()), policy, limits, &mut self.handle.stats);
             }
+            let claim_allows = to.ingress_claims.as_ref().is_none_or(|claims| {
+                claims.allows(peers, (peer, session, message.len()), to.inbox.len(), to.inbox_bytes, limits)
+            });
             let (peer_messages, peer_bytes) = to.inbox_by_peer.get(&peer).copied().unwrap_or_default();
             // Give a proved current-roster finalizer one status slot when unauthenticated
             // traffic has filled the BFT inbox. Only replace a complete
@@ -1111,14 +1130,23 @@ impl Hub {
                 }
             }
             if !to.attached
+                || !claim_allows
                 || to.inbox.len() >= limits.consumer_inbox_messages
                 || to.inbox_bytes + message.len() > limits.consumer_inbox_bytes
                 || peer_messages >= limits.consumer_inbox_peer_messages
                 || peer_bytes + message.len() > limits.consumer_inbox_peer_bytes
             {
+                if to.attached {
+                    if let Some(claims) = &mut to.ingress_claims {
+                        claims.refused(peers, &to.inbox, (peer, session, message.len()), limits);
+                    }
+                }
                 self.handle.stats.inbox_dropped_messages += 1;
                 self.handle.stats.inbox_dropped_bytes += message.len() as u64;
                 continue;
+            }
+            if let Some(claims) = &mut to.ingress_claims {
+                claims.accepted(peers, peer, session);
             }
             to.inbox_bytes += message.len();
             to.inbox_by_peer.insert(peer, (peer_messages + 1, peer_bytes + message.len()));

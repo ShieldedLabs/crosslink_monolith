@@ -4470,6 +4470,9 @@ message can reclaim one control tail from an unauthenticated session for a statu
 session, malformed status, or next-roster-only peer does not get transport priority. The
 earlier STP receive ring can drop a status before either inbox sees it. The tiny-budget
 counterexample remains. This does not prove general admission fairness.
+The experimental inbox remembers refused identities and rotates claims on released
+capacity. In the four-peer one-slot projection a continuously visible fitting offer
+wins within five intervals. A one-interval visibility gap can break this bound.
 General bounded fairness under churn, cache completions, intermittent eligibility,
 admission pressure and end-to-end latency remains open."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
@@ -4479,6 +4482,9 @@ review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 "Direct receive checks" = "tenderlink/src/engine/runtime/status_admission_correspondence.rs"
 "Receive scheduling and saturation test" = "tenderlink/src/engine/runtime.rs"
 "Transport inbox priority and negative controls" = "tenderlink/src/transport.rs"
+"Refused authenticated offers" = "formal/consensus/admission/RefusedOffers.tla"
+"Opt-in Hub admission" = "tenderlink/src/transport/live_admission.rs"
+"Hub refusal comparison" = "tenderlink/src/transport/refused_projection.rs"
 "Recurring ring opportunities" = "formal/consensus/admission/AdmissionWindows.tla"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
 "Admission model check" = "formal/consensus/admission/check.py"

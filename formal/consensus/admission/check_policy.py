@@ -1,5 +1,6 @@
 """Small desired-policy checks; transport behavior is outside these models."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -7,7 +8,23 @@ sys.path.insert(0, str(HERE.parent))
 from checks import expect, tlc
 
 
+def check_inbox():
+    for rule, repeat, violation in (
+        ("Rotate", True, None), ("Rotate", True, "EarlierInbox"),
+        ("FixedClass", True, "WithinFive"), ("Forget", True, "WithinFive"),
+        ("Pin", True, "WithinFive"), ("Rotate", False, "WithinFive"),
+    ):
+        with TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "Inbox.cfg"
+            cfg.write_text(f'CONSTANT Rule = "{rule}" Repeat = {str(repeat).upper()}\n'
+                           "SPECIFICATION InboxSpec\nINVARIANT DistinctWaiters\n"
+                           f"INVARIANT {violation or 'WithinFive'}\n")
+            expect(tlc(HERE / "RefusedOffers.tla", cfg),
+                   f"inbox {rule} repeat={repeat} {violation or 'WithinFive'}", violation=violation)
+
+
 def check_policy():
+    check_inbox()
     for name, violation in (("Claim", None), ("Three", None), ("Early", "Earlier"),
                             ("Clock", "Admitted"), ("First", "Admitted"),
                             ("Unavailable", "Admitted")):
