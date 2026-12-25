@@ -73,6 +73,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer's last conversion.** The transaction that last converted the finalizer's rewards into a bond. Defined in [Staking § Terminology](zips/draft-shieldedlabs-crosslink-staking.md#terminology). Code: `last_conversion`.
 
+**Guided repair.** Recovery of missing proposals or decisions by requesting evidence from peers. Defined in [BFT Protocol § Liveness over a lossy network](zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network).
+
 **Hello.** The base-family message a node sends once on each connection to tell its protocol version and capabilities. Defined in [Network Protocol § Hello](zips/draft-shieldedlabs-crosslink-networking.md#hello).
 
 **Honest at time $t$.** A node is honest at time $t$ if it has followed the protocol up to and including $t$; a node that an adversary cuts off from the network is not honest. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).

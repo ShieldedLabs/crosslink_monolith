@@ -336,3 +336,192 @@ fn guided_round_catchup_via_predecessor_requires_precommit_timeout() {
     }
     panic!("no response to the round gap");
 }
+
+#[test]
+fn guided_eligible_proposal_and_decision_requests_retry_refused_sink_with_complete_frames() {
+    struct BoundedSink {
+        refuse: bool,
+        limits: wire::Limits,
+        frames: Vec<(Vec<u8>, Permit)>,
+    }
+    impl ReplySink for BoundedSink {
+        fn send(
+            &mut self,
+            key: RequestKey,
+            frame: Frame<'_>,
+            permit: Permit,
+        ) -> Result<(), Permit> {
+            if self.refuse {
+                return Err(permit);
+            }
+            let bytes = wire::encode_frame(frame, Some(key.sequence), self.limits).unwrap();
+            self.frames.push((bytes, permit));
+            Ok(())
+        }
+    }
+    for decision in [false, true] {
+        let mut endpoint = Endpoint::new(0);
+        endpoint.inject(0, VoteKind::Enter);
+        let requester = endpoint.engine.status().unwrap();
+        let body = tests::body(1);
+        let c = endpoint.engine.c().clone();
+        let proposer = c.proposer(BftHeight64(1), 0) as u32;
+        let id = c.body_id(&body);
+        let header = Header::sign(
+            &c,
+            &signer(proposer as u8),
+            ProposalContent {
+                height: BftHeight64(1),
+                round: 0,
+                valid_round: None,
+                id,
+                signer: proposer,
+            },
+        );
+        let votes: Vec<_> = (0..4)
+            .map(|i| {
+                Vote::sign(
+                    &c,
+                    &signer(i),
+                    VoteContent {
+                        height: BftHeight64(1),
+                        round: 0,
+                        kind: VoteKind::Precommit,
+                        signer: u32::from(i),
+                        id: Some(id),
+                    },
+                )
+            })
+            .collect();
+        let groups = [Group {
+            kind: CertKind::Decision { round: 0, id },
+            votes: Votes::Dense(&votes),
+        }];
+        assert!(
+            payload::complete(
+                &mut endpoint.engine,
+                Frame {
+                    message: if decision {
+                        Message::Dec
+                    } else {
+                        Message::Ordinary
+                    },
+                    outer: None,
+                    proposal: Some(Proposal {
+                        header: &header,
+                        body: &body
+                    }),
+                    groups: if decision { &groups } else { &[] },
+                },
+                &mut endpoint.events,
+                &mut endpoint.network.conflicts,
+                &endpoint.config
+            )
+            .unwrap()
+        );
+        if decision {
+            let d = endpoint.engine.view().unwrap();
+            let slot = d.pending.unwrap().proposal;
+            endpoint
+                .engine
+                .validity(
+                    BodyTag {
+                        height: d.height,
+                        header: slot.header,
+                        generation: d.body_generations[slot.index],
+                    },
+                    Status::Valid,
+                    &mut endpoint.events,
+                )
+                .unwrap();
+            assert_eq!(endpoint.engine.view().unwrap().step, Step::Decided);
+        }
+        let mut responder = Responder::try_new(SenderConfig {
+            max_peers: 4,
+            max_outgoing: 1,
+            request_timeout: 100,
+            status_ttl: 200,
+        })
+        .unwrap();
+        responder
+            .update(
+                RequestStatus {
+                    update: StatusUpdate {
+                        peer: 1,
+                        generation: 1,
+                        sequence: 5,
+                        status: requester,
+                    },
+                    request: Some(5),
+                },
+                0,
+            )
+            .unwrap();
+        let mut sink = BoundedSink {
+            refuse: true,
+            limits: endpoint.config.limits(),
+            frames: Vec::new(),
+        };
+        assert!(
+            responder
+                .poll(&mut endpoint.engine, 1, &mut sink)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(responder.active_requests(), 1);
+        assert_eq!(responder.outstanding(), 0);
+        responder
+            .update(
+                RequestStatus {
+                    update: StatusUpdate {
+                        peer: 1,
+                        generation: 1,
+                        sequence: 6,
+                        status: requester,
+                    },
+                    request: Some(5),
+                },
+                2,
+            )
+            .unwrap();
+        sink.refuse = false;
+        let sent = responder.poll(&mut endpoint.engine, 3, &mut sink).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].1,
+            if decision {
+                super::super::gossip::Gap::Decision
+            } else {
+                super::super::gossip::Gap::Proposal
+            }
+        );
+        assert_eq!(responder.outstanding(), 1);
+        assert_eq!(sink.frames.len(), 1);
+        let decoded = wire::decode_frame(&sink.frames[0].0, endpoint.config.limits()).unwrap();
+        assert_eq!(decoded.request, Some(5));
+        decoded.with_frame(|frame| {
+            assert_eq!(frame.proposal.unwrap().body, body);
+            assert!(frame.proposal.unwrap().header.verify(&c));
+            assert_eq!(
+                frame.message,
+                if decision {
+                    Message::Dec
+                } else {
+                    Message::Ordinary
+                }
+            );
+            assert_eq!(frame.groups.len(), usize::from(decision));
+            if decision {
+                assert_eq!(frame.groups[0].votes.len(), 4);
+            }
+        });
+        assert!(
+            responder
+                .poll(&mut endpoint.engine, 4, &mut sink)
+                .unwrap()
+                .is_empty()
+        );
+        sink.frames.clear();
+        assert_eq!(responder.outstanding(), 0);
+    }
+}

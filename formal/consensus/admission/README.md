@@ -270,8 +270,8 @@ upstream ring can exclude a peer before any scheduler turn. Current-roster
 status priority in transport and runtime only covers specific inbox pressure.
 
 The [network ZIP](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
-requires periodic identical round messages and proposals, and decision
-resends until peer decision or height change. Request-driven delivery in
+draft requires periodic identical own votes and allows either periodic
+or Guided repair for proposals and decisions. Request-driven delivery in
 [Tenderlink](../../../tenderlink/PROOF.md) needs useful pairwise service
 within the relevant window. Neither bounded local turns nor a single
 successful reconnect establishes those retransmissions or that premise.
@@ -391,13 +391,14 @@ eligibility countermodels. Eligibility includes being requested and passing
 the local filters and capacity checks at the grant. No time bound follows
 from rotation alone.
 
-The separate `deadline` theorem uses b batches of c grants covering n keys
-(b × c ≥ n). The first c grants must arrive within one period of loss or a
-fresh packet. Each subsequent grant must arrive within one period of the
-grant c places earlier. The target must remain eligible until selected.
-With an independent bound on fresh packet dispatch after selection, the
-sufficient deadline is b × period + dispatch. Include any old reservation
-and wait for a pass in the first period. Count only grants where the scan
+The separate `deadline` theorem uses b waves of c grants covering n keys
+(b × c ≥ n). The first c grants must arrive within B of loss or a fresh
+packet. B includes existing loans, release and service. Each later grant
+must arrive within W of the grant c places earlier. The target must remain
+eligible until selected. With independent fresh dispatch bound D, the
+sufficient deadline is B + (b − 1) × W + D. For recurring attempts with
+B ≤ W this gives b × W + D. With two waves the joint initial and recurring
+test is max(B, W) + W + D ≤ 90 in seconds. Count only grants where the scan
 premises apply. With one place and two 60-second turns, 120 seconds already
 exceeds 90 seconds. A local timeout is neither a grant guarantee nor a wire
 observation. The Rust checks are bounded comparisons, not a refinement proof.
@@ -517,12 +518,11 @@ before processing the dial, so this checks command order only.
 ### Request-driven delivery and ZIP retransmission
 
 The BFT ZIP's [lossy-network rule](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
-requires periodic identical own round votes and proposer proposals, and decision
-resends until peer decision or height change. The runtime selects `Guided`:
+in the draft retains periodic identical own round votes and permits Guided
+repair of proposals and decisions. The runtime selects `Guided`:
 `Engine::emit_replay` retains periodic bare own votes, while proposals, groups
-and decisions require complete frames through `Engine::serve`. This is a
-correspondence gap with the ZIP's unsolicited proposal and decision rules;
-request renewal is a different repair mechanism. No policy change is made here.
+and decisions require complete frames through `Engine::serve`. This matches the
+draft choice of mechanism. Complete service remains conditional.
 
 Run from `tenderlink`:
 `CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --locked --offline --lib -- engine::runtime::catchup`.
@@ -599,7 +599,23 @@ For protocol review, [Repair.tla](../spec/Repair.tla) would permit either
 periodic retransmission or Guided repair for a retained proposal or decision.
 Keep periodic own round votes, existing validity and signature checks, and
 the same retention windows. Preserve the original signed content when
-assembling a reply. The current ZIP and runtime are unchanged.
+assembling a reply. The draft leaves deployment of the unavailable
+hint open. No new wire encoding is active.
+
+[RepairDraft.tla](../catchup/RepairDraft.tla) checks two sources, a capped
+retry clock, relevant late acceptance, a rate-limited hint and an atomic
+transfer to history. [RepairParts.tla](../catchup/RepairParts.tla) splits
+request, receipt, validation and processing. Removing any corresponding
+service assumption admits noncompletion. The two-part model rejects
+partial authority and acknowledgement credit. These finite checks assume
+the handoff and service stages that production must independently supply.
+
+Tenderlink's opt-in `persistent_payload_repair` keeps outlined evidence
+within the height, configuration and pending count limits. Body timeouts
+back off to 64 times the request timeout. A late invalid reply cannot
+cancel a newer attempt to the same peer. A full pending set may still
+defer other bodies. The tests cover sink refusal and retained complete
+responses, without proving service for every peer or historical continuity.
 
 In Guided mode the receiver renews authenticated requests carrying fresh
 status while undecided. The source evaluates each admissible request against
@@ -689,7 +705,7 @@ and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
 and 4 flexible places including one trial. A pending dial consumes both
 budgets. A role label alone cannot prove eligibility or safe recall.
 
-The staged `admission_plan.rs` compares 65,536 two-peer schedules and
+The Rust planner `admission_plan.rs` compares 65,536 two-peer schedules and
 32,768 three-peer schedules. Both classes spend reserved counts and bytes
 before sharing slack. Empty offers spend nothing. With three peers, a
 silent owner and fixed borrower order can exclude the third forever.
@@ -702,7 +718,18 @@ opportunities if each miss removes at least one predecessor and none join
 ahead. Count only windows where the session offers a visible whole head
 fitting its protected count and bytes. Silent peers need no visibility
 assumption. Earlier receive ring drops can still hide every offer.
-The admission planner does not drive the live queues.
+The opt-in `SharedTransport::set_authenticated_admission` uses the planner
+on both consumer inboxes, with a shared FIFO head per full transport key.
+The head's current handshake must itself have proved the roster role to
+use consensus priority. Unused budgets fund additional passes. On ingress,
+a first offer may reclaim surplus whole records while protecting first
+heads and both class floors. If first heads alone saturate a queue, later
+offers still need renewed visibility after service. New sessions depend
+on the STP key authentication contract. No independence inference follows.
+
+The live tests include mixed roles on one key, stale sessions, transactional
+byte recall, later consumer attachment and a real one-message loopback
+window. A delivery to the consumer may still be dropped by the runtime.
 
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
 plan in `initiate`. The node leaves this switch off. It overrides one-place
@@ -721,7 +748,11 @@ places, sixteen finalizer places, overlapping roles, started commands
 and retry after failed grants. Lean `JointDials` proves the arithmetic for
 each dimension under stable classifications, valid initial shares and
 actual release. Local expiry does not establish STP release. Roster
-changes, trial promotion and command completion need separate checks.
+changes and command completion need separate checks. A trial can start only
+in the spare place with a full incumbent set, no pending dials and a new
+public group. Promotion rechecks both handshakes, group counts, incumbent
+protection and the 30-second limit under the hub lock. The caller is
+responsible for verification. Stale or ineligible donors cannot be retired.
 The ignored loopback test `joint_dials_reach_second_seed_while_first_is_still_pending`
 requires a complete HELLO and an outstanding silent dial. It does not
 exercise public prefix recall or useful protocol verification.

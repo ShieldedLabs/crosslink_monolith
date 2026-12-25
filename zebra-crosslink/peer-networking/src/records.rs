@@ -213,6 +213,12 @@ impl Records {
             self.records.remove(&id);
         }
     }
+    pub(crate) fn older_hint(&self, id: &Identity, now: u64) -> bool {
+        self.records
+            .get(id)
+            .is_some_and(|r| now.saturating_sub(r.last_success) > self.config.preferred_age)
+    }
+
     /// Dial hints only: every returned identity requires fresh authentication.
     /// Older retained identities are eligible only during recovery.
     pub fn candidates(&self, now: u64, recovery: bool) -> Vec<Identity> {
@@ -238,7 +244,27 @@ impl Records {
         outbound: &[Identity],
         target: usize,
     ) -> Vec<Identity> {
-        let candidates = self.candidates(now, recovery);
+        self.ordinary_candidates_excluding(now, recovery, outbound, target, &[])
+    }
+
+    /// Exclude every live identity (including inbound peers) before deciding
+    /// whether under-cap sources are scarce. Only ordinary outbound identities
+    /// contribute to the source share. Recovery hints follow preferred hints;
+    /// an older under-cap source cannot erase all fresh scarce-source choices.
+    pub fn ordinary_candidates_excluding(
+        &self,
+        now: u64,
+        recovery: bool,
+        outbound: &[Identity],
+        target: usize,
+        excluded: &[Identity],
+    ) -> Vec<Identity> {
+        let excluded: BTreeSet<_> = excluded.iter().chain(outbound).copied().collect();
+        let candidates: Vec<_> = self
+            .candidates(now, recovery)
+            .into_iter()
+            .filter(|id| !excluded.contains(id))
+            .collect();
         let mut counts = BTreeMap::<Source, usize>::new();
         for id in outbound.iter().collect::<BTreeSet<_>>() {
             if let Some(r) = self.records.get(id) {
@@ -246,26 +272,34 @@ impl Records {
             }
         }
         let cap = target.div_ceil(4);
-        let preferred: Vec<_> = candidates
-            .iter()
-            .copied()
-            .filter(|id| {
-                counts
-                    .get(&self.records[id].original_source)
-                    .copied()
-                    .unwrap_or(0)
-                    < cap
-                    && !outbound.contains(id)
-            })
-            .collect();
-        if preferred.is_empty() {
-            candidates
-                .into_iter()
-                .filter(|id| !outbound.contains(id))
-                .collect()
-        } else {
-            preferred
+        let choose = |older: bool| {
+            let tier: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|id| self.older_hint(id, now) == older)
+                .collect();
+            let preferred: Vec<_> = tier
+                .iter()
+                .copied()
+                .filter(|id| {
+                    counts
+                        .get(&self.records[id].original_source)
+                        .copied()
+                        .unwrap_or(0)
+                        < cap
+                })
+                .collect();
+            if preferred.is_empty() {
+                tier
+            } else {
+                preferred
+            }
+        };
+        let mut selected = choose(false);
+        if recovery {
+            selected.extend(choose(true));
         }
+        selected
     }
     /// Caller must supply verified, attributable misconduct from this currently
     /// authenticated identity. Timeouts and other transient failures never enter
@@ -458,6 +492,49 @@ mod tests {
         assert_eq!(r.last_success, 20);
         assert_eq!(r.good_since, None);
     }
+    #[test]
+    fn inbound_live_exclusion_precedes_source_scarcity() {
+        let mut records = Records::new(Config::default()).unwrap();
+        records.authenticated_success(id(1), id(7), endpoint(1), Some(1), 10);
+        records.authenticated_success(id(2), id(7), endpoint(2), Some(1), 10);
+        records.authenticated_success(id(3), id(8), endpoint(3), Some(1), 10);
+        // Source 8's only candidate is already live inbound. Its unavailable
+        // alternative must not prevent relaxing source 7's share for peer 2.
+        assert_eq!(
+            records.ordinary_candidates_excluding(10, false, &[id(1)], 4, &[id(1), id(3)]),
+            vec![id(2)]
+        );
+        // Inbound occupancy never contributes to ordinary-outbound accounting.
+        assert_eq!(
+            records.ordinary_candidates_excluding(10, false, &[], 4, &[id(3)]),
+            vec![id(1), id(2)]
+        );
+    }
+
+    #[test]
+    fn recovery_sources_cannot_erase_fresh_scarce_candidates() {
+        let mut records = Records::new(Config {
+            preferred_age: 10,
+            ..Config::default()
+        })
+        .unwrap();
+        records.authenticated_success(id(1), id(7), endpoint(1), Some(1), 20);
+        records.authenticated_success(id(2), id(7), endpoint(2), Some(1), 20);
+        records.authenticated_success(id(3), id(8), endpoint(3), Some(1), 1);
+        assert_eq!(
+            records.ordinary_candidates_excluding(20, true, &[id(1)], 4, &[]),
+            vec![id(2), id(3)]
+        );
+        assert_eq!(
+            records.ordinary_candidates_excluding(20, false, &[id(1)], 4, &[]),
+            vec![id(2)]
+        );
+        assert_eq!(
+            records.ordinary_candidates_excluding(20, true, &[id(1)], 4, &[id(2)]),
+            vec![id(3)]
+        );
+    }
+
     #[test]
     fn snapshot_validation_and_soft_cap() {
         let mut s = Records::new(Config::default()).unwrap();

@@ -89,6 +89,40 @@ impl SeedSimulation {
         self.bft_seeds = seeds;
     }
 
+    /// Enable the opt-in live joint policy with simulated roster eligibility.
+    pub fn configure_joint(&mut self, finalizers: &[STPAddress]) {
+        let policy = capacity_plan::CapacityPolicy::default();
+        self.hub
+            .handle
+            .joint_plan(policy)
+            .expect("compatible simulated limits");
+        self.hub.handle.joint_policy = Some(policy);
+        self.hub.handle.set_finalizers(
+            &[],
+            finalizers
+                .iter()
+                .map(|a| (a.connection_key(), PeerTier::CurrentRoster))
+                .collect(),
+        );
+    }
+    /// Inject authentication without claiming any wire I/O.
+    pub fn authenticate_peer(&mut self, address: STPAddress) {
+        self.generation = self.generation.wrapping_add(1);
+        self.inject(Event::Connected {
+            peer: address.connection_key(),
+            address,
+            handshake_hash: [self.generation; 64],
+            magic2: MAGIC2_APP_CROSSLINK,
+        });
+    }
+    /// Inject an independent terminal failure event.
+    pub fn fail_peer(&mut self, address: STPAddress) {
+        self.inject(Event::ConnectFailed {
+            address,
+            reason: ConnectFailure::TimedOut,
+        });
+    }
+
     /// Set the opt-in ordinary floor before the first simulated service.
     pub fn configure_recovery(&mut self, floor: std::num::NonZeroUsize) {
         let handle = &mut self.hub.handle;

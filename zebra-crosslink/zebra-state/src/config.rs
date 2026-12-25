@@ -23,6 +23,10 @@ use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 
 use std::sync::Arc;
 
+#[path = "public_peer_config.rs"]
+mod public_peer_config;
+pub use public_peer_config::PublicPeerPolicy;
+
 /// Configuration for the state service.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
@@ -138,6 +142,8 @@ pub struct Config {
     /// rotation in first-listed order among distinct configured connection
     /// keys. Each new local dial reservation advances the rotation.
     pub network_initial_peers: Vec<String>,
+    /// Experimental public peer policy. Omit to keep legacy operation.
+    pub network_public_peer_policy: Option<PublicPeerPolicy>,
     /// Optional minimum ordinary outbound count for one-place seed recovery.
     /// When no configured peer remains connected, a seed can reclaim one
     /// queued dial or, after grace, one ordinary outbound connection above
@@ -369,6 +375,7 @@ impl Default for Config {
             network_identity_seed_string: None,
             network_local_port: 0,
             network_initial_peers: Vec::new(),
+            network_public_peer_policy: None,
             network_seed_recovery_min_ordinary: None,
             network_seed_recall_grace_secs: 10,
             network_connect_only: false,

@@ -66,8 +66,10 @@ use shielded_transport_pigeon::stp::{
 #[cfg(feature = "bench")]
 pub(crate) mod protocol;
 pub mod admission_plan;
+mod live_admission;
 pub mod capacity_plan;
 mod joint_dials;
+pub use joint_dials::RecoverySession;
 mod seed_recovery;
 mod seed_rotation;
 
@@ -499,6 +501,8 @@ pub struct NetworkThreadHandle {
     configured: seed_rotation::ConfiguredPeers,
     recovery: seed_recovery::Recovery,
     joint_policy: Option<capacity_plan::CapacityPolicy>,
+    admission_policy: Option<admission_plan::Policy>,
+    pub(super) trial: Option<(ConnectionKey, Instant)>,
     joint_seed_demand: usize,
     /// Where finalizers last proved their keys. Dials to them have their own share of the
     /// outbound slots.
@@ -594,6 +598,7 @@ struct ConsumerState {
     /// Each message with the session (handshake hash) it arrived on.
     inbox: SessionMessages,
     inbox_bytes: usize,
+    admission: Option<live_admission::FairInbox>,
     /// Each peer's (messages, bytes) in `inbox`; emptied with it.
     inbox_by_peer: HashMap<ConnectionKey, (usize, usize)>,
 }
@@ -788,6 +793,33 @@ impl SharedTransport {
     /// Delay established recall after a configured session disappears.
     pub fn set_seed_recall_grace(&self, grace: Duration) {
         lock(&self.0).handle.recovery.grace = grace;
+    }
+
+    /// Enable bounded fair consumer delivery, including consumers attached later.
+    /// Established STP sessions provide transport authentication only: this is not
+    /// proof of independent operators or application-level authorization. Current
+    /// and next proved finalizers use the consensus class; all other live STP
+    /// sessions use the ordinary class. Fairness begins at retained inbox heads,
+    /// after STP and bounded inbox ingress, and does not imply wire delivery.
+    pub fn set_authenticated_admission(
+        &self,
+        policy: Option<admission_plan::Policy>,
+    ) -> Result<(), admission_plan::Error> {
+        if let Some(policy) = policy {
+            admission_plan::AdmissionPlan::new(policy)?;
+            let hub = lock(&self.0);
+            if policy.global.count > hub.handle.limits.consumer_inbox_messages
+                || policy.global.bytes > hub.handle.limits.consumer_inbox_bytes
+            {
+                return Err(admission_plan::Error::IncompatibleMinima);
+            }
+        }
+        let mut hub = lock(&self.0);
+        hub.handle.admission_policy = policy;
+        for consumer in &mut hub.consumers {
+            consumer.admission = None;
+        }
+        Ok(())
     }
 
     /// Attach `consumer`. Attaching it again replaces the earlier handle, which from then on
@@ -991,9 +1023,20 @@ impl Hub {
 
         let mine = &mut self.consumers[me as usize];
         mine.offered = current_connections.iter().map(|(a, hash)| (a.connection_key(), *hash)).collect();
+        let inbox = if let Some(policy) = self.handle.admission_policy {
+            let admission = mine.admission.get_or_insert_with(|| live_admission::FairInbox::new(policy));
+            admission.take(&self.handle.peers, &mut mine.inbox, &mut self.handle.stats)
+        } else {
+            std::mem::take(&mut mine.inbox)
+        };
         mine.inbox_bytes = 0;
         mine.inbox_by_peer.clear();
-        let inbox = std::mem::take(&mut mine.inbox);
+        for (peer, _, message) in &mine.inbox {
+            mine.inbox_bytes += message.len();
+            let counts = mine.inbox_by_peer.entry(*peer).or_default();
+            counts.0 += 1;
+            counts.1 += message.len();
+        }
         NetworkThreadPull {
             received_unreliable_messages: self.handle.current_session_messages(&current_connections, inbox),
             current_connections,
@@ -1022,7 +1065,7 @@ impl Hub {
         for (peer, session, message) in received {
             let Some(&first) = message.first() else { continue };
             let consumer = Consumer::of_message(first);
-            let finalizer_status = consumer == Consumer::Bft
+            let finalizer_status = self.handle.admission_policy.is_none() && consumer == Consumer::Bft
                 && first == crate::engine::wire::STATUS_TAG
                 && message.len() == crate::engine::wire::STATUS_BYTES
                 && message.get(1) == Some(&crate::engine::wire::VERSION)
@@ -1031,6 +1074,9 @@ impl Hub {
                 });
             let peers = &self.handle.peers;
             let to = &mut self.consumers[consumer as usize];
+            if let Some(policy) = self.handle.admission_policy {
+                live_admission::reclaim_excess(peers, to, (peer, session, message.len()), policy, limits, &mut self.handle.stats);
+            }
             let (peer_messages, peer_bytes) = to.inbox_by_peer.get(&peer).copied().unwrap_or_default();
             // Give a proved current-roster finalizer one status slot when unauthenticated
             // traffic has filled the BFT inbox. Only replace a complete
@@ -1156,6 +1202,8 @@ impl NetworkThreadHandle {
             configured: Default::default(),
             recovery: Default::default(),
             joint_policy: None,
+            admission_policy: None,
+            trial: None,
             joint_seed_demand: 0,
             finalizer_addresses: HashMap::new(),
             pending_connects: VecDeque::new(),
@@ -1303,6 +1351,13 @@ impl NetworkThreadHandle {
         // Invariant: every queued connect is a live attempt and keys are unique, so the queue
         // never exceeds max_pending_connects even when attempts time out and are re-requested
         // while the control ring stays full.
+        if let Some((key, started)) = self.trial {
+            if self.connecting.get(&key) != Some(&started)
+                && !self.peers.get(&key).is_some_and(|s| s.is_connected() && !s.inbound)
+            {
+                self.trial = None;
+            }
+        }
         let connecting = &self.connecting;
         self.pending_connects
             .retain(|a| connecting.contains_key(&a.connection_key()));
@@ -1358,6 +1413,16 @@ impl NetworkThreadHandle {
     ) {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
+        if let Some((key, _)) = self.trial {
+            let retired = match &event {
+                Event::Disconnected { peer, .. } => *peer == key,
+                Event::ConnectFailed { address, .. } => address.connection_key() == key && self.connecting.contains_key(&key),
+                Event::Connected { peer, handshake_hash, .. } if *peer == key =>
+                    self.peers.get(peer).is_some_and(|p| p.handshake_hash != *handshake_hash),
+                _ => false,
+            };
+            if retired { self.trial = None; }
+        }
         if let Event::Disconnected { peer, .. } = &event {
             if self.configured.contains(peer) && self.is_connected(*peer) {
                 self.recovery.lost_at = Some(now);

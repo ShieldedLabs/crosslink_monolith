@@ -42,7 +42,9 @@ STP is opaque. A command accepted by STP is not evidence of a fresh packet.
 The loopback check uses receive times as approximations of send times.
 For simultaneous silent reservations the shared hub can exceed 90 seconds
 between local handoffs even when every command is accepted immediately.
-The conditional provisioning calculation and bounded schedules are under NET-R002."""
+Four protected places with five silent seeds and 60-second release can produce
+120-second handoff gaps under pressure. The scaled loopback sample used shorter
+release times. The provisioning calculation and bounded schedules are under NET-R002."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
@@ -4539,7 +4541,7 @@ STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
 deadlines, overload recovery and general service bounds remain open.
-The staged admission order moves successful borrowers behind waiters. Lean bounds
+The opt-in admission order moves successful borrowers behind waiters. Lean bounds
 visible fitting opportunities if every miss removes a predecessor and none join ahead.
 The two- and three-peer comparisons do not establish live ring visibility.
 Lean bounds successful busy receive calls until a retained FIFO pop under
@@ -4549,7 +4551,8 @@ source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
-"Staged admission windows" = "tenderlink/src/transport/admission_plan.rs"
+"Live admission adapter" = "tenderlink/src/transport/live_admission.rs"
+"Admission windows" = "tenderlink/src/transport/admission_plan.rs"
 "Retained receive bound" = "formal/consensus/admission/Rotation.lean"
 "Cached completion checks" = "tenderlink/src/engine/runtime/payload/tests.rs"
 "Transport inbox" = "formal/consensus/admission/inbox.rs"
@@ -4607,7 +4610,7 @@ respectively over two contested passes. This is table-level request sharing. It 
 guarantee selection within a bucket or transport admission.
 Zebra retires peer state across observed handshake changes. The first packet can
 still consume a key-based dial marker before validation. A one-identity history
-comparison checks staged record expiry, provenance and penalty escalation.
+comparison checks record expiry, provenance and penalty escalation.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
@@ -4625,13 +4628,20 @@ Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
-Staged planners check the proposed capacity split and recovery cadence. Peer records,
-penalties, trials and monitoring still require live session and verification evidence.
+The opt-in controller binds records and trial observations to public STP sessions.
+Only requested verified block commits on the same handshake supply useful response
+evidence. Selection attribution uses addresses and time, without a dial nonce.
+Distinct groups, sources and transport keys do not establish independent operators.
+Realistic network validation and general service guarantees remain open.
 The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend
 proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Public peer configuration" = "zebra-crosslink/zebra-state/src/public_peer_config.rs"
+"Observed public sessions" = "zebra-crosslink/zebra-state/src/new_network/public_peers.rs"
+"Recovery evidence" = "zebra-crosslink/zebra-state/src/new_network/recovery.rs"
+"Controller regressions" = "zebra-crosslink/zebra-state/src/new_network/public_peers/tests.rs"
 "Experimental joint dial path" = "tenderlink/src/transport/joint_dials.rs"
 "Capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
 "Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
@@ -4644,6 +4654,10 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
 "Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
 "Proposed Guided ZIP contract" = "formal/consensus/spec/Repair.tla"
+"Draft BFT protocol" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
+"Draft repair obligations" = "formal/consensus/catchup/RepairDraft.tla"
+"Conditional verified repair" = "formal/consensus/catchup/RepairParts.tla"
+"Missing body repair" = "tenderlink/src/engine/runtime/payload.rs"
 "Repair window model" = "formal/consensus/catchup/RepairWindow.tla"
 "Conditional repair clock" = "formal/consensus/catchup/RepairClock.tla"
 "Repair window checks" = "formal/consensus/catchup/check_repair.py"

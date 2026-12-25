@@ -522,6 +522,7 @@ fn body_leases_survive_handoff_are_global_and_prevent_duplicate_queued_offers() 
 fn production_default_stays_inline_and_merkle_checks_leaf_geometry() {
     let (mut config, _) = crate::engine::runtime::tests::fixture();
     assert_eq!(config.payload_mode, PayloadMode::Inline);
+    assert!(!config.persistent_payload_repair);
     for leaf_bytes in [32768, 102400, 262144, 1048576] {
         config.payload_mode = PayloadMode::Merkle { leaf_bytes };
         assert!(Network::new(&config).is_ok());
@@ -975,4 +976,127 @@ fn retained_status_waits_for_one_cached_completion_then_gets_its_turn() {
         assert_eq!(node.network.rx_usage[0].messages, 0);
         assert_eq!(node.config.metrics.as_ref().unwrap().snapshot().payload.body_cache_hits, 1);
     }
+}
+
+#[test]
+fn persistent_repair_keeps_verified_metadata_and_accepts_late_body_after_ttl() {
+    let mut node = Node::new();
+    node.config.persistent_payload_repair = true;
+    node.config.max_requests = 1;
+    let payload = body(1);
+    assert!(node.inject(1, node.outline(&payload), 0));
+    let expires = node.network.payload.pending[0].expires;
+    node.poll(1, true);
+    let first = node.request(1);
+    node.poll(expires + 1, true);
+    assert_eq!(node.network.payload.pending.len(), 1);
+    let retry = node.network.payload.pending[0].retry_at;
+    assert!(node.inject(1, node.outline(&payload), expires + 2));
+    assert_eq!(node.network.payload.pending[0].retry_at, retry);
+    assert_eq!(node.network.payload.pending[0].expires, expires);
+    assert!(node.engine.view().unwrap().pending.is_none());
+    assert!(node.inject(
+        1,
+        wire::encode_body_response(first, &payload, node.config.limits()).unwrap(),
+        expires + 3
+    ));
+    assert!(node.network.payload.pending.is_empty());
+    assert!(node.engine.view().unwrap().pending.is_some());
+    assert_ne!(
+        node.engine.view().unwrap().step,
+        Step::Decided,
+        "body receipt cannot stand in for host validity"
+    );
+    node.finish_validation();
+    node.network.reset_scope(&node.config);
+    assert!(node.network.payload.pending.is_empty());
+}
+
+#[test]
+fn persistent_body_retries_back_off_to_cap_and_rotate_authenticated_sources() {
+    let mut node = Node::new();
+    node.config.persistent_payload_repair = true;
+    node.config.request_timeout = 10;
+    node.config.status_ttl = 20;
+    assert!(node.inject(1, node.outline(&body(1)), 0));
+    assert_eq!(node.poll(1, true).1.body_requests, 1);
+    let mut started = 1;
+    let mut source = 1;
+    let mut previous_token = node.request(source).token;
+    for failures in 1u32..=8 {
+        let deadline = started + 10;
+        assert_eq!(node.poll(deadline, true).1.body_requests, 0);
+        let retry = deadline + 10 * (1u64 << failures.min(6));
+        assert_eq!(node.network.payload.pending[0].retry_at, retry);
+        assert!(node.inject(source, node.outline(&body(1)), deadline + 1));
+        assert_eq!(
+            node.network.payload.pending[0].retry_at, retry,
+            "repeated metadata must not reset spacing"
+        );
+        assert_eq!(node.poll(retry - 1, true).1.body_requests, 0);
+        assert_eq!(node.poll(retry, true).1.body_requests, 1);
+        source = 1 - source;
+        let request = node.request(source);
+        assert!(request.token > previous_token);
+        previous_token = request.token;
+        started = retry;
+        assert_eq!(node.network.payload.pending.len(), 1);
+        assert!(node.engine.view().unwrap().pending.is_none());
+    }
+}
+
+#[test]
+fn invalid_body_cannot_complete_persistent_repair_or_reset_its_backoff() {
+    let mut node = Node::new();
+    node.config.persistent_payload_repair = true;
+    node.config.request_timeout = 10;
+    assert!(node.inject(1, node.outline(&body(1)), 0));
+    node.poll(1, true);
+    let request = node.request(1);
+    assert!(!node.inject(
+        1,
+        wire::encode_body_response(request, &body(2), node.config.limits()).unwrap(),
+        2
+    ));
+    assert_eq!(node.network.payload.pending.len(), 1);
+    assert_eq!(node.network.payload.pending[0].retry_at, 22);
+    assert!(node.engine.view().unwrap().pending.is_none());
+    assert!(node.inject(1, node.outline(&body(1)), 3));
+    assert_eq!(node.network.payload.pending[0].retry_at, 22);
+    assert_eq!(node.poll(21, true).1.body_requests, 0);
+    assert_eq!(node.poll(22, true).1.body_requests, 1);
+    assert_eq!(node.network.payload.pending[0].attempt.unwrap().0, 0);
+}
+
+#[test]
+fn invalid_old_body_token_does_not_cancel_a_newer_same_source_attempt() {
+    let mut node = Node::new();
+    node.config.persistent_payload_repair = true;
+    node.config.request_timeout = 10;
+    node.config.status_ttl = 20;
+    node.network.peers.truncate(1);
+    assert!(node.inject(0, node.outline(&body(1)), 0));
+    node.poll(1, true);
+    let old = node.request(0);
+    node.poll(11, true);
+    node.poll(31, true);
+    let current = node.request(0);
+    assert!(current.token > old.token);
+    let attempt = node.network.payload.pending[0].attempt;
+    let retry_at = node.network.payload.pending[0].retry_at;
+    assert!(!node.inject(
+        0,
+        wire::encode_body_response(old, &body(2), node.config.limits()).unwrap(),
+        32
+    ));
+    assert_eq!(node.network.payload.pending[0].attempt, attempt);
+    assert_eq!(node.network.payload.pending[0].retry_at, retry_at);
+    assert!(node.inject(
+        0,
+        wire::encode_body_response(current, &body(1), node.config.limits()).unwrap(),
+        33
+    ));
+    assert!(node.network.payload.pending.is_empty());
+    assert!(node.engine.view().unwrap().pending.is_some());
+    assert_ne!(node.engine.view().unwrap().step, Step::Decided);
 }

@@ -1,4 +1,4 @@
-//! Staged, pure admission policy; no live transport integration or defaults.
+//! Pure admission policy, also used by opt-in bounded consumer delivery.
 //!
 //! A window admits at most one offered whole message per authenticated session.
 //! Each class has disjoint count/byte reservations; either class may borrow slack
@@ -132,6 +132,19 @@ impl AdmissionPlan {
             self.pass(class, &offered, &mut admitted, &mut budget, &mut remaining);
         }
         Ok(admitted)
+    }
+
+    /// Continue a delivery window using only unspent shared capacity. Class
+    /// reservations were already served by `window`; they are not counted again.
+    pub(super) fn borrowed_window(&mut self, offers: &[Offer], remaining: Limit) -> Result<Vec<Offer>, Error> {
+        if remaining.count > self.policy.global.count || remaining.bytes > self.policy.global.bytes {
+            return Err(Error::IncompatibleMinima);
+        }
+        let saved = self.policy;
+        self.policy = Policy { global: remaining, reserved: [Limit { count: 0, bytes: 0 }; 2] };
+        let result = self.window(offers);
+        self.policy = saved;
+        result
     }
 
     fn pass(

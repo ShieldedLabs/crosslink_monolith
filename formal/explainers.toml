@@ -990,7 +990,7 @@ at both transport and runtime inboxes. The runtime regression uses default limit
 transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
-The staged planner protects a turn for an authenticated peer and lends unused
+The opt-in inbox planner protects a turn for an authenticated peer and lends unused
 bytes and message slots after both classes have had a chance to spend their share.
 If A is silent, B and C must take turns borrowing. Always starting at B
 could exclude C. Each admitted borrower moves behind the waiters.
@@ -1040,7 +1040,9 @@ With simultaneous silent dials, count how many batches fit after allowing
 time to send a fresh packet. Each batch needs room in both the pending
 and outbound limits after protecting other work. If only one batch fits,
 every waiting seed needs a place in that batch. Rotation alone cannot
-supply the places or ensure a fresh packet leaves the node.
+supply the places or ensure a fresh packet leaves the node. With four places,
+five silent seeds can take two 60-second turns under pressure. A faster
+loopback run with five seeds does not establish the deadline.
 
 An ordinary pending dial already uses outbound room. If the node needs
 one more place in each budget, releasing one borrowed pending dial can
@@ -1056,7 +1058,11 @@ The experimental 32-place dial plan protects eight ordinary and sixteen finalize
 places, up to four seeds and a trial within the flexible remainder.
 It counts every pending dial toward both limits. Once requested, a seed
 place stays reserved across failures until configuration changes.
-The staged monitor requires three consecutive windows of verified replies.
+The opt-in monitor requires three consecutive 20-second windows. Each needs
+fresh requested block commits from three selected authenticated sessions
+with distinct keys and groups across at least two sources. The same
+operator could own several keys or sources. A caught-up node may lack
+new blocks to request, so it can stay in recovery even with useful peers.
 A stored address, heartbeat or change of prefix alone cannot clear isolation.
 Zebra selects up to two extra addresses separately from configured seeds.
 When two recent candidates and a gossip candidate compete, two contested
@@ -1095,6 +1101,9 @@ The proposed Guided option keeps periodic own votes. A peer missing a
 proposal or decision requests it again. The pair needs a fresh request
 evaluated in time and a complete reply processed when there is a gap.
 Hearing a heartbeat or receiving a header alone cannot repair the gap.
+Keep verified parts within budget and retry the missing body across peers.
+A useful late reply still needs full validation. History must take over
+before live service stops. Support for unavailable hints remains open.
 
 If every stage meets its time bound for the same attempt, those bounds
 add from the honest offer to verified delivery. An independent source may

@@ -135,6 +135,7 @@ pub enum PeerAction {
 /// actions to the transport and reports accepted messages and disconnected peers back here.
 pub struct PeerManager {
     trace: Option<network_trace::SeedTrace>,
+    durable: Option<LiveRecords>,
     local_address: STPAddress,
     seeds: Vec<STPAddress>,
     address_secret: u64,
@@ -147,11 +148,29 @@ pub struct PeerManager {
     hello_sessions: HelloSessions,
 }
 
+struct LiveRecords {
+    records: crate::records::Records,
+    path: Option<std::path::PathBuf>,
+    now: u64,
+    recovery: bool,
+    ordinary_target: usize,
+    ordinary_outbound: Vec<[u8; 32]>,
+    // Only observed discovery statements, not inferred from shared prefixes.
+    provenance: HashMap<[u8; 32], [u8; 32]>,
+}
+
+fn identity(address: &STPAddress) -> Option<[u8; 32]> {
+    (address.magic1 == CRYPTO_MAGIC)
+        .then(|| address.key.as_slice().try_into().ok())
+        .flatten()
+}
+
 impl PeerManager {
     /// Start with configured seeds and empty discovery tables.
     pub fn new(local_address: STPAddress, seeds: Vec<STPAddress>, address_secret: u64) -> Self {
         Self {
             trace: None,
+            durable: None,
             local_address,
             seeds,
             address_secret,
@@ -160,6 +179,165 @@ impl PeerManager {
             gossip_turn: false,
             pending_selected: HashMap::new(),
             hello_sessions: HelloSessions::default(),
+        }
+    }
+
+    /// Opt in to local durable dial hints. Malformed checkpoints fail closed.
+    /// Loading does not authenticate any peer. A missing checkpoint starts empty.
+    pub fn enable_records(
+        &mut self,
+        path: std::path::PathBuf,
+        config: crate::records::Config,
+        now: u64,
+    ) -> std::io::Result<()> {
+        let seeds: Vec<_> = self.seeds.iter().filter_map(identity).collect();
+        let records = match crate::record_file::load(&path, config.clone(), &seeds, now) {
+            Ok(records) => records,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut records =
+                    crate::records::Records::new(config).map_err(std::io::Error::other)?;
+                records.set_seeds(seeds).map_err(std::io::Error::other)?;
+                records
+            }
+            Err(error) => return Err(error),
+        };
+        self.durable = Some(LiveRecords {
+            records,
+            path: Some(path),
+            now,
+            recovery: false,
+            ordinary_target: 8,
+            ordinary_outbound: Vec::new(),
+            provenance: HashMap::new(),
+        });
+        Ok(())
+    }
+
+    /// Opt in without disk state, for ephemeral deployments.
+    pub fn enable_memory_records(
+        &mut self,
+        config: crate::records::Config,
+        now: u64,
+    ) -> Result<(), &'static str> {
+        let mut records = crate::records::Records::new(config)?;
+        records.set_seeds(self.seeds.iter().filter_map(identity))?;
+        self.durable = Some(LiveRecords {
+            records,
+            path: None,
+            now,
+            recovery: false,
+            ordinary_target: 8,
+            ordinary_outbound: Vec::new(),
+            provenance: HashMap::new(),
+        });
+        Ok(())
+    }
+
+    /// Ordinary outbound target used for the soft per-source quarter share.
+    pub fn set_record_ordinary_target(&mut self, target: usize) -> Result<(), &'static str> {
+        if target == 0 {
+            return Err("ordinary target must be positive");
+        }
+        if let Some(state) = &mut self.durable {
+            state.ordinary_target = target;
+        }
+        Ok(())
+    }
+
+    /// Use only actual ordinary outbound sessions for source accounting.
+    pub fn set_ordinary_outbound(&mut self, keys: Vec<[u8; 32]>) {
+        if let Some(state) = &mut self.durable {
+            state.ordinary_outbound = keys;
+        }
+    }
+
+    /// Bounded owned checkpoint for an external coalescing disk worker.
+    /// No disk I/O occurs here; the worker must use record_file::save.
+    pub fn checkpoint_records(&self) -> Option<crate::records::Records> {
+        self.durable.as_ref().map(|state| state.records.clone())
+    }
+
+    /// Gate attributable persisted penalties using the complete authenticated key.
+    pub fn record_penalized(&self, address: &STPAddress, now: u64) -> bool {
+        self.durable
+            .as_ref()
+            .and_then(|state| identity(address).and_then(|id| state.records.get(&id)))
+            .is_some_and(|record| now < record.penalty_until)
+    }
+
+    /// Caller attests sustained authenticated good behavior, not mere connectivity.
+    /// Pair with interruption on disconnect, timeout or a gap in verification.
+    pub fn authenticated_record_good_behavior(&mut self, address: &STPAddress, now: u64) {
+        if let (Some(state), Some(id)) = (&mut self.durable, identity(address)) {
+            state.records.authenticated_good_behavior(&id, now);
+        }
+    }
+
+    /// End the caller-reported uninterrupted interval when its live session retires.
+    pub fn interrupt_record_good_behavior(&mut self, address: &STPAddress) {
+        if let (Some(state), Some(id)) = (&mut self.durable, identity(address)) {
+            state.records.interrupt_good_behavior(&id);
+        }
+    }
+
+    /// Inject Unix seconds and recovery state before discovery selection.
+    pub fn update_record_time(&mut self, now: u64, recovery: bool) {
+        if let Some(state) = &mut self.durable {
+            state.now = now;
+            state.recovery = recovery;
+            state.records.prune(now);
+        }
+    }
+
+    /// Persist bounded successful identities and verified penalties, never sessions.
+    pub fn flush_records(&mut self, now: u64) -> std::io::Result<()> {
+        if let Some(state) = &mut self.durable {
+            state.records.prune(now);
+            if let Some(path) = &state.path {
+                crate::record_file::save(path, &state.records, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Actual observed discovery source, preserving original successful provenance.
+    /// Unknown origins remain unknown; the identity itself is not an independent source.
+    pub fn record_source(&self, address: &STPAddress) -> Option<[u8; 32]> {
+        let state = self.durable.as_ref()?;
+        let id = identity(address)?;
+        state
+            .records
+            .get(&id)
+            .map(|r| r.original_source)
+            .or_else(|| state.provenance.get(&id).copied())
+            .filter(|source| *source != [0; 32])
+    }
+
+    /// Caller asserts this exact key completed live transport authentication.
+    /// Accepted datagrams, gossip, timeouts and persisted hints are insufficient.
+    pub fn authenticated_session_success(
+        &mut self,
+        address: &STPAddress,
+        source: Option<[u8; 32]>,
+        now: u64,
+    ) {
+        let observed = self.record_source(address);
+        if let (Some(state), Some(id)) = (&mut self.durable, identity(address)) {
+            state.records.authenticated_success(
+                id,
+                observed.or(source).unwrap_or([0; 32]),
+                std::net::SocketAddr::new(address.ip.into(), address.port),
+                address_group(address.ip).map(|g| g as u64),
+                now,
+            );
+        }
+    }
+
+    /// Caller must verify objective misconduct attributable to this authenticated key.
+    pub fn verified_authenticated_misconduct(&mut self, address: &STPAddress, now: u64) -> bool {
+        match (&mut self.durable, identity(address)) {
+            (Some(state), Some(id)) => state.records.verified_authenticated_misconduct(&id, now),
+            _ => false,
         }
     }
 
@@ -253,13 +431,66 @@ impl PeerManager {
         let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
             self.recent.iter().collect();
         recents.shuffle(rng);
-        let mut recents: Vec<&STPAddress> = recents
+        let mut recents: Vec<STPAddress> = recents
             .iter()
-            .filter_map(|(_, map)| map.keys().choose(rng))
+            .filter_map(|(_, map)| map.keys().choose(rng).cloned())
             .filter(|address| !is_connected(address))
             .collect();
-        if let Some(new) = recents.iter().position(|address| !group_is_connected(address)) {
-            recents.swap(0, new);
+        let mut durable_eligible = None;
+        if let Some(state) = &mut self.durable {
+            let live: HashSet<_> = current_connections
+                .iter()
+                .filter_map(|(a, _)| identity(a))
+                .collect();
+            let eligible: HashSet<_> = state
+                .records
+                .ordinary_candidates_excluding(
+                    state.now,
+                    state.recovery,
+                    &state.ordinary_outbound,
+                    state.ordinary_target,
+                    &live.iter().copied().collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .collect();
+            recents.retain(|a| {
+                identity(a).is_none_or(|id| {
+                    !live.contains(&id)
+                        && (state.records.get(&id).is_none() || eligible.contains(&id))
+                })
+            });
+            let mut represented: HashSet<_> = recents.iter().filter_map(identity).collect();
+            for &id in &eligible {
+                let record = state.records.get(&id).expect("candidate record");
+                let ip = match record.endpoint.ip() {
+                    std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+                    std::net::IpAddr::V6(ip) => ip,
+                };
+                let address = STPAddress {
+                    ip,
+                    port: record.endpoint.port(),
+                    magic1: CRYPTO_MAGIC,
+                    key: id.to_vec(),
+                };
+                if !is_connected(&address) && represented.insert(id) {
+                    recents.push(address);
+                }
+            }
+            durable_eligible = Some(eligible);
+            recents.shuffle(rng);
+            // Recovery fallback must not displace a preferred successful peer.
+            recents.sort_by_key(|a| {
+                let stale = identity(a).is_some_and(|id| state.records.older_hint(&id, state.now));
+                (stale, group_is_connected(a))
+            });
+        }
+        if self.durable.is_none() {
+            if let Some(new) = recents
+                .iter()
+                .position(|address| !group_is_connected(address))
+            {
+                recents.swap(0, new);
+            }
         }
         let mut allegeds: Vec<_> = self.alleged.iter().collect();
         allegeds.shuffle(rng);
@@ -267,8 +498,23 @@ impl PeerManager {
             .into_iter()
             .filter_map(|(_, map)| map.iter().choose(rng))
             .filter(|(address, _)| !is_connected(address))
+            .filter(|(address, _)| {
+                self.durable.as_ref().is_none_or(|state| {
+                    identity(address)
+                        .and_then(|id| state.records.get(&id))
+                        .is_none_or(|record| {
+                            state.now >= record.penalty_until
+                                && durable_eligible
+                                    .as_ref()
+                                    .is_none_or(|eligible| eligible.contains(&record.identity))
+                        })
+                })
+            })
             .collect();
-        if let Some(new) = allegeds.iter().position(|(address, _)| !group_is_connected(address)) {
+        if let Some(new) = allegeds
+            .iter()
+            .position(|(address, _)| !group_is_connected(address))
+        {
             allegeds.swap(0, new);
         }
 
@@ -280,7 +526,10 @@ impl PeerManager {
         if contested {
             self.gossip_turn = !self.gossip_turn;
         }
-        for address in recents.into_iter().take(MAX_PEERS_TO_CONNECT_PER_ATTEMPT - reserve) {
+        for address in recents
+            .into_iter()
+            .take(MAX_PEERS_TO_CONNECT_PER_ATTEMPT - reserve)
+        {
             initiate_connections.push(address.clone());
 
             connection_attempts += 1;
@@ -414,6 +663,15 @@ impl PeerManager {
             {
                 continue;
             }
+            if let (Some(state), Some(id), Some(source)) =
+                (&mut self.durable, identity(&address), identity(sender))
+            {
+                // Bound unauthenticated discovery provenance independently of durable records.
+                if state.provenance.len() < 4096 || state.provenance.contains_key(&id) {
+                    state.provenance.entry(id).or_insert(source);
+                }
+                state.records.gossip_source(&id, source);
+            }
             let map = self.alleged.entry(bucket as u16).or_default();
             if map.insert(address, sender.connection_key()).is_none()
                 && map.len() >= MAX_ADDRESSES_PER_SENDER
@@ -475,7 +733,8 @@ impl PeerManager {
         current: &[Connection],
         mut retire: impl FnMut(ConnectionKey),
     ) {
-        let live: HashMap<_, _> = current.iter()
+        let live: HashMap<_, _> = current
+            .iter()
             .map(|(address, session)| (address.connection_key(), (address, session)))
             .collect();
         for (address, session) in previous {
@@ -522,6 +781,147 @@ mod tests {
             magic1: CRYPTO_MAGIC,
             key: vec![id; 32],
         }
+    }
+
+    #[test]
+    fn durable_hints_require_explicit_authentication_and_keep_full_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("records");
+        let local = test_address(1);
+        let peer = test_address(2);
+        let source = test_address(3);
+        let mut manager = PeerManager::new(local.clone(), vec![], 7);
+        manager
+            .enable_records(path.clone(), crate::records::Config::default(), 10)
+            .unwrap();
+        let mut rng = StdRng::seed_from_u64(8);
+        manager.add_alleged(&source, [peer.clone()], &mut rng);
+        assert_eq!(manager.record_source(&peer), Some([3; 32]));
+        manager.mark_recent(peer.clone(), 0);
+        manager.flush_records(10).unwrap();
+        let mut restarted = PeerManager::new(local.clone(), vec![], 7);
+        restarted
+            .enable_records(path.clone(), crate::records::Config::default(), 10)
+            .unwrap();
+        assert!(restarted
+            .durable
+            .as_ref()
+            .unwrap()
+            .records
+            .candidates(10, true)
+            .is_empty());
+        manager.authenticated_session_success(&peer, None, 10);
+        manager.flush_records(10).unwrap();
+        restarted
+            .enable_records(path, crate::records::Config::default(), 10)
+            .unwrap();
+        assert_eq!(restarted.record_source(&peer), Some([3; 32]));
+        assert!(restarted.pending_selected.is_empty());
+        let mut dials = vec![];
+        restarted.select_peers(Instant::now(), &[], &mut rng, &mut dials, &mut vec![]);
+        assert_eq!(dials, vec![peer.clone()]);
+        assert!(restarted.verified_authenticated_misconduct(&peer, 10));
+        let mut fresh_endpoint = peer.clone();
+        fresh_endpoint.port += 100;
+        restarted.mark_recent(fresh_endpoint.clone(), 0);
+        restarted.add_alleged(&source, [fresh_endpoint], &mut rng);
+        dials.clear();
+        restarted.select_peers(Instant::now(), &[], &mut rng, &mut dials, &mut vec![]);
+        assert!(dials.is_empty());
+        restarted.recent.clear();
+        restarted.alleged.clear();
+        restarted.update_record_time(10 + 86401, false);
+        dials.clear();
+        restarted.select_peers(Instant::now(), &[], &mut rng, &mut dials, &mut vec![]);
+        assert!(dials.is_empty());
+        restarted.update_record_time(10 + 86401, true);
+        restarted.select_peers(Instant::now(), &[], &mut rng, &mut dials, &mut vec![]);
+        assert_eq!(dials, vec![peer]);
+    }
+
+    #[test]
+    fn durable_live_inbound_source_does_not_block_scarcity_fallback() {
+        let mut manager = PeerManager::new(test_address(1), vec![], 7);
+        manager
+            .enable_memory_records(crate::records::Config::default(), 10)
+            .unwrap();
+        manager.set_record_ordinary_target(4).unwrap();
+        let outbound = test_address(2);
+        let candidate = test_address(3);
+        let inbound = test_address(4);
+        manager.authenticated_session_success(&outbound, Some([7; 32]), 10);
+        manager.authenticated_session_success(&candidate, Some([7; 32]), 10);
+        manager.authenticated_session_success(&inbound, Some([8; 32]), 10);
+        manager.set_ordinary_outbound(vec![[2; 32]]);
+        let mut dials = vec![];
+        manager.select_peers(
+            Instant::now(),
+            &[(outbound, [1; 64]), (inbound, [2; 64])],
+            &mut StdRng::seed_from_u64(1),
+            &mut dials,
+            &mut vec![],
+        );
+        assert_eq!(dials, vec![candidate]);
+    }
+
+    #[test]
+    fn durable_recovery_prioritizes_fresh_before_older_hints() {
+        for seed in 0..32 {
+            let mut manager = PeerManager::new(test_address(1), vec![], 7);
+            manager
+                .enable_memory_records(crate::records::Config::default(), 100_000)
+                .unwrap();
+            let fresh = [test_address(2), test_address(3)];
+            for peer in &fresh {
+                manager.authenticated_session_success(peer, None, 100_000);
+            }
+            let old = test_address(4);
+            manager.authenticated_session_success(&old, Some([9; 32]), 1);
+            manager.update_record_time(100_000, true);
+            let mut dials = vec![];
+            manager.select_peers(
+                Instant::now(),
+                &[],
+                &mut StdRng::seed_from_u64(seed),
+                &mut dials,
+                &mut vec![],
+            );
+            assert_eq!(dials.len(), 2);
+            assert!(dials.iter().all(|address| fresh.contains(address)));
+        }
+    }
+
+    #[test]
+    fn durable_unknown_origin_never_claims_independent_provenance() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut manager = PeerManager::new(test_address(1), vec![], 7);
+        manager
+            .enable_records(
+                directory.path().join("records"),
+                crate::records::Config::default(),
+                10,
+            )
+            .unwrap();
+        let peer = test_address(2);
+        manager.authenticated_session_success(&peer, None, 10);
+        assert_eq!(manager.record_source(&peer), None);
+        manager.add_alleged(
+            &test_address(3),
+            [peer.clone()],
+            &mut StdRng::seed_from_u64(8),
+        );
+        assert_eq!(manager.record_source(&peer), None);
+        assert_eq!(
+            manager
+                .durable
+                .as_ref()
+                .unwrap()
+                .records
+                .get(&[2; 32])
+                .unwrap()
+                .recent_sources,
+            vec![[0; 32], [3; 32]]
+        );
     }
 
     #[test]
@@ -641,14 +1041,24 @@ mod tests {
     fn poll_replacement_cannot_inherit_selected_origin() {
         let mut manager = PeerManager::new(test_address(0), vec![], 17);
         let [kept, replaced, gone, first] = [1, 2, 3, 4].map(test_address);
-        let old = [(kept.clone(), [1; 64]), (replaced.clone(), [2; 64]), (gone.clone(), [3; 64])];
-        let new = [(first.clone(), [4; 64]), (replaced.clone(), [5; 64]), (kept.clone(), [1; 64])];
+        let old = [
+            (kept.clone(), [1; 64]),
+            (replaced.clone(), [2; 64]),
+            (gone.clone(), [3; 64]),
+        ];
+        let new = [
+            (first.clone(), [4; 64]),
+            (replaced.clone(), [5; 64]),
+            (kept.clone(), [1; 64]),
+        ];
         let mut selected: HashSet<_> = old.iter().map(|(a, _)| a.connection_key()).collect();
         // The former key-only retention rule leaves the replacement selected.
         selected.retain(|k| new.iter().any(|(a, _)| a.connection_key() == *k));
         assert!(selected.contains(&replaced.connection_key()));
         for a in [&kept, &replaced, &gone, &first] {
-            manager.pending_selected.insert(a.connection_key(), Instant::now());
+            manager
+                .pending_selected
+                .insert(a.connection_key(), Instant::now());
         }
         let mut retired = Vec::new();
         manager.retire_changed_sessions(&old, &new, |k| {
@@ -751,9 +1161,15 @@ mod tests {
                     parts[1] = u16::from(group);
                     parts.into()
                 };
-                STPAddress { ip, port: rng.random(), magic1: CRYPTO_MAGIC, key: vec![rng.random(); 32] }
+                STPAddress {
+                    ip,
+                    port: rng.random(),
+                    magic1: CRYPTO_MAGIC,
+                    key: vec![rng.random(); 32],
+                }
             };
-            let connections: Vec<Connection> = (0..case % 6).map(|_| (address(), [0; 64])).collect();
+            let connections: Vec<Connection> =
+                (0..case % 6).map(|_| (address(), [0; 64])).collect();
             let mut candidates: Vec<STPAddress> = (0..case % 23).map(|_| address()).collect();
             for (live, _) in &connections {
                 if rng.random_bool(0.2) {
@@ -765,19 +1181,34 @@ mod tests {
             let use_recent = rng.random_bool(0.5);
             let sender = test_address(2).connection_key();
             for candidate in &candidates {
-                let bucket = (address_bucket(manager.address_secret, candidate) & (MAX_RECENT_BUCKETS - 1)) as u16;
+                let bucket = (address_bucket(manager.address_secret, candidate)
+                    & (MAX_RECENT_BUCKETS - 1)) as u16;
                 if use_recent {
-                    let entry = RecentPeerAddress { recv_time_ns: 0, failure_count: 0 };
-                    manager.recent.entry(bucket).or_default().insert(candidate.clone(), entry);
+                    let entry = RecentPeerAddress {
+                        recv_time_ns: 0,
+                        failure_count: 0,
+                    };
+                    manager
+                        .recent
+                        .entry(bucket)
+                        .or_default()
+                        .insert(candidate.clone(), entry);
                 } else {
-                    manager.alleged.entry(bucket).or_default().insert(candidate.clone(), sender);
+                    manager
+                        .alleged
+                        .entry(bucket)
+                        .or_default()
+                        .insert(candidate.clone(), sender);
                 }
             }
             let held = |address: &STPAddress| {
-                connections.iter().any(|(live, _)| address_group(live.ip) == address_group(address.ip))
+                connections
+                    .iter()
+                    .any(|(live, _)| address_group(live.ip) == address_group(address.ip))
             };
             let secret = manager.address_secret;
-            let bucket = |address: &STPAddress| address_bucket(secret, address) & (MAX_RECENT_BUCKETS - 1);
+            let bucket =
+                |address: &STPAddress| address_bucket(secret, address) & (MAX_RECENT_BUCKETS - 1);
             let live = |address: &STPAddress| connections.iter().any(|(live, _)| live == address);
             // Of each bucket: whether all its addresses are in new groups, and whether none is live.
             let mut buckets: HashMap<usize, (bool, bool)> = HashMap::new();
@@ -790,18 +1221,43 @@ mod tests {
             let sure_buckets = buckets.values().filter(|(_, sure)| *sure).count();
 
             let mut dials = Vec::new();
-            manager.select_peers(Instant::now(), &connections, &mut rng, &mut dials, &mut Vec::new());
-            assert!(dials.len() >= sure_buckets.min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
-            assert!(dials.len() <= buckets.len().min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
-            assert!(!dials.iter().any(&live), "seed {seed} case {case}: dialled a connected peer");
-            assert!(new_buckets == 0 || !held(&dials[0]), "seed {seed} case {case}: {dials:?}");
+            manager.select_peers(
+                Instant::now(),
+                &connections,
+                &mut rng,
+                &mut dials,
+                &mut Vec::new(),
+            );
+            assert!(
+                dials.len() >= sure_buckets.min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT),
+                "seed {seed} case {case}"
+            );
+            assert!(
+                dials.len() <= buckets.len().min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT),
+                "seed {seed} case {case}"
+            );
+            assert!(
+                !dials.iter().any(&live),
+                "seed {seed} case {case}: dialled a connected peer"
+            );
+            assert!(
+                new_buckets == 0 || !held(&dials[0]),
+                "seed {seed} case {case}: {dials:?}"
+            );
             let from: HashSet<usize> = dials.iter().map(&bucket).collect();
-            assert_eq!(from.len(), dials.len(), "seed {seed} case {case}: two from one bucket");
+            assert_eq!(
+                from.len(),
+                dials.len(),
+                "seed {seed} case {case}: two from one bucket"
+            );
             preferred += usize::from(new_buckets > 0 && new_buckets < buckets.len());
             open_to_held += usize::from(new_buckets > 1 && held(&dials[1]));
         }
         eprintln!("FUZZ_SEED={seed}: {preferred} preferred, {open_to_held} open to held groups, {live_candidates} live candidates");
-        assert!(preferred > 1_500 && open_to_held > 600 && live_candidates > 1_200, "seed {seed}");
+        assert!(
+            preferred > 1_500 && open_to_held > 600 && live_candidates > 1_200,
+            "seed {seed}"
+        );
     }
 
     /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup
@@ -928,8 +1384,8 @@ mod selection;
 #[cfg(test)]
 mod selection_checks {
     use super::*;
-    use rand::{SeedableRng, rngs::StdRng};
-    use selection::{Entry, permits};
+    use rand::{rngs::StdRng, SeedableRng};
+    use selection::{permits, Entry};
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
@@ -1044,7 +1500,10 @@ mod selection_checks {
                                 .iter()
                                 .map(|a| peers.iter().position(|p| p == a).unwrap())
                                 .collect();
-                            assert!(permits(&entries, &output, owed, manager.gossip_turn), "{entries:?} -> {output:?}");
+                            assert!(
+                                permits(&entries, &output, owed, manager.gossip_turn),
+                                "{entries:?} -> {output:?}"
+                            );
                             counts[output.len()] += 1;
                             manager.expire_selections(now + Duration::from_millis(29999));
                             for (i, p) in peers.iter().enumerate() {
@@ -1108,7 +1567,12 @@ mod selection_checks {
         ] {
             assert!(!permits(&entries, wrong, false, true), "{wrong:?}");
         }
-        assert!(!permits(&[held, Entry { bucket: 0, ..fresh }], &[1, 0], false, false));
+        assert!(!permits(
+            &[held, Entry { bucket: 0, ..fresh }],
+            &[1, 0],
+            false,
+            false
+        ));
     }
     #[test]
     fn expiry_refresh_restart_and_seed_requests() {

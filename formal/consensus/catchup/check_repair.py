@@ -49,5 +49,57 @@ def check():
         clock("UnboundedDelay", violation=True)
 
 
+def check_draft():
+    """Finite draft 1-5 safety and reachable witnesses; no activation policy."""
+    with TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "Draft.cfg"
+        def run(fault, invariant, violation=False):
+            cfg.write_text(f'CONSTANT Fault = "{fault}"\nSPECIFICATION Spec\n'
+                           f'INVARIANT {invariant}\n')
+            result = tlc(HERE / "RepairDraft.tla", cfg)
+            expect(result, f"repair draft {fault} {invariant}",
+                   violation=invariant if violation else None)
+        for invariant in ("GapFree", "RetryCap", "Rotating", "HintDoesNotSuppress", "BoundedState"):
+            run("None", invariant)
+        for fault, invariant in (("Gap", "GapFree"), ("Uncapped", "RetryCap"),
+                                 ("SameSource", "Rotating"), ("Suppress", "HintDoesNotSuppress")):
+            run(fault, invariant, True)
+        for invariant in ("NoLateWitness", "NoHintRetryWitness", "NoHistoricalWitness", "NoRejectWitness"):
+            run("None", invariant, True)
+        run("RejectLate", "NoLateWitness")
+
+
+def check_parts():
+    """Draft 7/8: bounded verified parts and conditional finite stage service."""
+    with TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "Parts.cfg"
+        def run(fault, predicate, violation=False, temporal=False):
+            kind = "PROPERTY" if temporal else "INVARIANT"
+            cfg.write_text(f'CONSTANT Fault = "{fault}"\nSPECIFICATION PartsSpec\n'
+                           f'{kind} {predicate}\n')
+            result = tlc(HERE / "RepairParts.tla", cfg)
+            label = f"repair parts {fault} {predicate}"
+            if temporal and violation:
+                if result.returncode != 13 or "Temporal properties were violated" not in result.stdout:
+                    raise SystemExit(f"{result.stdout}\nUnexpected TLC result for {label}")
+                print(f"{label}: temporal fault detected", flush=True)
+            else:
+                expect(result, label, violation=predicate if violation else None)
+        for invariant in ("RetainVerified", "PartsBound", "CompleteAuthority"):
+            run("None", invariant)
+        for fault, invariant in (("DropParts", "RetainVerified"),
+                                 ("AckCredit", "CompleteAuthority"),
+                                 ("PartialAuthority", "CompleteAuthority")):
+            run(fault, invariant, True)
+        for witness in ("NoStableWitness", "NoFetchWitness", "NoCompletePartsWitness", "NoAckWithoutCreditWitness"):
+            run("None", witness, True)
+        run("None", "ConditionalFiniteDelivery", temporal=True)
+        for fault in ("NoFetch", "NoReceipt", "NoVerification", "NoProcessing"):
+            run(fault, "ConditionalFiniteDelivery", True, temporal=True)
+        run("None", "UnconditionalDelivery", True, temporal=True)
+
+
 if __name__ == "__main__":
     check()
+    check_draft()
+    check_parts()
