@@ -64,6 +64,47 @@ fn initiate_and_flush_controls_distinguish_queued_blocked_and_accepted() {
 }
 
 #[test]
+fn seed_recorder_loss_preserves_handoff_and_session_visibility() {
+    for mode in ["enabled", "disabled", "receiver lost after queueing"] {
+        let (mut handle, mut pump, seed, probe) = fixture();
+        let mut probe = Some(probe);
+        if mode == "disabled" {
+            handle.seed_trace = None;
+            probe = None;
+        }
+        let now = Instant::now();
+        let peer = seed.connection_key();
+        assert!(handle.endpoint.try_disconnect(peer));
+        handle.initiate(seed.clone(), now);
+        assert_eq!(handle.pending_connects.front(), Some(&seed), "{mode}");
+        if let Some(probe) = &probe {
+            assert_eq!(probe.take_events(), ["Queued"], "{mode}");
+        }
+        if mode == "receiver lost after queueing" {
+            // Drop the recorder's receiver while the transport still holds its
+            // observer, just as when the writer exits after an I/O error.
+            drop(probe.take());
+        }
+
+        handle.flush_controls();
+        assert_eq!(handle.pending_connects.front(), Some(&seed), "{mode}");
+        if let Some(probe) = &probe {
+            assert!(probe.take_events().is_empty(), "{mode}");
+        }
+        pump.run_for(Duration::from_millis(1));
+        handle.flush_controls();
+        assert!(handle.pending_connects.is_empty(), "{mode}");
+        assert!(handle.connecting.contains_key(&peer), "{mode}");
+        assert!(!handle.is_connected(peer), "{mode}");
+        handle.handle_event(connected(&seed), &mut SessionMessages::new(), now);
+        assert!(handle.is_connected(peer), "{mode}");
+        if let Some(probe) = &probe {
+            assert_eq!(probe.take_events(), ["HandedOff", "Authenticated"], "{mode}");
+        }
+    }
+}
+
+#[test]
 fn hub_reports_the_requesting_consumer_even_when_filtered_or_coalesced() {
     let (handle, _pump, seed, probe) = fixture();
     let mut hub = Hub {
