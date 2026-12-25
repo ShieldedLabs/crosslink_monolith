@@ -115,15 +115,40 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
 #[test]
 #[ignore = "needs IPv6 loopback"]
 fn production_observers_follow_seed_selection_and_shared_transport() {
+    for mode in [CaptureMode::On, CaptureMode::Off, CaptureMode::OpenFailure] {
+        seed_selection_and_shared_transport(mode);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CaptureMode {
+    On,
+    Off,
+    OpenFailure,
+}
+
+fn seed_selection_and_shared_transport(mode: CaptureMode) {
     let (a, local) = node();
     let (_b, seed) = node();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("node.trace");
-    let capture = network_trace::Capture::open(&path, &seed).unwrap();
-    assert!(network_trace::Capture::open(&path, &seed).is_err());
-    a.set_seed_trace(capture.observer());
+    let capture = match mode {
+        CaptureMode::On => {
+            let capture = network_trace::Capture::open(&path, &seed).unwrap();
+            assert!(network_trace::Capture::open(&path, &seed).is_err());
+            Some(capture)
+        }
+        CaptureMode::Off => None,
+        CaptureMode::OpenFailure => {
+            assert!(network_trace::Capture::open(dir.path(), &seed).is_err());
+            None
+        }
+    };
     let mut manager = PeerManager::new(local, vec![seed.clone()], 0);
-    manager.set_seed_trace(capture.observer());
+    if let Some(capture) = &capture {
+        a.set_seed_trace(capture.observer());
+        manager.set_seed_trace(capture.observer());
+    }
     let mut base = a.attach(Consumer::Base);
     let mut bft = a.attach(Consumer::Bft);
 
@@ -143,6 +168,8 @@ fn production_observers_follow_seed_selection_and_shared_transport() {
             .unwrap()
             .current_connections;
     }
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].0, seed);
 
     // A pre-existing dial must not be attributed to reconnect_seeds.
     let mut prefilled = vec![seed.clone()];
@@ -150,14 +177,25 @@ fn production_observers_follow_seed_selection_and_shared_transport() {
     assert_eq!(prefilled.len(), 1);
     manager.forget(&mut live, &seed);
     assert!(live.is_empty());
-    base.service(NetworkThreadPush::default()).unwrap();
+    assert!(
+        base.service(NetworkThreadPush::default())
+            .unwrap()
+            .current_connections
+            .is_empty()
+    );
     // Backoff suppresses this request before it can reach the queue.
+    let skipped = bft.stats().redials_skipped;
     bft.service(NetworkThreadPush {
         initiate_connections: vec![seed],
         ..Default::default()
     })
     .unwrap();
+    assert_eq!(bft.stats().redials_skipped, skipped + 1);
     drop(capture);
+    if !matches!(mode, CaptureMode::On) {
+        assert!(!path.exists());
+        return;
+    }
 
     let text = std::fs::read_to_string(path).unwrap();
     let events: Vec<_> = text

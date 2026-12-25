@@ -359,6 +359,12 @@ and between acceptances until authentication. STP can coalesce commands or initi
 recovery. Passing or failing this diagnostic alone cannot settle NET-S001. The node reports
 authentication without inferring who initiated it.
 
+The production-observer loopback test checks seed selection, the returned session, closure
+and redial suppression with capture on, off and after a failed open. A separate writer
+test injects an I/O error after the queue row. The checker rejects that prefix and an
+unterminated `End` row. The transport contract test checks that a lost recorder receiver
+does not alter command acceptance or session visibility under a full control ring.
+
 ## Capture and replay a loopback packet trace
 
 Use Python 3 and `tlc` on your path. On Nix, the `tlaplus` package supplies TLC.

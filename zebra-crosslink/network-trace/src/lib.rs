@@ -123,13 +123,16 @@ impl Capture {
 
     /// Begin a new observation. Refuse to mix runs or overwrite an existing trace.
     pub fn open(path: impl AsRef<Path>, seed: &STPAddress) -> io::Result<Self> {
-        let mut file = File::create_new(path)?;
-        write_row(&mut file, Duration::ZERO, Event::Start)?;
+        Self::start(File::create_new(path)?, seed)
+    }
+
+    fn start(mut output: impl Write + Send + 'static, seed: &STPAddress) -> io::Result<Self> {
+        write_row(&mut output, Duration::ZERO, Event::Start)?;
         let (trace, rx) = SeedTrace::channel(seed);
         let writer = std::thread::Builder::new()
             .name("seed-trace".into())
             .spawn(move || {
-                let mut out = io::LineWriter::new(file);
+                let mut out = io::LineWriter::new(output);
                 for (at, event) in rx {
                     write_row(&mut out, at, event)?;
                 }
@@ -239,5 +242,54 @@ impl SeedTrace {
 
     fn emit(&self, event: Event) {
         self.stream.lock().unwrap().emit(event);
+    }
+}
+
+#[cfg(test)]
+mod seed_capture_tests {
+    use super::*;
+
+    struct FailAfterQueued(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for FailAfterQueued {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut bytes = self.0.lock().unwrap();
+            if bytes.ends_with(b" Queued\n") {
+                return Err(io::Error::other("injected midstream write failure"));
+            }
+            bytes.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn seed_writer_failure_cannot_leave_a_complete_capture() {
+        let seed = STPAddress {
+            ip: std::net::Ipv6Addr::LOCALHOST,
+            port: 12000,
+            magic1: 0,
+            key: vec![1; 32],
+        };
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let mut capture = Capture::start(FailAfterQueued(bytes.clone()), &seed).unwrap();
+        let observer = capture.observer();
+        observer.queued(&seed);
+        observer.handed_off(&seed);
+        let error = capture.writer.take().unwrap().join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "injected midstream write failure");
+        observer.failed(&seed);
+        assert!(observer.stream.lock().unwrap().tx.is_none());
+        drop(capture);
+        let prefix = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            prefix
+                .lines()
+                .map(|row| row.split_once(' ').unwrap().1)
+                .collect::<Vec<_>>(),
+            ["Start", "Queued"]
+        );
     }
 }
