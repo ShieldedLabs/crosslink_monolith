@@ -151,6 +151,10 @@ def java_env(directory, source=None):
     return env
 
 
+def tlc_version(log):
+    return next((line for line in log.splitlines() if line.startswith("TLC2 Version ")), "unknown")
+
+
 def node_binary():
     name = "zebrad.exe" if sys.platform == "win32" else "zebrad"
     return ZEBRA / "target" / (PROFILE or "debug") / name
@@ -1084,7 +1088,7 @@ def run_seed(prop, run, out, report, tier, planning=False):
         generated = run("Fast", "Model checking and case generation",
                         PYTHON + [tools / "generate.py", out])
         if generated and not planning:
-            report["tlc"] = (out / "SeedReconnect.log").read_text(encoding="utf-8").splitlines()[0]
+            report["tlc"] = tlc_version((out / "SeedReconnect.log").read_text(encoding="utf-8"))
             report["coverage"] = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     if tier in ("all", "fast"):
         run("Fast", "Registry regression tests",

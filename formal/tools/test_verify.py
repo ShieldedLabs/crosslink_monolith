@@ -10,6 +10,24 @@ from unittest.mock import patch
 import verify
 
 
+class TLCVersionTests(unittest.TestCase):
+    def test_ordinary_banner(self):
+        banner = "TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)"
+        self.assertEqual(verify.tlc_version(banner + "\nParsing file Example.tla\n"), banner)
+
+    def test_jvm_options_before_banner(self):
+        banner = "TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)"
+        log = ('Picked up JAVA_TOOL_OPTIONS: -Djava.io.tmpdir="/private"\n'
+               'Picked up _JAVA_OPTIONS: -Xmx128m\n' + banner + "\n")
+        self.assertEqual(verify.tlc_version(log), banner)
+
+    def test_missing_banner_is_unknown(self):
+        for log in ("", "Picked up JAVA_TOOL_OPTIONS: -Xmx128m\n",
+                    "Error mentioning TLC2 Version is not a banner\n"):
+            with self.subTest(log=log):
+                self.assertEqual(verify.tlc_version(log), "unknown")
+
+
 class JavaIsolationTests(unittest.TestCase):
     def test_preserves_options_and_overrides_every_temporary_directory_source(self):
         original = {"JAVA_TOOL_OPTIONS": "-Xmx256m -Djava.io.tmpdir=/shared",
