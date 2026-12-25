@@ -2,7 +2,7 @@
 \* # Approved opt-in shared-place rotation — parameters remain open
 \*
 \* The user approved this policy for opt-in implementation. Numeric limits remain open.
-\* Production adoption requires separate Rust correspondence and validation.
+\* Rust has an explicit opt-in implementation; this abstraction is not a refinement proof.
 \* It addresses the actual WAN case with seven configured seeds: four application-silent
 \* established seeds and three ordinary borrowers occupied all available places; the
 \* useful excess seed received no response during the 120-second observation. The
@@ -17,13 +17,13 @@
 \* `joint_grant` refuses it at full occupancy before the recall path. Its demand
 \* is not latched. The configured cursor advances only on a successful grant.
 \* Repeated eligible requests therefore need not produce even one dial opportunity.
-\* This is permitted by the present implementation, not merely failure of a 90-second
+\* This is permitted with shared leases disabled, not merely failure of a 90-second
 \* bound. The source correspondence is `joint_dials.rs` protected/demand/recall guards
 \* and `seed_rotation.rs` successful-grant cursor; a separate checker exercises them.
 \*
 \* ## Concrete policy choice
 \*
-\* Approve or reject **bounded rotating loans on shared places only**:
+\* Approved **bounded rotating loans on shared places only**:
 \*
 \* 1. The four seed reservations, eight ordinary places, sixteen finalizer places
 \*    and the replacement-trial place retain their protections. Shared accounting
@@ -59,10 +59,17 @@
 \* more excess seeds than shared places and continuous ordinary demand. It neither
 \* models STP, pending/outbound release composition, useful responses nor proves a
 \* wall-clock deadline. Any service bound requires independently justified R and Δ.
+\* Rust extends the initial grant horizon at first Connected to at least
+\* firstConnected + max(service_window, min_established, EVICTION_GRACE).
+\* Therefore the L-only synthetic bound is not the concrete runtime horizon.
+\* Model ordinary identity 0 aggregates demand; its recurrence is not per-key
+\* ordinary fairness. ClassFloors fixes protected counts rather than deriving
+\* live/pending/releasing accounting. Role churn, finite intent admission and
+\* native control queues require separate source checks and assumptions.
 
 EXTENDS Naturals, Sequences, FiniteSets
 
-\* REVIEW-ONLY shared-place policy. No production change or adopted default.
+\* Abstract opt-in shared-place policy. No adopted timing defaults.
 \* SeedCapacity/SeedPressure distinguish allocation opportunities from transport
 \* completion and preserve ordinary minima on whole-place recall. SeedRotation
 \* rotates only actual grants. This model supplies the missing RELEASE premise.

@@ -157,12 +157,26 @@ struct LiveRecords {
     ordinary_outbound: Vec<[u8; 32]>,
     // Only observed discovery statements, not inferred from shared prefixes.
     provenance: HashMap<[u8; 32], [u8; 32]>,
+    provenance_inflight: HashMap<[u8; 32], Instant>,
 }
 
 fn identity(address: &STPAddress) -> Option<[u8; 32]> {
     (address.magic1 == CRYPTO_MAGIC)
         .then(|| address.key.as_slice().try_into().ok())
         .flatten()
+}
+
+fn record_address(record: &crate::records::Record) -> STPAddress {
+    let ip = match record.endpoint.ip() {
+        std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        std::net::IpAddr::V6(ip) => ip,
+    };
+    STPAddress {
+        ip,
+        port: record.endpoint.port(),
+        magic1: CRYPTO_MAGIC,
+        key: record.identity.to_vec(),
+    }
 }
 
 impl PeerManager {
@@ -209,6 +223,7 @@ impl PeerManager {
             ordinary_target: 8,
             ordinary_outbound: Vec::new(),
             provenance: HashMap::new(),
+            provenance_inflight: HashMap::new(),
         });
         Ok(())
     }
@@ -229,6 +244,7 @@ impl PeerManager {
             ordinary_target: 8,
             ordinary_outbound: Vec::new(),
             provenance: HashMap::new(),
+            provenance_inflight: HashMap::new(),
         });
         Ok(())
     }
@@ -323,6 +339,7 @@ impl PeerManager {
     ) {
         let observed = self.record_source(address);
         if let (Some(state), Some(id)) = (&mut self.durable, identity(address)) {
+            state.provenance_inflight.remove(&id);
             state.records.authenticated_success(
                 id,
                 observed.or(source).unwrap_or([0; 32]),
@@ -376,6 +393,24 @@ impl PeerManager {
         }
     }
 
+    // Preserve only source associations still referenced by discovery or a
+    // bounded local dial offer. Durable original_source is stored separately
+    // and is never rewritten by this cache reclamation.
+    fn prune_provenance(&mut self) {
+        let Some(state) = &mut self.durable else {
+            return;
+        };
+        let referenced: HashSet<_> = self
+            .recent
+            .values()
+            .flat_map(|map| map.keys())
+            .chain(self.alleged.values().flat_map(|map| map.keys()))
+            .filter_map(identity)
+            .chain(state.provenance_inflight.keys().copied())
+            .collect();
+        state.provenance.retain(|id, _| referenced.contains(id));
+    }
+
     /// Drop stale addresses, configured seeds, and alleged addresses that are already recent.
     pub fn expire_addresses(&mut self, now_ns: u64) {
         self.recent.retain(|_, map| {
@@ -397,6 +432,7 @@ impl PeerManager {
             });
             !map.is_empty()
         });
+        self.prune_provenance();
     }
 
     /// Select additional peers to dial and queue the corresponding hole-punch requests.
@@ -407,6 +443,29 @@ impl PeerManager {
         rng: &mut impl RngExt,
         initiate_connections: &mut Vec<STPAddress>,
         packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
+    ) {
+        self.select_peers_with_availability(
+            now,
+            current_connections,
+            rng,
+            initiate_connections,
+            packets_to_send,
+            |_| true,
+        );
+    }
+
+    /// Opt-in selection excludes only locally known unavailable full addresses
+    /// before source scarcity and bucket sampling. The predicate must not reject
+    /// global capacity pressure: a fair waiting dial must still register intent.
+    /// This snapshot filter is neither a grant nor remote reachability evidence.
+    pub fn select_peers_with_availability(
+        &mut self,
+        now: Instant,
+        current_connections: &[Connection],
+        rng: &mut impl RngExt,
+        initiate_connections: &mut Vec<STPAddress>,
+        packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
+        locally_available: impl Fn(&STPAddress) -> bool,
     ) {
         let mut connection_attempts = 0;
 
@@ -428,55 +487,86 @@ impl PeerManager {
                 .any(|(live, _)| live.connection_key() == address.connection_key())
         };
 
-        let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
-            self.recent.iter().collect();
-        recents.shuffle(rng);
-        let mut recents: Vec<STPAddress> = recents
+        let live: HashSet<_> = current_connections
             .iter()
-            .filter_map(|(_, map)| map.keys().choose(rng).cloned())
-            .filter(|address| !is_connected(address))
+            .filter_map(|(a, _)| identity(a))
             .collect();
-        let mut durable_eligible = None;
-        if let Some(state) = &mut self.durable {
-            let live: HashSet<_> = current_connections
+        let durable_eligible: Option<HashSet<_>> = self.durable.as_ref().map(|state| {
+            let candidates = state.records.candidates(state.now, state.recovery);
+            let mut available: HashSet<_> = candidates
                 .iter()
-                .filter_map(|(a, _)| identity(a))
+                .copied()
+                .filter(|id| {
+                    locally_available(&record_address(
+                        state.records.get(id).expect("candidate record"),
+                    ))
+                })
                 .collect();
-            let eligible: HashSet<_> = state
+            // A pending/backed-off stored endpoint must not hide a locally
+            // eligible alternate endpoint learned through recent traffic/gossip.
+            for address in self
+                .recent
+                .values()
+                .flat_map(|map| map.keys())
+                .chain(self.alleged.values().flat_map(|map| map.keys()))
+            {
+                if !is_connected(address) && locally_available(address) {
+                    if let Some(id) = identity(address).filter(|id| state.records.get(id).is_some())
+                    {
+                        available.insert(id);
+                    }
+                }
+            }
+            let mut excluded: Vec<_> = live.iter().copied().collect();
+            excluded.extend(candidates.into_iter().filter(|id| !available.contains(id)));
+            state
                 .records
                 .ordinary_candidates_excluding(
                     state.now,
                     state.recovery,
                     &state.ordinary_outbound,
                     state.ordinary_target,
-                    &live.iter().copied().collect::<Vec<_>>(),
+                    &excluded,
                 )
                 .into_iter()
-                .collect();
-            recents.retain(|a| {
-                identity(a).is_none_or(|id| {
-                    !live.contains(&id)
-                        && (state.records.get(&id).is_none() || eligible.contains(&id))
+                .collect()
+        });
+        let selectable = |address: &STPAddress| {
+            !is_connected(address)
+                && locally_available(address)
+                && self.durable.as_ref().is_none_or(|state| {
+                    identity(address).is_none_or(|id| {
+                        !live.contains(&id)
+                            && (state.records.get(&id).is_none()
+                                || durable_eligible
+                                    .as_ref()
+                                    .is_some_and(|eligible| eligible.contains(&id)))
+                    })
                 })
-            });
+        };
+        let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
+            self.recent.iter().collect();
+        recents.shuffle(rng);
+        // A live/ineligible entry must not consume its whole bucket's opportunity.
+        // Sampling remains random: this is not a per-key fairness bound.
+        let mut recents: Vec<STPAddress> = recents
+            .iter()
+            .filter_map(|(_, map)| {
+                map.keys()
+                    .filter(|address| selectable(address))
+                    .choose(rng)
+                    .cloned()
+            })
+            .collect();
+        if let Some(state) = &self.durable {
+            let eligible = durable_eligible.as_ref().expect("durable eligibility");
             let mut represented: HashSet<_> = recents.iter().filter_map(identity).collect();
-            for &id in &eligible {
-                let record = state.records.get(&id).expect("candidate record");
-                let ip = match record.endpoint.ip() {
-                    std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
-                    std::net::IpAddr::V6(ip) => ip,
-                };
-                let address = STPAddress {
-                    ip,
-                    port: record.endpoint.port(),
-                    magic1: CRYPTO_MAGIC,
-                    key: id.to_vec(),
-                };
-                if !is_connected(&address) && represented.insert(id) {
+            for &id in eligible {
+                let address = record_address(state.records.get(&id).expect("candidate record"));
+                if selectable(&address) && represented.insert(id) {
                     recents.push(address);
                 }
             }
-            durable_eligible = Some(eligible);
             recents.shuffle(rng);
             // Recovery fallback must not displace a preferred successful peer.
             recents.sort_by_key(|a| {
@@ -496,19 +586,10 @@ impl PeerManager {
         allegeds.shuffle(rng);
         let mut allegeds: Vec<(&STPAddress, &ConnectionKey)> = allegeds
             .into_iter()
-            .filter_map(|(_, map)| map.iter().choose(rng))
-            .filter(|(address, _)| !is_connected(address))
-            .filter(|(address, _)| {
-                self.durable.as_ref().is_none_or(|state| {
-                    identity(address)
-                        .and_then(|id| state.records.get(&id))
-                        .is_none_or(|record| {
-                            state.now >= record.penalty_until
-                                && durable_eligible
-                                    .as_ref()
-                                    .is_none_or(|eligible| eligible.contains(&record.identity))
-                        })
-                })
+            .filter_map(|(_, map)| {
+                map.iter()
+                    .filter(|(address, _)| selectable(address))
+                    .choose(rng)
             })
             .collect();
         if let Some(new) = allegeds
@@ -531,6 +612,11 @@ impl PeerManager {
             .take(MAX_PEERS_TO_CONNECT_PER_ATTEMPT - reserve)
         {
             initiate_connections.push(address.clone());
+            if let (Some(state), Some(id)) = (&mut self.durable, identity(&address)) {
+                if state.provenance.contains_key(&id) {
+                    state.provenance_inflight.entry(id).or_insert(now);
+                }
+            }
 
             connection_attempts += 1;
 
@@ -551,6 +637,11 @@ impl PeerManager {
                 break;
             }
             initiate_connections.push(address.clone());
+            if let (Some(state), Some(id)) = (&mut self.durable, identity(&address)) {
+                if state.provenance.contains_key(&id) {
+                    state.provenance_inflight.entry(id).or_insert(now);
+                }
+            }
 
             connection_attempts += 1;
 
@@ -657,6 +748,13 @@ impl PeerManager {
         addresses: impl IntoIterator<Item = STPAddress>,
         rng: &mut impl RngExt,
     ) {
+        if self
+            .durable
+            .as_ref()
+            .is_some_and(|state| state.provenance.len() >= 4096)
+        {
+            self.prune_provenance();
+        }
         let bucket = address_bucket(self.address_secret, sender) & (MAX_SENDER_BUCKETS - 1);
         for address in addresses {
             if address.key == self.local_address.key && address.magic1 == self.local_address.magic1
@@ -750,6 +848,12 @@ impl PeerManager {
     pub fn expire_selections(&mut self, now: Instant) {
         self.pending_selected
             .retain(|_, selected| now.saturating_duration_since(*selected).as_secs() < 30);
+        if let Some(state) = &mut self.durable {
+            state
+                .provenance_inflight
+                .retain(|_, offered| now.saturating_duration_since(*offered).as_secs() < 30);
+        }
+        self.prune_provenance();
     }
 
     /// Record the first response to a selected dial.
@@ -889,6 +993,263 @@ mod tests {
             assert_eq!(dials.len(), 2);
             assert!(dials.iter().all(|address| fresh.contains(address)));
         }
+    }
+
+    fn audit_public(id: u8, group: u8) -> STPAddress {
+        let mut address = test_address(id);
+        address.ip = std::net::Ipv4Addr::new(45, group, 1, id).to_ipv6_mapped();
+        address
+    }
+
+    #[test]
+    fn known_local_unavailability_precedes_source_scarcity_without_changing_legacy() {
+        let outbound = audit_public(2, 2);
+        let fallback = audit_public(3, 3);
+        let under_cap = audit_public(4, 4);
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager
+            .enable_memory_records(Default::default(), 10)
+            .unwrap();
+        manager.set_record_ordinary_target(4).unwrap();
+        for (address, source) in [
+            (&outbound, [7; 32]),
+            (&fallback, [7; 32]),
+            (&under_cap, [8; 32]),
+        ] {
+            manager.authenticated_session_success(address, Some(source), 10);
+        }
+        manager.set_ordinary_outbound(vec![[2; 32]]);
+        let live = [(outbound, [2; 64])];
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut legacy = vec![];
+        manager.select_peers(Instant::now(), &live, &mut rng, &mut legacy, &mut vec![]);
+        assert_eq!(legacy, vec![under_cap.clone()]);
+        for _ in 0..64 {
+            let mut dials = vec![];
+            manager.select_peers_with_availability(
+                Instant::now(),
+                &live,
+                &mut rng,
+                &mut dials,
+                &mut vec![],
+                |address| address != &under_cap,
+            );
+            assert_eq!(dials, vec![fallback.clone()]);
+        }
+        // Once the local restriction expires, the under-cap candidate is again
+        // preferred. No remote-failure inference or new cooldown was invented.
+        let mut restored = vec![];
+        manager.select_peers_with_availability(
+            Instant::now(),
+            &live,
+            &mut rng,
+            &mut restored,
+            &mut vec![],
+            |_| true,
+        );
+        assert_eq!(restored, vec![under_cap]);
+    }
+
+    #[test]
+    fn local_unavailability_is_filtered_before_recent_and_gossip_bucket_draws() {
+        let blocked = audit_public(2, 2);
+        let candidate = audit_public(3, 2);
+        for seed in 0..64 {
+            for alleged in [false, true] {
+                let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+                if alleged {
+                    manager.add_alleged(
+                        &audit_public(4, 4),
+                        [blocked.clone(), candidate.clone()],
+                        &mut StdRng::seed_from_u64(1),
+                    );
+                } else {
+                    manager.mark_recent(blocked.clone(), 0);
+                    manager.mark_recent(candidate.clone(), 0);
+                }
+                let mut dials = vec![];
+                manager.select_peers_with_availability(
+                    Instant::now(),
+                    &[],
+                    &mut StdRng::seed_from_u64(seed),
+                    &mut dials,
+                    &mut vec![],
+                    |address| address != &blocked,
+                );
+                assert_eq!(dials, vec![candidate.clone()]);
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_fresh_record_does_not_hide_older_recovery_fallback() {
+        let fresh = audit_public(2, 2);
+        let retained = audit_public(3, 3);
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager
+            .enable_memory_records(Default::default(), 100_000)
+            .unwrap();
+        manager.authenticated_session_success(&retained, Some([7; 32]), 1);
+        manager.authenticated_session_success(&fresh, Some([8; 32]), 100_000);
+        manager.update_record_time(100_000, true);
+        let mut dials = vec![];
+        manager.select_peers_with_availability(
+            Instant::now(),
+            &[],
+            &mut StdRng::seed_from_u64(1),
+            &mut dials,
+            &mut vec![],
+            |address| address != &fresh,
+        );
+        assert_eq!(dials, vec![retained]);
+    }
+
+    #[test]
+    fn available_alternate_endpoint_is_not_hidden_by_backed_off_durable_endpoint() {
+        let stored = audit_public(2, 2);
+        let mut alternate = stored.clone();
+        alternate.port += 1;
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager
+            .enable_memory_records(Default::default(), 10)
+            .unwrap();
+        manager.authenticated_session_success(&stored, Some([4; 32]), 10);
+        let mut rng = StdRng::seed_from_u64(1);
+        manager.add_alleged(&audit_public(4, 4), [alternate.clone()], &mut rng);
+        let mut dials = vec![];
+        manager.select_peers_with_availability(
+            Instant::now(),
+            &[],
+            &mut rng,
+            &mut dials,
+            &mut vec![],
+            |address| address != &stored,
+        );
+        assert_eq!(dials, vec![alternate]);
+        assert_eq!(
+            manager
+                .checkpoint_records()
+                .unwrap()
+                .get(&[2; 32])
+                .unwrap()
+                .endpoint
+                .port(),
+            stored.port
+        );
+    }
+
+    #[test]
+    fn bucket_draws_filter_live_and_penalized_entries_before_sampling() {
+        let excluded = audit_public(2, 2);
+        let candidate = audit_public(3, 2);
+        for seed in 0..64 {
+            for alleged in [false, true] {
+                let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+                if alleged {
+                    manager.add_alleged(
+                        &audit_public(4, 4),
+                        [excluded.clone(), candidate.clone()],
+                        &mut StdRng::seed_from_u64(1),
+                    );
+                } else {
+                    manager.mark_recent(excluded.clone(), 0);
+                    manager.mark_recent(candidate.clone(), 0);
+                }
+                let mut dials = vec![];
+                manager.select_peers(
+                    Instant::now(),
+                    &[(excluded.clone(), [2; 64])],
+                    &mut StdRng::seed_from_u64(seed),
+                    &mut dials,
+                    &mut vec![],
+                );
+                assert_eq!(
+                    dials,
+                    vec![candidate.clone()],
+                    "live draw seed={seed} alleged={alleged}"
+                );
+            }
+            let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+            manager
+                .enable_memory_records(Default::default(), 10)
+                .unwrap();
+            manager.authenticated_session_success(&excluded, Some([4; 32]), 10);
+            assert!(manager.verified_authenticated_misconduct(&excluded, 10));
+            manager.mark_recent(excluded.clone(), 0);
+            manager.mark_recent(candidate.clone(), 0);
+            let mut dials = vec![];
+            manager.select_peers(
+                Instant::now(),
+                &[],
+                &mut StdRng::seed_from_u64(seed),
+                &mut dials,
+                &mut vec![],
+            );
+            assert_eq!(dials, vec![candidate.clone()], "penalized draw seed={seed}");
+        }
+    }
+
+    #[test]
+    fn in_flight_provenance_survives_address_retirement_until_selection_expiry() {
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager
+            .enable_memory_records(Default::default(), 10)
+            .unwrap();
+        let peer = audit_public(3, 3);
+        let at = Instant::now();
+        let mut rng = StdRng::seed_from_u64(1);
+        manager.add_alleged(&audit_public(4, 4), [peer.clone()], &mut rng);
+        let mut dials = vec![];
+        manager.select_peers(at, &[], &mut rng, &mut dials, &mut vec![]);
+        assert_eq!(dials, vec![peer.clone()]);
+        // Remove the address reference, keeping only the bounded dial offer.
+        manager.alleged.clear();
+        manager.expire_addresses(RECENT_ADDRESS_TTL_NS + 1);
+        assert_eq!(manager.record_source(&peer), Some([4; 32]));
+        manager.expire_selections(at + std::time::Duration::from_millis(29_999));
+        assert_eq!(manager.record_source(&peer), Some([4; 32]));
+        manager.expire_selections(at + std::time::Duration::from_secs(30));
+        assert_eq!(manager.record_source(&peer), None);
+    }
+
+    #[test]
+    fn stale_unreferenced_provenance_does_not_close_future_discovery() {
+        let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+        manager
+            .enable_memory_records(Default::default(), 10)
+            .unwrap();
+        let original = audit_public(2, 2);
+        manager.authenticated_session_success(&original, Some([9; 32]), 10);
+        let mut rng = StdRng::seed_from_u64(1);
+        for batch in 0u32..128 {
+            let addresses: Vec<_> = (batch * 32..(batch + 1) * 32)
+                .map(|n| {
+                    let mut address = audit_public(5, n as u8);
+                    address.ip =
+                        std::net::Ipv4Addr::new(45, n as u8, (n >> 8) as u8, 1).to_ipv6_mapped();
+                    address.key = vec![0; 32];
+                    address.key[..4].copy_from_slice(&n.to_le_bytes());
+                    address
+                })
+                .collect();
+            manager.add_alleged(&audit_public(4, 4), addresses.clone(), &mut rng);
+            for address in addresses {
+                manager.mark_recent(address, 0);
+            }
+        }
+        assert_eq!(manager.durable.as_ref().unwrap().provenance.len(), 4096);
+        manager.mark_recent(original.clone(), 0);
+        manager.expire_addresses(RECENT_ADDRESS_TTL_NS + 1);
+        let new = audit_public(3, 3);
+        manager.add_alleged(
+            &audit_public(4, 4),
+            [new.clone()],
+            &mut StdRng::seed_from_u64(1),
+        );
+        manager.authenticated_session_success(&new, None, 11);
+        assert_eq!(manager.record_source(&new), Some([4; 32]));
+        assert_eq!(manager.record_source(&original), Some([9; 32]));
+        assert!(manager.durable.as_ref().unwrap().provenance.len() <= 4096);
     }
 
     #[test]

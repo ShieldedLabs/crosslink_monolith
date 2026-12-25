@@ -929,7 +929,8 @@ fn recovery_timeout_and_churn_do_not_authorize_a_second_recall() {
     h.initiate(peers[3].clone(), start);
     h.flush_controls();
     // A finalizer may enter through its separate dial share. Once it
-    // connects the live table is full again, even after seed expiry.
+    // connects the live table is full again. Local expiry cannot free the
+    // already accepted native seed attempt.
     h.finalizer_addresses.insert(keys[2], PeerTier::NextRoster);
     h.initiate(peers[2].clone(), start);
     assert!(connect(&mut h, &peers[2], [1; 64], start));
@@ -944,7 +945,8 @@ fn recovery_timeout_and_churn_do_not_authorize_a_second_recall() {
         &HashMap::new(),
         now,
     );
-    assert!(h.connecting.is_empty());
+    assert_eq!(h.connecting.len(), 1);
+    assert_eq!(h.connecting[&keys[3]], start);
     assert_eq!(h.stats.seed_live_recalls, 0);
     assert_eq!(h.stats.seed_queue_recalls, 0);
     for &key in &keys[..3] {
@@ -1287,8 +1289,14 @@ fn joint_dials_recall_only_after_grace_and_keep_failed_seed_places() {
         h.initiate(a.clone(), now);
     }
     assert_eq!(h.stats.borrowed_live_recalls, 4);
-    assert_eq!(h.connecting.len(), 4);
+    assert!(h.connecting.is_empty(), "a close request has not released native capacity");
     h.flush_controls();
+    let retired: Vec<_> = h.shared_leases.release_counts().into_iter().map(|(key, _)| key).collect();
+    for peer in retired {
+        h.handle_event(Event::Disconnected { peer, reason: shielded_transport_pigeon::pump::DisconnectReason::Local }, &mut SessionMessages::new(), now);
+    }
+    for a in &addresses[31..35] { h.initiate(a.clone(), now); }
+    assert_eq!(h.connecting.len(), 4);
     for a in &addresses[31..35] {
         h.handle_event(
             Event::ConnectFailed {
@@ -1366,7 +1374,17 @@ fn joint_dials_match_minimum_release_relation() {
                         ) {
                             (true, 0, 0) => (Grant::Free, 0),
                             (true, 1, 0) => (Grant::Withdraw, 1),
-                            (true, 0, 1) => (Grant::Close, 2),
+                            (false, 0, 1) => {
+                                // The relation selects a close, not a native release.
+                                // Only a subsequent terminal event enables the grant.
+                                let retired = h.shared_leases.release_counts();
+                                assert_eq!(retired.len(), 1);
+                                h.flush_controls();
+                                h.handle_event(Event::Disconnected { peer: retired[0].0, reason: shielded_transport_pigeon::pump::DisconnectReason::Local }, &mut SessionMessages::new(), start + EVICTION_GRACE);
+                                h.initiate(seed.clone(), start + EVICTION_GRACE);
+                                assert!(h.connecting.contains_key(&seed.connection_key()));
+                                (Grant::Close, 2)
+                            },
                             (false, 0, 0) => (Grant::Blocked, 3),
                             other => panic!("unexpected side effect {other:?} {case:?}"),
                         };

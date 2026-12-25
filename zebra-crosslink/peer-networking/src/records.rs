@@ -303,7 +303,9 @@ impl Records {
     }
     /// Caller must supply verified, attributable misconduct from this currently
     /// authenticated identity. Timeouts and other transient failures never enter
-    /// this API and are intentionally absent from snapshots.
+    /// this API and are intentionally absent from snapshots. Currently configured
+    /// seeds are explicitly exempt from persistent penalties so their retry
+    /// obligations remain eligible. Invalid data is still independently rejected.
     pub fn verified_authenticated_misconduct(&mut self, identity: &Identity, now: u64) -> bool {
         let Some(r) = self.records.get_mut(identity) else {
             return false;
@@ -450,6 +452,39 @@ mod tests {
         assert!(s.get(&id(2)).is_none());
     }
     #[test]
+    fn configured_seed_exception_preserves_retry_eligibility_and_ordinary_penalties() {
+        let mut records = Records::new(Config::default()).unwrap();
+        records.set_seeds([id(9)]).unwrap();
+        records.authenticated_success(id(9), id(2), endpoint(9), Some(1), 10);
+        records.authenticated_success(id(1), id(2), endpoint(1), Some(1), 10);
+        // Approved exception is scoped to currently configured identities only.
+        // It preserves seed retry obligations; it never accepts invalid data or
+        // supplies any authentication/protocol-validation shortcut.
+        assert!(!records.verified_authenticated_misconduct(&id(9), 11));
+        assert!(records.verified_authenticated_misconduct(&id(1), 11));
+        let restored = Records::restore(Config::default(), records.snapshot(11), 11).unwrap();
+        assert!(restored.get(&id(9)).is_none());
+        assert_eq!(restored.get(&id(1)).unwrap().penalty_until, 611);
+    }
+
+    #[test]
+    fn seed_penalty_exception_tracks_current_configuration_not_identity_forever() {
+        let mut records = Records::new(Config::default()).unwrap();
+        records.authenticated_success(id(9), id(2), endpoint(9), Some(1), 10);
+        assert!(records.verified_authenticated_misconduct(&id(9), 11));
+        records.set_seeds([id(9)]).unwrap();
+        assert!(!records.verified_authenticated_misconduct(&id(9), 12));
+        assert_eq!(records.snapshot(12).seeds, vec![id(9)]);
+        assert!(records.get(&id(9)).is_none());
+        records.set_seeds([]).unwrap();
+        // Removing configuration does not manufacture an authenticated success.
+        assert!(!records.verified_authenticated_misconduct(&id(9), 13));
+        records.authenticated_success(id(9), id(2), endpoint(9), Some(1), 14);
+        assert!(records.verified_authenticated_misconduct(&id(9), 15));
+        assert_eq!(records.get(&id(9)).unwrap().penalty_until, 615);
+    }
+
+    #[test]
     fn penalties_cap_decay_and_restart() {
         let mut s = Records::new(Config::default()).unwrap();
         s.authenticated_success(id(1), id(2), endpoint(1), Some(1), 100);
@@ -509,6 +544,29 @@ mod tests {
             records.ordinary_candidates_excluding(10, false, &[], 4, &[id(3)]),
             vec![id(1), id(2)]
         );
+    }
+
+    #[test]
+    fn source_share_availability_requires_external_transport_eligibility() {
+        let mut records = Records::new(Config::default()).unwrap();
+        records.authenticated_success(id(1), id(7), endpoint(1), Some(1), 10);
+        records.authenticated_success(id(2), id(7), endpoint(2), Some(1), 10);
+        records.authenticated_success(id(3), id(8), endpoint(3), Some(2), 10);
+        for now in 10..74 {
+            // Remove the admission opportunity for the under-cap source: this
+            // pure record policy has no observation of the transport refusal.
+            assert_eq!(
+                records.ordinary_candidates(now, false, &[id(1)], 4),
+                vec![id(3)]
+            );
+            // An explicit unavailable exclusion restores the scarce-source
+            // option. Runtime pending/backoff eligibility is an external premise,
+            // not a per-peer progress guarantee proved by source-share selection.
+            assert_eq!(
+                records.ordinary_candidates_excluding(now, false, &[id(1)], 4, &[id(3)]),
+                vec![id(2)]
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,10 @@
 //! Experimental public peer policy. The whole table is absent by default.
 use serde::{Deserialize, Serialize};
-use tenderlink::transport::{admission_plan, capacity_plan::CapacityPolicy, TransportLimits};
+use tenderlink::transport::{
+    admission_plan,
+    capacity_plan::{CapacityPolicy, SharedLeasePolicy},
+    TransportLimits,
+};
 
 /// Experimental joint dial, admission, peer storage and recovery controls.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -14,8 +18,11 @@ pub struct PublicPeerPolicy {
     pub seed_reservation_cap: usize,
     /// Accept rotating opportunities without the conditional 90-second target.
     pub seed_deadline_best_effort: bool,
+    /// Explicit shared-place timing and release limits. Absent by default.
+    pub shared_lease: Option<SharedLeaseConfig>,
     /// Optional assumed upper bound on combined extra delay per deadline,
-    /// including observation, release, service and fresh packet dispatch.
+    /// including observation, all native release batches (also when recall concurrency
+    /// is already full), service and fresh packet dispatch.
     /// If omitted, startup reports the maximum compatible delay.
     pub seed_service_and_dispatch_ms: Option<u64>,
     /// Pending command limit, applied jointly with the outbound limit.
@@ -29,6 +36,37 @@ pub struct PublicPeerPolicy {
     pub recent_sources: usize,
 }
 
+/// Operator-supplied parameters for rotating shared ordinary and excess-seed loans.
+/// All fields are required when this table is present. These values do not prove
+/// that the transport or a remote peer supplies the declared service window.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedLeaseConfig {
+    /// Nominal ownership duration. Started dials and late connection service can extend retention.
+    pub lease_ms: u64,
+    /// Declared service budget after the first connection; useful completion needs independent evidence.
+    pub service_window_ms: u64,
+    /// Minimum established retention before recall, alongside the existing transport grace.
+    pub min_established_ms: u64,
+    /// Minimum gap between recall starts.
+    pub recall_interval_ms: u64,
+    /// Maximum outstanding recalls, bounded by genuine shared capacity.
+    pub max_releasing: usize,
+}
+
+impl SharedLeaseConfig {
+    fn policy(&self) -> SharedLeasePolicy {
+        use std::time::Duration;
+        SharedLeasePolicy {
+            lease: Duration::from_millis(self.lease_ms),
+            service_window: Duration::from_millis(self.service_window_ms),
+            min_established: Duration::from_millis(self.min_established_ms),
+            recall_interval: Duration::from_millis(self.recall_interval_ms),
+            max_releasing: self.max_releasing,
+        }
+    }
+}
+
 impl Default for PublicPeerPolicy {
     fn default() -> Self {
         let shares = CapacityPolicy::default();
@@ -37,6 +75,7 @@ impl Default for PublicPeerPolicy {
             finalizer_basis_points: shares.finalizer_basis_points,
             seed_reservation_cap: shares.seed_reservation_cap,
             seed_deadline_best_effort: false,
+            shared_lease: None,
             seed_service_and_dispatch_ms: None,
             pending: TransportLimits::default().max_pending_connects,
             local_peer_diagnostics: false,
@@ -47,6 +86,10 @@ impl Default for PublicPeerPolicy {
 }
 
 impl PublicPeerPolicy {
+    pub(crate) fn shared_lease_policy(&self) -> Option<SharedLeasePolicy> {
+        self.shared_lease.as_ref().map(SharedLeaseConfig::policy)
+    }
+
     pub(crate) fn shares(&self) -> CapacityPolicy {
         CapacityPolicy {
             ordinary_basis_points: self.ordinary_basis_points,
@@ -78,6 +121,59 @@ impl PublicPeerPolicy {
             max_sources: self.recent_sources,
             ..Default::default()
         }
+    }
+}
+
+/// Conservative local scheduling allowance. Native terminal release and actual
+/// dispatch remain an external AGGREGATE budget across all listed batches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SeedTiming {
+    initial_ms: u128,
+    recurring_ms: u128,
+    loan_hold_ms: u128,
+    recall_pacing_ms: u128,
+    release_batches: usize,
+}
+fn seed_timing(
+    schedule: tenderlink::transport::capacity_plan::SeedSchedule,
+    seed_count: usize,
+    lease: Option<SharedLeasePolicy>,
+) -> SeedTiming {
+    let Some(lease) = lease else {
+        return SeedTiming {
+            initial_ms: schedule.initial_ms,
+            recurring_ms: schedule.recurring_ms,
+            loan_hold_ms: 0,
+            recall_pacing_ms: 0,
+            release_batches: 0,
+        };
+    };
+    // Called only after policy validation (max_releasing is positive). Inherit
+    // the existing started-dial/first-connect grace allowance from seed_schedule,
+    // rather than claiming that its nominal 60+20 seconds measures STP release.
+    let wave = TransportLimits::default().connect_timeout.as_millis();
+    let first = schedule
+        .initial_ms
+        .saturating_sub((schedule.waves - 1) as u128 * wave);
+    let loan_hold_ms = first
+        .max(lease.lease.as_millis())
+        .max(wave.saturating_add(lease.service_window.max(lease.min_established).as_millis()));
+    // Include a residual preceding recall interval, then each later start.
+    let recall_pacing_ms = (seed_count as u128).saturating_mul(lease.recall_interval.as_millis());
+    SeedTiming {
+        initial_ms: schedule
+            .initial_ms
+            .max(loan_hold_ms)
+            .saturating_add(recall_pacing_ms),
+        recurring_ms: schedule
+            .recurring_ms
+            .max(loan_hold_ms)
+            .saturating_add(recall_pacing_ms),
+        loan_hold_ms,
+        recall_pacing_ms,
+        // Already-full release capacity may need one batch before new recalls.
+        // This is a count of conditional release batches, NOT their time bound.
+        release_batches: 1usize.saturating_add(seed_count.div_ceil(lease.max_releasing)),
     }
 }
 
@@ -173,6 +269,15 @@ impl super::Config {
             .shares()
             .resolve(outbound, policy.pending, seeds.len())
             .map_err(|e| format!("invalid public peer capacity: {e:?}"))?;
+        if let Some(lease) = policy.shared_lease_policy() {
+            lease
+                .validate(plan)
+                .map_err(|error| format!("invalid shared lease policy: {error:?}"))?;
+        } else if policy.seed_deadline_best_effort
+            && seeds.len() > plan.outbound.seeds.min(plan.pending.seeds)
+        {
+            return Err("best-effort excess seeds require explicit shared_lease parameters for recurring shared opportunities; increase protected seed capacity or reduce the seed count to omit this table".into());
+        }
         if plan.outbound.finalizers > outbound.div_ceil(2) {
             return Err("finalizer minimum exceeds transport protection".into());
         }
@@ -183,8 +288,8 @@ impl super::Config {
             self.network_seed_recall_grace_secs,
         )) {
             const DEADLINE_MS: u128 = 90_000;
-            let remaining =
-                DEADLINE_MS.saturating_sub(schedule.initial_ms.max(schedule.recurring_ms));
+            let timing = seed_timing(schedule, seeds.len(), policy.shared_lease_policy());
+            let remaining = DEADLINE_MS.saturating_sub(timing.initial_ms.max(timing.recurring_ms));
             let assumed = policy
                 .seed_service_and_dispatch_ms
                 .map(u128::from)
@@ -198,13 +303,19 @@ impl super::Config {
             } else if remaining == 0 || assumed > remaining {
                 return Err(format!(
                     "90-second fresh packet target infeasible for {} configured seeds with {} protected places (initial {} ms, recurring {} ms, {} ms left for service and dispatch). Increase seed_reservation_cap and capacity, reduce seed count or explicitly set seed_deadline_best_effort = true",
-                    seeds.len(), schedule.protected, schedule.initial_ms, schedule.recurring_ms, remaining
+                    seeds.len(),
+                    schedule.protected,
+                    timing.initial_ms,
+                    timing.recurring_ms,
+                    remaining
                 ));
             } else {
                 tracing::info!(seeds = seeds.len(), protected = schedule.protected,
-                    waves = schedule.waves, initial_ms = %schedule.initial_ms,
-                    recurring_ms = %schedule.recurring_ms, extra_delay_ms = %assumed,
-                    "Conditional seed target requires continued eligibility and bounds on additional release, service and fresh packet dispatch delay. Startup cannot verify STP timing");
+                    waves = schedule.waves, initial_ms = %timing.initial_ms,
+                    recurring_ms = %timing.recurring_ms, loan_hold_ms = %timing.loan_hold_ms,
+                    recall_pacing_ms = %timing.recall_pacing_ms,
+                    shared_release_batches = timing.release_batches, external_aggregate_ms = %assumed,
+                    "Conditional seed target requires continued eligibility and an aggregate external bound covering all native release batches, observation, service and fresh packet dispatch. Nominal loan/first-connect allowance is not a measured STP guarantee");
             }
         }
         Ok(())
@@ -286,6 +397,15 @@ fn four_places_do_not_silently_downgrade_five_seeds() {
         .as_mut()
         .unwrap()
         .seed_deadline_best_effort = true;
+    assert!(config
+        .validate_public_peer_policy()
+        .unwrap_err()
+        .contains("shared_lease"));
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .shared_lease = Some(lease_fixture());
     config.validate_public_peer_policy().unwrap();
     config.network_public_peer_policy.as_mut().unwrap().pending = 28;
     assert!(config.validate_public_peer_policy().is_err());
@@ -344,4 +464,136 @@ fn malformed_or_exempt_seed_cannot_be_counted_as_protected() {
     config.validate_public_peer_policy().unwrap();
     config.network_initial_peers.push("invalid".into());
     assert!(config.validate_public_peer_policy().is_err());
+}
+
+#[cfg(test)]
+fn lease_fixture() -> SharedLeaseConfig {
+    // Finite test inputs. Production has no shared lease timing defaults.
+    SharedLeaseConfig {
+        lease_ms: 30_000,
+        service_window_ms: 3_000,
+        min_established_ms: 20_000,
+        recall_interval_ms: 1_000,
+        max_releasing: 1,
+    }
+}
+
+#[test]
+fn shared_lease_requires_complete_explicit_parameters_and_real_shared_room() {
+    let policy: PublicPeerPolicy = toml::from_str("").unwrap();
+    assert!(policy.shared_lease.is_none());
+    assert!(toml::from_str::<PublicPeerPolicy>("[shared_lease]\nlease_ms=30000\n").is_err());
+    let mut config = public_config(7);
+    let policy = config.network_public_peer_policy.as_mut().unwrap();
+    policy.seed_deadline_best_effort = true;
+    policy.shared_lease = Some(lease_fixture());
+    config.validate_public_peer_policy().unwrap();
+    for field in 0..5 {
+        let mut invalid = config.clone();
+        let lease = invalid
+            .network_public_peer_policy
+            .as_mut()
+            .unwrap()
+            .shared_lease
+            .as_mut()
+            .unwrap();
+        match field {
+            0 => lease.lease_ms = 0,
+            1 => lease.service_window_ms = lease.lease_ms,
+            2 => lease.min_established_ms = lease.lease_ms + 1,
+            3 => lease.recall_interval_ms = 0,
+            _ => lease.max_releasing = 4,
+        }
+        assert!(invalid
+            .validate_public_peer_policy()
+            .unwrap_err()
+            .contains("shared lease"));
+    }
+    config.network_max_stp_outbound_connections = 25;
+    config.network_public_peer_policy.as_mut().unwrap().pending = 25;
+    assert!(config.validate_public_peer_policy().is_err());
+}
+
+#[test]
+fn strict_seed_deadline_includes_shared_recall_pacing_loan_hold_and_release_batches() {
+    let mut config = public_config(4);
+    let policy = config.network_public_peer_policy.as_mut().unwrap();
+    policy.shared_lease = Some(lease_fixture());
+    policy.seed_service_and_dispatch_ms = Some(6_000);
+    config.validate_public_peer_policy().unwrap();
+    let policy = config.network_public_peer_policy.as_ref().unwrap();
+    let plan = policy.shares().resolve(32, policy.pending, 4).unwrap();
+    let schedule = plan
+        .seed_schedule(std::time::Duration::from_secs(
+            config.network_seed_recall_grace_secs,
+        ))
+        .unwrap();
+    let timing = seed_timing(schedule, 4, policy.shared_lease_policy());
+    assert_eq!(
+        (
+            timing.initial_ms,
+            timing.recurring_ms,
+            timing.loan_hold_ms,
+            timing.recall_pacing_ms,
+            timing.release_batches
+        ),
+        (84_000, 84_000, 80_000, 4_000, 5)
+    );
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .seed_service_and_dispatch_ms = Some(6_001);
+    assert!(config.validate_public_peer_policy().is_err());
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .seed_service_and_dispatch_ms = None;
+    config.validate_public_peer_policy().unwrap(); // reports six-second aggregate maximum, no measured promise
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .shared_lease
+        .as_mut()
+        .unwrap()
+        .recall_interval_ms = 120_000;
+    let error = config.validate_public_peer_policy().unwrap_err();
+    assert!(error.contains("560000"));
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .seed_deadline_best_effort = true;
+    config.validate_public_peer_policy().unwrap();
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .seed_deadline_best_effort = false;
+    for field in 0..3 {
+        let mut bad = config.clone();
+        let lease = bad
+            .network_public_peer_policy
+            .as_mut()
+            .unwrap()
+            .shared_lease
+            .as_mut()
+            .unwrap();
+        lease.recall_interval_ms = 1_000;
+        lease.lease_ms = 120_000;
+        match field {
+            0 => {}
+            1 => lease.service_window_ms = 100_000,
+            _ => lease.min_established_ms = 100_000,
+        }
+        assert!(bad.validate_public_peer_policy().is_err());
+    }
+    let mut concurrent = lease_fixture().policy();
+    concurrent.max_releasing = 3;
+    concurrent.validate(plan).unwrap();
+    let batched = seed_timing(schedule, 4, Some(concurrent));
+    assert_eq!(batched.release_batches, 3);
+    assert_eq!((batched.initial_ms, batched.recurring_ms), (84_000, 84_000));
 }

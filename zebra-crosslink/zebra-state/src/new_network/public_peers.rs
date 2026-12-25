@@ -41,6 +41,14 @@ pub(super) struct Controller {
     interval: Duration,
 }
 
+fn current_requested_timeouts(peer: &Peer, handshake: [u8; 64]) -> u64 {
+    if peer.requested_timeout_session == Some(handshake) {
+        peer.requested_timeouts
+    } else {
+        0
+    }
+}
+
 impl Controller {
     pub(super) fn start(
         manager: &mut PeerManager,
@@ -208,7 +216,7 @@ impl Controller {
                 replaceable_ordinary: info.replaceable,
                 requested_timeouts: peers
                     .get(&address.connection_key())
-                    .map_or(0, |p| p.requested_timeouts),
+                    .map_or(0, |p| current_requested_timeouts(p, handshake)),
                 admitted: info.connected,
             });
             self.previous.insert(handshake, address);

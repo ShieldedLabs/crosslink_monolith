@@ -6,6 +6,7 @@
 //! borrowing. Dial scheduling, recall and eligibility evidence belong to callers.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 const BASIS: usize = 10_000;
 
@@ -17,6 +18,36 @@ pub struct CapacityPolicy {
     pub seed_reservation_cap: usize,
     /// Included in flexible capacity, never added to the total a second time.
     pub replacement_trials: usize,
+}
+
+/// Explicit opt-in timing for the genuinely shared places only. There is no
+/// production default. `service_window` is a declared stage budget, not proof
+/// of useful delivery. It starts at first Connected and is not renewed by
+/// heartbeats, useful responses or repeated handshakes of the same ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedLeasePolicy {
+    pub lease: Duration,
+    pub service_window: Duration,
+    pub min_established: Duration,
+    pub recall_interval: Duration,
+    pub max_releasing: usize,
+}
+impl SharedLeasePolicy {
+    pub fn validate(self, plan: CapacityPlan) -> Result<(), CapacityError> {
+        let shared = plan.outbound.flexible.checked_sub(plan.outbound.replacement_trials)
+            .ok_or(CapacityError::InvalidSharedLease)?;
+        let pending_shared = plan.pending.flexible.checked_sub(plan.pending.replacement_trials)
+            .ok_or(CapacityError::InvalidSharedLease)?;
+        if self.lease.is_zero() || self.service_window.is_zero()
+            || self.service_window >= self.lease || self.min_established.is_zero()
+            || self.min_established > self.lease || self.recall_interval.is_zero()
+            || self.max_releasing == 0 || self.max_releasing > shared
+            || self.max_releasing > pending_shared
+        {
+            return Err(CapacityError::InvalidSharedLease);
+        }
+        Ok(())
+    }
 }
 
 impl Default for CapacityPolicy {
@@ -89,6 +120,9 @@ pub enum CapacityError {
     DuplicateSeed,
     SeedOutOfRange,
     RoleCountMismatch,
+    InvalidSharedLease,
+    SharedLeaseBusy,
+    SharedLeaseNeedsCapacity,
 }
 
 impl CapacityPolicy {

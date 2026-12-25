@@ -278,12 +278,16 @@ fn fresh(remote: &Remote, bytes: &[u8], session: [u8; 64], nonce: u64) -> bool {
 struct Outcome {
     connected: HashSet<ConnectionKey>,
     fresh: HashMap<ConnectionKey, u128>,
+    verified_sessions: HashMap<ConnectionKey, HashSet<[u8; 64]>>,
     proofs: HashMap<ConnectionKey, (Vec<u8>, [u8; 64], u64)>,
     heartbeat: usize,
     pressure: usize,
     replay_controls: usize,
     floor_samples: usize,
     floor_violations: usize,
+    capacity_violations: usize,
+    freshness_violations: usize,
+    max_verified_gap_ms: u128,
     max_rtt_ms: u128,
     floor_first_ms: Option<u128>,
     floor_observation_start_ms: Option<u128>,
@@ -294,12 +298,27 @@ struct Phase<'a> {
     seconds: u64,
     slots: usize,
     policy: Option<capacity_plan::CapacityPolicy>,
+    shared_lease: Option<capacity_plan::SharedLeasePolicy>,
     seeds: Vec<ConnectionKey>,
     seed_after: Duration,
     prior: &'a Outcome,
     pressure: bool,
 }
 fn probe(phase: Phase<'_>) -> Outcome {
+    // Reply acceptance has a separate 3-second deadline. Request pacing adds
+    // 500 ms between successes, so a rolling freshness window is a distinct
+    // explicit observation parameter, not the same bound.
+    let freshness = Duration::from_millis(
+        std::env::var("WAN_FRESHNESS_MS")
+            .ok()
+            .map(|s| s.parse::<u64>().unwrap())
+            .unwrap_or(3_000),
+    );
+    assert!(!freshness.is_zero());
+    eprintln!(
+        "WAN_TIMING reply_deadline_ms=3000 post_success_request_gap_ms=500 rolling_freshness_ms={}",
+        freshness.as_millis()
+    );
     let local =
         new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
     let limits = TransportLimits {
@@ -335,6 +354,9 @@ fn probe(phase: Phase<'_>) -> Outcome {
     };
     transport.set_configured_seed_order(phase.seeds.clone());
     transport.set_joint_dial_policy(phase.policy).unwrap();
+    transport
+        .set_shared_lease_policy(phase.shared_lease)
+        .unwrap();
     if phase.policy.is_some() {
         use admission_plan::{Limit, Policy};
         transport
@@ -391,6 +413,14 @@ fn probe(phase: Phase<'_>) -> Outcome {
             .collect();
         let pull = handle.service(std::mem::take(&mut push)).unwrap();
         connections = pull.current_connections;
+        if now.duration_since(start) < phase.seed_after {
+            assert!(
+                connections
+                    .iter()
+                    .all(|(address, _)| !phase.seeds.contains(&address.connection_key())),
+                "seed demand must begin after the held class floors, not during setup"
+            );
+        }
         for (address, _) in &connections {
             let remote = by_key
                 .get(&address.connection_key())
@@ -452,8 +482,20 @@ fn probe(phase: Phase<'_>) -> Outcome {
                 .fresh
                 .entry(key)
                 .or_insert(received_at.duration_since(start).as_millis());
+            outcome
+                .verified_sessions
+                .entry(key)
+                .or_default()
+                .insert(hash);
             outcome.proofs.insert(key, (bytes, hash, token));
             authenticated.insert(key, hash);
+            if let Some((old_hash, at)) = last_verified.get(&key) {
+                if *old_hash == hash {
+                    outcome.max_verified_gap_ms = outcome
+                        .max_verified_gap_ms
+                        .max(received_at.saturating_duration_since(*at).as_millis());
+                }
+            }
             last_verified.insert(key, (hash, received_at));
             requests.remove(&key);
             next_request.insert(key, now + Duration::from_millis(500));
@@ -522,7 +564,7 @@ fn probe(phase: Phase<'_>) -> Outcome {
                         .is_some_and(|p| matches!(p.role.as_str(), "ordinary" | "pressure"))
                         && last_verified.get(key).is_some_and(|(hash, at)| {
                             *hash == peer.handshake_hash
-                                && now.saturating_duration_since(*at) <= Duration::from_secs(3)
+                                && now.saturating_duration_since(*at) <= freshness
                         })
                     {
                         responsive_ordinary += 1;
@@ -582,6 +624,20 @@ fn probe(phase: Phase<'_>) -> Outcome {
                     || responsive_ordinary < want_ordinary
                 {
                     outcome.floor_violations += 1;
+                    outcome.capacity_violations +=
+                        usize::from(finalizers < want_final || ordinary < want_ordinary);
+                    outcome.freshness_violations +=
+                        usize::from(responsive_ordinary < want_ordinary);
+                    if outcome.floor_violations <= 3 {
+                        eprintln!(
+                            "WAN_FLOOR_MISS elapsed_ms={} ordinary_capacity={} proved_finalizers={} responsive_ordinary={} rolling_freshness_ms={}",
+                            now.duration_since(start).as_millis(),
+                            ordinary,
+                            finalizers,
+                            responsive_ordinary,
+                            freshness.as_millis()
+                        );
+                    }
                 }
             }
             if now >= next_report {
@@ -724,6 +780,7 @@ fn wan_transport_client() {
         seconds: seconds("WAN_WARMUP", 20),
         slots: preflight_slots,
         policy: None,
+        shared_lease: None,
         seeds: Vec::new(),
         seed_after: Duration::ZERO,
         prior: &empty,
@@ -749,7 +806,7 @@ fn wan_transport_client() {
     if mode == "fresh" {
         return;
     }
-    assert!(matches!(mode.as_str(), "strict" | "excess"));
+    assert!(matches!(mode.as_str(), "strict" | "excess" | "rotate"));
     assert!(
         peers
             .iter()
@@ -787,17 +844,49 @@ fn wan_transport_client() {
         eprintln!("WAN_SEEDS mode={mode} role={role} selected={selected}");
     }
     let seed_after = Duration::from_secs(seconds("WAN_SEED_AFTER", 20));
+    let shared_lease = if mode == "rotate" {
+        let number = |name: &str| {
+            std::env::var(name)
+                .unwrap_or_else(|_| panic!("explicit {name} required"))
+                .parse::<u64>()
+                .unwrap()
+        };
+        Some(capacity_plan::SharedLeasePolicy {
+            lease: Duration::from_millis(number("WAN_LEASE_MS")),
+            service_window: Duration::from_millis(number("WAN_SERVICE_WINDOW_MS")),
+            min_established: Duration::from_millis(number("WAN_MIN_ESTABLISHED_MS")),
+            recall_interval: Duration::from_millis(number("WAN_RECALL_INTERVAL_MS")),
+            max_releasing: usize::try_from(number("WAN_MAX_RELEASING")).unwrap(),
+        })
+    } else {
+        None
+    };
+    if let Some(policy) = shared_lease {
+        eprintln!(
+            "WAN_LEASE lease_ms={} service_window_ms={} min_established_ms={} recall_interval_ms={} max_releasing={}",
+            policy.lease.as_millis(),
+            policy.service_window.as_millis(),
+            policy.min_established.as_millis(),
+            policy.recall_interval.as_millis(),
+            policy.max_releasing
+        );
+    }
     let result = probe(Phase {
         peers: &peers,
         seconds: seconds("WAN_SECONDS", 120),
         slots: 32,
         policy: Some(capacity_plan::CapacityPolicy::default()),
+        shared_lease,
         seeds: seeds.clone(),
         seed_after,
         prior: &warmup,
         pressure: true,
     });
     check_fresh_distinction(&peers, &result, false);
+    eprintln!(
+        "WAN_FLOOR_RESULT capacity_violations={} rolling_freshness_violations={} max_verified_same_session_gap_ms={}",
+        result.capacity_violations, result.freshness_violations, result.max_verified_gap_ms
+    );
     assert!(
         result.pressure > 0,
         "competing ordinary packets must actually reach the client"
@@ -817,6 +906,12 @@ fn wan_transport_client() {
         result.floor_samples > 0,
         "class floors must be observed under pressure"
     );
+    assert!(
+        result
+            .floor_first_ms
+            .is_some_and(|at| at < seed_after.as_millis()),
+        "held class floors must be achieved before seed demand to avoid a vacuous recovery test"
+    );
     assert_eq!(
         result.floor_violations, 0,
         "report actual WAN floor violations rather than assuming the model"
@@ -834,10 +929,37 @@ fn wan_transport_client() {
         result.max_rtt_ms,
         if mode == "strict" {
             "observed_wire_response_not_general_90s_proof"
+        } else if mode == "rotate" {
+            "bounded_shared_rotation_observation_no_general_delivery_bound"
         } else {
             "excess_seeds_best_effort_no_strict_90s_claim"
         }
     );
+    if mode == "rotate" {
+        assert!(
+            seeds.len() > 4,
+            "shared rotation must exercise excess seed demand"
+        );
+        assert!(
+            seeds.iter().all(|key| result.connected.contains(key)),
+            "every configured seed must reach an actual handshake"
+        );
+        assert!(
+            recovery_ms.is_some(),
+            "the waiting useful excess seed must receive a verified fixture response"
+        );
+        let epochs = result
+            .verified_sessions
+            .get(&useful)
+            .map_or(0, HashSet::len);
+        eprintln!("WAN_ROTATION useful_verified_epochs={epochs} all_configured_handshakes=true");
+        if std::env::var("WAN_EXPECT_RECURRING").as_deref() == Ok("1") {
+            assert!(
+                epochs >= 2,
+                "useful excess seed must complete fixture service in two distinct STP sessions"
+            );
+        }
+    }
     if mode == "strict" {
         assert!(
             recovery_ms.is_some_and(|ms| ms <= 90_000),
@@ -917,6 +1039,7 @@ fn wan_local_selftest() {
         seconds: 5,
         slots: 32,
         policy: None,
+        shared_lease: None,
         seeds: Vec::new(),
         seed_after: Duration::ZERO,
         prior: &empty,
@@ -933,6 +1056,7 @@ fn wan_local_selftest() {
             replacement_trials: 0,
             ..Default::default()
         }),
+        shared_lease: None,
         seeds: vec![useful],
         seed_after: Duration::from_secs(8),
         prior: &warm,

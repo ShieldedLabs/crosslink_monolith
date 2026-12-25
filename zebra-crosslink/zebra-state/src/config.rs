@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 #[path = "public_peer_config.rs"]
 mod public_peer_config;
-pub use public_peer_config::PublicPeerPolicy;
+pub use public_peer_config::{PublicPeerPolicy, SharedLeaseConfig};
 
 /// Configuration for the state service.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

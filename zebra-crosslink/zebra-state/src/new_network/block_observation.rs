@@ -29,6 +29,12 @@ impl Request {
         (self.session == session).then_some(self)
     }
 
+    /// A local expiry diagnostic only, never evidence of admission or wire send.
+    /// Fulfilled work and a retired request session cannot reduce reliability.
+    pub(crate) fn local_timeout(self, current: Option<[u8; 64]>, still_needed: bool) -> bool {
+        still_needed && current == Some(self.session)
+    }
+
     pub(crate) fn committed(
         self,
         current: Option<[u8; 64]>,
@@ -46,4 +52,22 @@ pub(crate) fn fresh(request: Option<Instant>, now: Instant, window: Duration) ->
     request
         .and_then(|at| now.checked_duration_since(at))
         .is_some_and(|age| age < window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_timeout_excludes_fulfilled_and_retired_requests() {
+        let at = Instant::now();
+        let request = Request::start(at, Some([1; 64]), false, false).unwrap();
+        assert!(request.local_timeout(Some([1; 64]), true));
+        assert!(!request.local_timeout(Some([1; 64]), false));
+        assert!(!request.local_timeout(Some([2; 64]), true));
+        assert!(!request.local_timeout(None, true));
+        assert!(Request::start(at, Some([1; 64]), true, false).is_none());
+        assert!(Request::start(at, Some([1; 64]), false, true).is_none());
+        assert!(Request::start(at, None, false, false).is_none());
+    }
 }

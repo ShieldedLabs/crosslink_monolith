@@ -1,7 +1,13 @@
 //! Public discovery after expiry. Each index denotes a distinct connection
 //! key in exactly one table. Bucket membership and live groups are inputs.
-//! The relation admits every bucket order and one representative per bucket.
-//! It says nothing about the distribution of the random choices.
+//! The relation admits every bucket order and one non-live representative per
+//! bucket that remains nonempty AFTER live exclusion. It says nothing about
+//! random-choice distributions or temporal fairness for any individual key.
+//!
+//! Scope: this finite projection covers the legacy/non-durable selection path.
+//! Entry does not represent opt-in transport pending/backoff availability,
+//! penalties, source quotas, age tiers, or alternate endpoint reconstruction.
+//! Their current correspondence rests on separate bounded Rust regressions.
 
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
@@ -12,28 +18,35 @@ pub struct Entry {
 }
 
 pub fn permits(entries: &[Entry], output: &[usize], owed: bool, next: bool) -> bool {
-    if output.len() > 2 || output.iter().any(|&i| i >= entries.len()) {
+    if entries.len() >= usize::BITS as usize
+        || output.len() > 2
+        || output.iter().any(|&i| i >= entries.len())
+    {
         return false;
     }
-    // Existential witness: a subset containing exactly one key per
-    // nonempty (table, bucket). A live representative consumes its draw.
+    // Existential witness after live exclusion: one non-live key per remaining
+    // nonempty (table, bucket), and none from buckets containing only live keys.
+    // Choosing a live representative and then filtering it out is not allowed.
     (0..1usize << entries.len()).any(|mask| {
         let sampled = |i: usize| mask & (1 << i) != 0;
         let indices = || 0..entries.len();
         let bucket = |i: usize| (entries[i].recent, entries[i].bucket);
-        if !indices().all(|i| {
-            indices()
-                .filter(|&j| sampled(j) && bucket(j) == bucket(i))
-                .count()
-                == 1
-        }) {
+        if indices().any(|i| sampled(i) && entries[i].live)
+            || !indices().all(|i| {
+                let nonempty = indices().any(|j| bucket(j) == bucket(i) && !entries[j].live);
+                indices()
+                    .filter(|&j| sampled(j) && bucket(j) == bucket(i))
+                    .count()
+                    == usize::from(nonempty)
+            })
+        {
             return false;
         }
         let eligible = |i: usize| sampled(i) && !entries[i].live;
         if output.len() != indices().filter(|&i| eligible(i)).count().min(2) {
             return false;
         }
-        // Enumerate the admissible table sequence after live filtering.
+        // Enumerate the admissible table sequence after eligible-bucket draws.
         // A noncontest preserves the outstanding obligation.
         let recent = indices()
             .filter(|&i| eligible(i) && entries[i].recent)
@@ -95,4 +108,82 @@ pub fn requests(configured: &[usize], live_mask: usize) -> Vec<usize> {
 /// A first connection may still have an unconsumed local dial selection.
 pub fn retire(previous: u8, current: u8) -> bool {
     matches!((previous, current), (1, 0 | 2) | (2, 0 | 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_draw_cannot_erase_an_eligible_bucket_opportunity() {
+        for recent in [false, true] {
+            let entries = [
+                Entry {
+                    recent,
+                    bucket: 0,
+                    live: true,
+                    held_group: true,
+                },
+                Entry {
+                    recent,
+                    bucket: 0,
+                    live: false,
+                    held_group: true,
+                },
+            ];
+            for owed in [false, true] {
+                assert!(permits(&entries, &[1], owed, owed));
+                // Old choose-then-filter behavior could draw entry zero and
+                // produce nothing. The independent relation must reject it.
+                assert!(!permits(&entries, &[], owed, owed));
+                assert!(!permits(&entries, &[0], owed, owed));
+            }
+        }
+    }
+
+    #[test]
+    fn all_live_buckets_supply_no_artificial_opportunity() {
+        let entries = [
+            Entry {
+                recent: true,
+                bucket: 0,
+                live: true,
+                held_group: true,
+            },
+            Entry {
+                recent: false,
+                bucket: 1,
+                live: true,
+                held_group: true,
+            },
+        ];
+        for owed in [false, true] {
+            assert!(permits(&entries, &[], owed, owed));
+            assert!(!permits(&entries, &[0], owed, owed));
+            assert!(!permits(&entries, &[1], owed, owed));
+        }
+    }
+
+    #[test]
+    fn eligible_bucket_choice_does_not_claim_per_key_temporal_fairness() {
+        let entries = [
+            Entry {
+                recent: true,
+                bucket: 0,
+                live: false,
+                held_group: false,
+            },
+            Entry {
+                recent: true,
+                bucket: 0,
+                live: false,
+                held_group: false,
+            },
+        ];
+        assert!(permits(&entries, &[0], false, false));
+        assert!(permits(&entries, &[1], false, false));
+        for _ in 0..32 {
+            assert!(permits(&entries, &[0], false, false));
+        }
+    }
 }

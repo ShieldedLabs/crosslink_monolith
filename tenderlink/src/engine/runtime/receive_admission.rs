@@ -13,6 +13,34 @@ pub(super) fn class(bytes: &[u8]) -> usize {
     )
 }
 
+/// The recurring priority contract requires positive disjoint shares in both
+/// owners. Larger whole records keep legacy elastic borrowing, without a turn bound.
+pub(super) fn validate_limits(global: ReceiveUsage, peer: ReceiveUsage) -> io::Result<()> {
+    if [global, peer].into_iter().any(|limit| {
+        (0..2).any(|class| {
+            let share = limit.reservation(class);
+            share.messages == 0 || share.bytes == 0
+        })
+    }) {
+        return Err(invalid(
+            "fair receive admission requires positive control/bulk count and byte reservations globally and per peer",
+        ));
+    }
+    Ok(())
+}
+pub(super) fn eligible(
+    global: ReceiveUsage,
+    peer: ReceiveUsage,
+    class: usize,
+    bytes: usize,
+) -> bool {
+    bytes > 0
+        && [global, peer].into_iter().all(|limit| {
+            let share = limit.reservation(class);
+            share.messages > 0 && bytes <= share.bytes
+        })
+}
+
 /// At most two entries per current transport-authenticated session generation.
 /// Ordered maps make refusal/acceptance logarithmic, without per-packet peer scans.
 #[derive(Default)]
@@ -53,12 +81,14 @@ impl RefusedHeads {
         &mut self,
         peers: &[Peer],
         incoming: VecDeque<(ConnectionKey, Vec<u8>)>,
+        global: ReceiveUsage,
+        peer_limit: ReceiveUsage,
     ) -> VecDeque<(ConnectionKey, Vec<u8>)> {
         let current: HashMap<_, _> = peers
             .iter()
             .map(|p| (p.address.connection_key(), p))
             .collect();
-        let eligible: HashSet<_> = peers
+        let eligible_sessions: HashSet<_> = peers
             .iter()
             .filter(|p| p.address.key.len() == 32)
             .flat_map(|p| {
@@ -67,9 +97,9 @@ impl RefusedHeads {
                     .map(|c| (p.generation, c))
             })
             .collect();
-        self.rank.retain(|key, _| eligible.contains(key));
+        self.rank.retain(|key, _| eligible_sessions.contains(key));
         for (class, queue) in self.order.iter_mut().enumerate() {
-            queue.retain(|_, generation| eligible.contains(&(*generation, class)));
+            queue.retain(|_, generation| eligible_sessions.contains(&(*generation, class)));
         }
         let mut records: Vec<_> = incoming.into_iter().map(Some).collect();
         let mut heads = HashMap::new();
@@ -88,6 +118,14 @@ impl RefusedHeads {
             self.order[c]
                 .values()
                 .filter_map(|generation| heads.get(&(*generation, c)).copied())
+                .filter(|&index| {
+                    eligible(
+                        global,
+                        peer_limit,
+                        c,
+                        records[index].as_ref().expect("visible head").1.len(),
+                    )
+                })
                 .collect()
         });
         let mut preferred = self.first;
@@ -193,16 +231,65 @@ mod tests {
         (config, engine, events, network)
     }
     #[test]
+    fn opt_in_rejects_zero_class_counts_or_bytes_but_legacy_limits_remain_accepted() {
+        for (global_count, peer_count, global_bytes, peer_bytes) in [
+            (1, 2, 1024, 1024),
+            (2, 1, 1024, 1024),
+            (2, 2, 1, 1024),
+            (2, 2, 1024, 1),
+            (2, 2, 2, 2),
+        ] {
+            for fair in [false, true] {
+                let (mut config, _) = super::super::tests::fixture();
+                let key = crate::stp::new_keypair_from_connect_magic1(
+                    crate::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+                )
+                .unwrap();
+                config.transport = SharedTransport::with_limits(
+                    vec![key],
+                    0,
+                    None,
+                    (1_000_000, 64 * 1024, 1 << 20),
+                    crate::transport::TransportLimits {
+                        consumer_inbox_messages: global_count,
+                        consumer_inbox_bytes: global_bytes,
+                        consumer_inbox_peer_messages: peer_count,
+                        consumer_inbox_peer_bytes: peer_bytes,
+                        ..Default::default()
+                    },
+                );
+                config.fair_receive_admission = fair;
+                assert_eq!(
+                    Network::new(&config).is_ok(),
+                    !fair
+                        || (global_count >= 2
+                            && peer_count >= 2
+                            && global_bytes >= 2
+                            && peer_bytes >= 2)
+                );
+            }
+        }
+        let usage = ReceiveUsage {
+            messages: 2,
+            bytes: 400,
+        };
+        assert!(eligible(usage, usage, 0, 200) && eligible(usage, usage, 1, 200));
+        assert!(!eligible(usage, usage, 1, 201) && !eligible(usage, usage, 0, 0));
+    }
+    #[test]
     fn actual_runtime_reoffers_progress_under_distinct_busy_peers_with_default_negative_control() {
         for bulk in [false, true] {
             for fair in [false, true] {
                 let (config, mut engine, mut events, mut network) = runtime_fixture(fair);
                 let packet_bytes = if bulk { 200 } else { wire::STATUS_BYTES };
                 network.rx_limit = ReceiveUsage {
-                    messages: 1,
-                    bytes: packet_bytes,
+                    messages: 2,
+                    bytes: 4 * packet_bytes,
                 };
-                network.rx_peer_limit = network.rx_limit;
+                network.rx_peer_limit = ReceiveUsage {
+                    messages: 2,
+                    bytes: 2 * packet_bytes,
+                };
                 let mut served = Vec::new();
                 for tick in 0..12 {
                     for peer in &network.peers {
@@ -234,13 +321,7 @@ mod tests {
                         .unwrap();
                     served
                         .push((network.rx_cursor + network.peers.len() - 1) % network.peers.len());
-                    assert_eq!(network.rx_usage, [ReceiveUsage::default(); 2]);
-                    assert!(
-                        network
-                            .peers
-                            .iter()
-                            .all(|p| p.pending.iter().all(|q| q.messages.is_empty()))
-                    );
+                    assert!(network.rx_usage[0].plus(network.rx_usage[1]).messages <= 1);
                     assert!(network.rx_admission.rank.len() <= 2 * network.peers.len());
                 }
                 if fair {
@@ -250,10 +331,7 @@ mod tests {
                         assert!(network.peers.iter().all(|p| p.last_sequence.is_some()));
                     }
                 } else {
-                    assert!(
-                        served.iter().all(|i| *i == 0),
-                        "default negative control became fair"
-                    );
+                    assert!(!served.contains(&2), "default negative control became fair");
                     if !bulk {
                         assert!(network.peers[2].last_sequence.is_none());
                     }
@@ -317,7 +395,12 @@ mod tests {
         };
         let incoming =
             VecDeque::from([(b, control(1)), (b, bulk(3)), (b, control(2)), (b, bulk(4))]);
-        let result = admission.reorder(&network.peers, incoming);
+        let result = admission.reorder(
+            &network.peers,
+            incoming,
+            network.rx_limit,
+            network.rx_peer_limit,
+        );
         assert_eq!(result.len(), 4);
         assert_eq!(
             result
@@ -337,12 +420,46 @@ mod tests {
         );
         assert!(result.iter().all(|(key, _)| *key == b));
         network.peers[1].generation += 100;
-        admission.reorder(&network.peers, VecDeque::from([(a, control(9))]));
+        admission.reorder(
+            &network.peers,
+            VecDeque::from([(a, control(9))]),
+            network.rx_limit,
+            network.rx_peer_limit,
+        );
         assert!(!admission.rank.keys().any(|(g, _)| *g == gb));
         // A current retained head prevents a later refused tail gaining priority.
         network.peers[0].pending[0].push(control(8));
-        admission.reorder(&network.peers, VecDeque::new());
+        admission.reorder(
+            &network.peers,
+            VecDeque::new(),
+            network.rx_limit,
+            network.rx_peer_limit,
+        );
         assert!(!admission.rank.contains_key(&(ga, 0)));
+    }
+    #[test]
+    fn changed_oversized_head_uses_legacy_order_without_promoting_its_fitting_tail() {
+        let (_config, _engine, _events, network) = runtime_fixture(true);
+        let a = network.peers[0].address.connection_key();
+        let b = network.peers[1].address.connection_key();
+        let mut admission = RefusedHeads::default();
+        admission.refused(network.peers[1].generation, 0);
+        let usage = ReceiveUsage {
+            messages: 2,
+            bytes: 288,
+        };
+        let mut big = vec![0; 200];
+        big[0] = wire::HELLO_TAG;
+        let incoming = VecDeque::from([
+            (a, vec![wire::HELLO_TAG, 1]),
+            (b, big),
+            (b, vec![wire::HELLO_TAG, 2]),
+        ]);
+        let ordered = admission.reorder(&network.peers, incoming.clone(), usage, usage);
+        assert_eq!(
+            ordered, incoming,
+            "a changed oversized head cannot promote its later tail"
+        );
     }
     #[test]
     fn refusal_tickets_are_unique_bounded_and_rebase_without_changing_class_fifo() {
@@ -364,7 +481,12 @@ mod tests {
             admission.order[0].values().copied().collect::<Vec<_>>(),
             vec![0, 2, 3, 8]
         );
-        admission.reorder(&[], VecDeque::new());
+        admission.reorder(
+            &[],
+            VecDeque::new(),
+            ReceiveUsage::default(),
+            ReceiveUsage::default(),
+        );
         assert!(admission.rank.is_empty() && admission.order.iter().all(BTreeMap::is_empty));
     }
 }
@@ -454,5 +576,146 @@ mod bound_tests {
                 .messages
                 > 0
         );
+    }
+}
+
+#[cfg(test)]
+mod opportunity_audit {
+    use super::*;
+    use ed25519_zebra::SigningKey;
+    #[test]
+    fn audit_visibility_fit_and_stable_session_are_separate_from_fair_runtime_order() {
+        for mode in ["intermittent", "omitted", "oversized", "churn"] {
+            let (mut config, mut engine, mut events, mut network) =
+                super::tests::runtime_fixture(true);
+            network.rx_limit = ReceiveUsage {
+                messages: 2,
+                bytes: 2 * wire::STATUS_BYTES,
+            };
+            network.rx_peer_limit = network.rx_limit;
+            for turn in 0..12 {
+                let now = turn * 4 + 1;
+                if mode == "churn" {
+                    let target = network.peers[2].address.connection_key();
+                    let hash = [20 + turn as u8; 64];
+                    network
+                        .pull
+                        .current_connections
+                        .iter_mut()
+                        .find(|(a, _)| a.connection_key() == target)
+                        .unwrap()
+                        .1 = hash;
+                    network.sessions(&config, now).unwrap();
+                    network
+                        .pull
+                        .received_unreliable_messages
+                        .push_back((target, hello_packet(&SigningKey::from([4; 32]), &hash)));
+                    config.max_receive_per_tick = 32;
+                    network
+                        .receive(
+                            &mut engine,
+                            &config,
+                            &mut events,
+                            config.initial_roster[0].pub_key,
+                            now,
+                        )
+                        .unwrap();
+                    config.max_receive_per_tick = 1;
+                    assert!(
+                        network.peers[2].member.is_some(),
+                        "replacement was not reauthenticated"
+                    );
+                }
+                for (index, peer) in network.peers.iter().enumerate() {
+                    if index == 2
+                        && (mode == "omitted" || (mode == "intermittent" && turn % 3 != 0))
+                    {
+                        continue;
+                    }
+                    let bytes = if index == 2 && mode == "oversized" {
+                        let mut bytes = vec![0; 200];
+                        bytes[0] = wire::FRAME_TAG;
+                        bytes
+                    } else {
+                        wire::encode_status(wire::WireStatus {
+                            sequence: turn + 1,
+                            request: None,
+                            snapshot: engine.status().unwrap(),
+                        })
+                        .unwrap()
+                    };
+                    network
+                        .pull
+                        .received_unreliable_messages
+                        .push_back((peer.address.connection_key(), bytes));
+                }
+                network
+                    .receive(
+                        &mut engine,
+                        &config,
+                        &mut events,
+                        config.initial_roster[0].pub_key,
+                        now + 1,
+                    )
+                    .unwrap();
+                assert!(network.rx_admission.rank.len() <= 2 * network.peers.len());
+            }
+            assert_eq!(
+                network.peers[2].last_sequence.is_some(),
+                mode == "intermittent",
+                "mode={mode}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod zero_share_audit {
+    use super::*;
+    #[test]
+    fn audit_zero_bulk_count_reservation_is_not_a_mixed_class_progress_guarantee() {
+        for count in [1, 2] {
+            let (config, mut engine, mut events, mut network) = super::tests::runtime_fixture(true);
+            network.rx_limit = ReceiveUsage {
+                messages: count,
+                bytes: 1024,
+            };
+            network.rx_peer_limit = ReceiveUsage {
+                messages: count,
+                bytes: 1024,
+            };
+            let mut target_pops = 0;
+            for turn in 0..12 {
+                for (index, peer) in network.peers.iter().enumerate() {
+                    let bytes = if index == 2 {
+                        let mut frame = vec![0; 200];
+                        frame[0] = wire::FRAME_TAG;
+                        frame
+                    } else {
+                        wire::encode_status(wire::WireStatus {
+                            sequence: turn + 1,
+                            request: None,
+                            snapshot: engine.status().unwrap(),
+                        })
+                        .unwrap()
+                    };
+                    network
+                        .pull
+                        .received_unreliable_messages
+                        .push_back((peer.address.connection_key(), bytes));
+                }
+                network
+                    .receive(
+                        &mut engine,
+                        &config,
+                        &mut events,
+                        config.initial_roster[0].pub_key,
+                        turn + 1,
+                    )
+                    .unwrap();
+                target_pops += usize::from(network.rx_cursor == 0);
+            }
+            assert_eq!(target_pops > 0, count == 2, "count={count}");
+        }
     }
 }
