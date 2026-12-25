@@ -29,13 +29,22 @@ def tla(value):
     raise ValueError(f"unsupported TLA+ value: {value!r}")
 
 
-def scene(name, *channels, capture_log=False):
+def scene(name, *channels, capture_log=False, run_id=None, recorder_modes=None):
     """A separate node process and fresh files prevent cross-scene evidence."""
     with tempfile.TemporaryDirectory() as tmp:
         paths = {key: Path(tmp) / key for key in channels}
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_TRACE", "_TRACE_DECISIONS"))}
+        for key, mode in (recorder_modes or {}).items():
+            if mode == "open-failure":
+                env[key] = tmp
+            elif mode != "off":
+                raise ValueError(f"unknown alternate recorder mode {mode!r}")
+            del paths[key]
         env.update({key: str(path) for key, path in paths.items()})
-        env["CROSSLINK_TEST_TIMINGS"] = "off"
+        timing = Path(tmp) / "witness.jsonl"
+        env["CROSSLINK_TEST_TIMINGS"] = "off" if run_id is None else str(timing)
+        if run_id is not None:
+            env["CROSSLINK_TEST_RUN_ID"] = run_id
         # These debug BFT scenes can exhaust Rust's default worker stack.
         # Match the node's 16 MiB budget only in the isolated test process.
         if "CHOICE_TRACE" in channels or "ROUND_TRACE" in channels:
@@ -53,6 +62,8 @@ def scene(name, *channels, capture_log=False):
         traces = {key: p.read_text(encoding="utf-8") for key, p in paths.items()}
         if capture_log:
             traces["log"] = result.stdout
+        if run_id is not None:
+            traces["timing"] = timing.read_text(encoding="utf-8")
         return traces
 
 

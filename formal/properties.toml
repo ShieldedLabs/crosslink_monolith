@@ -5054,7 +5054,11 @@ prerequisites = ["P-118"]
 review_with = ["FC-S018"]
 limitation = """
 Agreed design. A unified RPC is preferred for Zebra. Dev obtains depth separately and the
-existing model and probes cover only part of the intended response."""
+existing model and probes cover only part of the intended response. The fork fixture compares
+ordered probe replies with actual in-process RPC responses and checks recorder modes."""
+
+[candidate.artifacts]
+"Wallet probe audit" = "formal/consensus/wallet/check.py"
 
 [[candidate]]
 id = "P-118"
