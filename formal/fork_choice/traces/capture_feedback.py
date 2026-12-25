@@ -123,8 +123,20 @@ def run_scenes(binary, root, timeout, environment, runner, mode):
 
 
 def writer_observations(path):
-    rows = [row.split(maxsplit=2)[1:] for row in path.read_text(encoding="utf-8").splitlines()[1:]]
-    observed = [row for row in rows if row[0] in ("Begin", "Accepted", "Writer")]
+    observed = []
+    for ordinal, line in enumerate(path.read_text(encoding="utf-8").splitlines()[1:], 1):
+        fields = line.split(maxsplit=2)
+        if len(fields) < 2 or fields[0] != str(ordinal):
+            raise ValueError(f"invalid feedback ordinal: {path}:{ordinal + 1}")
+        row = fields[1:]
+        if row[0] not in ("Begin", "Accepted", "Writer"):
+            continue
+        if len(row) != 2:
+            raise ValueError(f"incomplete writer observation: {path}:{ordinal + 1}")
+        # A repeated empty poll observes the identical writer state and has no effect.
+        if row[0] == "Writer" and row[1].startswith("Proposal - - | ") and observed[-1:] == [row]:
+            continue
+        observed.append(row)
     if {row[0] for row in observed} != {"Begin", "Accepted", "Writer"}:
         raise ValueError(f"incomplete writer observations: {path}")
     return observed
