@@ -629,3 +629,21 @@ success and expiry. Moving an identity changes only the authenticated
 source observation. Restart and unverified updates cannot refresh it.
 Neither transaction relay penalties nor the volatile discovery tables
 implement that durable policy.
+
+### Sharing the two extra requests
+
+Run `cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios discovery_requests`
+from Zebra. Over ten six-second passes with one configured seed and two
+recent buckets, the current selector offers no gossip address. With four
+pending and outbound places, the simulated endpoint accepts only three
+distinct commands. With one recent bucket, the gossip peer is offered ten
+times but obtains no grant when only two places exist. A fourth place
+allows its handoff. No terminal events occur and the pump never sends.
+
+The policy checker compares 19,683 four-pass histories after sampling and
+live-key exclusion. With two eligible recent representatives and at least
+one alleged representative, recent priority gives both requests to recents,
+alternation shares one on every second contested pass, and an even split
+shares one on every contested pass. Other passes use available candidates
+without consuming an owed turn. These are table-level choices. None
+guarantees sampling a particular address, admission or authentic delivery.

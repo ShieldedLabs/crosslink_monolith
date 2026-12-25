@@ -178,3 +178,16 @@ def explore(tables, held, costs, turn, limit):
         chosen.append(peer)
         groups.add(peer.group)
     return chosen, turn
+
+
+def share_requests(recent, alleged, contested, policy):
+    """Two extra requests, after sampling buckets and removing live keys.
+
+    Only a contest for the second request advances the schedule. Configured
+    seeds are entirely outside these counts. Returns (recent, alleged, turns).
+    """
+    if recent < 2 or not alleged:
+        used = min(2, recent)
+        return used, min(alleged, 2 - used), contested
+    reserve = policy == "split" or (policy == "alternate" and contested % 2 == 1)
+    return 2 - int(reserve), int(reserve), contested + 1

@@ -7,7 +7,7 @@ bounded progress claim is conditional on explicit bounded service assumptions.
 from dataclasses import replace
 from itertools import combinations, permutations, product
 
-from policy_model import Observation, delivered, explore, Monitor, observe, Peer, Records, State, record_step, select, step
+from policy_model import Observation, delivered, explore, share_requests, Monitor, observe, Peer, Records, State, record_step, select, step
 
 
 def check_composition():
@@ -148,6 +148,38 @@ def check_window_exposure():
     return len(labels) ** 4
 
 
+def check_request_shares():
+    # Count grants in contested passes, independently of calendar time.
+    cases = 0
+    pools = list(product(range(3), repeat=2))
+    for history in product(pools, repeat=4):
+        for policy in ("recent", "alternate", "split"):
+            turns = 0
+            contested = []
+            for recent, alleged in history:
+                a, b, turns = share_requests(recent, alleged, turns, policy)
+                assert 0 <= a <= recent and 0 <= b <= alleged
+                assert a + b == min(2, recent + alleged)
+                assert not recent or a > 0
+                if recent >= 2 and alleged:
+                    contested.append(b)
+                else:
+                    assert a == min(2, recent)
+                assert turns == len(contested)
+                expected = {"recent": 0, "alternate": turns // 2, "split": turns}
+                assert sum(contested) == expected[policy]
+                if policy == "alternate":
+                    assert all(x + y == 1 for x, y in zip(contested, contested[1:]))
+            cases += 1
+    assert cases == 19683
+    # Intervening uncontested passes must not erase an owed turn.
+    _, _, turn = share_requests(2, 1, 0, "alternate")
+    _, _, turn = share_requests(2, 0, turn, "alternate")
+    assert share_requests(2, 1, turn, "alternate")[1] == 1
+    assert share_requests(2, 1, 0, "alternate")[1] == 0
+    return cases
+
+
 def check_exploration():
     # The target is available at every selection. All other sources can
     # appear intermittently. This tests source turns, not per-record fairness.
@@ -213,6 +245,7 @@ def check_monitor():
 def check():
     if not __debug__:
         raise RuntimeError("Policy checks require Python assertions")
+    shares = check_request_shares()
     windows = check_window_exposure()
     exploration = check_exploration()
     histories = check_monitor()
@@ -280,7 +313,7 @@ def check():
     # Sources remaining unavailable permit diagnosis, never unconditional recovery.
     assert not base.independent
     assert (checks, recovered) == (632, 99)
-    print(f"PASS: {windows} exposure windows; {exploration} exploration histories; {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
+    print(f"PASS: {shares} table schedules; {windows} exposure windows; {exploration} exploration histories; {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
           f"{record_cases} record histories; 4 record negative controls; {histories} monitor histories")
 
 
