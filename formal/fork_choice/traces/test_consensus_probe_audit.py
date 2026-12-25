@@ -6,7 +6,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from consensus_probe_audit import attempts, capture, check_roster, check_staking
+from consensus_probe_audit import attempts, capture, check_roster, check_staking, check_withdrawal_deadline
 
 
 G, A, B, R, T, BOND, FIRST, SECOND, THIRD, FOURTH, LATE = (f"{n:064x}" for n in range(11))
@@ -112,3 +112,39 @@ class ProbeAuditTests(unittest.TestCase):
                 capture("staking", "open-failure", path, label)
             with self.assertRaisesRegex(ValueError, "recorder modes"):
                 capture("staking", "off", path, label)
+
+    def test_withdrawal_rejects_omitted_or_wrong_parent_read_and_wrong_verdict(self):
+        parents = (A, B, R)
+        submitted = (FIRST, SECOND, THIRD)
+        candidates = ([], [1], [2])
+        paths = ([G, A], [G, A, B], [G, A, B, R])
+        before = SimpleNamespace(bonds={BOND: SimpleNamespace(status="U1")})
+        spent = SimpleNamespace(bonds={})
+        blocks = {parent: SimpleNamespace(paid=before, actions=[]) for parent in parents}
+        outcomes, reads, verdicts = [], [], {}
+        for i, (parent, block, path, candidate) in enumerate(zip(parents, submitted, paths, candidates, strict=True)):
+            action = SimpleNamespace(block=block, parent=parent, key=BOND, tx=T, spends=FOURTH, kind="Withdraw")
+            blocks[block] = SimpleNamespace(paid=spent if i == 2 else None, actions=[action])
+            cited = path[candidate[0]] if candidate else "-"
+            outcomes.append(dict(unbonded=1, parent=path, read=True, candidate=candidate, cited=cited, accepted=i == 2))
+            reads.append(dict(block=parent, owner=parent, pointer=cited, bound=cited,
+                              raw=cited, result=cited, chain=path))
+            shown = "Some(1)" if i == 1 else "None"
+            verdicts[block] = dict(
+                accepted=i == 2,
+                message=f"withdrawal waits for finality: unbonded at height 1, "
+                        f"the chain has finalized {shown}, and must finalize 2 (PastUnbonding)",
+            )
+        ledger = SimpleNamespace(blocks=blocks, withdrawals=lambda: outcomes)
+        self.assertEqual(check_withdrawal_deadline(ledger, reads, verdicts), outcomes)
+        with self.assertRaisesRegex(ValueError, "three attempts"):
+            check_withdrawal_deadline(ledger, reads[1:], verdicts)
+        with self.assertRaisesRegex(ValueError, "parent lookup"):
+            check_withdrawal_deadline(ledger, [dict(reads[0], owner=B), *reads[1:]], verdicts)
+        with self.assertRaisesRegex(ValueError, "actual block verdict"):
+            check_withdrawal_deadline(ledger, reads, verdicts | {FIRST: dict(verdicts[FIRST], accepted=True)})
+        with self.assertRaisesRegex(ValueError, "withdrawal refusal"):
+            check_withdrawal_deadline(ledger, reads, verdicts | {FIRST: dict(verdicts[FIRST], message="no funds")})
+        outcomes[0]["read"] = False
+        with self.assertRaisesRegex(ValueError, "parent lookup"):
+            check_withdrawal_deadline(ledger, reads, verdicts)

@@ -9,15 +9,18 @@ import sys
 from harness_observations import ordered_observations
 from participation import HASH
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "consensus"))
-from s2_ledger.check import check_aggregates
+CONSENSUS = Path(__file__).resolve().parents[2] / "consensus"
+sys.path[:0] = [str(CONSENSUS), str(CONSENSUS / "citations")]
+from s2_ledger.check import check_aggregates, replay as replay_ledger
 from s2_ledger.traces.ledger import Ledger
 from s2_roster.traces.roster import aggregate, members, roster_rows
+from citations.observations import readings
 
 
 SCENES = {
     "roster": "crosslink_voting_roster_frozen_while_pow_advances",
     "staking": "crosslink_staking_actions_follow_their_branch",
+    "withdrawal": "crosslink_withdrawal_waits_for_finality",
 }
 MODES = ("on", "off", "open-failure")
 SUBMIT = re.compile(rf"LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\)(?: \[ SHOULD_FAIL \])?")
@@ -151,12 +154,63 @@ def check_staking(ledger, roster, instructions, best_at):
     print(f"Matched {len(ledger.blocks)} contextual attempts and {sum(reads.values())} independent ledger reads.")
 
 
+def check_withdrawal_deadline(ledger, reads, verdicts):
+    """Join each withdrawal to its parent lookup and the actual block-verdict diagnostic."""
+    rows = ledger.withdrawals()
+    actions = [action for b in ledger.blocks.values() for action in b.actions if action.kind == "Withdraw"]
+    if (len(rows) != 3 or len(reads) != 3
+            or len({(a.tx, a.spends, a.key) for a in actions}) != 1
+            or len({a.parent for a in actions}) != 3):
+        raise ValueError("expected three attempts of the same withdrawal on distinct parents")
+    unbonded = rows[0]["unbonded"]
+    expected = ([], [unbonded], [unbonded + 1])
+    for index, (action, row, lookup, candidate) in enumerate(zip(actions, rows, reads, expected, strict=True)):
+        parent = ledger.blocks[action.parent].paid
+        verdict = verdicts.get(action.block)
+        if candidate and candidate[0] >= len(row["parent"]):
+            raise ValueError("withdrawal boundary lies above its submitted parent")
+        result = "-" if not candidate else row["parent"][candidate[0]]
+        if (parent is None or action.key not in parent.bonds
+                or parent.bonds[action.key].status != f"U{unbonded}" or row["unbonded"] != unbonded
+                or not row["read"] or row["candidate"] != candidate
+                or lookup["block"] != action.parent or lookup["owner"] != action.parent
+                or lookup["pointer"] != lookup["bound"] or lookup["chain"] != row["parent"]
+                or lookup["raw"] != row["cited"] or lookup["result"] != result):
+            raise ValueError("withdrawal probe differs from the parent lookup or expected boundary")
+        accepted = index == 2
+        if verdict is None or verdict["accepted"] is not accepted or row["accepted"] is not accepted:
+            raise ValueError("withdrawal probe differs from the actual block verdict")
+        if accepted:
+            if action.key in ledger.blocks[action.block].paid.bonds:
+                raise ValueError("successful withdrawal retained its spent bond")
+        else:
+            found = "None" if not candidate else f"Some({candidate[0]})"
+            reason = (f"withdrawal waits for finality: unbonded at height {unbonded}, "
+                      f"the chain has finalized {found}, and must finalize {unbonded + 1} (PastUnbonding)")
+            if reason not in (verdict["message"] or ""):
+                raise ValueError("withdrawal refusal did not report the same missing or short candidate")
+    return rows
+
+
+def check_withdrawal(ledger, raw, instructions, data):
+    check_aggregates(ledger, raw)
+    lookups, stakes, _ = readings(data)
+    if stakes != [(b.hash, b.parent, b.height, b.pointer) for b in ledger.blocks.values()]:
+        raise ValueError("stake inputs name different blocks or TFCs")
+    reads = [row for row in lookups if row["kind"] == "Withdrawal"]
+    verdicts = {SUBMIT.fullmatch(label)[2]: row for row, label in instructions if row["kind"] == "LOAD_POW"}
+    rows = check_withdrawal_deadline(ledger, reads, verdicts)
+    replay_ledger("Withdrawal", rows, "Observed absent, equal and advancing parent candidates")
+
+
 def audit(family, witnesses):
     captures = {mode: capture(family, mode, path, log) for mode, (path, log) in witnesses.items()}
     enabled = captures["on"]
     path, _ = witnesses["on"]
     auxiliary = (("STAKING_TRACE", "BFT_SNAPSHOT_TRACE") if family == "roster"
                  else ("BFT_ROSTER_TRACE",))
+    if family == "withdrawal":
+        auxiliary += ("CITATION_TRACE", "BFT_SNAPSHOT_TRACE")
     histories = {channel: (path / channel).read_text() for channel in ("BFT_FINALITY_TRACE", *auxiliary)}
 
     def outcomes(rows):
@@ -174,6 +228,8 @@ def audit(family, witnesses):
     raw = (path / "BFT_ROSTER_TRACE").read_text()
     if family == "roster":
         check_roster(ledger, raw, (path / "BFT_SNAPSHOT_TRACE").read_text(), enabled, best_at)
+    elif family == "withdrawal":
+        check_withdrawal(ledger, raw, enabled, dict(histories, log=witnesses["on"][1]))
     else:
         check_staking(ledger, raw, enabled, best_at)
     print(f"Matched {len(enabled)} harness outcomes and companion histories across three {family} recorder modes.")

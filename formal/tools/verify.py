@@ -890,6 +890,7 @@ def run_s2_probe_audits(directory, run, out, rows, planning):
     for family, scene, probe in (
         ("roster", "crosslink_voting_roster_frozen_while_pow_advances", "BFT_ROSTER_TRACE"),
         ("staking", "crosslink_staking_actions_follow_their_branch", "STAKING_TRACE"),
+        ("withdrawal", "crosslink_withdrawal_waits_for_finality", "STAKING_TRACE"),
     ):
         command = cargo("test", "-p", "zebrad", "--test", "crosslink", scene,
                         "--", "--exact", "--nocapture")
@@ -902,8 +903,10 @@ def run_s2_probe_audits(directory, run, out, rows, planning):
             env.update(CROSSLINK_TEST_TIMINGS=str(path / "timings.jsonl"),
                        CROSSLINK_TEST_RUN_ID=f"s2-{family}-trace-{mode}",
                        CROSSLINK_TEST_LEDGER_EVIDENCE="1")
-            if family == "roster":
+            if family in ("roster", "withdrawal"):
                 env["BFT_SNAPSHOT_TRACE"] = str(path / "BFT_SNAPSHOT_TRACE")
+            if family == "withdrawal":
+                env["CITATION_TRACE"] = str(path / "CITATION_TRACE")
             if mode == "off":
                 del env[probe]
             elif mode == "open-failure":

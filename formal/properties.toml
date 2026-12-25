@@ -1830,8 +1830,10 @@ id = "FC-S019-C06"
 kind = "manual"
 claim = """
 S2.4. L1 supplies the candidate calculation only. Check the strict withdrawal
-boundary on the parent path, including the same transaction on two branches."""
+boundary on the parent path, including the same transaction on two branches.
+Match the absent, equal and advancing candidates to actual block outcomes."""
 inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
+           "Probe audit#check_withdrawal_deadline",
            "Validation#chain_finalized_height", "Validation#validate_withdrawal_finality"]
 
 [[property.correspondence.writer.claims]]

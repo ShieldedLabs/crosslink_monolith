@@ -93,6 +93,10 @@ The branch-sensitive recorder audit joins contextual attempts to actual block ve
 and checks a bank and a reverted bond against the read service. It compares enabled,
 disabled and failed-open runs. Failures after opening and other scene paths need separate
 evidence.
+The withdrawal audit matches the same signed transaction to three parent lookups and
+actual block verdicts. Under the tested rule, a missing candidate or one equal to the
+unbond height causes the block containing the withdrawal to be refused. The next height
+permits it.
 
 The model uses natural numbers. [Wide](../consensus/s2_ledger/traces/Wide.tla) replaces
 only arithmetic in reward replay to fit real balances and products into TLC. Python supplies
