@@ -3,11 +3,118 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import re
 import sys
 import unittest
 from unittest.mock import patch
 
 import verify
+
+
+class RustTestSuccessTests(unittest.TestCase):
+    def log(self, names=None):
+        names = list(verify.SEED_LOOPBACK_TESTS if names is None else names)
+        return (f"running {len(names)} tests\n"
+                + "".join(f"test {name} ... ok\n" for name in names)
+                + f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; "
+                  "0 filtered out; finished in 60.08s\n")
+
+    def passed(self, log):
+        return verify.rust_tests_passed(log, verify.SEED_LOOPBACK_TESTS)
+
+    def test_required_scenarios_and_additional_successes(self):
+        log = self.log()
+        self.assertTrue(self.passed(log))
+        self.assertTrue(self.passed(log.replace("test result:",
+            "test four_protected_places_rotate_fifth_silent_seed_on_wire "
+            "has been running for over 60 seconds\ntest result:")))
+        self.assertTrue(self.passed(log.replace("\n", "\r\n")))
+        self.assertTrue(self.passed(self.log([*verify.SEED_LOOPBACK_TESTS, "future_scenario"])))
+
+    def test_required_names_are_selected_ignored_rust_tests(self):
+        source = (verify.ROOT / "zebra-crosslink/peer-networking/tests/seed_reconnect.rs").read_text()
+        selected = set(re.findall(r"#\[test\]\s*#\[ignore[^\n]*\]\s*fn (\w+)\(", source))
+        self.assertEqual(len(verify.SEED_LOOPBACK_TESTS), len(set(verify.SEED_LOOPBACK_TESTS)))
+        self.assertTrue(set(verify.SEED_LOOPBACK_TESTS) <= selected)
+
+    def test_zero_filtered_ignored_and_failed_are_rejected(self):
+        log = self.log()
+        for bad in (self.log([]), log.replace("0 filtered out", "1 filtered out"),
+                    log.replace("0 ignored", "1 ignored"), log.replace("0 measured", "1 measured"),
+                    log.replace("0 failed", "1 failed"), log.replace("test result: ok.", "test result: FAILED."),
+                    self.log([*verify.SEED_LOOPBACK_TESTS, "extra_failure"]).replace(
+                        "test extra_failure ... ok", "test extra_failure ... FAILED")):
+            with self.subTest(log=bad):
+                self.assertFalse(self.passed(bad))
+
+    def test_missing_required_or_success_records_are_rejected(self):
+        names = list(verify.SEED_LOOPBACK_TESTS)
+        log = self.log()
+        for bad in (self.log(names[:-1]), self.log([*names[:-1], "unrelated"]),
+                    log.replace(f"test {names[0]} ... ok\n", ""),
+                    log.replace(f"test {names[0]} ... ok", f"test {names[0]} ... ignored"),
+                    "\n".join(log.splitlines()[1:]) + "\n",
+                    "\n".join(log.splitlines()[:-1]) + "\n", log + log.splitlines()[-1] + "\n",
+                    log.splitlines()[0] + "\n" + log):
+            with self.subTest(log=bad):
+                self.assertFalse(self.passed(bad))
+
+    def test_counts_duplicates_and_empty_requirements_are_rejected(self):
+        log = self.log()
+        for bad in (log.replace(f"{len(verify.SEED_LOOPBACK_TESTS)} passed", "100 passed"),
+                    log.replace(f"running {len(verify.SEED_LOOPBACK_TESTS)} tests", "running 1 test"),
+                    self.log([*verify.SEED_LOOPBACK_TESTS, verify.SEED_LOOPBACK_TESTS[0]])):
+            with self.subTest(log=bad):
+                self.assertFalse(self.passed(bad))
+        self.assertFalse(verify.rust_tests_passed(log, ()))
+
+    def test_predicate_requirement_and_exit_status_gate_followup(self):
+        for text, returncode, passed in ((self.log(), 0, True), (self.log([]), 0, False),
+                                         (self.log(), 1, False)):
+            with self.subTest(returncode=returncode, passed=passed), TemporaryDirectory() as directory:
+                root = Path(directory)
+                reports = root / "reports"
+                reports.mkdir()
+                (root / "zebra").mkdir()
+
+                def schedule(_prop, _tier, run, *_args):
+                    command = [sys.executable, "-c",
+                               "import sys; print(sys.argv[1], end=''); sys.exit(int(sys.argv[2]))",
+                               text, str(returncode)]
+                    if run("Medium", "Rust scenarios", command, cwd=root,
+                           require=lambda log: self.passed(log)):
+                        run("Medium", "Replay", [sys.executable, "-c", "print('replayed')"], cwd=root,
+                            require="replayed")
+
+                with patch.multiple(verify, ROOT=root, ZEBRA=root / "zebra", REPORTS=reports), \
+                        patch.object(verify, "registry", return_value={"Test": {"id": "Test"}}), \
+                        patch.object(verify, "fingerprint", return_value="same-inputs"), \
+                        patch.object(verify, "version", return_value=""), \
+                        patch.object(verify, "needs_cargo", return_value=False), \
+                        patch.object(verify, "needs_lean", return_value=False), \
+                        patch.object(verify, "run_checks", side_effect=schedule):
+                    self.assertEqual(verify.execute("medium", "Test"), passed)
+                result = json.loads((reports / "Test.json").read_text())
+                self.assertEqual([row["name"] for row in result["checks"]],
+                                 ["Rust scenarios", "Replay"] if passed else ["Rust scenarios"])
+
+    def test_seed_loopback_success_schedules_tlc_without_a_fixed_count(self):
+        for text, replayed in ((self.log(), True),
+                               (self.log([*verify.SEED_LOOPBACK_TESTS, "future_scenario"]), True),
+                               (self.log([]), False), (self.log(verify.SEED_LOOPBACK_TESTS[:-1]), False)):
+            calls = []
+
+            def run(_group, label, _command, **kwargs):
+                calls.append(label)
+                if label == "Loopback packets and production observers":
+                    self.assertTrue(callable(kwargs["require"]))
+                    return kwargs["require"](text)
+                return True
+
+            with self.subTest(replayed=replayed):
+                verify.run_seed(dict(directory="zebra-crosslink/peer-networking/formal/seed_networking"),
+                                run, Path("formal-plan"), {}, "medium", planning=True)
+                self.assertEqual("TLC replay of loopback packets" in calls, replayed)
 
 
 class TLCVersionTests(unittest.TestCase):

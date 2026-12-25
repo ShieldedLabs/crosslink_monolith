@@ -556,6 +556,24 @@ def version(*cmd):
     return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
 
 
+def rust_tests_passed(log, required):
+    """Require named libtest successes and a complete, consistent summary."""
+    required = set(required)
+    starts = re.findall(r"^running (\d+) tests?\r?$", log, re.MULTILINE)
+    summaries = re.findall(
+        r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+        r"(\d+) measured; (\d+) filtered out; finished in [^\r\n]+\r?$",
+        log, re.MULTILINE)
+    results = re.findall(r"^test (\S+) \.\.\. ([^\r\n]+)\r?$", log, re.MULTILINE)
+    if not required or len(starts) != 1 or len(summaries) != 1:
+        return False
+    status, passed, *other = summaries[0]
+    names = [name for name, outcome in results if outcome == "ok"]
+    return (status == "ok" and int(passed) > 0 and all(int(n) == 0 for n in other)
+            and int(starts[0]) == int(passed) == len(results) == len(names) == len(set(names))
+            and required <= set(names))
+
+
 def fingerprint():
     # HEAD alone does not identify an uncommitted worktree.
     targets = ["formal", "tenderlink/src", "tenderlink/tests", "tenderlink/formal/*.lean",
@@ -613,8 +631,9 @@ def execute(tier, property_id="NET-S001"):
             except (OSError, subprocess.TimeoutExpired) as error:
                 log.write(str(error))
                 ok = False
-        if require and require not in logfile.read_text(errors="replace"):
-            ok = False
+        if require:
+            text = logfile.read_text(errors="replace")
+            ok = ok and (require(text) if callable(require) else require in text)
         elapsed = round(time.monotonic() - start, 3)
         print(f"  {'PASS' if ok else 'FAIL'}  {elapsed:.3f}s  {logfile.name}", flush=True)
         rows.append(dict(group=group, name=label, seconds=elapsed, ok=ok, log=logfile.name))
@@ -1080,6 +1099,16 @@ def run_writer_checks(directory, run, out, rows, paired=False):
     return captures
 
 
+SEED_LOOPBACK_TESTS = (
+    "silent_seed_receives_fresh_handshakes_within_deadline",
+    "production_observers_follow_seed_selection_and_shared_transport",
+    "single_place_reaches_second_seed_after_silent_first",
+    "joint_dials_reach_second_seed_while_first_is_still_pending",
+    "four_protected_places_rotate_fifth_silent_seed_on_wire",
+    "default_32_places_hold_class_floors_and_rotate_fifth_seed_on_wire",
+)
+
+
 def run_seed(prop, run, out, report, tier, planning=False):
     seed = ROOT / prop["directory"]
     tools = seed / "scenarios"
@@ -1116,7 +1145,8 @@ def run_seed(prop, run, out, report, tier, planning=False):
         wire = out / "loopback.trace"
         observed = run("Medium", "Loopback packets and production observers",
                        peer + ["--test", "seed_reconnect",
-                               "--", "--ignored"], extra={"SEED_TRACE": str(wire)}, require="2 passed")
+                               "--", "--ignored"], extra={"SEED_TRACE": str(wire)},
+                       require=lambda text: rust_tests_passed(text, SEED_LOOPBACK_TESTS))
         if observed:
             run("Medium", "TLC replay of loopback packets",
                 PYTHON + [traces / "check_trace.py", wire])
