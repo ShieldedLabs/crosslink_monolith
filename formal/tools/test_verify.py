@@ -2,10 +2,69 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
+import sys
 import unittest
 from unittest.mock import patch
 
 import verify
+
+
+class JavaIsolationTests(unittest.TestCase):
+    def test_preserves_options_and_overrides_every_temporary_directory_source(self):
+        original = {"JAVA_TOOL_OPTIONS": "-Xmx256m -Djava.io.tmpdir=/shared",
+                    "_JAVA_OPTIONS": "-Xss2m -Djava.io.tmpdir=/shared",
+                    "JDK_JAVA_OPTIONS": "-Djava.io.tmpdir=/shared",
+                    "TMPDIR": "/original-database-fixtures", "OTHER": "value"}
+        with TemporaryDirectory(prefix="java directory ") as directory:
+            env = verify.java_env(directory, original)
+            for key in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
+                self.assertEqual(env[key], original[key] + f' -Djava.io.tmpdir="{directory}"')
+            self.assertEqual(env["TMPDIR"], original["TMPDIR"])
+            self.assertEqual(env["OTHER"], "value")
+            self.assertEqual(original["JAVA_TOOL_OPTIONS"], "-Xmx256m -Djava.io.tmpdir=/shared")
+
+    def test_does_not_introduce_other_jvm_option_sources(self):
+        env = verify.java_env(Path.cwd(), {})
+        self.assertEqual(set(env), {"JAVA_TOOL_OPTIONS"})
+
+    def test_quotes_a_directory_containing_double_quotes(self):
+        directory = Path.cwd() / 'has"quote'
+        self.assertEqual(verify.java_env(directory, {})["JAVA_TOOL_OPTIONS"],
+                         f"-Djava.io.tmpdir='{directory}'")
+        with self.assertRaisesRegex(ValueError, "both quote characters"):
+            verify.java_env(Path.cwd() / 'has"both\'quotes', {})
+
+    def test_registered_checks_receive_distinct_live_java_directories(self):
+        code = ("import json,os,pathlib,shlex; "
+                "p=[v.split('=',1)[1] for v in shlex.split(os.environ['JAVA_TOOL_OPTIONS']) "
+                "if v.startswith('-Djava.io.tmpdir=')][-1]; "
+                "print(json.dumps({'directory':p,'exists':pathlib.Path(p).is_dir()}))")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            (root / "zebra").mkdir()
+
+            def schedule(_prop, _tier, run, *_args):
+                for name in ("first", "second"):
+                    run("Fast", name, [sys.executable, "-c", code], cwd=root)
+
+            with patch.multiple(verify, ROOT=root, ZEBRA=root / "zebra", REPORTS=reports), \
+                    patch.object(verify, "registry", return_value={"Test": {"id": "Test"}}), \
+                    patch.object(verify, "fingerprint", return_value="same-inputs"), \
+                    patch.object(verify, "version", return_value=""), \
+                    patch.object(verify, "needs_cargo", return_value=False), \
+                    patch.object(verify, "needs_lean", return_value=False), \
+                    patch.object(verify, "run_checks", side_effect=schedule):
+                self.assertTrue(verify.execute("fast", "Test"))
+            report = json.loads((reports / "Test.json").read_text())
+            output = root / report["output"]
+            observations = [json.loads((output / row["log"]).read_text()) for row in report["checks"]]
+            paths = [Path(row["directory"]) for row in observations]
+            self.assertNotEqual(paths[0], paths[1])
+            self.assertTrue(all(row["exists"] for row in observations))
+            self.assertTrue(all(not path.exists() for path in paths))
 
 
 class CorrespondenceTests(unittest.TestCase):

@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "formal/tools"))
-from verify import cargo
+from verify import cargo, java_env
 
 
 def tla(value):
@@ -91,7 +91,7 @@ def tlc(module, config, *dependencies, records=None, dfid=None, timeout=180):
         command = ["tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
                    "-config", config.name, target.name]
         try:
-            return subprocess.run(command, cwd=tmp, text=True, stdout=subprocess.PIPE,
+            return subprocess.run(command, cwd=tmp, env=java_env(tmp), text=True, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, timeout=timeout)
         except subprocess.TimeoutExpired as error:
             try:

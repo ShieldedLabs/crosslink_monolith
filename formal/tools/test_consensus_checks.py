@@ -70,6 +70,9 @@ class TimeoutEvidenceTests(unittest.TestCase):
                 with patch.dict(os.environ, FORMAL_EVIDENCE_DIR=str(self.evidence)), \
                         patch.object(checks.subprocess, "run", return_value=result) as run:
                     self.assertIs(checks.tlc(self.module, self.config), result)
+                directory = Path(run.call_args.kwargs["cwd"])
+                self.assertIn(f'-Djava.io.tmpdir="{directory}"',
+                              run.call_args.kwargs["env"]["JAVA_TOOL_OPTIONS"])
                 self.assertFalse(Path(run.call_args.kwargs["cwd"]).exists())
                 self.assertFalse(self.evidence.exists())
 

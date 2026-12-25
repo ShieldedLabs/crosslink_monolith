@@ -137,6 +137,20 @@ def cargo(command, *arguments, cwd=ZEBRA):
     return ["cargo", command, "--locked", *flags, *arguments]
 
 
+def java_env(directory, source=None):
+    """Keep TLC's extracted standard modules out of other JVMs' cleanup paths."""
+    env = dict(os.environ if source is None else source)
+    path = str(Path(directory).resolve())
+    quote = '"' if '"' not in path else "'"
+    if quote in path:
+        raise ValueError("Java temporary directory cannot contain both quote characters")
+    option = f"-Djava.io.tmpdir={quote}{path}{quote}"
+    for key in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
+        if key == "JAVA_TOOL_OPTIONS" or key in env:
+            env[key] = f"{env.get(key, '')} {option}".strip()
+    return env
+
+
 def node_binary():
     name = "zebrad.exe" if sys.platform == "win32" else "zebrad"
     return ZEBRA / "target" / (PROFILE or "debug") / name
@@ -584,9 +598,9 @@ def execute(tier, property_id="NET-S001"):
         logfile = out / f"{len(rows) + 1:02}.log"
         start = time.monotonic()
         print(f"{group}  {label}", flush=True)
-        with logfile.open("w") as log:
+        with tempfile.TemporaryDirectory(prefix="java-", dir=out) as java_tmp, logfile.open("w") as log:
             try:
-                process = subprocess.run(cmd, cwd=cwd, env=env | (extra or {}), stdout=log,
+                process = subprocess.run(cmd, cwd=cwd, env=java_env(java_tmp, env | (extra or {})), stdout=log,
                                          stderr=subprocess.STDOUT, timeout=1800)
                 ok = process.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as error:
