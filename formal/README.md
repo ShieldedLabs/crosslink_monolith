@@ -81,7 +81,8 @@ records the allocation site, positions, counts and digests. Earlier captures lac
 The engine audit matches all 637 fixture allocations to the actual ordered returns.
 It independently reads the physical copy destination before a replacement header is
 installed. It also checks the retained headers and body hashes after publication and
-recovery. The witnesses must agree with recording
+recovery. A separate fixture compares nine actual buffered writes and installs to
+their probes. This does not test disk durability at the point of staging. The witnesses must agree with recording
 enabled, disabled and failing to open.
 The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
 checks the abstract pool separately. The Rust tests check when a slot can be reused.

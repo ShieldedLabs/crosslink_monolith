@@ -507,11 +507,17 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
     }
     fn write_body(&mut self, slot: usize, body: &[u8]) -> Result<()> {
         self.prepare_body(slot, body.len())?;
-        self.update_metadata(|m| m.write_body(slot, body))
+        self.update_metadata(|m| m.write_body(slot, body))?;
+        #[cfg(test)]
+        self.audit_body_write("Write", slot);
+        Ok(())
     }
     fn write_received(&mut self, slot: usize, checked: VerifiedProposal<'_>) -> Result<()> {
         self.prepare_body(slot, checked.proposal().body.len())?;
-        self.update_metadata(|m| m.write_received(slot, checked))
+        self.update_metadata(|m| m.write_received(slot, checked))?;
+        #[cfg(test)]
+        self.audit_body_write("Install", slot);
+        Ok(())
     }
     fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
         self.update_metadata(|m| m.publish_proposal(d, header))
@@ -563,6 +569,22 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
     }
     fn write_own_header(&mut self, header: Header) -> Result<()> {
         self.update_metadata(|m| m.write_own_header(header))
+    }
+}
+
+#[cfg(test)]
+impl<B: AtomicBlockStore> DurableStore<B> {
+    fn audit_body_write(&self, event: &str, slot: usize) {
+        if std::env::var_os("RETENTION_AUDIT").is_none() {
+            return;
+        }
+        let config = self.memory.config().expect("active fixture configuration");
+        let header = self.memory.headers[slot].as_ref().map_or_else(
+            || "-".to_owned(),
+            |header| hex::encode(header.identity(config)),
+        );
+        let body = hex::encode(config.body_id(&self.memory.bodies[slot]));
+        eprintln!("RETENTION_STORED {event} {slot} {header} {body}");
     }
 }
 

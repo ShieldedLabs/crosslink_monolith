@@ -311,6 +311,39 @@ def audit_reproposal():
     print("Matched physical copy and retained proposal identities across three modes; rejected four controls.")
 
 
+def match_body_writes(trace, witness):
+    parse(trace)
+    expected_kinds = ["Install", "Write", "Install"] * 3
+    if [line.split()[0] for line in witness] != expected_kinds:
+        raise ValueError("missing independent body write and install observations")
+    actual = []
+    for line in trace.splitlines()[1:]:
+        _, event, *fields = line.split()
+        if event in {"Install", "Write"}:
+            slot = fields[11]
+            header, _, body, *_ = fields[12 + number(slot)].split(":")
+            if (header == "-") != (event == "Write"):
+                raise ValueError("unsigned write or authenticated install carried the wrong header state")
+            actual.append(f"{event} {slot} {header} {body}")
+    if actual != witness:
+        raise ValueError("body probes differ from the actual buffered writes or order")
+
+
+def audit_body_writes():
+    trace, witness = audited_capture("paused_proposal_cannot_lend_its_slot_to_an_old_decision",
+                                    "RETENTION_STORED ", 9)
+    match_body_writes(trace, witness)
+    events = [line.split(maxsplit=1)[1] for line in trace.splitlines()[1:]]
+    install = next(i for i, line in enumerate(events) if line.startswith("Install "))
+    wrong = witness[0].split()
+    wrong[2] = "-"
+    require_rejected(lambda text: match_body_writes(text, witness),
+                     [resequence(events[:install] + events[install+1:])])
+    require_rejected(lambda rows: match_body_writes(trace, rows),
+                     [[" ".join(wrong), *witness[1:]]])
+    print("Matched nine physical buffered writes and installs; rejected two controls.")
+
+
 def controls(matrix, rows):
     for event in ("Body", "Certificate"):
         held = next(r for r in matrix if r["event"] == event and r["roles"][0] and r["result"])
@@ -395,6 +428,7 @@ def engines():
     matrix = audit_allocations()
     replay(matrix, "Tenderlink allocation cases")
     audit_reproposal()
+    audit_body_writes()
     rows = parse(engine_capture(ENGINE, "RETENTION_TRACE")["RETENTION_TRACE"])
     if not {"Write", "Copy", "Install", "Commit", "Restore"} <= {r["event"] for r in rows}:
         raise ValueError("missing proposal write, publication or recovery observation")
