@@ -46,6 +46,8 @@ mod kat_tests;
 pub mod tx_relay;
 mod relay_tip;
 mod block_observation;
+mod public_peers;
+mod recovery;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub use tx_relay_state::STRIKE_BACKOFF_MIN as TX_RELAY_STRIKE_BACKOFF_MIN;
@@ -1641,6 +1643,8 @@ impl BlockDownloads {
 pub struct Peer {
     origin: PeerOrigin,
     latest_committed_request: Option<std::time::Instant>,
+    recovery_commit: Option<([u8; 64], std::time::Instant)>,
+    requested_timeouts: u64,
     their_tree: NearTipBranches,
     their_queue: HashSet<Hash>,
 
@@ -2417,6 +2421,8 @@ pub fn sync(
         max_download_bytes_per_second: config.network_max_download_bytes_per_second,
         max_inbound_connections: config.network_max_stp_inbound_connections,
         max_outbound_connections: config.network_max_stp_outbound_connections,
+        max_pending_connects: config.network_public_peer_policy.as_ref().map_or_else(
+            || TransportLimits::default().max_pending_connects, |policy| policy.pending),
         rate_limits: RateLimits {
             out_total: config.network_stp_upload_pps,
             in_total: config.network_stp_download_pps,
@@ -2499,6 +2505,12 @@ pub fn sync(
     shared_transport.set_configured_seed_order(initial_peer_addresses.iter().map(|address| address.connection_key()));
     shared_transport.set_seed_recovery_floor(config.network_seed_recovery_min_ordinary);
     shared_transport.set_seed_recall_grace(std::time::Duration::from_secs(config.network_seed_recall_grace_secs));
+    if let Some(policy) = &config.network_public_peer_policy {
+        config.validate_public_peer_policy().expect("invalid public peer settings");
+        shared_transport.set_joint_dial_policy(Some(policy.shares())).expect("validated joint capacity");
+        shared_transport.set_authenticated_admission(Some(policy.admission(&network_thread_handle.limits())))
+            .expect("validated inbox capacity");
+    }
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());
@@ -2510,6 +2522,7 @@ pub fn sync(
     let mut bft = bft;
     if let Some(launch) = bft.as_mut() {
         launch.network = Some(bft::BftNetwork {
+            persistent_payload_repair: config.network_public_peer_policy.is_some(),
             transport: shared_transport.clone(),
             keypair: network_keypair.clone(),
             port: actual_network_local_port,
@@ -2539,7 +2552,10 @@ pub fn sync(
     let mut serialized_blocks = SerializedBlocks::new(config.network_serialized_block_cache_bytes);
 
     let mut peer_rng = rand::rng();
+    let seed_count = shared_transport.connectivity().configured;
     let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.random());
+    let mut public_policy = public_peers::Controller::start(&mut peer_manager, config, read_state.network(), seed_count)
+        .expect("cannot initialize configured public peer policy");
     if let Some(capture) = &seed_capture {
         peer_manager.set_seed_trace(capture.observer());
     }
@@ -2701,6 +2717,7 @@ pub fn sync(
         peer_manager.expire_addresses(monotonic_clock_ns());
 
         if clock() >= next_peer_connect {
+            let first_discovery = initiate_connections.len();
             peer_manager.select_peers(
                 clock(),
                 &current_connections,
@@ -2708,7 +2725,11 @@ pub fn sync(
                 &mut initiate_connections,
                 &mut packets_to_send,
             );
-            next_peer_connect = clock() + peer_connect_interval;
+            let interval = if let Some(controller) = &mut public_policy {
+                controller.selected(&shared_transport, &initiate_connections[first_discovery..]);
+                controller.interval()
+            } else { peer_connect_interval };
+            next_peer_connect = clock() + interval;
         }
         if clock() >= next_peer_gossip {
             peer_manager.gossip(&current_connections, &mut peer_rng, &mut packets_to_send);
@@ -3070,7 +3091,7 @@ pub fn sync(
             let mut requests_by_hash: HashMap<Hash, usize> = HashMap::new();
             let mut requests_by_height: HashMap<u32, usize> = HashMap::new();
             const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
-            for (_, peer) in &mut peers {
+            for (key, peer) in &mut peers {
                 for dl_i in 0..peer.block_downloads.slots.len() {
                     if peer.block_downloads.slot_is_used(dl_i) {
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
@@ -3081,8 +3102,14 @@ pub fn sync(
 
                         } else if block_download_expired(&mut peer.block_downloads.slots[dl_i], clock(), block_response_deadline) {
                             if TRACE { tracing::info!("Cancelling download request for block @ {}, {} - timed out", height, hash_or_0); }
-                            peer.block_downloads.remove(dl_i);
-                            // TODO: lower weighting on this peer?
+                            let expired = peer.block_downloads.remove(dl_i);
+                            if public_policy.is_some() && expired.observation.is_some() {
+                                peer.requested_timeouts = peer.requested_timeouts.saturating_add(1);
+                                if let Some((address, _)) = current_connections.iter().find(|(a, _)| a.connection_key() == *key) {
+                                    // Availability only. Never increment an identity penalty.
+                                    peer_manager.interrupt_record_good_behavior(address);
+                                }
+                            }
 
                         } else if hash_or_0 != block::Hash([0; 32]) {
                             requests_by_hash.entry(hash_or_0).and_modify(|c| *c += 1).or_insert(1);
@@ -3397,7 +3424,7 @@ pub fn sync(
                                 .find(|(address, _)| address.connection_key() == *connection_key)
                                 .map(|(_, hash)| *hash);
                             dl.observation = dl.first_requested.and_then(|at| block_observation::Request::start(
-                                at, session,
+                                if public_policy.is_some() { std::time::Instant::now() } else { at }, session,
                                 synthetic_peers.iter().any(|p| p.address.connection_key() == *connection_key),
                                 !dl.reassembly.received.is_empty(),
                             ));
@@ -3772,6 +3799,12 @@ pub fn sync(
 
             // if TRACE { tracing::info!("Got message type: {} ({})", packet_name_from_type(packet_type), packet_type); }
 
+            // A synthetic relay cannot supply authenticated discovery provenance.
+            if public_policy.is_some() && packet_type == PACKET_TYPE_PEER_ADDRESS_LIST
+                && synthetic_peers.iter().any(|p| p.address.connection_key() == connection_key)
+            {
+                continue 'process_packets;
+            }
             if let Some(result) = peer_manager.receive_discovery(
                 packet_type,
                 msg,
@@ -4020,6 +4053,13 @@ pub fn sync(
 
                 // reject fragments that extend past the declared size (bounds the reassembly buffer)
                 if hdr.offset as u64 + msg.len() as u64 > hdr.size as u64 {
+                    // Both the offset and declared size belong to this authenticated
+                    // message. Timeouts or local validation failures never enter here.
+                    if let Some(controller) = &public_policy {
+                        if !synthetic_peers.iter().any(|p| p.address.connection_key() == connection_key) {
+                            controller.penalize_impossible_chunk(&mut peer_manager, &connection_address, connection_session);
+                        }
+                    }
                     kill!("block fragment extends beyond declared size ({} + {} > {})", hdr.offset, msg.len(), hdr.size);
                     continue 'process_packets;
                 }
@@ -4673,7 +4713,16 @@ pub fn sync(
                 let session = current_connections.iter().find(|(a, _)| a.connection_key() == key)
                     .map(|(_, hash)| *hash);
                 if let Some(peer) = peers.get_mut(&key) {
+                    let before = peer.latest_committed_request;
                     request.committed(session, fate.trusted, res.is_ok(), &mut peer.latest_committed_request);
+                    if let Some(controller) = &public_policy {
+                        if peer.latest_committed_request != before {
+                            peer.recovery_commit = session.zip(peer.latest_committed_request);
+                            if let Some((handshake, requested)) = peer.recovery_commit {
+                                controller.verified_progress(&mut peer_manager, handshake, requested, before);
+                            }
+                        }
+                    }
                 }
             }
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
@@ -4716,10 +4765,14 @@ pub fn sync(
         }
 
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
+        if let Some(controller) = &mut public_policy {
+            let interval = controller.observe(&mut peer_manager, &shared_transport, &peers, committed_this_tick != 0);
+            next_peer_connect = next_peer_connect.min(clock() + interval);
+        }
         sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());
         if sync_profile.since.elapsed() >= SYNC_PROFILE_INTERVAL {
             let height = read_state.best_tip().map_or(0, |(h, _)| h.0);
-            let now = clock();
+            let now = if public_policy.is_some() { std::time::Instant::now() } else { clock() };
             let window = std::time::Duration::from_millis(peer_networking::isolation::Config::default().window_ms);
             let recent_block_sessions = current_connections.iter()
                 .filter_map(|(address, _)| peers.get(&address.connection_key()))
@@ -4818,6 +4871,7 @@ pub fn sync(
             sync_wakes.wait(loop_start + woken_tick_min, idle_until, &mut bft_runner, &read_state, &mut block_writer);
         }
     }
+    if let Some(controller) = public_policy { controller.shutdown(&mut peer_manager); }
     rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
     tracing::info!("NewNet: writer stopped after completing in-flight commits");

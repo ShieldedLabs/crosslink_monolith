@@ -88,15 +88,25 @@ impl<K: Copy + Ord> Trials<K> {
         })
     }
 
+    /// Whether the spare trial may be scheduled at this monotonic time.
+    pub fn can_begin(&self, now: Instant, recovering: bool) -> bool {
+        recovering
+            && self.open.is_none()
+            && self.last.is_none_or(|at| {
+                now.checked_duration_since(at)
+                    .is_some_and(|age| age >= self.policy.spacing)
+            })
+    }
+
+    /// The exact current trial handshake, if present.
+    pub fn current(&self) -> Option<K> {
+        self.open.map(|trial| trial.session)
+    }
+
     /// The caller has already reserved the spare place. Healthy exploration
     /// can use idle capacity but must not displace any live incumbent.
     pub fn begin(&mut self, now: Instant, session: K, group: u128, recovering: bool) -> bool {
-        if !recovering
-            || self.open.is_some()
-            || self
-                .last
-                .is_some_and(|t| now.saturating_duration_since(t) < self.policy.spacing)
-        {
+        if !self.can_begin(now, recovering) {
             return false;
         }
         self.open = Some(Trial {

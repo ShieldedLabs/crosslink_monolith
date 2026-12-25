@@ -1058,7 +1058,11 @@ The experimental 32-place dial plan protects eight ordinary and sixteen finalize
 places, up to four seeds and a trial within the flexible remainder.
 It counts every pending dial toward both limits. Once requested, a seed
 place stays reserved across failures until configuration changes.
-The staged monitor requires three consecutive windows of verified replies.
+The opt-in monitor requires three consecutive 20-second windows. Each needs
+fresh requested block commits from three selected authenticated sessions
+with distinct keys and groups across at least two sources. The same
+operator could own several keys or sources. A caught-up node may lack
+new blocks to request, so it can stay in recovery even with useful peers.
 A stored address, heartbeat or change of prefix alone cannot clear isolation.
 Zebra selects up to two extra addresses separately from configured seeds.
 When two recent candidates and a gossip candidate compete, two contested

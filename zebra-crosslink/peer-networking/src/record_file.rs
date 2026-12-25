@@ -149,3 +149,125 @@ mod tests {
         }
     }
 }
+
+/// A single disk worker with at most one owned checkpoint in flight.
+/// Scheduling checks occupancy before cloning and never waits for disk I/O.
+pub struct CheckpointWriter {
+    sender: Option<std::sync::mpsc::SyncSender<(Records, u64)>>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CheckpointWriter {
+    /// Start a worker for one operator-controlled local checkpoint path.
+    pub fn new(path: std::path::PathBuf) -> io::Result<Self> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<(Records, u64)>(1);
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let error = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_busy = busy.clone();
+        let worker_error = error.clone();
+        let worker = std::thread::Builder::new()
+            .name("peer-record-checkpoint".into())
+            .spawn(move || {
+                while let Ok((records, now)) = receiver.recv() {
+                    if let Err(failure) = save(&path, &records, now) {
+                        *worker_error.lock().unwrap() = Some(failure.to_string());
+                    }
+                    worker_busy.store(false, std::sync::atomic::Ordering::Release);
+                }
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            busy,
+            error,
+            worker: Some(worker),
+        })
+    }
+
+    /// Submit one bounded snapshot, returning false while occupied or disabled.
+    /// The caller keeps its dirty flag when false so the newest state is retried.
+    pub fn schedule(&self, manager: &crate::PeerManager, now: u64) -> io::Result<bool> {
+        if let Some(error) = self.error.lock().unwrap().take() {
+            return Err(io::Error::other(error));
+        }
+        if self
+            .busy
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let Some(records) = manager.checkpoint_records() else {
+            self.busy.store(false, std::sync::atomic::Ordering::Release);
+            return Ok(false);
+        };
+        match self
+            .sender
+            .as_ref()
+            .expect("writer is alive")
+            .try_send((records, now))
+        {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.busy.store(false, std::sync::atomic::Ordering::Release);
+                Err(io::Error::other(error.to_string()))
+            }
+        }
+    }
+}
+
+impl Drop for CheckpointWriter {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use tenderlink::stp::STPAddress;
+
+    fn manager() -> crate::PeerManager {
+        let address = STPAddress {
+            ip: std::net::Ipv6Addr::LOCALHOST,
+            port: 1234,
+            magic1: crate::CRYPTO_MAGIC,
+            key: vec![1; 32],
+        };
+        crate::PeerManager::new(address, vec![], 1)
+    }
+
+    #[test]
+    fn writer_drains_on_drop_and_does_not_clone_when_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        let writer = CheckpointWriter::new(path.clone()).unwrap();
+        let mut manager = manager();
+        assert!(!writer.schedule(&manager, 10).unwrap());
+        manager
+            .enable_memory_records(Config::default(), 10)
+            .unwrap();
+        writer
+            .busy
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!writer.schedule(&manager, 10).unwrap());
+        writer
+            .busy
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert!(writer.schedule(&manager, 10).unwrap());
+        drop(writer);
+        assert!(load(&path, Config::default(), &[], 10)
+            .unwrap()
+            .candidates(10, true)
+            .is_empty());
+    }
+}

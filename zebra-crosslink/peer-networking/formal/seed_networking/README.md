@@ -716,9 +716,13 @@ advertised finalizer, four seeds and one trial), five silent UDP listeners
 each saw two distinct hellos. The fifth first arrived at 30.013 seconds.
 The largest repeat gap was about 60.01 seconds, excluding 96 duplicate
 packets. This sample neither bounds STP release time nor measures delivery
-on the public internet. The 90-second property remains open under pressure.
+on the public internet. In a second run at 32 outbound and 256 pending,
+11 ordinary and 16 finalizer-eligible addresses stayed connected while
+five silent sockets shared four places. All five received two fresh hellos
+within 61 seconds. Loopback bypasses public group limits. Advertised
+finalizer status is a test input. The 90-second property remains open.
 
-## Staged public peer policies
+## Opt-in public peer policies
 
 Run the independent monitor comparison from this directory with
 
@@ -749,5 +753,32 @@ attributable penalties. Restore requires current seed configuration and
 a fresh group classification. A record cannot authenticate a new session.
 `replacement.rs` rechecks protection and group counts before promotion,
 with a 30-second trial and 60 seconds from promotion to the next trial.
-These modules have no live event producer yet. Simulation and restart
-tests cannot establish independent discovery or verified network delivery.
+
+An explicit `[state.network_public_peer_policy]` table enables the public
+peer experiment. Omit it to leave defaults unchanged. The default split at
+32 outbound is 8 ordinary, 16 finalizers, up to 4 distinct seeds and the
+remaining places flexible, including one trial. Pending capacity defaults
+to 256. Each consumer splits its existing inbox count and byte limits
+equally for protected passes, then shares slack. Ring visibility, consumer
+polling and completion require separate service. Private addresses and
+group exemptions are outside these recovery checks.
+
+Zebra's `new_network/public_peers.rs` observes authenticated STP keys and
+handshakes. A discovery offer matches an outbound session at the same
+address within 30 seconds. A known original source distinct from the peer
+is required for recovery credit. Matching cannot establish dial causality
+or independent ownership. Only fresh first requests committed through the
+untrusted block verification path on that session count. An idle synced
+node may have no such work, even with healthy peers. Three distinct keys
+and groups form one topology signal. Too few sources and no fresh verified
+block are separate warnings. Diagnostics report aggregate counts and
+chain progress separately. A trial also needs a current replaceable donor.
+
+The controller checkpoints every 30 seconds and at clean shutdown in
+`cache_dir/public-peers/<network>/peers-v1`. Ephemeral nodes use memory.
+A crash can lose recent changes. The ordinary outbound source target is
+soft. Selection excludes live identities but lacks pending and backoff
+state. The current misconduct input is an authenticated block fragment
+extending beyond its own declared size. Interrupted progress or a timeout
+breaks continuity for penalty decay. Neither is misconduct. These bounded
+checks and local tests supply no public-network validation.

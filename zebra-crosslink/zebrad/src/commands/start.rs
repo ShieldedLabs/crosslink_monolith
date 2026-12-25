@@ -535,6 +535,8 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        config.state.validate_public_peer_policy().map_err(|err| eyre!(err))?;
+        config.state.check_public_peer_storage(&config.network.network)?;
         let bft_payload_mode = config.state.bft_payload_mode().map_err(|err| eyre!(err))?;
         // Resolve migration/errors before starting the network or database. The
         // handle keeps this identity locked until the node has finished shutting down.
