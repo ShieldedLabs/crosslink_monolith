@@ -1097,6 +1097,9 @@ The proposed Guided option keeps periodic own votes. A peer missing a
 proposal or decision requests it again. The pair needs a fresh request
 evaluated in time and a complete reply processed when there is a gap.
 Hearing a heartbeat or receiving a header alone cannot repair the gap.
+Keep verified parts within budget and retry the missing body across peers.
+A useful late reply still needs full validation. History must take over
+before live service stops. Support for unavailable hints remains open.
 
 If every stage meets its time bound for the same attempt, those bounds
 add from the honest offer to verified delivery. An independent source may

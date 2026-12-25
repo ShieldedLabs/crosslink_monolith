@@ -228,6 +228,19 @@ struct Pending {
     expires: u64,
     attempt: Option<(u32, u64, u64)>, // source/session/retry deadline, not metadata token
     cursor: u32,
+    repair_timeout: Option<u64>,
+    failures: u32,
+    retry_at: u64,
+}
+impl Pending {
+    fn failed(&mut self, now: u64) {
+        self.attempt = None;
+        if let Some(timeout) = self.repair_timeout {
+            self.failures = self.failures.saturating_add(1);
+            let delay = timeout.saturating_mul(1u64 << self.failures.min(6));
+            self.retry_at = now.saturating_add(delay);
+        }
+    }
 }
 /// Separate ownership from Receiver/Responder permits: K pending evidence
 /// records (O(K*N)). Outlined has O(N) peer scalars and K_tx body leases;
@@ -305,19 +318,21 @@ impl PayloadState {
                 peer.sent = None;
             }
         }
-        self.pending.retain(|p| now < p.expires);
+        self.pending
+            .retain(|p| p.repair_timeout.is_some() || now < p.expires);
         for p in &mut self.pending {
-            if p.attempt.is_some_and(|(member, generation, until)| {
-                now >= until
-                    || !self
-                        .peers
-                        .iter()
-                        .any(|q| q.member == member && q.generation == generation)
-            }) {
-                p.attempt = None;
+            if let Some((member, generation, until)) = p.attempt {
+                if now >= until {
+                    p.failed(now);
+                } else if !self.peers.iter().any(|q| {
+                    q.member == member && q.generation == generation
+                }) {
+                    p.attempt = None;
+                }
             }
         }
     }
+
     fn in_scope(&self, key: BodyKey) -> bool {
         self.scope == Some((key.config, key.height))
     }
@@ -381,6 +396,10 @@ impl PayloadState {
             ),
             attempt: None,
             cursor: member,
+            repair_timeout: config.persistent_payload_repair
+                .then_some(config.request_timeout),
+            failures: 0,
+            retry_at: 0,
         });
     }
     pub(super) fn body_offer(
@@ -441,7 +460,10 @@ impl PayloadState {
         for offset in 0..interests {
             let index = (first_interest + offset) % interests;
             let pending = &mut self.pending[index];
-            if pending.attempt.is_some() || retained_body(engine, pending.key).is_some() {
+            if pending.attempt.is_some()
+                || now < pending.retry_at
+                || retained_body(engine, pending.key).is_some()
+            {
                 // Acquisition/another receive path may have filled this since
                 // deferral. The next receive turn materializes it under RX budget.
                 continue;
@@ -481,7 +503,11 @@ impl PayloadState {
             peer.issued_through = request.token;
             peer.sent = Some(TimedRequest {
                 request,
-                until: pending.expires,
+                until: if pending.repair_timeout.is_some() {
+                    now.saturating_add(config.request_timeout)
+                } else {
+                    pending.expires
+                },
             });
             busy.push((peer.member, peer.generation));
             pending.attempt = Some((
@@ -816,6 +842,7 @@ impl Network {
                 let recent = peer
                     .sent
                     .is_some_and(|s| s.request.key == request.key && now < s.until);
+                let current_request = peer.sent.is_some_and(|s| s.request == request);
                 let pending_index = self
                     .payload
                     .pending
@@ -834,10 +861,12 @@ impl Network {
                         .iter_mut()
                         .find(|p| p.key == request.key)
                     {
-                        if pending.attempt.is_some_and(|(source, session, _)| {
-                            source == member && session == generation
-                        }) {
-                            pending.attempt = None;
+                        if current_request
+                            && pending.attempt.is_some_and(|(source, session, _)| {
+                                source == member && session == generation
+                            })
+                        {
+                            pending.failed(now);
                         }
                     }
                     return Ok(false);

@@ -382,10 +382,17 @@ increasing; a receiver drops one no newer than the newest it took), a request (o
 round commitment (32), height (8), round (8), step (1: 0 not started, 1 propose, 2 prevote, 3
 precommit, 4 decided), the value hash of its accepted proposal (optional, 33), its valid round and
 that value hash (optional, 41), whether it counts a quorum of prevotes of any value (1) and whether
-its proposal is justified (1). A status is a hint and never evidence. A peer answers a status, or a
-status request, with one frame that closes the largest gap the status shows, in this order of gaps:
-a decision, the round, the proposal, the prevote certificate, the votes. A frame is valid whether or
-not it was asked for.
+its proposal is justified (1). A status is a hint and never evidence. A peer chooses the largest gap the status
+shows, in order of priority from decision to round, proposal, prevote certificate and votes.
+For a valid request from an authenticated peer within the service limits, a peer that retains
+the evidence MUST serve a complete response for the requested gap. It schedules responses
+within bounded per-peer and total budgets with recurring service for each eligible peer.
+A receiver applies the same checks to requested and unsolicited frames. It MUST accept
+a relevant, fully verified late response within its resource limits.
+
+If the evidence is unavailable, the peer sends a small, rate-limited indication when the
+protocol supports it. The indication is an untrusted hint. It MUST NOT stop retries or
+suppress requests to other sources.
 
 TODO: The tags, version and context strings of the status, the frame and the hello are not final; see [Finalizer discovery and connections](#finalizer-discovery-and-connections).
 
@@ -433,8 +440,8 @@ restarts with no proposal and no counted votes; the lock and the valid value sta
 $\langle\mathsf{PROPOSAL}, h, r, \mathit{validValue}, \mathit{validRound}\rangle$ with
 $\mathit{validCert}$ if $\mathit{validRound} \ge 0$, else a new TFC with valid round none, built as
 Crosslink: Trailing Finality [^crosslink-finality] says an honest proposer builds one; if it can
-build none it proposes nothing. It SHOULD resend the proposal to a finalizer whose round entry vote
-for $r$ it receives.
+build none it proposes nothing. With periodic repair it SHOULD resend the proposal to a
+finalizer whose round entry vote for $r$ it receives.
 
 **3. Prevote, new proposal.** On a proposal $\langle h, r, v, -1\rangle$ from the proposer, while
 $\mathit{step} = \mathsf{propose}$: prevote nil if $\neg\mathsf{valid}(v)$ or
@@ -492,9 +499,27 @@ TODO: The Mainnet timeouts.
 ### Liveness over a lossy network
 
 A finalizer sends its own round entry vote, prevote and precommit of the current round to its peers
-again at the retransmission period until it leaves the round, and a proposer its proposal. A decided
-finalizer sends the decision message to peers until they decide or it starts the next height. A
-resend is the identical bytes, never a new signature.
+again at the retransmission period until it leaves the round. A resend uses identical bytes.
+For proposals and decisions a finalizer MAY use either periodic repair or *Guided repair*,
+in which peers request missing evidence. With periodic repair the proposer resends its
+proposal during the round and a decided finalizer resends its decision until its peers
+decide or it starts the next height. Both modes MUST serve eligible requests. A finalizer
+retains the evidence needed for repair until it starts the next height. Historical service
+MUST cover the evidence before live service retires it.
+
+While evidence is needed, a requester rotates among eligible peers and doubles the retry
+delay up to a cap. A heartbeat, unrelated status or partial reply MUST NOT restart the
+retry schedule or discharge the request. Within its storage limits the requester retains
+verified parts and actively requests a missing value body. Before voting for a value,
+deciding it or counting its repair as complete, it MUST finish all validation required
+for that action. An acknowledgement alone gives no credit.
+
+Finite delivery after stabilization assumes a reachable honest source with the evidence,
+recurring admission and service for requests and responses, eventual receipt on repeated
+transmission, and eventual verification and processing. Under these assumptions each
+needed exchange finishes in finite time. The bound depends on the service and network
+conditions. Measurements distinguish sending a request, receiving a response, verifying
+it and processing it.
 
 ## Decisions
 
@@ -741,10 +766,17 @@ TODO: Name the network upgrade and its ZIP.
 
 TODO: Link the reference implementation.
 
+TODO: Check bounded complete service, the handoff to historical repair and support for
+the evidence-unavailable indication in Tenderlink.
+
 TODO: A re-proposal that cannot be accepted yet is voted nil before its prevote certificate arrives.
 
 
 # Open issues
+
+TODO: Choose capability negotiation with timeout fallback for older peers or activation
+at a height, possibly with a scheduled upgrade, for the evidence-unavailable indication.
+Specify how existing sessions and outstanding requests cross activation.
 
 TODO: Proposer selection by stake or by rotation (issue #543).
 

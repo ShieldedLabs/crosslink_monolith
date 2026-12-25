@@ -409,6 +409,9 @@ pub struct RuntimeConfig {
     pub max_body: usize,
     /// Inline remains the production default until outlined profiling is accepted.
     pub payload_mode: PayloadMode,
+    /// Opt-in scoped retention of bounded authenticated outlined evidence while
+    /// bodies remain needed, with capped exponential body-request retries.
+    pub persistent_payload_repair: bool,
     pub rho: u64,
     pub timeouts: Timeouts,
     pub transport: SharedTransport,
@@ -469,6 +472,7 @@ impl RuntimeConfig {
             max_members: active_roster_max_n.max(1),
             max_body: crate::PROPOSAL_MAX_SIZE,
             payload_mode: PayloadMode::Inline,
+            persistent_payload_repair: false,
             rho: 500,
             timeouts: DEFAULT_TIMEOUTS,
             transport,
