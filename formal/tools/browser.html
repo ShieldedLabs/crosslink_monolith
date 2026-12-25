@@ -468,6 +468,9 @@ function humanReviewOverview() {
     }
   }
 }
+function visibleOrigin(label) {
+  return label==='Existing code' ? '' : label;
+}
 function show(p) {
   article.replaceChildren();
   $('main').scrollTop = 0;
@@ -477,7 +480,7 @@ function show(p) {
     add(article,'a',p.id+' · '+p.title,'meta').href = '#'+p.id;
     add(article,'h1',obligation.title);
     const coverage = obligation.predicate ? 'Checked' : 'Open';
-    add(article,'small',[obligation.id,'Supporting obligation',coverage,obligation.origin || p.origin].join(' · '));
+    add(article,'small',[obligation.id,'Supporting obligation',coverage,visibleOrigin(obligation.origin || p.origin)].filter(Boolean).join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
     humanReviews(article,obligation);
     if (obligation.explainer) explain(obligation.explainer);
@@ -487,11 +490,14 @@ function show(p) {
   const status = p.human_review ? 'Integrated' : 'Candidate';
   add(article, 'div', [p.id, p.category, status].join('  ·  '), 'meta');
   add(article, 'h1', p.title);
-  const label = add(article, 'small', 'Origin · ' + p.origin);
-  if (p.rule) {
-    label.append(' · ');
-    sourceLink(label,p.rule.source.title,p.rule.source.url);
-    label.append(' · '+p.rule.kind.replaceAll('_',' '));
+  const provenance = visibleOrigin(p.origin);
+  if (provenance || p.rule) {
+    const label = add(article, 'small', provenance ? 'Origin · '+provenance : '');
+    if (p.rule) {
+      if (provenance) label.append(' · ');
+      sourceLink(label,p.rule.source.title,p.rule.source.url);
+      label.append(' · '+p.rule.kind.replaceAll('_',' '));
+    }
   }
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
@@ -566,7 +572,7 @@ function show(p) {
     if (group.limitation) prose(add(box,'p','','warn'),group.limitation);
     for (const c of group.claims) {
       const row = section(box, c.id+' · '+(c.invariant || c.temporal || 'Manual review'), matched.includes(c));
-      add(row, 'small', 'Origin · '+group.origin+' · '+c.kind);
+      add(row, 'small', [visibleOrigin(group.origin) && 'Origin · '+group.origin,c.kind].filter(Boolean).join(' · '));
       prose(add(row,'p'),c.claim);
       if (c.operator) operator(row,c.operator, true);
       links(row, c.links);
@@ -627,7 +633,7 @@ function refresh() {
       const link = add(nav,'a',shown.title);
       link.href = '#'+shown.id;
       if (p.human_review && (shown===p || shown.predicate)) add(link,'span','Integrated','tag');
-      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+shown.id+' · '+(shown.origin || p.origin));
+      add(link,'small',[p.rule?.id,shown.id,visibleOrigin(shown.origin || p.origin)].filter(Boolean).join(' · '));
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
@@ -637,7 +643,7 @@ function refresh() {
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }
 const originLabels = [...properties.values()].map(p=>p.origin)
-  .filter(label=>label && label!=='Engineering requirement');
+  .filter(label=>visibleOrigin(label) && label!=='Engineering requirement');
 for (const label of [...new Set(originLabels)].sort())
   add(origin,'option',label);
 $('footer').textContent = 'Source commit · '+head.slice(0,10);
