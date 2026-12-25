@@ -445,6 +445,7 @@ fn reproposal_cannot_replace_the_certified_round_with_an_identical_body() {
     assert_eq!(e.proposal(new).body, e.proposal(old).body);
     assert_eq!(e.proposal(new).header.content.round, 1);
     assert_eq!(e.d().vc.unwrap().proposal, old);
+    audit_published_proposal("reproposal", &e, &out);
     retained_proposals_witness("after", &e);
     let mut store = e.into_storage();
     let recovered = Engine::recover(store.clone(), keys()[1].clone(), &mut out).unwrap();

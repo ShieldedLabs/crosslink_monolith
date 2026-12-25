@@ -71,6 +71,40 @@ impl Sink for Out {
         self.retries += 1;
     }
 }
+
+fn audit_published_proposal<S: Storage>(stage: &str, e: &Engine<S>, out: &Out) {
+    let Ok(mode) = std::env::var("CHOICE_PROPOSED_AUDIT") else {
+        return;
+    };
+    assert_eq!(network_trace::choice::enabled(), mode == "on");
+    let descriptor = e.d();
+    let slot = descriptor.slot.unwrap();
+    let proposal = e.proposal(slot);
+    let header = proposal.header.content;
+    let seat = e.local_index().unwrap();
+    let prior = header
+        .valid_round
+        .map_or_else(|| "-".into(), |r| r.to_string());
+    let actual_body = body_id(proposal.body);
+    assert!(descriptor.proposal_published);
+    assert_eq!(descriptor.proposal_intent.unwrap().slot, slot.index);
+    assert_eq!(slot.header, proposal.header.identity(e.c()));
+    assert_eq!(header.id, actual_body);
+    assert!(out.sent.iter().any(|(_, _, sent, kind)| {
+        *kind == Message::Ordinary && sent.as_ref() == Some(proposal.header)
+    }));
+    println!(
+        "CHOICE_PROPOSED {stage} {} {} {seat} {}:{}:{}:{prior}:{} {}",
+        descriptor.height,
+        descriptor.round,
+        header.height,
+        header.round,
+        header.signer,
+        hex::encode(header.id),
+        hex::encode(actual_body),
+    );
+}
+
 fn engine(c: &Config, me: usize, h: u64, tau: u64) -> (Engine<MemoryStore>, Out) {
     let mut o = Out::default();
     let mut e = Engine::boot(MemoryStore::default(), keys()[me].clone(), c.clone()).unwrap();
@@ -650,6 +684,7 @@ fn lone_heavy_self_insertion_decides() {
         .unwrap();
     assert_eq!(e.d().step, Step::Decided);
     assert_eq!(o.decisions.len(), 1);
+    audit_published_proposal("fresh", &e, &o);
     let before = o.sent.len();
     e.elapse(10, &mut o).unwrap();
     assert_eq!(o.sent.len(), before + 1);

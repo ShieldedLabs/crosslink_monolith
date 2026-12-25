@@ -23,6 +23,10 @@ ENGINE = (
     "reproposal_checks_prior_round_against_the_lock",
     "host_veto_and_late_approval_have_distinct_effects",
 )
+PROPOSED = {
+    "lone_heavy_self_insertion_decides": ("fresh", "-"),
+    "reproposal_cannot_replace_the_certified_round_with_an_identical_body": ("reproposal", "0"),
+}
 
 # Require a relevant choice from every selected node scenario.
 NODE = {
@@ -157,10 +161,71 @@ def faults(rule, rows):
             reject(f"Mixed {field}", a, cert=dict(cert, votes=[dict(first, **{field: value}), *others]))
 
 
+def match_proposed(trace, witness, stage, expected_prior):
+    """Check the exact hashes and coordinates before the model interns IDs."""
+    require(len(witness) == 1, "expected one independently observed proposal")
+    actual_stage, height, round_, seat, header, body = witness[0].split()
+    h, r, signer, prior, digest = header.split(":")
+    require((actual_stage, h, r, signer, prior, digest)
+            == (stage, height, round_, seat, expected_prior, body),
+            "fixture did not observe the expected locally published proposal")
+    expected = f"Proposed {height} {round_} {seat} Propose {header} {body}"
+    proposed = [line for line in trace.splitlines() if line.startswith("Proposed ")]
+    require(proposed == [expected], "Proposed probe differs from actual signed header or body")
+    return project(trace)
+
+
+def audit_proposed():
+    rows = []
+    for case, (stage, prior) in PROPOSED.items():
+        captures = [
+            engine_capture([case], "CHOICE_TRACE", capture_log=True, mode=mode,
+                           extra={"CHOICE_PROPOSED_AUDIT": mode})
+            for mode in ("on", "off", "open-failure")
+        ]
+        prefix = "CHOICE_PROPOSED "
+        observed = [[line.split(prefix, 1)[1] for line in capture["log"].splitlines() if prefix in line]
+                    for capture in captures]
+        require(observed[0] == observed[1] == observed[2],
+                "published proposal differs across recorder modes")
+        trace = captures[0]["CHOICE_TRACE"]
+        expected = observed[0]
+        data = match_proposed(trace, expected, stage, prior)
+        require(len(data.get(2, ())) == 1, "missing Rule 2 witness")
+        rows.extend(data[2])
+        lines = trace.splitlines(keepends=True)
+        i = next(i for i, line in enumerate(lines) if line.startswith("Proposed "))
+        require(lines[i - 1].startswith("Change "), "missing publication's descriptor change")
+
+        # A consistent hash substitution preserves every equality used by
+        # Rule 2 and the original projection. The real retained bytes did
+        # not change, so the independent witness must reject it.
+        body = expected[0].split()[-1]
+        substitute = ("0" if body[0] != "0" else "1") + body[1:]
+        misleading = trace.replace(body, substitute)
+        require(misleading != trace and project(misleading) == data,
+                "hash substitution no longer preserves the old projection")
+        for bad in (
+            "".join(lines[:i] + lines[i+1:]),
+            "".join(lines[:i+1] + lines[i:]),
+            "".join(lines[:i-1] + [lines[i], lines[i-1]] + lines[i+1:]),
+            misleading,
+        ):
+            try:
+                match_proposed(bad, expected, stage, prior)
+            except ValueError:
+                continue
+            raise ValueError(f"accepted missing, duplicated, reordered or misleading {stage} probe")
+    replay(2, rows, "P110 local proposal witnesses")
+    print("Matched fresh and same-body re-proposals across three modes; rejected eight controls.")
+
+
 def engine(rules):
     text = engine_capture(ENGINE, "CHOICE_TRACE")["CHOICE_TRACE"]
     records = project(text)
     damaged_capture(text)
+    if 2 in rules:
+        audit_proposed()
     for rule in sorted(rules):
         rows = records[rule]
         replay(rule, rows, "Engine")

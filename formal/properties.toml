@@ -1930,8 +1930,9 @@ id = "TL-S002-C02"
 kind = "behaviour"
 invariant = "ObservedTL2"
 claim = """Pair the proposal intent with the header and body published by the engine.
+Check exact header fields and body hashes against the fresh and same-body proposal fixtures.
 After a late quorum, the next proposal can differ from the current lock."""
-inspect = ["Replay#project", "Checks#faults",
+inspect = ["Replay#project", "Checks#audit_proposed", "Checks#faults",
            "Engine#supply_inner",
            "Engine#complete_proposal",
            "Probe#observe_proposed",

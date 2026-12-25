@@ -434,6 +434,10 @@ that starts during recovery can split an intent from its signature. Use a separa
 capture for each node. The format contains vote and proposal IDs, signer positions,
 weights and decisions. Keep captures local.
 
+The local proposal audit matches `Proposed` to the actual retained header and body in
+fresh and same-body reproposal fixtures. It checks that the same header reaches the sink
+and that the observations agree with tracing on, off and failing to open.
+
 The checks distinguish a proposal's validity from the host's willingness to vote.
 The latter may change. Each positive answer must authorize that exact proposal.
 A decision requires a valid body and precommit certificate, independent of the voting
