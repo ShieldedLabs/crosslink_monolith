@@ -1076,4 +1076,115 @@ mod selection_checks {
             }
         }
     }
+
+    #[test]
+    fn ongoing_gossip_supply_requires_fresh_recent_input() {
+        let mut rng = StdRng::seed_from_u64(344);
+        let now = Instant::now();
+        let local = public(10, 10);
+        let relay = public(11, 11);
+        let first = public(12, 12);
+        let second = public(13, 13);
+        let mut source = PeerManager::new(relay.clone(), vec![], 17);
+        let mut receiver = PeerManager::new(local.clone(), vec![], 18);
+        let live = [(relay.clone(), [1; 64])];
+
+        // Deliver the actual encoded gossip, including when records already exist.
+        for round in 0..4 {
+            if round == 0 {
+                source.mark_recent(first.clone(), 0);
+            }
+            if round == 1 {
+                source.mark_recent(second.clone(), 1);
+            }
+            if round == 2 {
+                source.expire_addresses(RECENT_ADDRESS_TTL_NS + 2);
+            }
+            if round == 3 {
+                source = PeerManager::new(relay.clone(), vec![], 17);
+                receiver = PeerManager::new(local.clone(), vec![], 18);
+            }
+            let mut packets = Vec::new();
+            source.gossip(&[(local.clone(), [2; 64])], &mut rng, &mut packets);
+            assert_eq!(packets.len(), 1);
+            let (recipient, packet) = &packets[0];
+            assert_eq!(*recipient, local.connection_key());
+            let advertised = read_address_list(&packet[1..]).unwrap();
+            let expected = match round {
+                0 => vec![first.clone()],
+                1 => vec![first.clone(), second.clone()],
+                _ => vec![],
+            };
+            assert_eq!(advertised.len(), expected.len());
+            assert!(expected.iter().all(|a| advertised.contains(a)));
+            assert!(matches!(
+                receiver.receive_discovery(packet[0], &packet[1..], &relay, &live, &mut rng),
+                Some(Ok(None))
+            ));
+            receiver.expire_addresses(RECENT_ADDRESS_TTL_NS + 2);
+            let expected_stored = match round {
+                0 => 1,
+                1 | 2 => 2,
+                _ => 0,
+            };
+            assert_eq!(receiver.address_counts(), (0, expected_stored));
+            for bucket in receiver.alleged.values() {
+                assert!(bucket.values().all(|key| *key == relay.connection_key()));
+            }
+            let mut dials = Vec::new();
+            receiver.select_peers(now, &live, &mut rng, &mut dials, &mut Vec::new());
+            // Both candidates have one sender bucket: only one is sampled.
+            assert_eq!(dials.len(), usize::from(expected_stored > 0));
+            for dial in dials {
+                assert!(!receiver.take_selected(dial.connection_key()));
+            }
+        }
+    }
+
+    #[test]
+    fn two_recent_buckets_can_exclude_a_continuously_advertised_peer() {
+        let mut rng = StdRng::seed_from_u64(345);
+        let now = Instant::now();
+        let relay = public(2, 2);
+        let fresh = public(3, 3);
+        let first = public(4, 4);
+        let bucket = |a: &STPAddress| address_bucket(19, a) & (MAX_RECENT_BUCKETS - 1);
+        let second = (5..=255).map(|i| public(i, i))
+            .find(|a| bucket(a) != bucket(&first)).unwrap();
+        let mut source = PeerManager::new(relay.clone(), vec![], 20);
+        source.mark_recent(fresh.clone(), 0);
+        let live = [(relay.clone(), [1; 64])];
+        for filled in 0..=2 {
+            let local = public(1, 1);
+            let mut manager = PeerManager::new(local.clone(), vec![], 19);
+            for address in [&first, &second].into_iter().take(filled) {
+                manager.mark_recent(address.clone(), 0);
+            }
+            for pass in 0..32 {
+                let mut packets = Vec::new();
+                source.gossip(&[(local.clone(), [2; 64])], &mut rng, &mut packets);
+                assert_eq!(packets.len(), 1);
+                let packet = &packets[0].1;
+                assert!(matches!(
+                    manager.receive_discovery(packet[0], &packet[1..], &relay, &live, &mut rng),
+                    Some(Ok(None))
+                ));
+                let at = now + Duration::from_secs(pass * 6);
+                manager.expire_addresses(pass * 6_000_000_000);
+                manager.expire_selections(at);
+                assert_eq!(manager.address_counts(), (filled, 1));
+                let mut dials = Vec::new();
+                manager.select_peers(at, &live, &mut rng, &mut dials, &mut Vec::new());
+                assert_eq!(dials.len(), (filled + 1).min(2));
+                assert_eq!(dials.contains(&fresh), filled < 2);
+            }
+            manager.expire_addresses(RECENT_ADDRESS_TTL_NS);
+            assert_eq!(manager.address_counts(), (filled, 1));
+            manager.expire_addresses(RECENT_ADDRESS_TTL_NS + 1);
+            let mut after = Vec::new();
+            manager.select_peers(now + Duration::from_nanos(RECENT_ADDRESS_TTL_NS + 1), &live, &mut rng,
+                                 &mut after, &mut Vec::new());
+            assert_eq!(after, vec![fresh.clone()]);
+        }
+    }
 }

@@ -1031,17 +1031,30 @@ Zebra asks for disconnected seeds in configuration order each pass. Both
 consumers share a cursor. If A gets the only place, B has the next turn
 when both are eligible again. A full queue or duplicate request cannot
 spend B's turn. With two 60-second turns the wait can exceed 90 seconds.
-Rotation supplies neither the place nor a fresh packet deadline.
+With simultaneous silent dials, count how many batches fit after allowing
+time to send a fresh packet. Each batch needs room in both the pending
+and outbound limits after protecting other work. If only one batch fits,
+every waiting seed needs a place in that batch. Rotation alone cannot
+supply the places or ensure a fresh packet leaves the node.
 
 An ordinary pending dial already uses outbound room. If the node needs
 one more place in each budget, releasing one borrowed pending dial can
 satisfy both needs. Closing a live ordinary peer alone would still leave
 the pending budget full. This calculation assumes confirmed release and
-preserved class minimums. Automatic recall remains a policy proposal.
+preserved class minimums. With one-place recovery enabled, the transport
+can take back a queued ordinary request while no seed is connected. It
+leaves handed-off commands alone. If live peers fill the outbound table,
+it can close one ordinary session above the configured floor after grace.
+Retries cannot spend that claim again until a configured seed connects.
 Zebra’s additional selection gives recent addresses first use of two requests.
 A live key can consume a bucket draw without producing a dial. A recent
 selection can mark the responding peer as selected for tip reporting.
-Unconfirmed gossip alone earns no such marker.
+Unconfirmed gossip alone earns no such marker. Two recent buckets can
+take both requests every pass while a fresh gossip candidate waits.
+The proposed first-request rotation gives each available source a turn. Transaction relay uses
+the lower median of selected peers’ nonzero tip reports when available.
+Even a single such report can decide that comparison. No reports give
+zero, so relay activity alone supplies no evidence of fresh connectivity.
 
 Record where peers came from and keep a bounded set of successful identities and
 addresses across restarts. Authenticate them again and expire stale entries.
@@ -1058,6 +1071,11 @@ what the relay or author could and should have checked.
 When isolation is suspected, increase discovery and dialing within bounded
 steps and cooldowns. Preserve useful connections and consensus checks. A
 genuine chain stall can leave the tip old even after connectivity recovers.
+The proposed Guided option keeps periodic own votes. A peer missing a
+proposal or decision requests it again. The pair needs a fresh request
+evaluated in time and a complete reply processed when there is a gap.
+Hearing a heartbeat or receiving a header alone cannot repair the gap.
+
 If every stage meets its time bound for the same attempt, those bounds
 add from the honest offer to verified delivery. An independent source may
 appear arbitrarily late. No uniform deadline starts at the original loss

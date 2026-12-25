@@ -138,6 +138,12 @@ pub struct Config {
     /// rotation in first-listed order among distinct configured connection
     /// keys. Each new local dial reservation advances the rotation.
     pub network_initial_peers: Vec<String>,
+    /// Optional minimum ordinary outbound count for one-place seed recovery.
+    /// When no configured peer remains connected, a seed can reclaim one
+    /// queued dial or, after grace, one ordinary outbound connection above
+    /// this floor. Omit to disable. Must be positive and below the outbound
+    /// limit. Recovery also needs at least two pending dial places.
+    pub network_seed_recovery_min_ordinary: Option<std::num::NonZeroUsize>,
     /// Dial only `network_initial_peers`, for both protocols: addresses learned from peers, and
     /// hole-punch requests, are not dialled. Peers may still dial us. For fixed test topologies,
     /// and for a node kept behind its own relays.
@@ -359,6 +365,7 @@ impl Default for Config {
             network_identity_seed_string: None,
             network_local_port: 0,
             network_initial_peers: Vec::new(),
+            network_seed_recovery_min_ordinary: None,
             network_connect_only: false,
             network_max_bft_addresses: tenderlink::DEFAULT_MAX_BFT_ADDRESSES,
             network_max_stp_inbound_connections: transport.max_inbound_connections,

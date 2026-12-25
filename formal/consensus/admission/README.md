@@ -144,7 +144,7 @@ The transport in `tenderlink/src/transport.rs` limits pending dials to 256 and
 outbound slots (including pending local dials) to 32 by default, with per-key
 coalescing and a full STP control ring that can delay handoff. Unlike the
 model's separate stage quotas, pending dials count against outbound admission
-in Rust; neither cap supplies a seed-reserved or borrowed slot. A locally
+in Rust. Neither cap alone creates a reserve. A locally
 queued dial, outbound capacity, an STP-accepted connect command, a fresh
 handshake packet and an authenticated session are distinct events. Thus this finite capacity experiment cannot
 establish the NET-S001 packet deadline, a session guarantee, inbound diversity
@@ -231,6 +231,15 @@ stale proof rejection, retained admission age, renewed address grace and
 sticky close intent. These are synthetic transitions from constructed
 snapshots, including states that may be unreachable. No network delivery,
 equal-time tie coverage or general refinement proof follows.
+
+Run `cargo test --locked --lib directional_slots_follow_live_churn` in
+Tenderlink for another 576 decisions with both directions present.
+The test projects the ordered model onto the arriving direction and
+checks the exact victim, repeated handshake age, departures and survival
+of the opposite direction. It includes tied initial ages ordered by key.
+A mutant pooling both directions changes admission in each direction.
+Outbound handshakes here start with synthetic pending entries, bypassing
+the earlier dial check. No independence of ownership follows.
 
 Defaults are 64 inbound, 32 outbound and 256 pending. In each direction
 configured peers and the top ceil(slots/2) proved finalizers are protected
@@ -372,7 +381,7 @@ a refusal or a terminal failure does not move it. Configuration replacement
 or process restart resets the cursor. Ordinary requests keep their positions.
 A separate check compares all 15,624 request lists of length zero to five
 over four configured keys and one ordinary key across all four cursors.
-No extra capacity is reserved and no existing connection is displaced.
+Rotation itself reserves no extra capacity and displaces no existing connection.
 
 [Rotation.lean](Rotation.lean) proves the abstract scan rule. Given a
 stable ring of n distinct keys and actual grants, choosing the nearest
@@ -459,3 +468,210 @@ It does not test a production recall scheduler. A local cancellation request
 or local timeout supplies no evidence about STP's internal resource usage.
 To apply the timing theorem, separately bound recall latency, prevent
 refill from reclaiming the places and establish recurring grants.
+
+### Opt-in recovery of one place
+
+In Zebra's `[state]`, `network_seed_recovery_min_ordinary` enables
+[one-place recovery](../../../tenderlink/src/transport/seed_recovery.rs).
+Omit it for the default, rotation alone. A positive value below the outbound
+limit sets the minimum number of ordinary live outbound peers that this
+policy must retain during live recall. It does not guarantee that many
+peers will connect or stay up. Recovery requires at least two pending places
+so that other peers can still dial during an extended outage.
+
+With no visible configured connection or pending configured attempt, a
+public configured dial outside the advertised finalizer share can start
+recovery. One place in each budget is held against ordinary refill when
+vacant. First withdraw the newest eligible unsent public request, keeping
+at least the specified combined ordinary live and pending count. Never
+withdraw a handed-off command. If the outbound table is entirely live
+and pending capacity is available, close at most one eligible ordinary
+outbound above the live floor, newest first after 20 seconds of grace.
+Configured, advertised finalizer, proved finalizer, reconnecting, inbound
+and group-exempt sessions cannot be donors. Disconnect controls precede
+the queued connect. Local close intent does not confirm remote teardown.
+
+The first local seed reservation spends the claim even if it needed no
+eviction. A failed or expired attempt leaves the claim spent. A visible
+configured session ends the episode. Configuration replacement and restart
+reset it. An unavailable seed can keep a place reserved indefinitely. This
+policy can delay ordinary work, does not reserve multiple seed places and
+does not supply a fresh-packet deadline. Transport counters
+`seed_queue_recalls` and `seed_live_recalls` count withdrawals and live closes.
+
+[SeedLoan.lean](SeedLoan.lean) checks the abstract claim and floor safety
+rules for arbitrary event lists under fixed configuration. It excludes
+external churn from floor preservation and assumes correct eligibility.
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/SeedLoan.lean`.
+Tenderlink library tests matching `transport::eclipse_tests::recovery_`
+compare 648 live-table cases and exercise queued versus handed-off work,
+failure, timeout, refill, roster protection and reset. These use constructed
+events. The loopback rotation test runs with recall disabled.
+
+The Tenderlink test `recovery_waits_for_disconnect_control_before_handing_off_seed`
+fills a real one-entry STP control ring after constructing two ordinary sessions.
+Three blocked passes retain one closing session. The first drain permits only
+its disconnect command. The second permits one seed handoff. The pump stops
+before processing the dial, so this checks command order only.
+
+### Request-driven delivery and ZIP retransmission
+
+The BFT ZIP's [lossy-network rule](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
+requires periodic identical own round votes and proposer proposals, and decision
+resends until peer decision or height change. The runtime selects `Guided`:
+`Engine::emit_replay` retains periodic bare own votes, while proposals, groups
+and decisions require complete frames through `Engine::serve`. This is a
+correspondence gap with the ZIP's unsolicited proposal and decision rules;
+request renewal is a different repair mechanism. No policy change is made here.
+
+Run from `tenderlink`:
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --locked --offline --lib -- engine::runtime::catchup`.
+The added `guided_delivery_replays_identical_bare_vote_on_rho_without_a_request`
+checks no early ENTER replay and byte-identical offers at two rho boundaries,
+with established peer membership and no inbound request. Existing schedules
+exercise lost first requests, lost first replies, late replies and all replies
+lost. In the last case repeated requests and offers leave the receiver behind.
+These fixtures replace transport, bypass the host and do not test unsolicited
+proposal/decision repair or establish PV/PC service.
+
+[TL-L001](../../properties.toml) assumes recurring status, request, complete
+reply delivery and processing opportunities eventually succeed, at one fixed
+height and source round. Its weak/strong fairness premises permit arbitrary
+finite delay. The guided [proof contracts](../../../tenderlink/PROOF.md)
+add finite pairwise STATUS(S), REQUEST(A) and BARE(V) bounds, including fresh
+offers, admission, verification and processing. Runtime status intervals,
+request leases/backoff and responder polling supply local opportunities;
+none establishes either end-to-end premise. An STP acknowledgement cannot
+stand for processing complete evidence.
+
+Inbound prefix diversity limits concentrated incoming occupancy. Outbound
+prefix diversity and configured-key rotation concern locally selected paths.
+Neither supplies the other's independence, honest reachability or useful
+pairwise service. Loss, queue pressure, unreachable seeds or stalled replies
+show loss of availability; they alone provide no signed evidence of misconduct.
+
+### Concurrent seed provisioning
+
+[Capacity.lean](Capacity.lean) proves an exact test for the arithmetic
+premises of the [rotation deadline](Rotation.lean). Keep ordinary and
+finalizer floors, count outstanding non-reclaimable work and require the
+floors to fit. Let c be the smaller remaining pending and outbound count
+after confirmed releases. For positive batch period p and dispatch delay d
+within budget D, some allocation meets the arithmetic premises exactly when
+
+    keys ≤ floor((D - d) / p) × c
+
+For D = 90 and p = 60, all keys must fit together if d ≤ 30. Otherwise
+no positive key count fits this bound. This is a sufficient service contract.
+Earlier failures can free capacity sooner. The inequality cannot guarantee
+release, repeated eligibility, a service pass or dispatch.
+
+Run from zebra-crosslink with
+`cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios silent_cohorts`.
+The test drives PeerManager and the shared hub with 1–6 distinct seeds,
+1–4 pending and outbound slots each, and zero or one recurring ordinary
+request ahead of the seeds. Each pass requests all keys. With no terminal
+events and immediate simulated acceptance, the 60-second local expiry
+rounds up to the next pass (7, 30, 45 or 46 seconds between passes).
+At each expiry c seed grants rotate together. The largest observed interval
+between successive handoffs is ceil(keys / c) periods when c is positive.
+Of 768 schedules, 168 had no seed grants, 132 stayed within 90 seconds
+and 468 exceeded it. These are enumerated cases, not probabilities.
+The check requires at least three handoffs per seed in every positive
+capacity case. No recovery option, live sessions, finalizer addresses,
+STP packet timing or authentication are simulated here.
+
+### Diagnostic windows
+
+The Diagnostic namespace in [Recovery.lean](Recovery.lean) models the
+[monitor](../../../zebra-crosslink/peer-networking/formal/seed_networking/discovery/policy_model.py).
+For positive parameters, a run of threshold misses raises the diagnostic
+from any initial state. A run of the required number of fresh independently
+verified responses clears it even without tip movement. Across arbitrary
+input streams, extra probe opportunities are separated by at least the
+configured spacing. Bypassing cooldown violates the bound. These counts
+are observation intervals. No interval duration, source independence,
+execution of a probe or production detector follows from the proof.
+
+### Proposed ZIP alternative for Guided repair
+
+For protocol review, [Repair.tla](../spec/Repair.tla) would permit either
+periodic retransmission or Guided repair for a retained proposal or decision.
+Keep periodic own round votes, existing validity and signature checks, and
+the same retention windows. Preserve the original signed content when
+assembling a reply. The current ZIP and runtime are unchanged.
+
+In Guided mode the receiver renews authenticated requests carrying fresh
+status while undecided. The source evaluates each admissible request against
+retained evidence and serves the planner's complete response when there is
+a gap. Count only admission, verification and processing of that response.
+A genuine no-gap evaluation satisfies the evaluation obligation alone.
+An expired lease or a skipped peer supplies no evaluation. Late replies may
+still be processed. Request renewal never resets the pair's service clock.
+
+This proposal uses [PULL(C)](../../../tenderlink/PROOF.md#observable-useful-service-premise-distinct-from-source-fairness)
+for each ordered correct pair alongside STATUS(S) and separate BARE(V)
+service for prevotes and precommits. Source-side REQUEST(A) alone cannot
+guarantee a receiver's request overlaps a responder poll. Neither a finite
+lease nor a successful status update implies this rendezvous.
+
+Run `python3 -B formal/consensus/catchup/check_repair.py` with TLC.
+[RepairWindow.tla](../catchup/RepairWindow.tla) fixes one pair, height
+and planner result. A service opportunity advances one stage or loses the
+exchange. With at most one loss, six stages suffice twice for Guided,
+four twice for periodic delivery and two twice for Guided no-gap evaluation.
+TLC checks 12 opportunities and rejects 11 for the combined contract.
+Separate controls reach the last stage for every case and check unbounded
+loss at each stage, stale or expired requests, incomplete evidence and
+mixed exchanges. This finite bound assumes recurring opportunities and
+stable evidence. It supplies no duration, moving-round proof or ZIP change.
+
+From Tenderlink run `cargo test --locked --lib guided_repair_`. The core
+tests compare Guided with Reference periodic offers, lose the first reply,
+serve again and pass complete frames into the receiver. One receiver
+prevotes and the other decides with a three-vote certificate. The caller
+supplies snapshots directly. Transport, leases, host validation and service
+across height changes remain separate obligations.
+
+### Receive calls before a retained pop
+
+[Rotation.lean](Rotation.lean) bounds cached completions while a target
+remains queued. Let K be the initial pending evidence count, B the positive
+receive budget and P the position bound in FIFO pops (at most 2nr under
+the stable rotation assumptions). The target is popped by call
+
+    floor((K + 2 × (P - 1)) / B) + 1.
+
+Every earlier successful busy receive call spends its budget on cached
+completions and pops. Each cached completion removes a pending entry.
+Each popped message adds at most one through `PayloadState::defer`.
+Expiry and replacement can only lower this charge. Thus before the target,
+at most K + P - 1 cached completions accompany at most P - 1 other pops.
+Injecting deferred work outside that accounting would invalidate the bound.
+
+The Tenderlink test `retained_status_waits_for_one_cached_completion`
+executes a real outlined frame and retained body followed by a valid status.
+One cached completion delays that status by one call at budget one and
+zero calls at budget two. This bound starts after admission and requires
+retention, stable peer positions and continued successful calls. A pop may
+still encounter a stale session, unavailable permit or invalid evidence.
+
+### Deterministic recovery from a discovery window
+
+[Recovery.lean](Recovery.lean) counts attempts in one window, including
+repeats. Suppose at most S controlled sources contribute up to s attempts
+each, G controlled address groups contribute up to g each, and up to F
+further attempts lack trustworthy provenance, honest reachability or
+eligibility. With more than S × s + G × g + F attempts, at least one
+lies outside all those exclusions. Equality can fail. Overlap between
+controlled sets is allowed and makes this sufficient test conservative.
+
+The `windowDelivery` theorem requires every remaining opportunity to be
+an eligible honest offer within window width W. If the same-attempt stage
+contracts in `useful` supply total delay D, verified delivery follows
+within W + D after the window starts. This does not require a probability
+model. A single delivery need not clear a multi-interval diagnostic.
+The discovery checker covers 4,096 short windows including equality and
+overlap controls. Production prefix limits count occupied slots, not all
+attempts over time. They cannot supply these caps. Independent control,
+honest availability and bounded service still need separate evidence.

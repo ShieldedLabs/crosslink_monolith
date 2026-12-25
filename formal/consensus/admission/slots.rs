@@ -116,3 +116,38 @@ impl Capacity {
             .min_by_key(|&(x, y)| (x + y, y))
     }
 }
+
+/// Project independent directional budgets while preserving admission order.
+#[derive(Clone, Copy, Debug)]
+pub struct DirectedSeat {
+    pub seat: Seat,
+    pub inbound: bool,
+}
+
+pub fn directional_room(
+    live: &[DirectedSeat],
+    capacity: usize,
+    inbound: bool,
+    group: usize,
+    operator: bool,
+) -> Room {
+    let indices: Vec<_> = (0..live.len())
+        .filter(|&i| live[i].inbound == inbound)
+        .collect();
+    let projected: Vec<_> = indices
+        .iter()
+        .map(|&i| {
+            let mut seat = live[i].seat;
+            seat.group = if seat.group == group {
+                0
+            } else {
+                seat.group + 1
+            };
+            seat
+        })
+        .collect();
+    match room(&projected, capacity, inbound, 0, operator) {
+        Room::Replace(i) => Room::Replace(indices[i]),
+        decision => decision,
+    }
+}

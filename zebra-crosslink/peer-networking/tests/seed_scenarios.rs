@@ -263,3 +263,149 @@ fn configured_requests_through_shared_admission() {
     assert_eq!(alternating, 80);
     assert!(failed > 0 && delayed > 0);
 }
+
+#[test]
+fn silent_cohorts_match_joint_provisioning_bound() {
+    // With no terminal events, all reservations from one pass expire together.
+    // Observe three full rotations, including gaps spanning the end of the list.
+    let peers: Vec<_> = (2..=8)
+        .map(|id| {
+            let mut peer = address(id);
+            peer.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+            peer
+        })
+        .collect();
+    let mut outcomes = [0; 3];
+    for n in 1..=6usize {
+        let seeds = peers[..n].to_vec();
+        let manager = PeerManager::new(address(1), seeds.clone(), 0);
+        for pending in 1..=4usize {
+            for outbound in 1..=4usize {
+                for ordinary in 0..=1usize {
+                    let places = (pending.min(outbound) - ordinary).min(n);
+                    for pass in [7u64, 30, 45, 46] {
+                        let period = 60u64.div_ceil(pass) * pass;
+                        let probe = TraceProbe::new(&peers[0]);
+                        let mut sim = SeedSimulation::new(peers[0].clone(), probe.observer());
+                        sim.configure_dials(seeds.clone(), pending, outbound);
+                        let mut seen = vec![Vec::new(); n];
+                        for now in (0..=3 * n as u64 * period).step_by(pass as usize) {
+                            sim.advance_to(now);
+                            let mut requests = peers[n..n + ordinary].to_vec();
+                            manager.reconnect_seeds(sim.base_snapshot(), &mut requests);
+                            assert_eq!(requests.len(), n + ordinary);
+                            sim.base(requests);
+                            let commands = sim.take_commands();
+                            let wave = now % period == 0;
+                            assert_eq!(commands.len(), if wave { places + ordinary } else { 0 });
+                            assert!(sim.queued().is_empty());
+                            assert_eq!(sim.reservations().len(), places + ordinary);
+                            if !wave {
+                                continue;
+                            }
+                            assert_eq!(&commands[..ordinary], &peers[n..n + ordinary]);
+                            for (j, command) in commands[ordinary..].iter().enumerate() {
+                                let index = (now as usize / period as usize * places + j) % n;
+                                assert_eq!(command, &seeds[index]);
+                                seen[index].push(now);
+                            }
+                        }
+                        if places == 0 {
+                            assert!(seen.iter().all(Vec::is_empty));
+                            outcomes[0] += 1;
+                            continue;
+                        }
+                        assert!(seen.iter().all(|times| times.len() >= 3));
+                        let worst = seen
+                            .iter()
+                            .flat_map(|times| times.windows(2))
+                            .map(|pair| pair[1] - pair[0])
+                            .max()
+                            .unwrap();
+                        assert_eq!(worst, n.div_ceil(places) as u64 * period);
+                        outcomes[if worst <= 90 { 1 } else { 2 }] += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("no seed grants, within 90s, over 90s: {outcomes:?}");
+    assert_eq!(outcomes.iter().sum::<usize>(), 768);
+    assert!(outcomes.iter().all(|&count| count > 0));
+}
+
+#[test]
+fn discovery_requests_and_actual_grants_have_different_budgets() {
+    use peer_networking::{address_bucket, MAX_RECENT_BUCKETS};
+    use rand::{rngs::StdRng, SeedableRng};
+    use std::time::{Duration, Instant};
+
+    let public = |id| {
+        let mut peer = address(id);
+        peer.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        peer
+    };
+    let (local, seed, relay, fresh, first) =
+        (public(1), public(2), public(3), public(4), public(5));
+    let bucket = |a: &STPAddress| address_bucket(19, a) & (MAX_RECENT_BUCKETS - 1);
+    let second = (6..=255)
+        .map(public)
+        .find(|a| bucket(a) != bucket(&first))
+        .unwrap();
+    let mut sender = PeerManager::new(relay.clone(), vec![], 20);
+    sender.mark_recent(fresh.clone(), 0);
+    let mut rng = StdRng::seed_from_u64(346);
+    let mut packets = Vec::new();
+    sender.gossip(&[(local.clone(), [1; 64])], &mut rng, &mut packets);
+    assert_eq!(packets.len(), 1);
+    let packet = &packets[0].1;
+    let start = Instant::now();
+    for recent in [1, 2] {
+        for slots in [2, 4] {
+            let mut manager = PeerManager::new(local.clone(), vec![seed.clone()], 19);
+            for a in [&first, &second].into_iter().take(recent) {
+                manager.mark_recent(a.clone(), 0);
+            }
+            assert!(matches!(
+                manager.receive_discovery(
+                    packet[0],
+                    &packet[1..],
+                    &relay,
+                    &[(relay.clone(), [2; 64])],
+                    &mut rng
+                ),
+                Some(Ok(None))
+            ));
+            let probe = TraceProbe::new(&seed);
+            let mut sim = SeedSimulation::new(seed.clone(), probe.observer());
+            sim.configure_dials(vec![seed.clone()], slots, slots);
+            let mut grants = Vec::new();
+            let mut offered = 0;
+            // Ten selections before the first 60s reservation can expire.
+            for pass in 0..10 {
+                let seconds = pass * 6;
+                sim.advance_to(seconds);
+                let mut requests = Vec::new();
+                manager.reconnect_seeds(sim.base_snapshot(), &mut requests);
+                manager.select_peers(
+                    start + Duration::from_secs(seconds),
+                    sim.base_snapshot(),
+                    &mut rng,
+                    &mut requests,
+                    &mut Vec::new(),
+                );
+                assert_eq!(requests.len(), 3);
+                assert_eq!(requests[0], seed);
+                offered += usize::from(requests.contains(&fresh));
+                sim.base(requests);
+                grants.extend(sim.take_commands());
+                assert!(sim.queued().is_empty());
+            }
+            assert_eq!(offered, if recent == 1 { 10 } else { 0 });
+            assert_eq!(grants[0], seed);
+            assert_eq!(grants.len(), slots.min(3));
+            assert_eq!(grants.contains(&fresh), slots == 4 && recent == 1);
+            assert_eq!(sim.reservations().len(), grants.len());
+        }
+    }
+}

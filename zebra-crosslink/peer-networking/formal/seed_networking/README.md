@@ -513,9 +513,13 @@ asserts that the corresponding desired conclusions are absent. Private candidate
 also fail the independent public evidence condition. None is a vulnerability
 reproduction or a trace against an implementation.
 
-The separate composition check accepts only an ordered request, admission,
-transport acceptance, authentication and verified delivery for one attempt.
-It rejects every truncated prefix, missing event and mixed attempt. With
+The separate composition check follows [Recovery.lean](../../../../formal/consensus/admission/Recovery.lean)
+from offer through request, local admission, transport acceptance,
+authentication, queue admission, selection, completion and verification.
+It binds peer and attempt throughout, session from authentication and
+record from queue entry. It rejects truncation, omission, duplicate endings,
+mixed identities, reversing time and missed stage bounds. The 2,304 synthetic
+cases vary eight stage gaps and the failed prefix length. With
 one failed prefix and a successful retry, each stage taking at most its
 given gap including retry waits, twice the sum of gaps suffices. This
 arithmetic assumes bounded success and says nothing about STP internals.
@@ -550,3 +554,96 @@ For the general [conditional composition proof](../../../../formal/consensus/adm
 an available source alone supplies no admission, accepted dial or verified
 message. The monitor consumes evidence after verification. It cannot
 establish its own input premise.
+
+### Repeated gossip correspondence
+
+`selection_checks::ongoing_gossip_supply_requires_fresh_recent_input` passes
+real `PeerManager::gossip` packets through `receive_discovery` over four
+rounds. A second recent address reaches a receiver that already has records.
+The receiver keeps the relay key, samples one alleged candidate from its
+sender bucket and grants no selected-origin marker. Expiring the source's
+recent records is a negative control: its next packet is empty, while the
+receiver's alleged records remain. Reconstructing both managers is a second
+control: no advertised records or dials survive. These observations check
+callable supply and in-memory provenance, without establishing scheduling,
+authentication, independent ownership or isolation detection.
+
+### Relay tip reports and independent evidence
+
+Zebra's sync loop calls selection and gossip when due, scheduling the next
+call 6 seconds and 2.5 seconds later respectively. These are minimum
+intervals between calls. A stalled loop provides no upper bound. The first
+packet processed for a currently connected key can consume a recent selection
+marker before packet decoding. The marker expires at a 30-second sweep age
+and can be renewed by another selection. Once marked, the peer's origin lasts
+while its key remains in the peer map. No handshake identifier enters the
+[relay gate](../../../zebra-state/src/new_network/relay_tip.rs).
+
+The gate uses the lower median of nonzero reported heights from selected
+peers, falling back to all nonzero reports if no selected peer reports.
+Without reports the median is zero. Relay can therefore be enabled with no
+peers when BFT catch-up is inactive. A single selected report can also
+outweigh many unsolicited reports. Neither outcome measures independent
+connectivity, verified chain freshness or suitability to vote.
+
+From this directory, run
+`rustc --edition=2021 --test discovery/relay_tip.rs -o /tmp/relay-tip && /tmp/relay-tip`.
+The rank predicate compares 32,768 inputs with the production function.
+Ignoring selection and using the upper median each change outcomes.
+Inputs supply origin and height directly. The test excludes packet parsing,
+the peer map lifecycle and transaction delivery.
+
+### Repeated selection and reputation
+
+`two_recent_buckets_can_exclude_a_continuously_advertised_peer` sends the
+same valid gossip in 32 consecutive selection passes. Two distinct recent
+buckets fill both requests every time. With zero or one recent bucket the
+advertised peer gets a request every pass. Entries timestamped at zero
+remain recent at 600 seconds and expire one nanosecond later. This checks
+request selection only. In particular a recent request need not produce a
+new connection or even a new reservation.
+
+The proposed `explore` rule in [policy_model.py](discovery/policy_model.py)
+rotates the first request among available sources. Spare requests prefer
+unrepresented groups and then lower transient costs. In 384 histories a
+continuously represented source gets a first request within three selections
+despite two intermittent alternatives and high prior cost. Resetting the
+cursor can exclude it indefinitely. Independent control, opportunities
+inside a source bucket and admission after selection are separate premises.
+The policy is not enabled in Zebra.
+
+Run `python3 -B discovery/check_reputation.py` here. It compiles the
+[transaction relay](../../../zebra-state/src/new_network/tx_relay_state.rs)
+counter methods and compares 705,894 observations against elapsed-time
+histories. Misses affect request order and halve every 300 seconds.
+Strikes pause transaction requests for 1 to 64 seconds, doubling on
+repetition. The next strike after 600 quiet seconds starts again at one
+second. Relay code distinguishes oversize deliveries and state-independent
+invalid verdicts from unanswered requests. The projection supplies counter
+events directly and reconstructs the counters to simulate losing peer
+state. It does not check attribution, bridge verdicts or persistence.
+
+Discovery's recent failure field remains separate. The proposed durable
+record model retains an address label, group, source, last authenticated
+success and expiry. Moving an identity changes only the authenticated
+source observation. Restart and unverified updates cannot refresh it.
+Neither transaction relay penalties nor the volatile discovery tables
+implement that durable policy.
+
+### Sharing the two extra requests
+
+Run `cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios discovery_requests`
+from Zebra. Over ten six-second passes with one configured seed and two
+recent buckets, the current selector offers no gossip address. With four
+pending and outbound places, the simulated endpoint accepts only three
+distinct commands. With one recent bucket, the gossip peer is offered ten
+times but obtains no grant when only two places exist. A fourth place
+allows its handoff. No terminal events occur and the pump never sends.
+
+The policy checker compares 19,683 four-pass histories after sampling and
+live-key exclusion. With two eligible recent representatives and at least
+one alleged representative, recent priority gives both requests to recents,
+alternation shares one on every second contested pass, and an even split
+shares one on every contested pass. Other passes use available candidates
+without consuming an owed turn. These are table-level choices. None
+guarantees sampling a particular address, admission or authentic delivery.

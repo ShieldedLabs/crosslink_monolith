@@ -128,4 +128,43 @@ example : ¬ Feasible ⟨2, 3, 0, 1, 1, 1, 0, 0⟩ 1 ∧
           ¬ Feasible ⟨1, 4, 0, 1, 1, 1, 0, 0⟩ 1 := by
   simp [Feasible, pendingFloor, outboundFloor]
 
+
+-- Maximum simultaneous grant count after reclaimable loans are released.
+-- Infeasible retained floors must be checked separately from saturating subtraction.
+def room (s : Snapshot) : Nat :=
+  min (s.pendingLimit - pendingFloor s) (s.outboundLimit - outboundFloor s)
+
+-- Exactly when a capacity and number of batches exist for Rotation.deadline's
+-- arithmetic premises. This does not supply release latency or grant service.
+theorem provisioning (s : Snapshot) (keys period dispatch budget : Nat)
+    (positive : 0 < period) :
+    (∃ c b, Feasible s c ∧ keys ≤ b * c ∧ b * period + dispatch ≤ budget) ↔
+    Feasible s 0 ∧ dispatch ≤ budget ∧
+      keys ≤ ((budget - dispatch) / period) * room s := by
+  constructor
+  · rintro ⟨c, b, feasible, cover, fits⟩
+    have cap : c ≤ room s := by
+      unfold Feasible at feasible
+      unfold room
+      omega
+    have batches : b ≤ (budget - dispatch) / period :=
+      (Nat.le_div_iff_mul_le positive).2 (by omega)
+    refine ⟨?_, by omega, Nat.le_trans cover (Nat.mul_le_mul batches cap)⟩
+    unfold Feasible at *
+    omega
+  · rintro ⟨base, fits, cover⟩
+    refine ⟨room s, (budget - dispatch) / period, ?_, cover, ?_⟩
+    · unfold Feasible at *
+      unfold room
+      omega
+    · have := Nat.div_mul_le_self (budget - dispatch) period
+      omega
+
+-- Two protected live seats, one outstanding ordinary request, and a pending
+-- finalizer. Each extra seed needs one place in both dimensions.
+example : room ⟨4, 5, 1, 1, 1, 1, 0, 0⟩ = 2 := by decide
+example : room ⟨3, 5, 1, 1, 1, 1, 0, 0⟩ = 1 := by decide
+example : room ⟨4, 4, 1, 1, 1, 1, 0, 0⟩ = 1 := by decide
+example : ((90 - 30) / 60) * 2 = 2 ∧ ((90 - 31) / 60) * 2 = 0 := by decide
+
 end Capacity

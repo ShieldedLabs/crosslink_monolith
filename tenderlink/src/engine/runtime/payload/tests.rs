@@ -943,3 +943,36 @@ fn payload_mode_parses_each_mode_and_refuses_a_leaf_size_out_of_range() {
         assert!(format!("merkle:{leaf_bytes}").parse::<PayloadMode>().is_err());
     }
 }
+
+#[test]
+fn retained_status_waits_for_one_cached_completion_then_gets_its_turn() {
+    for budget in [1, 2] {
+        let mut node = Node::new();
+        node.config.max_receive_per_tick = budget;
+        let payload = body(1);
+        assert!(node.inject(1, node.outline(&payload), 0));
+        let (_, proposal) = at_round(node.engine.c(), &payload, 0, false, node.config.limits());
+        assert!(node.inject(1, proposal, 1));
+        assert_eq!(node.network.payload.pending.len(), 1);
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 1,
+            request: None,
+            snapshot: node.engine.status().unwrap(),
+        })
+        .unwrap();
+        assert_eq!(node.network.peers[0].last_sequence, None);
+        assert_eq!(node.inject(0, status, 2), budget == 2);
+        assert_eq!(node.network.rx_usage[0].messages, usize::from(budget == 1));
+        assert!(node.network.payload.pending.is_empty());
+        if budget == 1 {
+            assert_eq!(node.network.peers[0].last_sequence, None);
+            node.network.receive(
+                &mut node.engine, &node.config, &mut node.events,
+                node.config.initial_roster[0].pub_key, 3,
+            ).unwrap();
+        }
+        assert_eq!(node.network.peers[0].last_sequence, Some(1));
+        assert_eq!(node.network.rx_usage[0].messages, 0);
+        assert_eq!(node.config.metrics.as_ref().unwrap().snapshot().payload.body_cache_hits, 1);
+    }
+}

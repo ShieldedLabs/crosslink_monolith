@@ -39,7 +39,10 @@ TLC checks a finite example policy. Packet replay compares NET-S001 with an incr
 clock on observed traces. There is no general proof about the Rust implementation."""
 limitation = """
 STP is opaque. A command accepted by STP is not evidence of a fresh packet.
-The loopback check uses receive times as approximations of send times."""
+The loopback check uses receive times as approximations of send times.
+For simultaneous silent reservations the shared hub can exceed 90 seconds
+between local handoffs even when every command is accepted immediately.
+The conditional provisioning calculation and bounded schedules are under NET-R002."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
@@ -4535,11 +4538,16 @@ test uses default budgets; the direct transport test uses a scaled inbox. The ea
 STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
-deadlines, overload recovery and general service bounds remain open."""
+deadlines, overload recovery and general service bounds remain open.
+Lean bounds successful busy receive calls until a retained FIFO pop under
+stable peer rotation and one deferred entry at most per pop. Admission,
+continued service and verified completion remain separate premises."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Retained receive bound" = "formal/consensus/admission/Rotation.lean"
+"Cached completion checks" = "tenderlink/src/engine/runtime/payload/tests.rs"
 "Transport inbox" = "formal/consensus/admission/inbox.rs"
 "Runtime carry" = "formal/consensus/admission/receive_room.rs"
 "Status eligibility" = "formal/consensus/admission/status_admission.rs"
@@ -4594,9 +4602,13 @@ Public-prefix slot decisions have a bounded differential check against Tenderlin
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
 comparison covers two keys with both consumers. Grant timing and fresh packet dispatch
-remain assumptions. Seed capacity reservations, class floors and independent discovery
-recovery remain policy models.
+remain assumptions. Opt-in one-place recovery preserves a configured ordinary floor
+during live recall. General class service, multi-place capacity and independent discovery
+recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
+The deterministic discovery bound additionally needs per-window attempt caps for
+controlled sources and groups, and a bound on other ineligible opportunities.
+Live slot counts do not give these limits.
 No fixed deadline follows from eventual independent supply alone.
 Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
@@ -4608,6 +4620,14 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
+"Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
+"Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
+"Proposed Guided ZIP contract" = "formal/consensus/spec/Repair.tla"
+"Repair window model" = "formal/consensus/catchup/RepairWindow.tla"
+"Repair window checks" = "formal/consensus/catchup/check_repair.py"
+"Guided core comparison" = "tenderlink/src/engine/tests/guided_repair.rs"
+"Guided repair checks" = "tenderlink/src/engine/runtime/catchup.rs"
 "Joint capacity and recall proof" = "formal/consensus/admission/Capacity.lean"
 "Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
@@ -4618,6 +4638,10 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Slot comparisons" = "tenderlink/src/transport/eclipse_tests.rs"
 "Class floors during recall" = "formal/consensus/admission/SeedRecallService.tla"
 "Discovery selection relation" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/selection.rs"
+"Transaction relay counter comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/check_reputation.py"
+"Transaction relay history oracle" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/reputation.rs"
+"Reported tip gate" = "zebra-crosslink/zebra-state/src/new_network/relay_tip.rs"
+"Reported tip comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/relay_tip.rs"
 "Record policy" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/policy_model.py"
 "Discovery and recovery" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/check_policy.py"
 "Guided delivery service premise" = "tenderlink/PROOF.md"

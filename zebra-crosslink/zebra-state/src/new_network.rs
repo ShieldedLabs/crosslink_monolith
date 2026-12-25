@@ -44,6 +44,7 @@ pub mod bft_sync;
 #[cfg(test)]
 mod kat_tests;
 pub mod tx_relay;
+mod relay_tip;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub use tx_relay_state::STRIKE_BACKOFF_MIN as TX_RELAY_STRIKE_BACKOFF_MIN;
@@ -76,8 +77,6 @@ const PACKET_TYPE_TX_REQ:            u8 = 0x09;
 const PACKET_TYPE_TX:                u8 = 0x0A;
 const PACKET_TYPE_MEMPOOL_REQ:       u8 = 0x0B;
 
-/// Transaction relay runs while our tip is within this many blocks of the best a peer reports.
-const TX_RELAY_NEAR_TIP: u32 = 2;
 /// Control-channel bytes a transaction status leaves free for PoW's status and requests.
 const TX_STATUS_CONTROL_HEADROOM: u64 = 32 << 10;
 
@@ -2492,6 +2491,7 @@ pub fn sync(
     }
 
     shared_transport.set_configured_seed_order(initial_peer_addresses.iter().map(|address| address.connection_key()));
+    shared_transport.set_seed_recovery_floor(config.network_seed_recovery_min_ordinary);
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());
@@ -3499,18 +3499,13 @@ pub fn sync(
             // of peers that have sent a status: a minority claiming a higher tip cannot turn
             // relay off.
             let our_tip = read_state.best_tip().map_or(0, |(height, _)| height.0);
-            let reported = |peer: &&Peer| peer.their_tree.tip_height > 0;
-            let any_selected = peers.values().filter(reported).any(|peer| peer.origin == PeerOrigin::Selected);
-            let mut peer_tips: Vec<u32> = peers
-                .values()
-                .filter(reported)
-                .filter(|peer| !any_selected || peer.origin == PeerOrigin::Selected)
-                .map(|peer| peer.their_tree.tip_height)
-                .collect();
-            let middle = peer_tips.len().saturating_sub(1) / 2;
-            let peer_tip = if peer_tips.is_empty() { 0 } else { *peer_tips.select_nth_unstable(middle).1 };
             let was_active = tx_relay_active;
-            tx_relay_active = !catching_up && our_tip.saturating_add(TX_RELAY_NEAR_TIP) >= peer_tip;
+            let (peer_tip, active) = relay_tip::evaluate(
+                peers.values().map(|p| (p.origin == PeerOrigin::Selected, p.their_tree.tip_height)),
+                our_tip,
+                catching_up,
+            );
+            tx_relay_active = active;
             if tx_relay_active != was_active {
                 tracing::debug!(name: "tx_relay.active", target: "tx_relay", active = tx_relay_active, catching_up, our_tip, peer_tip);
             }
