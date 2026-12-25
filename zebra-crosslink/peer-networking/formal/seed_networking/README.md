@@ -337,6 +337,12 @@ the seed was in the snapshot. The second reports whether that call appended it t
 The recorder checks the full configured address. Peer selection uses the shorter STP
 connection key. A collision could therefore surface as a mismatch.
 
+`traced_seed_matches_its_own_first_wire_hello` captures the second configured seed
+while two loopback sockets observe actual UDP. A BFT request reaches the first seed
+without creating rows in the selected capture. A separate Base request reaches the
+second seed and produces the expected selection, request, queue and handoff rows.
+The isolated request window establishes endpoint attribution in this fixture.
+
 In this synthetic example, the first selection after the loss still uses the previous
 snapshot. The next selection sees the loss and requests a dial.
 

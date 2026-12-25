@@ -1336,6 +1336,7 @@ def run_writer_checks(directory, run, out, rows, paired=False):
 SEED_LOOPBACK_TESTS = (
     "silent_seed_receives_fresh_handshakes_within_deadline",
     "production_observers_follow_seed_selection_and_shared_transport",
+    "traced_seed_matches_its_own_first_wire_hello",
     "single_place_reaches_second_seed_after_silent_first",
     "joint_dials_reach_second_seed_while_first_is_still_pending",
     "four_protected_places_rotate_fifth_silent_seed_on_wire",

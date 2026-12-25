@@ -219,6 +219,83 @@ fn seed_selection_and_shared_transport(mode: CaptureMode) {
     );
 }
 
+/// Match the configured seed's trace to a first hello at its own socket.
+#[test]
+#[ignore = "needs IPv6 loopback"]
+fn traced_seed_matches_its_own_first_wire_hello() {
+    let (client, local) = node();
+    let silent_seed = || {
+        let sink = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        sink.connect((local.ip, local.port)).unwrap();
+        sink.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+        let address =
+            STPAddress::from(Ipv6Addr::LOCALHOST, sink.local_addr().unwrap().port(), &key);
+        (sink, address)
+    };
+    let (other_sink, other) = silent_seed();
+    let (traced_sink, traced) = silent_seed();
+    let mut manager = PeerManager::new(local.clone(), vec![other.clone(), traced.clone()], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected-seed.trace");
+    let capture = network_trace::Capture::open(&path, &traced).unwrap();
+    manager.set_seed_trace(capture.observer());
+    client.set_seed_trace(capture.observer());
+    let mut base = client.attach(Consumer::Base);
+    let mut bft = client.attach(Consumer::Bft);
+
+    // Send a control dial through a different consumer. Its real hello must
+    // reach the other socket and none of its events may enter this capture.
+    let mut packet = [0; 2048];
+    let magic = CRYPTO_MAGIC.to_le_bytes();
+    bft.service(NetworkThreadPush {
+        initiate_connections: vec![other.clone()],
+        ..Default::default()
+    })
+    .unwrap();
+    let size = other_sink
+        .recv(&mut packet)
+        .expect("other seed's first hello");
+    assert!(packet[..size].starts_with(&magic[..6]));
+    traced_sink.set_nonblocking(true).unwrap();
+    assert_eq!(
+        traced_sink.recv(&mut packet).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the other seed's request must not reach the traced socket"
+    );
+    traced_sink.set_nonblocking(false).unwrap();
+
+    let mut push = NetworkThreadPush::default();
+    manager.reconnect_seeds(&[], &mut push.initiate_connections);
+    assert_eq!(push.initiate_connections, [other, traced]);
+    // Submit only the second offer, so the wire observation has one possible
+    // cause in this window. There is no earlier attempt to the traced socket.
+    push.initiate_connections.remove(0);
+    base.service(push).unwrap();
+    let size = traced_sink
+        .recv(&mut packet)
+        .expect("traced seed's first hello");
+    assert!(packet[..size].starts_with(&magic[..6]));
+    drop(capture);
+
+    let text = std::fs::read_to_string(path).unwrap();
+    let events: Vec<_> = text
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "Start",
+            "Selection 0 1",
+            "BaseRequested",
+            "Queued",
+            "HandedOff",
+            "End"
+        ]
+    );
+}
+
 /// Observe a real first handshake, then a session and a decoded base HELLO
 /// from the second seed. No simulated endpoint or synthetic terminal events.
 #[test]
