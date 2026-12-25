@@ -225,7 +225,9 @@ tells her that round 1 has ended. P-064 checks that she never signs there again.
 An older backup can have a valid checksum and belong to the right key. The backup
 alone cannot tell Alice that a newer record once existed. P-026 assumes storage never
 rolls back an acknowledged write. Recovery from a stale backup remains an open policy
-question. Until resolved, the signing checks assume that no rollback occurs."""
+question. Until resolved, the signing checks assume that no rollback occurs.
+
+The rollback and safe recovery policy remains open. A valid checksum does not establish that the checkpoint is current."""
 example = """
 Round 2 write interrupted    Either complete record may survive
 Round 2 write confirmed      Round 1 must stay retired
@@ -632,7 +634,9 @@ that investigation; it is not a complete termination argument.
 
 Within a height the worker now rotates through own, current and pending work.
 A continuously ready role can be overtaken by at most two new admissions. A prior
-call may still be running. If a call never returns there is no time bound."""
+call may still be running. If a call never returns there is no time bound.
+
+Bound and measure the full path from receipt through queues, admission, validation and result polling. Check that fixed implementation cutoffs leave the required work enough time as round timeouts grow."""
 example = """
 Proposal arrives       100 ms
 Check takes          1,100 ms
@@ -686,7 +690,22 @@ restrictions, suspend dependent operations and verify the recovered commitment.
 The pending-effect observer now hashes the body in each tested durable image
 before non-nil precommit signing and rejects a missing or mismatched body.
 This checks a local boundary, not eventual body retrieval or serving.
-Discarding an undecided body across many rounds remains an open decision."""
+Discarding an undecided body across many rounds remains an open decision.
+
+Detailed requirements
+
+A reachable honest node that needs a certified proposal eventually obtains its exact body
+under the stated retention and delivery assumptions. Include live repair and historical
+retrieval. Before publishing a non-nil precommit, durably retain the exact body or a
+reference that can reconstruct it from local durable storage. Precommitters serve decided
+bodies until verified historical recovery covers them, with a minimum overlap and explicit
+availability assumptions. Any holder may supply a body, without endorsing it.
+
+Permit ordinary peers to retrieve decided bodies and reserve capacity for active consensus.
+For undecided bodies guarantee service opportunities to active finalizers and serve others
+on a best-effort basis. If the required body is missing or corrupt after restart, preserve
+signing restrictions and locks, suspend operations that depend on it, recover from peers
+and verify its exact commitment before resuming."""
 
 [P-089]
 explanation = """
@@ -700,7 +719,20 @@ Downloading can continue within bounds while a gap remains, but only the verifie
 coherent prefix can advance. Unverified data cannot permit signing or finality.
 Keep retrying required unavailable evidence with capped exponential backoff,
 alternative sources and resource bounds. Report the gap and its duration.
-Whether to assemble a certificate from several peers' votes remains undecided."""
+Whether to assemble a certificate from several peers' votes remains undecided.
+
+Detailed requirements
+
+After loss, reachable holders continue to supply enough matching votes or certificates for
+the receiver to verify the required evidence. Receipt of a body alone is insufficient.
+Obtain the exact committed certificate wherever its identity is bound. Otherwise any
+sufficient valid certificate for the same decision can establish the required evidence.
+
+Allow bounded downloading beyond missing evidence, while advancing only a coherent verified
+prefix with the required evidence. Unverified data cannot authorize signing or finality.
+Retry required unavailable evidence indefinitely with capped exponential backoff, alternative
+sources and resource limits. Report missing evidence and stall duration. Distinguish
+unavailable evidence from invalid evidence."""
 
 [NET-S001]
 explanation = """
@@ -929,7 +961,29 @@ The bounded moving-tip model checks that a gap shrinks when each epoch supplies
 strictly more verified decisions than can arrive. Equal-rate and slower-service
 negative controls fail. The fixed-round pull model checks a different condition.
 Neither model shows that the production receiver guarantees that service rate,
-body and evidence availability, or a gapless live/historical handover."""
+body and evidence availability, or a gapless live/historical handover.
+
+Detailed requirements
+
+Given available data and fair service, reconstruct a coherent verified prefix through a
+fixed valid reachable target. State explicit throughput assumptions for convergence toward
+a moving tip.
+
+Resume voting when the safety prerequisites for that height and round hold: coherent
+verified decision history, the correct roster and stakes, restored private signing history
+and locks, required bodies and evidence, and no applicable halt. Evaluate those conditions
+independently of the general synchronization flag.
+
+Live processing and replay of the same ordered inputs from equivalent initial conditions
+must produce equivalent consensus-relevant state. Preserve private signing restrictions
+separately. Verify imports by default and require an explicit --trusted flag to skip those
+checks. A later mode change cannot retroactively upgrade the trust of imported data.
+
+After interruption retain the verified prefix and mark the import incomplete. Resume
+only after checking exact PoW and BFT continuity. Handle divergence through separate
+recovery or synchronization. Use bounded parallel downloads, diverse sources and failover,
+with ordered verification before committing. Overlap live and historical synchronization
+within bounds, deduplicate their inputs and explicitly request missing ranges."""
 python = '''
 # An abstract epoch, not a measured node guarantee.
 tip += arrivals                 # arrivals <= A
@@ -1040,7 +1094,48 @@ Under overload the node progressively reduces service and stops affected work
 if needed to preserve safety. When capacity returns, a margin before resuming
 helps avoid rapidly stopping again. Before resuming consensus-critical work,
 check the relevant durable signing history, locks, consensus state and finality
-state. A permanent protocol stop still applies even if load has returned to normal."""
+state. A permanent protocol stop still applies even if load has returned to normal.
+
+Detailed requirements
+
+Within the declared load and connectivity assumptions, a single busy or silent source
+cannot monopolize scheduling or prevent service to a reachable source. Check response
+expiry and failover separately from memory limits.
+
+Bound bandwidth, memory and computational work per connection, per authenticated
+identity across reconnects and globally. Keep cross-session accounting bounded and
+expiring. Give unauthenticated traffic separate global and IP prefix budgets, preserving
+service for established sessions and opportunities for legitimate new peers.
+
+Coalesce status updates per peer, discard exact duplicates and expire obsolete requests.
+Allow distinct relevant votes, budget bodies separately and preserve opportunities to
+obtain recovery evidence. Queue rules must preserve safety and conditional recoverability.
+Guarantee minimum service per class. Lend spare capacity when it can be returned within
+a bound and reserve capacity explicitly for resources that cannot be reclaimed in time.
+Reserve before expensive operations at every stage, including enqueuing and temporary
+allocation. Release resources on actual completion or cleanup.
+
+Set operation-specific deadlines, bound concurrency and define how late results are
+handled. Charge for work through its actual lifetime, including after a caller times out,
+cancels or disconnects and during error cleanup. Keep voting deadlines independent of
+validation. Distinguish valid, invalid and undetermined. Incomplete verification cannot
+authorize acceptance or a misconduct penalty. Bound retries and recovery work.
+
+State the minimum provisioning assumptions for eventual service of continuously required,
+protocol-valid work. Check whether the largest permitted operation can be processed at all
+separately from whether consensus deadlines can be met under the specified load.
+
+The ZIP must state the resource and progress guarantees. Implementations choose the
+budgets, while limits that determine consensus validity are standardized. Reject
+configurations that cannot satisfy the structural requirements. Warn when a feasible
+configuration risks failing to meet performance targets. Report aggregate resource and
+overload diagnostics by default. Restrict per-peer diagnostics to opt-in access.
+
+Reduce service progressively under overload. Halt the affected operations, or the node if
+necessary, when safety cannot be preserved. Automatically recover from transient overload
+with enough headroom to avoid repeated stop and resume cycles. Before resuming
+consensus-critical work, verify the applicable durable signing history, locks, consensus
+state and finality state. Recovery must honor permanent protocol stops."""
 
 [NET-R002]
 explanation = """
@@ -1149,7 +1244,46 @@ depends on both the best PoW tip and the prospective BFT height: a slashfork can
 change eligibility without changing that PoW tip. A real-state host regression
 reproduced stale protection when the cache ignored BFT height. The corrected key
 tracks both inputs. This checks the published roster, not transport eviction or
-an end-to-end liveness guarantee."""
+an end-to-end liveness guarantee.
+
+Detailed requirements
+
+Bootstrap from a reachable honest configured seed. During normal operation keep discovering
+peers at a minimum frequency, increasing effort as connectivity or diversity deteriorates.
+After a loss of connectivity, assume an independent discovery source eventually supplies a
+reachable honest peer. Under that assumption, peer admission and scheduling must give that
+peer an opportunity to connect and provide useful data.
+
+Reserve configurable pending and outbound capacity for multiple distinct configured seeds,
+and rotate fairly among them. Track discovery provenance and prefer diversity across
+authenticated keys, IP prefixes and sources. Keys and prefixes do not establish independent
+control. Allow temporary exceptions under limited connectivity and keep seeking diverse
+replacements. Preserve useful links subject to bounded recall of borrowed capacity, including from
+responsive ordinary peers for seeds or diversity, while maintaining class minimums.
+
+Give ordinary peers and authenticated finalizers separate policies and minimum budgets
+under global limits. Persist bounded, diverse peer identities, addresses and last successes.
+Reauthenticate on reconnect, expire stale records, refresh them and retain seed discovery.
+Transient sessions do not survive restart. Report connectivity, diversity, seed reachability
+and freshness alongside sync status. Low diversity alone must not suspend the node.
+
+Evaluate inbound and outbound diversity separately. Count a locally selected, authenticated
+identity toward independent selection even when the remote peer connects first. Set absolute
+and proportional targets subject to capacity and peer availability. Give each available
+discovery mechanism minimum selection opportunities, then distribute spare opportunities
+adaptively. Prefer reliable peers, decay reputation and preserve exploration for new peers
+and previously unreliable peers.
+
+Distinguish availability failures from objectively established misconduct. Attribute
+responsibility to a relay or author only for what that party was required and able to
+check. Persist bounded, expiring, evidence-backed penalties by authenticated identity
+and reset transient availability penalties after restart. These are peer-management
+decisions separate from slashing.
+
+On suspected isolation, increase discovery and dialing incrementally within bounds and
+use cooldowns. Preserve useful links, consensus checks and finality. Seek sustained
+connectivity and corroborated chain progress. Track connectivity recovery separately
+from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
 
 [P-092]
 explanation = """
@@ -1157,7 +1291,9 @@ Start after a miner includes the transaction in a specific block. Assume that ex
 block stays on best. F1 places fin on best, and FC-L001 eventually moves fin beyond
 the block's height, so the block belongs to the finalized prefix. This is a named
 derived theorem awaiting verification. PoW inclusion and conditional latency bounds
-remain separate obligations."""
+remain separate obligations.
+
+State PoW transaction inclusion and any latency bounds as separate conditional properties."""
 
 [P-093]
 next = "P-094"
@@ -1292,7 +1428,9 @@ checks its lock and decision rows. Published probe signature digests and phases
 match the actual wire sends. Dropping one decision, signed-vote or publication
 probe causes a failure. The same script produces identical outputs when the
 trace files cannot open. Midstream write failure and all production paths
-remain unchecked."""
+remain unchecked.
+
+Detect missing events and trace boundaries, and reject incomplete evidence. Measure tracing overhead separately and require collective scenario coverage to avoid vacuous success. Evidence becomes stale after relevant changes to specifications, assumptions, code, probes, tests, the checker or dependencies."""
 
 [P-115]
 next = "P-116"
@@ -1319,7 +1457,9 @@ explanation = """
 The wallet needs the queried item, its containing block if any, status, depth,
 the selected tip and the local finality marker. The ZIP leaves API design to
 the implementation. A unified Zebra RPC is preferred. Today a caller may
-need a separate header lookup for depth."""
+need a separate header lookup for depth.
+
+The implementation chooses the API shape."""
 
 [P-118]
 next = "P-119"
@@ -1363,3 +1503,7 @@ the current hot key naming that branch's preceding conversion. The replay recons
 predecessors independently from accepted transactions, including earlier transactions
 in the same block. Signature validity comes from the production verifier; the model
 checks the surrounding authorization and balance conditions."""
+
+[FC-S008]
+explanation = """
+The snapshot is the parent of the first PoW header carried by the newest decided TFC. Its hash stays the same if the block is off the best chain or the node discards its branch and reloads the TFC for historical reference."""

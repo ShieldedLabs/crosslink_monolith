@@ -2,21 +2,32 @@
 # relative to the property directory. Rule dependencies point to other ZIP rules.
 [assumption]
 ValidBatch = """
-Consecutive best-tip extensions use fixed sigma while BFT remains active. Extension and
-Linearity keep citations nondecreasing. Null pointers may occur only at the start."""
-LinearDecisions = "Decided TFCs agree and their snapshots form a single ancestry path. The genesis snapshot is the roster block for chain activation."
-BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or redelegating."
-KnownConflict = "Each confirmed conflict has an observed PoW path. The database preserves a successfully written stop record."
-ValidPaths = "Valid PoW paths start at a common root. Parents precede children."
-ValidCitation = "The selected tip’s cited snapshot, when present, lies on that chain."
-ValidIncumbent = "The incumbent contains the previous fin when defined."
-CompletedUpdate = "Each observation is one completed update of one node, without an intervening crash."
-Initialized = "Local finality is already initialized."
-EligibleArrival = "Each admission presents one eligible chain. Work comparisons preserve exact sums and ties."
-IncumbentOnTie = "The model and trace adapter retain the incumbent on equal work."
-ChainActivation = "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit."
-AtomicMarker = "A single writer replaces one whole marker atomically. A failed write leaves the old row."
-DurableSync = "A successful synchronous write survives machine failure."
+A batch extends the same best PoW chain with fixed σ while BFT remains active. Citations may
+repeat or advance under Extension and Linearity, and null pointers may appear only before the
+first citation."""
+LinearDecisions = """
+Decided TFCs agree, and their snapshots lie on one PoW path. For chain-derived activation, the
+genesis snapshot is the roster block."""
+BondHistory = "The capture starts at genesis and includes bond creation but no withdrawals or redelegation."
+KnownConflict = """
+An observed PoW path establishes each confirmed conflict. The database preserves any stop record
+it successfully writes."""
+ValidPaths = "All PoW paths are valid and start at the same root, with each parent preceding its children."
+ValidCitation = "If the best PoW tip cites a snapshot, that snapshot lies on the best PoW chain."
+ValidIncumbent = "The incumbent chain contains the previously finalized block, if one exists."
+CompletedUpdate = "Each observation covers one node update that completes without a crash."
+Initialized = "The node has already initialized local finality."
+EligibleArrival = """
+Each admission presents one eligible chain, and the work comparison uses exact cumulative work,
+including ties."""
+IncumbentOnTie = "The model and trace adapter keep the incumbent chain when cumulative work is equal."
+ChainActivation = """
+BFT activates from the PoW chain at height h₂, more than the reorganization limit above roster
+height h₁."""
+AtomicMarker = """
+A single writer replaces the entire local finality marker atomically. A failed write leaves the
+previous marker intact."""
+DurableSync = "A write that reports successful completion of its sync must survive machine failure."
 
 [[property]]
 id = "NET-S001"
@@ -26,10 +37,10 @@ category = "Safety"
 origin = "Engineering requirement"
 directory = "zebra-crosslink/peer-networking/formal/seed_networking"
 requirement = """
-After detecting a disconnection, the node must send the first packet of a fresh handshake
-within 90 seconds. Each such packet starts a new 90-second deadline for the next attempt.
-Queueing a dial or retransmitting a packet does not reset the deadline. The obligation
-ends when an authenticated connection is established in either direction."""
+After detecting a configured seed’s disconnection, the node must send the first packet of a
+fresh handshake within 90 seconds and repeat within 90 seconds of each such packet until it
+establishes an authenticated connection in either direction. Queueing a dial or retransmitting a
+packet does not reset the deadline."""
 assumptions = [
     "The node keeps running with a stable configured seed identity and address.",
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
@@ -257,9 +268,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule F1. A node must hold best and fin with fin⪯best at all times. In other
-words, whenever a node has a locally finalized block, that block must be either
-the tip of its best PoW chain or an ancestor of that tip."""
+Rule F1. The node’s best PoW chain must always contain its locally finalized block, if one
+exists."""
 assumptions = ["The fork model starts at anchor G with best and fin set to G."]
 proof = """
 TLC explores all parent-first arrival orders of one fixed tree under two reorganization limits.
@@ -348,8 +358,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule F2. Determine the best chain exclusively by applying Zcash fork choice to eligible
-chains that contain the locally finalized block, if defined."""
+Rule F2. The node must use Zcash fork choice to select its best PoW chain from eligible chains
+that meet the Zcash reorganization limit and contain its locally finalized block, if one exists."""
 assumptions = []
 proof = """
 TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
@@ -452,9 +462,10 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L1. Unless B4 applies, when the best tip changes, take the common ancestor of its cited
-snapshot and the block sigma steps behind the new tip. Set fin to that candidate if it descends
-from or equals fin. Otherwise keep fin, including when the tip stays put or has no pointer."""
+Rule L1. If the node can follow BFT and its best PoW tip changes to one that cites a TFC, it
+must compute the lowest common ancestor of the cited snapshot and the block σ steps behind the
+new tip. It must set local finality to that ancestor if it equals or descends from the locally
+finalized block. In all other cases, it must leave local finality unchanged."""
 assumptions = ["The fork-choice model and ForkChoice traces assume active BFT. BftFinality traces carry the conflict evidence."]
 proof = """
 TLC checks exact updates on the bounded tree under two reorganization limits. A frozen
@@ -542,8 +553,8 @@ category = "Durability"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L2. Durably store the exact finalized block before reporting it. Recover the last
-committed height and hash on restart, even if the node stopped before reporting them."""
+Rule L2. The node must durably store each new locally finalized block’s height and hash before
+reporting it. On restart, it must recover the last stored pair, even if it never reported it."""
 assumptions = ["One complete trace follows the same database across processes. The first read is the baseline."]
 proof = """
 TLC checks two advances with crashes at every modeled boundary. Five faulty policies must
@@ -627,9 +638,9 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L3. Before activation, fin is unset and L1 does not run. When the best chain first
-reaches height h2, set fin to its exact ancestor at height h1. Keep that marker until
-the first L1 update, even if the block at h2 changes."""
+Rule L3. The node must leave local finality unset and skip L1 until its best PoW chain first
+reaches h₂. It must then set local finality to that chain’s block at h₁ and retain it until L1
+updates it."""
 assumptions = ["Replay begins at genesis and stops before a selected tip cites a TFC."]
 proof = """
 TLC explores two possible roster blocks, a replacement at h2 and an extension. Four faulty
@@ -720,8 +731,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Derived from F2 and L1. Learning a BFT decision alone must leave both the selected PoW tip
-and local fin unchanged. The BFT-final snapshot can be on a different branch."""
+The node must leave its best PoW tip and local finality unchanged when it learns a BFT decision
+without a new PoW block admission."""
 assumptions = [
     "The eligible PoW chains and other fork-choice inputs stay fixed during the decision.",
     "A certificate that unlocks a waiting PoW block can lead to a separate admission under F2.",
@@ -828,9 +839,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule B1. The BFT-final snapshot must be the exact PoW block named by the newest decided TFC
-the node holds, even if the block is off the best chain or the node has discarded its branch
-and reloaded the TFC for historical reference."""
+Rule B1. The node must report exactly the PoW block identified by its newest decided TFC as its
+BFT-final snapshot."""
 assumptions = [
     "The newest TFC in the applied chain is decided and its carried headers are valid.",
 ]
@@ -919,8 +929,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule B2. Once the node holds a decided TFC, its local fin, if defined, must be the snapshot
-of the newest held TFC or an ancestor of that snapshot."""
+Rule B2. If the node holds a decided TFC and has a locally finalized block, that block must be
+the BFT-final snapshot or one of its ancestors."""
 assumptions = []
 proof = """
 At activation the roster block is the genesis snapshot. Each later snapshot extends the
@@ -992,8 +1002,9 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule B3. Until B4 applies, sync the chain leading to the BFT-final snapshot and keep its
-bonds, even when another PoW branch is best."""
+Rule B3. While the node can follow the BFT chain, it must sync the chain through the BFT-final
+snapshot and retain that chain’s bonds, even if another PoW chain is best. It must seek missing
+blocks needed to process a decided TFC."""
 assumptions = []
 proof = """
 Derive whether BFT can continue from the paths and prior stop record. While it can,
@@ -1068,8 +1079,10 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule B4. When following the decision would exceed the reorganization limit, stop BFT,
-stop signing and handing off BFT messages, freeze local fin and continue PoW. The stop persists across restarts of this database."""
+Rule B4. Once the node establishes that reaching a block required by a decided TFC would exceed
+the Zcash reorganization limit, it must stop participating in BFT, including signing and sending
+BFT messages. It must continue validating and extending its PoW chain with local finality fixed.
+It must keep BFT stopped across restarts of the same database."""
 assumptions = []
 proof = """
 Compare the paths at the last irreplaceable block. At the exact limit a switch is possible.
@@ -1175,10 +1188,10 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule R1. If the node’s best PoW chain does not contain the snapshot of the latest
-decided TFC, the node must not propose a new TFC using a snapshot from that chain.
-The snapshot cited by the best tip, the local finality candidate and fin must each,
-if defined, be either the fork point or one of its ancestors."""
+Rule R1. If the node’s best PoW chain excludes its BFT-final snapshot, the node must not propose
+a successor TFC using a snapshot from that chain. The best tip’s cited snapshot, its local
+finality candidate, and the locally finalized block must each lie on the common prefix of the
+best PoW chain and the chain ending at the BFT-final snapshot, if defined."""
 assumptions = []
 proof = """
 F1 and B2 put fin on both paths. A valid citation on best can only name an earlier
@@ -1254,8 +1267,9 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L4. When consecutive blocks extend the same best chain, applying L1 only to the
-last block must produce the same fin as applying L1 to every block in order."""
+Rule L4. When consecutive blocks extend the same best PoW chain while BFT remains active, the
+node must obtain the same local finality by applying L1 to the last block alone as by applying
+it to each block in order."""
 assumptions = []
 proof = """
 Extension and Linearity prevent the cited snapshot from moving backward. The block
@@ -1330,9 +1344,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule C1. All TFCs cited along one proof-of-work chain must lie on one BFT path.
-Each block may repeat its parent’s citation or name a descendant. A null pointer
-may occur only before the first citation."""
+Rule C1. After the first TFC citation on a PoW chain, each block must cite its parent’s TFC or a
+descendant of it."""
 assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
 proof = """
 Extension orders each pair of adjacent citations by ancestry. Transitivity puts
@@ -1406,9 +1419,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule C4. The snapshots of successive TFCs on one BFT chain must follow one
-proof-of-work path. Each snapshot must strictly descend from its predecessor,
-except that the first child of the genesis TFC may repeat the genesis snapshot."""
+Rule C4. Each TFC’s snapshot must strictly descend from its parent TFC’s snapshot on the PoW
+chain, except that the first child of the genesis TFC may repeat the genesis snapshot."""
 assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
 proof = """
 Linearity constrains each parent and child. Transitivity keeps all snapshots on
@@ -1481,9 +1493,9 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule C3. If honest nodes agree on their sigma-confirmed proof-of-work prefixes,
-their local finality markers must be comparable at any two observation times,
-even if the nodes hold conflicting TFCs. One marker may be ahead of the other."""
+Rule C3. If honest nodes’ PoW chains satisfy Prefix Agreement at depth σ, any two blocks they
+mark locally finalized, at any two times, must be equal or one must be an ancestor of the other,
+even if the nodes hold conflicting TFCs."""
 assumptions = ["Both histories record honest node updates on one network with fixed sigma."]
 proof = """
 Start with a marker on a confirmed prefix. L1 advances only to a block on the
@@ -1555,9 +1567,10 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule C2. Two nodes must compute the same fin given the same previous fin and tip,
-selected chain, cited snapshot or null pointer, sigma and BFT participation status,
-even if the nodes hold different TFCs on a fork."""
+Rule C2. Two nodes must compute the same local finality, even if they hold different TFCs, when
+they start with the same local finality and previous PoW tip, select the same PoW chain, use the
+same cited snapshot or both see a null pointer, use the same σ, and agree on whether they can
+follow BFT."""
 assumptions = []
 proof = """
 Once B4 and citation resolution supply the inputs, L1 determines one result.
@@ -1628,8 +1641,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule S1. A node reports a block as final exactly when the block is an ancestor
-of its local fin or is fin itself."""
+Rule S1. The node must report a block as final if and only if it is the locally finalized block
+or one of its ancestors."""
 assumptions = []
 proof = """
 The finite model compares every query on two sibling branches, every marker position,
@@ -1704,10 +1717,9 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule S2. Consensus must use objective chain data. The previous TFC determines the
-snapshot for the next roster. Each PoW block pays rewards and validates staking
-actions on its own branch. A withdrawal uses the parent chain’s finality candidate.
-Changing the node’s local fin must never change any of these results."""
+Rule S2. The node must derive the next roster from the previous TFC and compute rewards and
+validate staking actions on each PoW block’s own branch, independently of local finality. It
+must use the parent chain’s finality candidate for withdrawals."""
 assumptions = [
     "The paired nodes use the same network parameters. A hash identifies the entire TFC or block and its ancestry.",
     "The captures start at genesis. Conversion signature validity uses the production cryptographic verifier; the checker independently reconstructs each branch’s preceding conversions.",
@@ -1831,8 +1843,8 @@ category = "Proposals"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 2. Only the designated proposer may propose. It must use its latest valid value and its
-certificate round when one exists. Otherwise it may propose a fresh block."""
+Only the designated proposer may propose. It must re-propose its latest valid value with that
+value’s certificate round if it has one, and may propose a fresh block otherwise."""
 assumptions = [
     "The host supplies a valid fresh block. The last valid value comes from Rule 7.",
 ]
@@ -1904,9 +1916,9 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 3. Prevote nil if the proposal is invalid, cannot yet be accepted or conflicts with a
-lock. Otherwise, prevote its value only when the host approves. If the host withholds
-approval, wait or prevote nil on timeout."""
+A finalizer must prevote nil on a fresh proposal that is invalid or conflicts with its lock. It
+may prevote the value only after the host confirms validity and approves the vote. While
+awaiting either answer, it must wait or prevote nil on timeout."""
 assumptions = [
     "The engine has admitted a fresh proposal from the designated proposer. An outstanding host check has no answer yet.",
 ]
@@ -1978,10 +1990,10 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 4. A re-proposed value needs a prevote certificate for its advertised earlier round.
-A different lock blocks a value vote if the lock is newer than that certificate.
-An invalid proposal gets a nil vote immediately. A valid proposal missing its
-certificate must wait or receive a nil vote on timeout."""
+A finalizer must prevote nil immediately on an invalid re-proposal. For a valid re-proposal, it
+must wait for a matching prevote certificate from the advertised earlier round or prevote nil on
+timeout. With that certificate, it must prevote nil if a newer lock conflicts and may prevote
+the value only with host approval."""
 assumptions = [
     "The header and votes passed signature checks for the current height. The host determines validity and voting eligibility separately.",
 ]
@@ -2054,9 +2066,10 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 7. A valid proposal with a prevote quorum and the host’s approval becomes the valid value.
-During the prevote step, also lock and precommit that value. During the precommit
-step, leave the lock and precommit unchanged."""
+The node must record a valid proposal’s value and round when it counts a matching prevote quorum
+and has no valid value or one from an earlier round, with host approval required for finalizers.
+In the prevote step, the node must also lock the value, and a finalizer must precommit it. In
+the precommit step, the node must leave its lock and precommit unchanged."""
 assumptions = [
     "Counted votes passed authentication for this height. An observer with no voting seat cannot sign.",
 ]
@@ -2132,8 +2145,8 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 8. A node in the prevote step may precommit nil on a quorum of nil prevotes or
-on expiry of the prevote timer. Preserve the lock and the valid value."""
+During the prevote step, a finalizer may precommit nil on a quorum of nil prevotes in the
+current round or when the prevote timer expires. It must preserve its lock and valid value."""
 assumptions = [
     "The timer records online time. Counted votes have been admitted for the active height.",
 ]
@@ -2205,9 +2218,9 @@ category = "Decisions"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Rule 12. Decide a non-nil value only with a valid proposal and a quorum of distinct
-precommits for that exact value and proposal round. The current round and local
-voting preference do not constrain a decision."""
+The node may decide a non-nil value only with a valid proposal and a quorum of distinct
+precommit signers for that exact value and proposal round. The node’s current round and local
+voting preference cannot veto the decision."""
 assumptions = [
     "The roster and signature domain are fixed for the height. Signature verification and the host’s TFC validity test are trusted.",
 ]
@@ -2282,10 +2295,10 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/voting"
 requirement = """
-Rule 11. For each ordinary frame, jump to the greatest later round supported by more
-than one third of the voting power at or above that round. Count each signer once and
-exclude the receiver. Use only valid round entry votes, prevotes and precommits from
-this frame at the active height. Stay in the current round if no later round qualifies."""
+The node must jump to the greatest later round for which valid round-entry votes, prevotes or
+precommits at that round or higher represent more than one third of total voting power. It must
+count only votes in the current ordinary frame at the active height, count each signer once, and
+exclude itself. If no later round qualifies, it must stay in its current round."""
 assumptions = [
     "The roster is fixed for the height. Power is positive and voter identities are distinct.",
     "Input votes have passed frame admission. Entry votes count only for jumping.",
@@ -2366,11 +2379,11 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/voting"
 requirement = """
-For each ordinary frame, count only prevotes and precommits for the resulting round.
-Keep the first vote per signer and phase. Never replace the receiver’s own signed vote.
-Replace another signer’s conflicting vote only if the same frame contains the replacement
-and a quorum for its value (including nil), phase and round. A quorum requires strictly
-more than two thirds of total voting power, counting each signer once."""
+The node must count only prevotes and precommits for the round it reaches after processing the
+ordinary frame’s round evidence, and keep the first vote per signer and phase. It must preserve
+its own signed vote and may replace another signer’s vote only when the same frame supplies the
+replacement and a quorum for its value, phase and round, including when the value is nil. A
+quorum requires more than two thirds of total voting power, counting each signer once."""
 assumptions = [
     "The roster is fixed for the height. Power is positive and voter identities are distinct.",
     "The frame has passed admission. The model starts with at most one vote per signer and phase.",
@@ -2466,8 +2479,8 @@ predicate = "VoteTableBound"
 category = "Resources"
 title = "Vote table bound"
 requirement = """
-At the current height and round, the active table may hold at most one prevote
-and one precommit per roster member, including votes for nil."""
+The node must retain at most one prevote and one precommit per roster member in its active vote
+table for the current height and round, including nil votes."""
 source = "tenderlink/src/engine.rs"
 
 [[property]]
@@ -2478,8 +2491,8 @@ category = "Liveness"
 origin = "Tenderlink"
 directory = "formal/consensus/catchup"
 requirement = """
-If an active finalizer is behind a peer at a fixed round, it eventually reaches at least
-that round, assuming fair service of complete evidence and continued online time."""
+An active finalizer that trails a peer at a fixed round must eventually reach at least that
+round, provided service of complete evidence is fair and online time continues to advance."""
 assumptions = [
     "Two correct, compatible endpoints stay online at one height with four equal seats. The source stays at round 2. No decision, restart or competing source intervenes.",
     "Time advances. An undelivered packet eventually frees the slot. Any recurring opportunity to learn status, deliver a request, offer evidence, deliver the reply or process it eventually succeeds.",
@@ -2556,9 +2569,9 @@ origin = "Tenderlink"
 directory = "formal/consensus/agreement"
 depends_on = ["TL3", "TL4", "TL7", "TL8", "TL12"]
 requirement = """
-At one BFT height, any two decision certificates name the same block, even across
-rounds. Every correct node decides only that block. After a decision certificate,
-a quorum of prevotes in the same or any higher round must support that block."""
+At a BFT height, correct nodes must agree on the block they decide, and all decision
+certificates must name that same block. Every non-nil prevote quorum at the decision
+certificate’s round or higher must support that block."""
 assumptions = [
     "All nodes use the same weighted roster at this height. Faulty signers control at most one third of the weight. Quorums require strictly more than two thirds.",
     "Authentication binds each signature to its seat, height, round, phase and value. A correct signer keeps its voting history.",
@@ -2686,9 +2699,8 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 0. After learning the previous height’s decision and its resulting roster, a node starts
-the next height with no lock or valid value. It has no pending decision or signing
-intent for the new height."""
+After learning the previous height’s decision and resulting roster, the node must start the next
+height with that roster and no lock, valid value, pending decision or signing intent."""
 assumptions = [
     "The host supplies the decision chain. S2 checks how the roster is derived from stake.",
 ]
@@ -2761,9 +2773,9 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 1. Start round zero or move to a later round in the propose step. When advancing rounds,
-preserve the lock, the valid value and its certificate, and any pending decision. Clear the
-proposal and vote table, start the propose timer and sign the entry vote if on the roster."""
+The node must enter round zero or advance to a later round in the propose step. It must retain
+its lock, valid value and certificate, and any pending decision. It must clear the proposal and
+vote table, start the propose timer, and sign the entry vote if it is on the roster."""
 assumptions = [
     "The node starts immediately at a new height. Configuration parameters are in online time units.",
 ]
@@ -2837,8 +2849,8 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 5. A quorum of any prevotes starts the prevote timer once in the propose step and
-once again in the prevote step if the node reaches it with a quorum."""
+The node must start the prevote timer once per step in both the propose and prevote steps
+whenever it counts a quorum of current-round prevotes, regardless of their values."""
 assumptions = [
     "Votes are from the active round. The two timer slots are independent.",
 ]
@@ -2911,7 +2923,8 @@ category = "Voting"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 6. While proposing, prevote nil if either the propose timer or the prevote timer expires."""
+A finalizer in the propose step must prevote nil when the propose timer or that step’s prevote
+timer expires."""
 assumptions = [
     "Check the state after processing a timeout and each prevote issued while proposing.",
 ]
@@ -2987,7 +3000,8 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 9. A quorum of any precommits starts the precommit timer once, in any active step."""
+In the propose, prevote or precommit step, the node must start the precommit timer once per
+round when it counts a quorum of current-round precommits, regardless of their values."""
 assumptions = [
     "A quorum can contain nil and value votes. It need not include a local vote.",
 ]
@@ -3062,8 +3076,9 @@ category = "Rounds"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 10. When the precommit timer expires and a quorum of precommits is counted, advance
-exactly one round. Retain that quorum as the round-skip certificate."""
+The node must advance exactly one round when the precommit timer has expired and it counts a
+quorum of precommits for the current round. It must retain that quorum as the round-skip
+certificate."""
 assumptions = [
     "The exit is by timeout. Rule 11 handles a later round supported by an incoming frame.",
 ]
@@ -3142,9 +3157,9 @@ title = "Sign once"
 origin = "Tenderlink"
 directory = "formal/consensus/signing"
 requirement = """
-For each height, round and vote type, an honest key may sign at most one choice, including
-nil. A retry after restart must preserve the choice and stay at a height and round that
-have not been durably retired."""
+A finalizer must sign at most one choice per height, round and vote type, including nil. After
+restart, it may retry only the same choice and only at a height and round that have not been
+durably retired."""
 assumptions = [
     "One signing authority controls the key. The roster stays fixed across the restart.",
     "Atomic replacement leaves the old or new image intact. Recovery reads the latest bytes without rollback.",
@@ -3258,7 +3273,7 @@ inspect = ["Engine#start", "Engine#init_inner", "Rust crash tests#retirement", "
 id = "P-059"
 category = "Durability"
 title = "Exclusive authority"
-requirement = "Only one active signing authority controls a validator key."
+requirement = "At most one active signing authority may control a finalizer key."
 source = "zebra-crosslink/zebra-state/src/new_network/signing_image.rs"
 
 [[property.obligations]]
@@ -3266,7 +3281,7 @@ id = "P-060"
 predicate = "WriteBeforeSigning"
 category = "Durability"
 title = "Write before signing"
-requirement = "Persist the exact vote choice before invoking the signer."
+requirement = "The engine must durably record the exact vote choice before invoking the signer."
 source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
@@ -3275,7 +3290,8 @@ predicate = "WriteBeforeSigning"
 category = "Durability"
 title = "Batch authorization"
 requirement = """
-When one engine operation signs several votes, P-060 applies separately to each vote."""
+When one operation signs several votes, the engine must durably record each exact choice before
+asking the signer to sign that vote."""
 source = "tenderlink/formal/unbounded_local_refinement.lean"
 
 [[property.obligations]]
@@ -3283,7 +3299,9 @@ id = "P-062"
 predicate = "PersistBeforePublication"
 category = "Durability"
 title = "Publication order"
-requirement = "Persist the matching intent and exact signed vote before sending or replaying it."
+requirement = """
+The engine must durably store the exact signed vote and its matching intent before sending or
+replaying the vote."""
 source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
@@ -3291,7 +3309,7 @@ id = "P-063"
 predicate = "RestoreChoices"
 category = "Durability"
 title = "Crash recovery"
-requirement = "Restore vote choices and locks before signing again."
+requirement = "After restart, the engine must restore its vote choices and locks before signing again."
 source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
@@ -3300,8 +3318,8 @@ predicate = "NoRetiredSigning"
 category = "Durability"
 title = "Retirement"
 requirement = """
-Once a later height or round is durable, the signer must never sign a fresh vote for an
-earlier one, even after restart."""
+Once the engine durably records a later height or round, the signer must never sign a fresh vote
+for an earlier one, even after restart."""
 source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
@@ -3309,8 +3327,8 @@ id = "P-065"
 category = "Durability"
 title = "Rollback protection"
 requirement = """
-Restoring an older backup must not restore retired signing rights. The rollback and
-safe recovery policy remains open even when the image has an intact checksum."""
+The node must never regain retired signing rights by restoring an older backup, even if the
+backup has an intact checksum."""
 source = "tenderlink/formal/durability2-audit.md"
 
 [[property]]
@@ -3320,8 +3338,9 @@ title = "Atomic checkpoint"
 origin = "Tenderlink"
 directory = "formal/consensus/checkpoint"
 requirement = """
-A crash during checkpoint replacement may leave the complete old or new image. Once
-replacement reports success, recovery must return the complete new image."""
+After a crash during checkpoint replacement, the node must recover either the complete old image
+or the complete new image. If replacement reported success before the crash, the node must
+recover the complete new image."""
 assumptions = [
     "One writer owns a fixed-size image. The supplied regions cover every changed byte.",
     "Creation is atomic, sync preserves completed writes and the store detects torn journals.",
@@ -3386,9 +3405,9 @@ title = "Image validation"
 origin = "Tenderlink"
 directory = "formal/consensus/image_validation"
 requirement = """
-Reject a checkpoint for another key or one that remains corrupt after journal recovery.
-Only the absence of both files may yield an empty store. This result cannot authorize
-signing with an existing key."""
+The node must reject a checkpoint for another key or one that remains corrupt after journal
+recovery. It may treat the store as empty only if both the checkpoint and journal are absent. An
+empty store cannot authorize signing with an existing key."""
 assumptions = [
     "The caller supplies the expected finalizer key and image size.",
     "A torn journal belongs to an unfinished replacement. Prior successful syncs survive and the old image remains intact.",
@@ -3450,8 +3469,8 @@ title = "Terminal errors"
 origin = "Tenderlink"
 directory = "formal/consensus/signing"
 requirement = """
-After a write error, the engine must stop signing and publishing, even if the write took
-effect. Only a new engine that reopens storage and recovers its contents may resume."""
+The engine must stop signing and publishing after a write error, even if the write took effect.
+Only a new engine that reopens storage and recovers its contents may resume."""
 assumptions = [
     "Each history belongs to one signing authority. Restore denotes a new engine reopening the backend.",
     "A failed replacement either leaves the old image intact or installs the complete new image.",
@@ -3513,10 +3532,10 @@ title = "Pool bound"
 origin = "Tenderlink"
 directory = "formal/consensus/retention"
 requirement = """
-A fresh allocation must use a free slot. An unpublished proposal reserves its body slot.
-Under the honest caller assumptions, all three allocation sites have room.
-If a synthetic state occupies all three slots, the allocator must fail without overwriting them.
-The three certificate references must always leave at least one of four regions free."""
+The engine must allocate only free slots and reserve the body slot of an unpublished proposal.
+Under the honest caller assumptions, each of the three body allocation sites must have a free
+slot, and a full body pool must reject allocation without overwriting any slot. The three
+certificate references must always leave at least one of four certificate regions free."""
 assumptions = [
     "The engine processes one operation at a time. Each trace comes from one serial run.",
     "Block IDs, header identities and certificate digests distinguish the contents they identify.",
@@ -3641,9 +3660,9 @@ predicate = "ReferenceIntegrity"
 category = "Resources"
 title = "Reference integrity"
 requirement = """
-Every slot must be empty, hold only a body, or hold a body and its matching signed header.
-Each live reference must name the exact proposal or certificate it was given. A certificate
-must match the block and round of the proposal it certifies."""
+Each proposal slot must be empty, contain only a body, or contain a body and its matching signed
+header. Each live reference must identify the exact proposal or certificate it was assigned.
+Each certificate must match the block and round of its proposal."""
 source = "tenderlink/formal/RETENTION.md"
 
 [[property]]
@@ -3653,9 +3672,9 @@ category = "Safety"
 origin = "Existing code"
 directory = "formal/consensus/citations"
 requirement = """
-A citation lookup must return the exact certificate bound to the requested block, including
-after a fork switch or restart. An unavailable citation must remain distinguishable from an
-explicit null. Compute candidates on the requested branch."""
+The node must return the exact certificate committed to by the requested block when available
+and distinguish unavailable citation data from a null pointer. It must compute the finality
+candidate on the branch ending at that block."""
 assumptions = [
     "The observed commitment identifies the full certificate. The block hash identifies the checked header.",
     "The command captures one node from genesis. The regtest parameters match those of the writer.",
@@ -3744,10 +3763,10 @@ category = "Safety"
 origin = "Crosslink issue #418"
 directory = "formal/consensus/citations"
 requirement = """
-Every PoW block commits to the history of certificates actually cited on
-its own branch. A repeated citation preserves the history. A BFT decision commits
-to the exact predecessor certificate carried by that TFC, including its signer set.
-The two histories are independent and use separate Merkle node domains."""
+Each PoW block must commit to the certificate history of its own branch, with an exact repeat
+leaving the history unchanged. Each decided TFC must commit to its BFT chain’s history through
+the exact predecessor certificate it carries, including that certificate’s signer set. The two
+histories must use distinct Merkle node domains."""
 assumptions = [
     "A non-null certificate passes the existing quorum and signature checks.",
     "The node fixtures start from the independently known standard regtest genesis with an empty PoW history.",
@@ -3822,9 +3841,10 @@ category = "Safety"
 origin = "Existing code"
 directory = "formal/consensus/history"
 requirement = """
-Replay the same TFCs and snapshots in order. Reconstruct their voting rosters before
-participating in BFT. A partial replay or a B4 stop must prevent signing and sending.
-A stopped node may retain historical decisions without their discarded snapshot state."""
+The node must replay the same TFCs and snapshots in order and reconstruct their voting rosters
+before participating in BFT. It must neither sign nor send BFT messages while replay is
+incomplete or a B4 stop is in effect. A stopped node may retain historical decisions without
+their discarded snapshot state."""
 assumptions = [
     "The target prefix was accepted and durable. Its identities and private signing records survive.",
     "The network configuration and historical stake inputs are the same on both runs.",
@@ -3894,14 +3914,14 @@ id = "P-002"
 category = "Safety"
 title = "Integrity"
 origin = "Codex proposal"
-requirement = "An honest node decides at most once per height."
+requirement = "An honest node must decide at most once per BFT height."
 
 [[candidate]]
 id = "P-003"
 category = "Safety"
 title = "External validity"
 origin = "Tenderlink"
-requirement = "Every decided block satisfies the application’s validity rules."
+requirement = "Every decided block must satisfy the application’s validity rules."
 source = "tenderlink/formal/VALIDITY.md"
 
 [[candidate]]
@@ -3909,14 +3929,14 @@ id = "P-005"
 category = "Safety"
 title = "Finality"
 origin = "Codex proposal"
-requirement = "Later decisions and restarts preserve every finalized block."
+requirement = "The node must preserve every finalized block through later decisions and restarts."
 
 [[candidate]]
 id = "P-006"
 category = "Safety"
 title = "Prefix agreement"
 origin = "Tenderlink"
-requirement = "Any two honest finalized chains agree up to the shorter height."
+requirement = "The shorter of any two finalized chains held by honest nodes must be a prefix of the longer."
 source = "tenderlink/formal/COMPOSITION.md"
 
 [[candidate]]
@@ -3924,14 +3944,16 @@ id = "P-007"
 category = "Safety"
 title = "Network independence"
 origin = "Codex proposal"
-requirement = "Loss, delay, reordering and duplication cannot break agreement."
+requirement = "Agreement must hold despite message loss, delay, reordering or duplication."
 
 [[candidate]]
 id = "P-008"
 category = "Fault model"
 title = "Key compromise"
 origin = "Tenderlink"
-requirement = "Keys ever compromised for a height hold under ⅓ of its weight."
+requirement = """
+At each BFT height, all keys compromised while evidence for that height can still be accepted
+must together hold less than one third of its voting power."""
 source = "tenderlink/formal/ADVERSARY_MODEL.md"
 
 [[candidate]]
@@ -3939,7 +3961,7 @@ id = "P-010"
 category = "Quorums"
 title = "Distinct signers"
 origin = "Tenderlink"
-requirement = "Each eligible signer contributes weight at most once per tally."
+requirement = "The node must count each eligible signer’s voting power at most once per tally."
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3947,7 +3969,7 @@ id = "P-011"
 category = "Quorums"
 title = "WA1 · Honest intersection"
 origin = "Tenderlink"
-requirement = "Any two quorums share at least one honest signer."
+requirement = "Any two quorums for the same BFT height must share at least one honest signer."
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3955,7 +3977,9 @@ id = "P-012"
 category = "Quorums"
 title = "WA2 · Honest weight"
 origin = "Tenderlink"
-requirement = "Honest signers in any quorum hold over ⅓ of total weight."
+requirement = """
+If faulty signers hold at most one third of total voting power, the honest signers in every
+quorum must hold more than one third."""
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3963,7 +3987,9 @@ id = "P-013"
 category = "Quorums"
 title = "WA3 · Honest witness member"
 origin = "Tenderlink"
-requirement = "Every witness contains at least one honest signer."
+requirement = """
+If faulty signers hold at most one third of total voting power, every witness must include an
+honest signer."""
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3971,7 +3997,9 @@ id = "P-014"
 category = "Quorums"
 title = "WA4 · Quorum availability"
 origin = "Tenderlink"
-requirement = "Honest signers together have enough weight for a quorum."
+requirement = """
+If faulty signers hold less than one third of total voting power, the honest signers together
+must form a quorum."""
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3979,7 +4007,7 @@ id = "P-015"
 category = "Quorums"
 title = "WA5 · Witness intersection"
 origin = "Tenderlink"
-requirement = "Every quorum shares a signer with every witness."
+requirement = "Every quorum must share at least one signer with every witness for the same BFT height."
 source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
@@ -3987,7 +4015,9 @@ id = "P-016"
 category = "Membership"
 title = "Roster validity"
 origin = "Tenderlink"
-requirement = "Validator keys are distinct and weights are positive."
+requirement = """
+Each voting roster must list each key at most once and assign positive voting power to every key
+it lists."""
 source = "tenderlink/formal/COMPOSITION.md"
 
 [[candidate]]
@@ -3995,7 +4025,9 @@ id = "P-017"
 category = "Membership"
 title = "Height context"
 origin = "Tenderlink"
-requirement = "Honest nodes agree on keys, weights and signing domain per height."
+requirement = """
+Honest nodes must use the same finalizer keys, voting power per key, and signing domain at each
+BFT height."""
 source = "tenderlink/formal/COMPOSITION.md"
 
 [[candidate]]
@@ -4003,7 +4035,7 @@ id = "P-018"
 category = "Membership"
 title = "Roster derivation"
 origin = "Tenderlink"
-requirement = "The authenticated prefix determines the next validator set."
+requirement = "The node must derive the next voting roster from the authenticated prefix."
 source = "tenderlink/formal/COMPOSITION.md"
 
 [[candidate]]
@@ -4011,7 +4043,7 @@ id = "P-019"
 category = "Membership"
 title = "Snapshot consistency"
 origin = "Tenderlink"
-requirement = "Stake and parent data come from the same chain state."
+requirement = "The node must use the same chain state for stake and parent data."
 source = "tenderlink/formal/HOST_AUDIT.md"
 
 [[candidate]]
@@ -4019,7 +4051,7 @@ id = "P-020"
 category = "Membership"
 title = "Missing roster"
 origin = "Tenderlink"
-requirement = "Unavailable membership data cannot authorize a new validator set."
+requirement = "The node must verify the required membership data before accepting a new voting roster."
 source = "tenderlink/formal/HOST_AUDIT.md"
 
 [[candidate]]
@@ -4027,14 +4059,14 @@ id = "P-021"
 category = "Membership"
 title = "Catch-up trust"
 origin = "Codex proposal"
-requirement = "Verify each roster change from a trusted starting point."
+requirement = "During catch-up, the node must verify every roster change from a trusted starting point."
 
 [[candidate]]
 id = "P-022"
 category = "Proposals"
 title = "Proposer eligibility"
 origin = "Tenderlink"
-requirement = "Only the designated proposer can supply a round’s proposal."
+requirement = "Only the designated proposer may supply the proposal for a round."
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4042,7 +4074,7 @@ id = "P-023"
 category = "Proposals"
 title = "Active proposal"
 origin = "Tenderlink"
-requirement = "At most one proposal is active for the current height and round."
+requirement = "The node may have at most one active proposal for its current height and round."
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4050,7 +4082,7 @@ id = "P-024"
 category = "Proposals"
 title = "Exact justification"
 origin = "Tenderlink"
-requirement = "A replacement header cannot inherit another header’s evidence."
+requirement = "The node must use only evidence that applies to the replacement proposal header."
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4058,7 +4090,9 @@ id = "P-032"
 category = "Voting"
 title = "Lock provenance"
 origin = "Tenderlink"
-requirement = "A historical prevote quorum backs each lock and each valid value."
+requirement = """
+The node must have a prevote quorum for the exact value and round of each lock or valid value it
+records."""
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4066,7 +4100,9 @@ id = "P-033"
 category = "Voting"
 title = "Round ordering"
 origin = "Tenderlink"
-requirement = "Lock round ≤ valid round ≤ current round when both roles exist."
+requirement = """
+When the node has both a lock and a valid value, the lock round must be at or before the valid
+round, which must be at or before the current round."""
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4074,7 +4110,9 @@ id = "P-040"
 category = "Decisions"
 title = "Late certificate"
 origin = "Tenderlink"
-requirement = "A certificate from an earlier round can still finalize its block."
+requirement = """
+The node may decide a block using a valid decision certificate from an earlier round at the
+current height."""
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4082,7 +4120,9 @@ id = "P-041"
 category = "Decisions"
 title = "Pending decision"
 origin = "Tenderlink"
-requirement = "Keep the certified ID while awaiting its body or verdict."
+requirement = """
+The node must retain the certified block ID while it awaits the block body or its validation
+verdict."""
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4090,7 +4130,7 @@ id = "P-042"
 category = "Decisions"
 title = "Local preference"
 origin = "Tenderlink"
-requirement = "A node can finalize a valid certified block it opposed."
+requirement = "The node may decide a valid certified block even if it previously opposed that block."
 source = "tenderlink/PROOF.md"
 
 [[candidate]]
@@ -4098,7 +4138,7 @@ id = "P-043"
 category = "Validation"
 title = "Sound acceptance"
 origin = "Tenderlink"
-requirement = "Every positive host verdict applies to the exact block checked."
+requirement = "The host must approve only the exact block it checked and found valid."
 source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
 
 [[candidate]]
@@ -4106,7 +4146,7 @@ id = "P-044"
 category = "Validation"
 title = "Retryable rejection"
 origin = "Tenderlink"
-requirement = "A negative verdict allows a later check of the same block."
+requirement = "The node may request another validity check for the same block after a negative verdict."
 source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
 
 [[candidate]]
@@ -4114,7 +4154,7 @@ id = "P-045"
 category = "Validation"
 title = "False negatives"
 origin = "Tenderlink"
-requirement = "Temporary rejection of valid blocks cannot break agreement."
+requirement = "Nodes must preserve agreement even when validity checks temporarily reject valid blocks."
 source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
 
 [[candidate]]
@@ -4122,7 +4162,7 @@ id = "P-046"
 category = "Evidence"
 title = "Authentic rows"
 origin = "Tenderlink"
-requirement = "Every retained vote corresponds to a signature on that exact vote."
+requirement = "The node must retain only votes backed by a valid signature on that exact vote."
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]
@@ -4130,7 +4170,9 @@ id = "P-047"
 category = "Evidence"
 title = "Frame admission"
 origin = "Tenderlink"
-requirement = "Check signatures, height, vote type and signer uniqueness."
+requirement = """
+Before admitting a vote group, the node must verify each signature, check the height and vote
+type, and reject duplicate signers within the group."""
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]
@@ -4138,7 +4180,9 @@ id = "P-051"
 category = "Evidence"
 title = "Pruning"
 origin = "Tenderlink"
-requirement = "Pruning votes preserves the provenance of retained certificates."
+requirement = """
+When pruning votes, the node must preserve the evidence that authenticates each retained
+certificate."""
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]
@@ -4146,7 +4190,9 @@ id = "P-053"
 category = "Rounds"
 title = "Entry evidence"
 origin = "Tenderlink"
-requirement = "Later rounds require a precommit quorum or a jump witness."
+requirement = """
+The node may enter a later round only with a precommit quorum or a jump witness that justifies
+entry into that round."""
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4154,7 +4200,7 @@ id = "P-057"
 category = "Rounds"
 title = "Timeout safety"
 origin = "Tenderlink"
-requirement = "A timeout cannot substitute for evidence needed to vote for a block."
+requirement = "A finalizer must have the evidence required to vote for a block even after a timeout."
 source = "tenderlink/formal/engine.qnt"
 
 [[candidate]]
@@ -4162,7 +4208,9 @@ id = "P-058"
 category = "Rounds"
 title = "Receive timeout"
 origin = "Tenderlink"
-requirement = "Recheck progress after processing received votes before advancing."
+requirement = """
+The node must process received votes and then recheck whether it can advance before moving to
+the next round."""
 source = "tenderlink/formal/RX_TIMEOUT.md"
 
 [[candidate]]
@@ -4171,9 +4219,9 @@ category = "Storage"
 title = "Checkpoint layout"
 origin = "Tenderlink"
 requirement = """
-All accepted v2 region offsets and lengths are representable. The metadata and three body
-regions are adjacent, disjoint and cover exactly the image. Reject invalid sizes and
-arithmetic overflow."""
+The node must accept a v2 checkpoint layout only if all region offsets and lengths are
+representable and the metadata and three body regions cover the image without gaps or overlaps.
+It must reject invalid sizes and arithmetic overflow."""
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
 review_with = ["P-075"]
 
@@ -4183,8 +4231,8 @@ category = "Resources"
 title = "Exact v2 image size"
 origin = "Tenderlink"
 requirement = """
-For accepted limits, the logical image has exactly 4096 + 556 × Nmax + 3 × Bmax bytes.
-Check the formula independently of region boundaries."""
+The logical image must contain exactly 4096 + 556 × Nmax + 3 × Bmax bytes for every accepted
+configuration. Verify that size independently of the region boundaries."""
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
 
 [[candidate]]
@@ -4192,7 +4240,7 @@ id = "P-070"
 category = "Storage"
 title = "Cache consistency"
 origin = "Tenderlink"
-requirement = "A failed write cannot mark a checkpoint as persisted."
+requirement = "The engine must mark a checkpoint as persisted only after its write reports success."
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
 
 [[candidate]]
@@ -4201,9 +4249,8 @@ category = "Resources"
 title = "Arithmetic safety"
 origin = "Tenderlink"
 requirement = """
-Check the arithmetic at each use. State the accepted range, the exact mathematical result
-and the required behavior on overflow for weights, counters, deadlines, lengths and
-offsets."""
+The implementation must check arithmetic at each use of weights, counters, deadlines, lengths
+and offsets. Each use must specify its accepted range, exact result and behavior on overflow."""
 source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
 review_with = ["P-069", "TL-V001", "TL-S005", "TL-S009", "TL-S010", "P-071", "P-076", "P-095", "P-098"]
 limitation = """
@@ -4234,8 +4281,8 @@ Evidence classification. Constructed Rust snapshots, bounded traces and model ch
 selected count, byte, queue and class budgets. Opaque transport memory and release timing
 remain external. No general bound covers every implementation allocation or workload."""
 requirement = """
-Peer counts, address records, dialing state and queued or buffered bytes stay within
-declared per-peer and global limits under churn and slow consumers."""
+The node must keep peer counts, address records, dial state and queued or buffered bytes within
+their declared per-peer and global limits, even during churn or when consumers are slow."""
 source = "zebra-crosslink/peer-networking/src/discovery.rs"
 
 [[candidate.obligations]]
@@ -4244,8 +4291,9 @@ category = "Resources"
 title = "Queue bounds"
 origin = "Codex proposal"
 requirement = """
-Bound queue entries and total retained bytes. Include in-flight work, slow readers and
-rejected requests. Specify how backpressure or dropping releases capacity."""
+The node must bound queue entries and total retained bytes, including in-flight work and
+resources held for slow readers or rejected requests. The queue policy must specify how
+backpressure and dropping release capacity."""
 
 [[candidate.obligations]]
 id = "P-105"
@@ -4253,8 +4301,8 @@ category = "Networking"
 title = "Dial coalescing"
 origin = "Existing code"
 requirement = """
-Track at most one active local dial per connection key. Concurrent requests for that key
-share the attempt. Deadlines and eventual retry are separate obligations."""
+The node must track at most one active local dial per connection key and share that attempt
+across concurrent requests for the key."""
 source = "tenderlink/src/transport.rs"
 
 [[candidate]]
@@ -4263,8 +4311,9 @@ category = "Callbacks"
 title = "Validation identity"
 origin = "Tenderlink"
 requirement = """
-Apply a host result only to the retained proposal with the exact signed header, acquisition
-generation and BFT height. Retries of the same live acquisition may share an identity."""
+The node must apply a host result only to a retained proposal with the same signed header,
+acquisition generation and BFT height. Retries of the same live acquisition may share an
+identity."""
 source = "tenderlink/formal/RETENTION.md"
 review_with = ["P-072", "P-073"]
 limitation = """
@@ -4295,8 +4344,8 @@ category = "Callbacks"
 title = "Generation and slot reuse"
 origin = "Tenderlink"
 requirement = """
-After a slot is released, a delayed result cannot affect a later acquisition, even with
-identical body bytes or the same signed header."""
+Once the engine releases a slot, it must never apply delayed results from that acquisition to a
+later acquisition, even if the body bytes or signed header match."""
 source = "tenderlink/formal/RETENTION.md"
 
 [[candidate.obligations]]
@@ -4305,8 +4354,8 @@ category = "Callbacks"
 title = "Height isolation"
 origin = "Tenderlink"
 requirement = """
-A response from a retired BFT height cannot alter votes, locks, proposals or validation
-state at the new height."""
+The engine must prevent responses from a retired BFT height from changing votes, locks,
+proposals or validation state at the new height."""
 source = "tenderlink/formal/RETENTION.md"
 
 [[candidate]]
@@ -4315,9 +4364,10 @@ category = "Liveness"
 title = "Conditional termination"
 origin = "Tenderlink"
 requirement = """
-At a fixed height, honest validators eventually decide under explicit roster, communication,
-processing, clock and available honest voting-weight assumptions. State the required
-availability duration separately from the Byzantine weight bound used for safety."""
+Honest finalizers must eventually decide at a fixed BFT height under the stated roster,
+communication, processing, clock and honest voting-power availability assumptions. The
+availability assumption must specify how long that voting power stays available, separately from
+the Byzantine weight bound for safety."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-082", "P-083", "P-084", "P-085"]
 limitation = """
@@ -4332,8 +4382,8 @@ category = "Liveness"
 title = "Round convergence"
 origin = "Tenderlink"
 requirement = """
-Under explicit timing and availability assumptions, enough honest voting weight eventually
-shares a round long enough to exchange the required evidence before its deadlines."""
+Under the stated timing and availability assumptions, enough honest voting power must eventually
+share a round long enough to exchange the required evidence before its deadlines."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["TL-L001", "P-089"]
 limitation = "The required honest round overlap and its duration remain bookmarked."
@@ -4344,9 +4394,9 @@ category = "Liveness"
 title = "Proposer rotation"
 origin = "Tenderlink"
 requirement = """
-For a fixed roster of N validators, every validator has a proposer turn within any N
-consecutive rounds. Separately, under explicit availability and overlap assumptions,
-eventually an honest available proposer gets a sufficiently long shared round."""
+With a fixed roster of N finalizers, each finalizer must get a proposer turn in any N
+consecutive rounds. Under the stated availability and overlap assumptions, an available honest
+proposer must eventually get a sufficiently long shared round."""
 source = "tenderlink/PROOF.md"
 limitation = """Fixed-roster rotation has bounded TLA and Rust arithmetic checks. This is not
 a proof of overlapping honest rounds, proposer availability or consensus termination."""
@@ -4364,10 +4414,9 @@ category = "Liveness"
 title = "Lock resolution"
 origin = "Tenderlink"
 requirement = """
-A timely honest proposer eventually learns a valid value and enough round evidence for an
-honest quorum to accept it without violating a lock. Retain locks until protocol evidence
-permits changing votes. Establish eventual availability of the evidence an honest proposer
-needs to resolve conflicting locks."""
+A timely honest proposer must eventually obtain a valid value and enough round evidence for an
+honest quorum to vote for it under the lock rules. Finalizers must retain their locks until
+protocol evidence permits them to change their votes."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089"]
 review_with = ["TL-S004", "TL-S007"]
@@ -4378,11 +4427,10 @@ category = "Liveness"
 title = "Host progress"
 origin = "Tenderlink"
 requirement = """
-Under explicit timing and load assumptions, a quorum must be able to acquire and validate a
-suitable proposal in time to vote. Bound and measure the entire receipt-to-engine pipeline
-and its stages, including queues, admission, validation and result polling. Preserve hard
-voting deadlines while validation is outstanding. Check that fixed implementation cutoffs
-do not defeat round timeouts that grow with the round."""
+Under the stated timing and load assumptions, a quorum must be able to obtain and validate a
+suitable proposal in time to vote. The implementation must preserve hard voting deadlines during
+validation and allow longer round timeouts to provide more time for validation. Bounds must
+cover the full path from receipt through queueing, admission, validation and result polling."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-091"]
 review_with = ["P-078", "TL-S006"]
@@ -4397,11 +4445,9 @@ category = "Liveness"
 title = "Decision propagation"
 origin = "Tenderlink"
 requirement = """
-Each decision eventually reaches reachable honest nodes. Cover live dissemination,
-historical catch-up and the handover between the two without gaps. Proactively announce
-decisions as untrusted hints and use periodic status to recover missed announcements.
-Request and verify the required evidence. Keep recent live repair bounded and hand over
-to historical recovery without gaps."""
+A reachable honest node must eventually obtain and verify each decision. Nodes must announce
+decisions as untrusted hints and use periodic status to recover missed announcements. Nodes must
+bound recent live repair and hand it over to historical recovery without gaps."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
 
@@ -4411,10 +4457,9 @@ category = "Liveness"
 title = "Sustained BFT snapshot growth"
 origin = "Codex proposal"
 requirement = """
-Require snapshot advancement on each decision with explicitly specified exceptions.
-Separately, given continuing decisions and suitable PoW extensions, BFT snapshot heights
-eventually exceed every fixed target. Repeated decisions alone do not establish sustained
-growth."""
+Each BFT decision must advance the snapshot except in explicitly specified cases. If decisions
+continue and suitable PoW extensions remain available, snapshot heights must eventually exceed
+every fixed height."""
 prerequisites = ["P-081", "P-086"]
 review_with = ["FC-S008", "FC-S015"]
 
@@ -4424,9 +4469,10 @@ category = "Liveness"
 title = "Sustained local finality growth"
 origin = "Codex proposal"
 requirement = """
-When the selected PoW chain keeps extending with usable citations of advancing snapshots,
-local fin eventually exceeds every fixed target. Exclude a permanent B4 stop. State the
-miner inclusion conditions needed to supply those citations separately."""
+If the node avoids a permanent BFT stop and its best PoW chain keeps extending with usable
+citations of advancing snapshots, its locally finalized height must eventually exceed every
+fixed height. The premise must specify the miner inclusion conditions needed to supply those
+citations."""
 prerequisites = ["P-087", "FC-S003"]
 review_with = ["FC-S011"]
 
@@ -4436,18 +4482,12 @@ category = "Availability"
 title = "Body retrieval"
 origin = "Tenderlink"
 requirement = """
-A reachable honest node that needs a certified proposal eventually obtains its exact body
-under the stated retention and delivery assumptions. Include live repair and historical
-retrieval. Before publishing a non-nil precommit, durably retain the exact body or a
-reference that can reconstruct it from local durable storage. Precommitters serve decided
-bodies until verified historical recovery covers them, with a minimum overlap and explicit
-availability assumptions. Any holder may supply a body, without endorsing it.
-
-Permit ordinary peers to retrieve decided bodies and reserve capacity for active consensus.
-For undecided bodies guarantee service opportunities to active finalizers and serve others
-on a best-effort basis. If the required body is missing or corrupt after restart, preserve
-signing restrictions and locks, suspend operations that depend on it, recover from peers
-and verify its exact commitment before resuming."""
+A reachable honest node that needs a certified proposal must eventually obtain and verify its
+exact body under the stated retention and delivery assumptions. A finalizer must durably retain
+the body or a locally reconstructible reference before publishing a non-nil precommit, and serve
+decided bodies until verified historical recovery covers them. If the body is missing or corrupt
+after restart, the finalizer must preserve its locks and signing restrictions and suspend
+dependent operations until it recovers and verifies the body."""
 limitation = """
 The P-108 buffered observer checks that a durable non-nil precommit intent retains body
 bytes with the committed digest in selected local scenarios. It does not establish ongoing
@@ -4466,16 +4506,11 @@ category = "Availability"
 title = "Evidence repair"
 origin = "Tenderlink"
 requirement = """
-After loss, reachable holders continue to supply enough matching votes or certificates for
-the receiver to verify the required evidence. Receipt of a body alone is insufficient.
-Obtain the exact committed certificate wherever its identity is bound. Otherwise any
-sufficient valid certificate for the same decision can establish the required evidence.
-
-Allow bounded downloading beyond missing evidence, while advancing only a coherent verified
-prefix with the required evidence. Unverified data cannot authorize signing or finality.
-Retry required unavailable evidence indefinitely with capped exponential backoff, alternative
-sources and resource limits. Report missing evidence and stall duration. Distinguish
-unavailable evidence from invalid evidence."""
+After loss, a reachable honest node must eventually obtain enough matching votes or certificates
+to verify the required evidence under the stated service assumptions. It must obtain the exact
+certificate when its identity is committed, and may otherwise use any sufficient valid
+certificate for that decision. The node must keep retrying while the evidence is required, with
+capped exponential backoff and bounded resource use."""
 limitation = """
 Agreed requirements pending implementation and verification. Reconstruction from individual
 votes across multiple peers remains undecided."""
@@ -4489,25 +4524,11 @@ category = "Availability"
 title = "State sync to a fixed target"
 origin = "Codex proposal"
 requirement = """
-Given available data and fair service, reconstruct a coherent verified prefix through a
-fixed valid reachable target. State explicit throughput assumptions for convergence toward
-a moving tip.
-
-Resume voting when the safety prerequisites for that height and round hold: coherent
-verified decision history, the correct roster and stakes, restored private signing history
-and locks, required bodies and evidence, and no applicable halt. Evaluate those conditions
-independently of the general synchronization flag.
-
-Live processing and replay of the same ordered inputs from equivalent initial conditions
-must produce equivalent consensus-relevant state. Preserve private signing restrictions
-separately. Verify imports by default and require an explicit --trusted flag to skip those
-checks. A later mode change cannot retroactively upgrade the trust of imported data.
-
-After interruption retain the verified prefix and mark the import incomplete. Resume
-only after checking exact PoW and BFT continuity. Handle divergence through separate
-recovery or synchronization. Use bounded parallel downloads, diverse sources and failover,
-with ordered verification before committing. Overlap live and historical synchronization
-within bounds, deduplicate their inputs and explicitly request missing ranges."""
+Given available data and fair service, the node must reconstruct a coherent verified prefix
+through any fixed, valid, reachable target. Replay and live processing of the same ordered
+inputs must produce equivalent consensus state from equivalent starting states. The node may
+resume voting only after verifying the required history, roster, signing records, locks and
+evidence, and checking that no halt applies."""
 limitation = """
 The moving-tip model checks the arithmetic implication of bounded arrivals and guaranteed
 strictly faster prefix verification; neither premise has been established for the node.
@@ -4527,9 +4548,9 @@ category = "Performance"
 title = "Recovery time"
 origin = "Codex proposal"
 requirement = """
-Measure each recovery stage from reconnection to safe voting and convergence toward the
-moving tip. Vary outage duration, starting gap, bandwidth, roster and competing load.
-State conditional bounds separately from observed timings."""
+Measure every recovery stage from reconnection through safe voting and convergence toward the
+moving tip. Vary outage duration, starting gap, bandwidth, roster and competing load. Report
+conditional bounds separately from observed timings."""
 
 [[candidate]]
 id = "P-091"
@@ -4537,8 +4558,8 @@ category = "Fairness"
 title = "Service fairness"
 origin = "Codex proposal"
 requirement = """
-For peer service, Guided delivery, validation and sync, state separately when eligible work
-eventually gets a turn and when there is a finite bound on waiting."""
+For peer service, Guided delivery, validation and sync, the specification must state which
+assumptions guarantee that eligible work eventually gets a turn and which bound its wait."""
 limitation = """
 For a retained FIFO at one-based rank r with n stable peer positions, Lean proves a
 2nr pop bound assuming the cyclic peer scan, class alternation and FIFO rank updates.
@@ -4583,8 +4604,8 @@ category = "Networking"
 title = "Seed retry fairness"
 origin = "Codex proposal"
 requirement = """
-A continuously eligible missing seed eventually gets dialing capacity under the stated load
-and service assumptions. Check bounded wait separately."""
+Under the stated load and service assumptions, the node must eventually grant dial capacity to a
+disconnected seed that remains eligible. Establish any finite wait bound separately."""
 
 [[candidate]]
 id = "NET-R001"
@@ -4592,44 +4613,11 @@ category = "Networking"
 title = "Denial-of-service resilience"
 origin = "Codex proposal"
 requirement = """
-Within the declared load and connectivity assumptions, a single busy or silent source
-cannot monopolize scheduling or prevent service to a reachable source. Check response
-expiry and failover separately from memory limits.
-
-Bound bandwidth, memory and computational work per connection, per authenticated
-identity across reconnects and globally. Keep cross-session accounting bounded and
-expiring. Give unauthenticated traffic separate global and IP prefix budgets, preserving
-service for established sessions and opportunities for legitimate new peers.
-
-Coalesce status updates per peer, discard exact duplicates and expire obsolete requests.
-Allow distinct relevant votes, budget bodies separately and preserve opportunities to
-obtain recovery evidence. Queue rules must preserve safety and conditional recoverability.
-Guarantee minimum service per class. Lend spare capacity when it can be returned within
-a bound and reserve capacity explicitly for resources that cannot be reclaimed in time.
-Reserve before expensive operations at every stage, including enqueuing and temporary
-allocation. Release resources on actual completion or cleanup.
-
-Set operation-specific deadlines, bound concurrency and define how late results are
-handled. Charge for work through its actual lifetime, including after a caller times out,
-cancels or disconnects and during error cleanup. Keep voting deadlines independent of
-validation. Distinguish valid, invalid and undetermined. Incomplete verification cannot
-authorize acceptance or a misconduct penalty. Bound retries and recovery work.
-
-State the minimum provisioning assumptions for eventual service of continuously required,
-protocol-valid work. Check whether the largest permitted operation can be processed at all
-separately from whether consensus deadlines can be met under the specified load.
-
-The ZIP must state the resource and progress guarantees. Implementations choose the
-budgets, while limits that determine consensus validity are standardized. Reject
-configurations that cannot satisfy the structural requirements. Warn when a feasible
-configuration risks failing to meet performance targets. Report aggregate resource and
-overload diagnostics by default. Restrict per-peer diagnostics to opt-in access.
-
-Reduce service progressively under overload. Halt the affected operations, or the node if
-necessary, when safety cannot be preserved. Automatically recover from transient overload
-with enough headroom to avoid repeated stop and resume cycles. Before resuming
-consensus-critical work, verify the applicable durable signing history, locks, consensus
-state and finality state. Recovery must honor permanent protocol stops."""
+Under the stated load and connectivity assumptions, the node must prevent any one busy or silent
+source from monopolizing resources or denying service to another reachable source. It must
+enforce resource budgets throughout each operation and preserve minimum service for protected
+classes. If overload threatens safety, the node must halt affected operations and verify the
+applicable durable state before resuming."""
 limitation = """
 Ingress rejects unknown tags and malformed fixed-size controls before runtime queueing.
 Regressions check that one current-roster finalizer status can displace one queued
@@ -4670,42 +4658,11 @@ category = "Networking"
 title = "Eclipse resilience"
 origin = "Codex proposal"
 requirement = """
-Bootstrap from a reachable honest configured seed. During normal operation keep discovering
-peers at a minimum frequency, increasing effort as connectivity or diversity deteriorates.
-After a loss of connectivity, assume an independent discovery source eventually supplies a
-reachable honest peer. Under that assumption, peer admission and scheduling must give that
-peer an opportunity to connect and provide useful data.
-
-Reserve configurable pending and outbound capacity for multiple distinct configured seeds,
-and rotate fairly among them. Track discovery provenance and prefer diversity across
-authenticated keys, IP prefixes and sources. Keys and prefixes do not establish independent
-control. Allow temporary exceptions under limited connectivity and keep seeking diverse
-replacements. Preserve useful links subject to bounded recall of borrowed capacity, including from
-responsive ordinary peers for seeds or diversity, while maintaining class minimums.
-
-Give ordinary peers and authenticated finalizers separate policies and minimum budgets
-under global limits. Persist bounded, diverse peer identities, addresses and last successes.
-Reauthenticate on reconnect, expire stale records, refresh them and retain seed discovery.
-Transient sessions do not survive restart. Report connectivity, diversity, seed reachability
-and freshness alongside sync status. Low diversity alone must not suspend the node.
-
-Evaluate inbound and outbound diversity separately. Count a locally selected, authenticated
-identity toward independent selection even when the remote peer connects first. Set absolute
-and proportional targets subject to capacity and peer availability. Give each available
-discovery mechanism minimum selection opportunities, then distribute spare opportunities
-adaptively. Prefer reliable peers, decay reputation and preserve exploration for new peers
-and previously unreliable peers.
-
-Distinguish availability failures from objectively established misconduct. Attribute
-responsibility to a relay or author only for what that party was required and able to
-check. Persist bounded, expiring, evidence-backed penalties by authenticated identity
-and reset transient availability penalties after restart. These are peer-management
-decisions separate from slashing.
-
-On suspected isolation, increase discovery and dialing incrementally within bounds and
-use cooldowns. Preserve useful links, consensus checks and finality. Seek sustained
-connectivity and corroborated chain progress. Track connectivity recovery separately
-from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
+The node must bootstrap from a reachable honest configured seed, continue discovering diverse
+peers, and preserve minimum service for ordinary peers and finalizers. If an independent
+discovery source supplies a reachable honest peer after connectivity is lost, the node must give
+that peer an opportunity to connect and provide useful verified data. The node must recover
+within resource limits while preserving consensus checks and finality."""
 limitation = """
 After sampling, Zebra gives recent and alleged candidates three and one extra requests
 respectively over two contested passes. This is table-level request sharing. It cannot
@@ -4814,10 +4771,8 @@ category = "Fairness"
 title = "Finalization censorship"
 origin = "Codex proposal"
 requirement = """
-Treat PoW transaction inclusion as a separate conditional property. Derive eventual
-Crosslink finalization from F1, sustained local fin growth, and continued inclusion of
-the exact transaction-containing block on the selected chain. State conditional latency
-bounds separately."""
+The node must eventually finalize a transaction’s PoW block if that exact block remains on its
+best chain and local finality keeps advancing."""
 prerequisites = ["FC-S001", "FC-L001"]
 review_with = ["P-095"]
 limitation = "Named derived theorem; the derivation has not yet been verified."
@@ -4828,8 +4783,8 @@ category = "Accountability"
 title = "Equivocation evidence"
 origin = "Codex proposal"
 requirement = """
-Preserve independently verifiable evidence of conflicting signed votes or conflicting
-signed proposals by a key in the same voting context."""
+The node must retain independently verifiable evidence that a key signed conflicting votes or
+proposals in the same voting context."""
 review_with = ["TL-V001"]
 
 [[candidate.obligations]]
@@ -4838,8 +4793,8 @@ category = "Accountability"
 title = "No false accusations"
 origin = "Codex proposal"
 requirement = """
-Evidence cannot implicate an honest signer. Check the key, height, round, vote phase or
-proposal role, signing domain and both signatures. A retransmission is harmless."""
+The node must accept equivocation evidence only when both signatures verify for the same key,
+height, round, signing domain and vote phase or proposal role, and the signed messages conflict."""
 
 [[candidate]]
 id = "P-095"
@@ -4847,11 +4802,10 @@ category = "Performance"
 title = "Finality latency"
 origin = "Codex proposal"
 requirement = """
-Measure primary latency from PoW inclusion to durable local fin, and user latency from
-submission to wallet notification. Measure each intermediate stage. Report distributions,
-observation duration, sample size and outstanding cases; distinguish reorganization and
-safety-halt outcomes. Keep conditional bounds, probabilistic estimates and observed
-timings separate."""
+Measure latency from PoW inclusion to durable local finality, from submission to wallet
+notification, and at each intermediate stage. Report distributions, observation time, sample
+size, outstanding cases, reorganizations and safety halts. Report conditional bounds,
+probabilistic estimates and observed timings separately."""
 review_with = ["P-087", "FC-L001"]
 limitation = "Agreed measurement requirements; no latency bound or benchmark result established."
 
@@ -4861,10 +4815,10 @@ category = "Performance"
 title = "Sustainable throughput"
 origin = "Codex proposal"
 requirement = """
-Under specified conditions, steady-state finalization keeps pace with PoW and retains
-spare capacity for catch-up. Measure decision and finalization rates, the saturation
-point, and total and per-stage backlogs in blocks and time. Distinguish expected lag
-from accumulating backlog and proven service conditions from measured capacity."""
+Under the stated conditions, steady-state finalization must keep pace with PoW and leave
+capacity for catch-up. Measure decision and finalization rates, saturation, and overall and
+per-stage backlog in blocks and time, distinguishing expected lag from growing backlog. Report
+proven service conditions separately from measured capacity."""
 limitation = "Agreed target and measurement scope; capacity and service conditions remain to be checked."
 
 [[candidate]]
@@ -4873,10 +4827,10 @@ category = "Performance"
 title = "Bandwidth scaling"
 origin = "Codex proposal"
 requirement = """
-Measure total and per-validator inbound and outbound distributions by message type,
-including retries, transport overhead and recovery. Derive scaling and benchmark realistic
-rosters, payloads, churn and loss before selecting targets. Distinguish conditional
-traffic bounds, distributional estimates and measured wire bytes."""
+Measure inbound and outbound traffic distributions overall and per finalizer, broken down by
+message type and including retries, transport overhead and recovery. Derive how traffic scales
+and benchmark representative rosters, payloads, churn and loss before setting targets. Report
+conditional bounds, distributional estimates and measured wire bytes separately."""
 limitation = "Agreed measurement scope; numerical traffic targets remain undecided."
 
 [[candidate]]
@@ -4885,10 +4839,9 @@ category = "Performance"
 title = "Verification cost"
 origin = "Codex proposal"
 requirement = """
-Count worst-case operations, benchmark CPU cost and measure sustained throughput,
-including decoding, rejected and duplicate inputs, signature checks and cache effects.
-Check both individual operations and aggregate load. Label formal bounds, estimates
-and measurements separately."""
+Bound worst-case verification work and measure CPU cost and sustained throughput, including
+decoding, rejected and duplicate inputs, signature checks and cache effects. Cover individual
+operations and aggregate load, and report formal bounds, estimates and measurements separately."""
 limitation = "Agreed measurement scope; no general CPU or throughput guarantee established."
 
 [[candidate]]
@@ -4905,8 +4858,8 @@ captures are bounded observations. Eventual honest reachability and actual relea
 service remain external. Shared-slot availability is not a node theorem; the original
 excess-seed fixed point has a constructed Rust and formal counterexample."""
 requirement = """
-An eligible seed that remains reachable eventually has an authenticated live session, given
-fair dialing, timely transport and eventual successful authentication."""
+The node must eventually establish an authenticated live session with an eligible seed that
+stays reachable, given fair dialing, timely transport and eventual successful authentication."""
 source = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
 prerequisites = ["NET-S001", "P-106"]
 
@@ -4927,9 +4880,8 @@ receive no inherited attribution. Caller-supplied authentication and STP session
 remain external contracts. No general refinement proof covers all
 concurrent lifecycle interleavings or converts a local enqueue into a socket-send receipt."""
 requirement = """
-All session-specific state belongs to one authenticated session. Stale messages, timers,
-completion events, identities and cleanup from an old session cannot affect its
-replacement."""
+The node must bind session-specific state to one authenticated session and prevent that
+session’s messages, timers, completions, identities and cleanup from affecting its replacement."""
 source = "tenderlink/src/transport.rs"
 
 [[candidate]]
@@ -4938,10 +4890,10 @@ category = "Correspondence"
 title = "Deterministic replay"
 origin = "Codex proposal"
 requirement = """
-Given identical initial state and ordered inputs, including time, external replies,
-persistence outcomes and randomness, reach identical consensus state and emit identical
-ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
-without a live network, private keys or secrets."""
+Given the same initial state and ordered inputs, the node must reach the same consensus state
+and emit the same ordered outputs, with equality checked on canonical bytes. Inputs include
+time, external replies, persistence outcomes and randomness. The node must support opt-in
+production replay without a live network, private keys or secrets."""
 limitation = """A fixed real-engine component script now compares two probe-off runs with a
 probe-on run, including exact canonical images and wire bytes. Actual decision callback
 height, round, value and ordered signers are checked against the production decision probe.
@@ -4959,10 +4911,10 @@ category = "Correspondence"
 title = "Kernel refinement"
 origin = "Tenderlink"
 requirement = """
-Relate concrete kernel steps to abstract voting rules, starting with a precommit and its
-associated lock update. Multiple Rust steps may refine one abstract step. Check
-intermediate safety, crashes, effects and successor state. Build executable reference
-models incrementally toward a complete executable specification."""
+Show how Rust kernel steps implement the abstract voting rules, starting with precommit and its
+lock update. Where several Rust steps implement one abstract step, check intermediate safety,
+crash behavior, effects and the resulting state. Extend executable reference models toward a
+complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
@@ -4996,10 +4948,9 @@ category = "Correspondence"
 title = "Rust refinement and evidence strength"
 origin = "Tenderlink"
 requirement = """
-For each obligation set minimum evidence according to criticality. State how observable
-Rust steps correspond to the model, which transitions are covered and whether evidence
-is trace replay, differential execution, bounded checking, Rust tests or proof. Record
-assumptions and remaining gaps explicitly."""
+For each obligation, set a minimum evidence standard based on its criticality. State which Rust
+steps correspond to which model transitions, the kind and scope of the evidence, and its
+assumptions and gaps."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["P-107", "P-108", "P-110", "P-026", "P-072"]
 limitation = """
@@ -5016,13 +4967,11 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = """
-Independently observe real effects and check probe completeness, payload and ordering
-with negative controls and targeted human review. Require identical behavior for identical
-inputs with tracing enabled and disabled; measure overhead separately. Recording failures
-must not block consensus. Detect missing events and trace boundaries; incomplete evidence
-cannot pass. Distinguish proven violations from inconclusive results. Require collective
-scenario coverage to prevent vacuous success. Mark evidence stale after relevant changes
-to specs, assumptions, code, probes, tests, checker or dependencies."""
+The trace checker must use independent observations, negative controls and targeted review to
+verify event coverage, payloads and order, and must distinguish violations from incomplete or
+inconclusive evidence. The node must behave identically with tracing enabled or disabled for the
+same inputs, and recording failures must never block consensus. Measure overhead separately,
+require meaningful coverage across scenarios, and mark evidence stale when its basis changes."""
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
 limitation = """
 One fixed engine script checks exact trace counts, order, decision callbacks and outgoing
@@ -5042,9 +4991,9 @@ category = "Accountability"
 title = "BB1–BB4, BB6 · Slash burns"
 origin = "Slash Forks draft ZIP"
 requirement = """
-Before the activation block's transactions, burn exposed bonds and empty the
-terminated finalizers' rewards without changing pool totals. Commission
-credited from that block onwards follows the ordinary conversion rules."""
+Before applying the activation block’s transactions, the node must burn exposed bonds and clear
+terminated finalizers’ rewards while preserving pool totals. It must apply ordinary conversion
+rules to commission credited from that block onward."""
 source = "formal/consensus/spec/Slashing.tla"
 
 [[candidate]]
@@ -5053,8 +5002,9 @@ category = "Safety"
 title = "W1 · Earliest withdrawal after exposure"
 origin = "Slash Forks draft ZIP"
 requirement = """
-A bond active at the end of a block in the slash window cannot be withdrawn
-before activation. The burn at activation precedes withdrawals in that block."""
+The node must reject any withdrawal before activation for a bond active at the end of any block
+in the slash window. In the activation block, it must apply the burn before processing
+withdrawals."""
 source = "formal/consensus/spec/Slashing.tla"
 
 [[candidate]]
@@ -5063,9 +5013,10 @@ category = "Safety"
 title = "WL1 · Complete wallet status"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-Expose the queried identity, block or transaction status, confirmations, best and fin with
-their block identities in a coherent response. A mempool transaction has no containing
-block. Notify only after storing the marker. Leave the API shape to the implementation."""
+The node must return the queried identity, block or transaction status, confirmation count, best
+PoW tip and locally finalized block in one coherent response. It must report no containing block
+for a mempool transaction and notify wallets of a new local finality marker only after storing
+it."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-118"]
 review_with = ["FC-S018"]
@@ -5079,8 +5030,8 @@ category = "Safety"
 title = "WL2 · Coherent status reads"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-All returned fields, including status, identities, confirmations, best and fin, must come
-from one coherent view that existed during the request, even across a reorganization."""
+The node must return every status field from one coherent view that existed during the request,
+even if a reorganization occurs."""
 source = "formal/consensus/spec/Wallet.tla"
 review_with = ["FC-S001", "FC-S018"]
 limitation = """
@@ -5093,9 +5044,9 @@ category = "Safety"
 title = "WL3 · Confirmation and finality"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-A wallet MUST NOT infer finality from confirmation depth. It SHOULD show depth separately.
-A wallet MUST NOT report final unless its node reports final. Distinguish local finality
-reported by the node from independently verified TFC certification."""
+A wallet must report local finality only when its node reports it and must distinguish it from
+independently verified TFC certification. The wallet must never infer finality from confirmation
+depth and should display that depth separately."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-117"]
 limitation = """
@@ -5109,12 +5060,12 @@ category = "Safety"
 title = "WL4 · Reporting during sync and stalls"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-Initially suppress finality until best contains the release checkpoint, fin is at or above
-it, the sync service is ready and the PoW best tip is fresh. Remember readiness across
-restarts and revalidate it after restore, corruption recovery or a checkpoint change.
-Reset readiness when the database is deleted. After the gate opens, report established
-and newly verified finality during BFT stalls, disconnection and catch-up with explicit
-sync and freshness indicators."""
+The node must withhold finality reports until its best PoW chain contains the release
+checkpoint, local finality reaches or passes it, the sync service is ready and the best PoW tip
+is fresh. It must retain readiness across restarts, revalidate it after restore, corruption
+recovery or a checkpoint change, and clear it if the database is deleted. Once ready, it must
+continue reporting established and newly verified finality during BFT stalls, disconnection and
+catch-up, with explicit sync and freshness indicators."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-117"]
 limitation = """
