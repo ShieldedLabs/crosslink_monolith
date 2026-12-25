@@ -262,6 +262,11 @@ The planner prints commands for incomplete reports and their executable dependen
 Changed input fingerprints select every affected report. Run the printed commands,
 then check report completeness.
 
+Normal planning reuses clean, stable, complete reports when checked inputs match,
+and prints their original tested revisions. Use `--exact-revision` for a plan tied
+to one commit. `check_reports.py` retains strict revision validation for measurements
+and attestations; planning never rewrites report provenance.
+
 ```sh
 python3 -B formal/tools/plan_reruns.py --show-source
 python3 -B formal/tools/plan_reruns.py --source-head COMMIT --source-digest DIGEST

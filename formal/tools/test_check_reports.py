@@ -72,6 +72,66 @@ class ReportTests(unittest.TestCase):
                 self.write(report=self.good | {"checks": checks})
                 self.assertTrue(any(expected in problem for problem in self.check()["P-001"]))
 
+    def test_input_applicability_retains_provenance_without_relaxing_strict_api(self):
+        tested = "a" * 40
+        selected = "b" * 40
+        self.write(report=self.good | {"head": tested})
+        path = self.reports / "P-001.json"
+        original = path.read_bytes()
+        with patch.object(verify, "planned_checks", return_value=self.expected):
+            self.assertEqual(check_reports.check_reports(
+                self.properties, self.reports, selected, "digest")["P-001"], ["wrong revision"])
+            problems, provenance = check_reports.inspect_reports(
+                self.properties, self.reports, selected, "digest", exact_revision=False)
+        self.assertEqual(problems, {"P-001": [], "P-002": ["missing report"]})
+        self.assertEqual(provenance, {"P-001": {"tested_head": tested, "digest": "digest"}})
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_input_applicability_rejects_other_report_defects(self):
+        cases = [
+            ({"property": {"id": "OTHER"}}, "wrong property ID"),
+            ({"tier": "fast"}, "wrong tier (expected all)"),
+            ({"checks": []}, "missing or invalid checks"),
+            ({"checks": self.good["checks"][:1]}, "missing required checks"),
+            ({"checks": list(reversed(self.good["checks"]))}, "wrong check order"),
+            ({"checks": [self.good["checks"][0] | {"ok": False}, self.good["checks"][1]]}, "failed check"),
+            ({"passed": False}, "failed or missing pass flag"),
+            ({"stable": False}, "unstable run"),
+            ({"dirty": True}, "dirty run"),
+            ({"digest": "changed"}, "mismatched input digest"),
+            *[({"head": value}, "invalid tested revision") for value in
+              (None, "", "short", "A" * 40, 123, ["a" * 40])],
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                self.write(report=self.good | {"head": "a" * 40} | changes)
+                with patch.object(verify, "planned_checks", return_value=self.expected):
+                    problems, provenance = check_reports.inspect_reports(
+                        self.properties, self.reports, "b" * 40, "digest", exact_revision=False)
+                self.assertTrue(any(expected in issue for issue in problems["P-001"]))
+                self.assertNotIn("P-001", provenance)
+
+    def test_provenance_uses_the_same_single_report_read_as_validation(self):
+        report = self.good | {"head": "a" * 40}
+        self.write(report=report)
+        path = self.reports / "P-001.json"
+        reads = []
+        original = Path.read_text
+
+        def read(target, *args, **kwargs):
+            if target == path:
+                reads.append(target)
+                self.assertEqual(len(reads), 1)
+            return original(target, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read), \
+                patch.object(verify, "planned_checks", return_value=self.expected):
+            problems, provenance = check_reports.inspect_reports(
+                self.properties, self.reports, "b" * 40, "digest", exact_revision=False)
+        self.assertEqual(problems["P-001"], [])
+        self.assertEqual(provenance["P-001"]["tested_head"], report["head"])
+        self.assertEqual(len(reads), 1)
+
 
 class PlanTests(unittest.TestCase):
     def test_every_registered_property_has_checks_in_each_tier(self):
