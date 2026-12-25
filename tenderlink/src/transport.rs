@@ -1012,7 +1012,7 @@ impl Hub {
             };
             trace.requested(caller, &initiate_connections);
         }
-        initiate_connections = self.retain_shared_intents(me, initiate_connections);
+        initiate_connections = self.retain_shared_intents(me, initiate_connections, now);
         let asked = initiate_connections.len();
         let redial = &self.redial;
         initiate_connections.retain(|a| redial.get(&a.connection_key()).is_none_or(|r| now >= r.retry_at));

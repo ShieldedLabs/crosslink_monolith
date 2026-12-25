@@ -660,6 +660,37 @@ impl SharedLeases {
     }
 }
 impl NetworkThreadHandle {
+    // New ordinary offers must fit now or after a real shared owner's
+    // eventual release. Ignore its age: an eligible one-shot may wait for the
+    // existing service window. Later group churn never evicts retained intents.
+    fn shared_retention_group_eligible(&self, address: &STPAddress) -> bool {
+        self.shared_group_room(address, None)
+            || self.shared_leases.owners.keys().any(|key| {
+                self.shared_surplus_recall_allowed(key)
+                    && self.shared_group_room(address, Some(*key))
+            })
+    }
+    fn shared_identity_owned(&self, identity: &[u8]) -> bool {
+        self.peers.values().any(|p| p.address.key == identity)
+            || self
+                .shared_leases
+                .retiring
+                .values()
+                .any(|r| r.owner.address.key == identity)
+            || self.connecting.keys().any(|key| {
+                self.pending_connects
+                    .iter()
+                    .find(|a| a.connection_key() == *key)
+                    .or_else(|| self.shared_leases.attempts.get(key))
+                    .or_else(|| {
+                        self.shared_leases
+                            .horizons
+                            .get(key)
+                            .map(|(_, h)| &h.address)
+                    })
+                    .is_some_and(|a| a.key == identity)
+            })
+    }
     fn shared_surplus_recall_allowed(&self, key: &ConnectionKey) -> bool {
         self.peers
             .get(key)
@@ -739,9 +770,21 @@ impl Hub {
         &mut self,
         me: Consumer,
         requests: Vec<STPAddress>,
+        now: Instant,
     ) -> Vec<STPAddress> {
         if self.handle.shared_leases.policy.is_none() {
             return requests;
+        }
+        // Refresh real owner roles before eligibility admission. This neither
+        // recalls a peer nor treats global fullness/young leases as unavailable.
+        if let Some(plan) = self
+            .handle
+            .joint_policy
+            .and_then(|p| self.handle.joint_plan(p).ok())
+        {
+            let mut ledger = std::mem::take(&mut self.handle.shared_leases);
+            ledger.sync(&self.handle, plan, now);
+            self.handle.shared_leases = ledger;
         }
         // A withdrawn role is not a new ordinary discovery request. Prune
         // before admitting more registry entries, including on other consumers.
@@ -766,6 +809,12 @@ impl Hub {
                 .shared_intents
                 .get(&key)
                 .is_some_and(|i| i.address == address)
+            {
+                continue;
+            }
+            if self.handle.dial_class(&key) == Class::Ordinary
+                && (!self.handle.shared_retention_group_eligible(&address)
+                    || self.handle.shared_identity_owned(&address.key))
             {
                 continue;
             }

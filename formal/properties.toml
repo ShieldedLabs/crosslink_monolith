@@ -4729,6 +4729,10 @@ inferred from table rotation. Configured seeds are explicitly exempt from persis
 misconduct penalties; invalid data is still rejected and independently verified.
 The public WAN counterexample excludes the useful excess seed for a full observation;
 bounded shared rotation is an approved opt-in implementation with explicit parameters.
+A retained-entry regression excludes group-ineligible new ordinary offers and aliases of
+held identities before the finite queue limit. Current fitting or genuinely recallable
+one-shot work survives capacity waits. Both controls fail with that entry gate removed.
+Accepted intents becoming ineligible under later churn remain a separate premise.
 Historical repair continuity and actual-send-dependent isolation warning evidence remain
 unresolved. No STP changes or new acknowledgements are authorized for this warning."""
 review_with = ["P-076", "P-091", "NET-L001"]

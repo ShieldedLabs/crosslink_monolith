@@ -282,7 +282,7 @@ fn availability_blocks_owned_attempts_and_backoff_but_not_full_or_waiting() {
             },
         );
         hub.consumers[0].attached = true;
-        hub.retain_shared_intents(Consumer::Base, vec![address(83)]);
+        hub.retain_shared_intents(Consumer::Base, vec![address(83)], Instant::now());
     }
     let view = shared.dial_availability(now);
     for a in [address(1), pending, started, backed.clone()] {
@@ -417,14 +417,17 @@ fn withdrawn_registry_intents_do_not_demote_or_accumulate() {
     let shared = hub_for(h);
     let mut hub = lock(&shared.0);
     hub.consumers[0].attached = true;
-    hub.retain_shared_intents(Consumer::Base, vec![address(5)]);
+    hub.retain_shared_intents(Consumer::Base, vec![address(5)], Instant::now());
     assert_eq!(hub.consumers[0].shared_intents.len(), 1);
     hub.handle.configured = Default::default();
-    assert!(hub.retain_shared_intents(Consumer::Base, vec![]).is_empty());
+    assert!(
+        hub.retain_shared_intents(Consumer::Base, vec![], Instant::now())
+            .is_empty()
+    );
     for index in 100..150 {
         hub.handle.finalizer_addresses =
             [(address(index).connection_key(), PeerTier::CurrentRoster)].into();
-        hub.retain_shared_intents(Consumer::Base, vec![address(index)]);
+        hub.retain_shared_intents(Consumer::Base, vec![address(index)], Instant::now());
         assert_eq!(hub.consumers[0].shared_intents.len(), 1);
     }
 }
@@ -596,15 +599,15 @@ fn coalesced_consumer_withdrawal_and_stale_tokens_are_scoped() {
     let bft = shared.attach(Consumer::Bft);
     {
         let mut hub = lock(&shared.0);
-        hub.retain_shared_intents(Consumer::Base, vec![address(80)]);
-        hub.retain_shared_intents(Consumer::Bft, vec![address(80)]);
+        hub.retain_shared_intents(Consumer::Base, vec![address(80)], Instant::now());
+        hub.retain_shared_intents(Consumer::Bft, vec![address(80)], Instant::now());
     }
     let token = base.shared_pending_requests()[0].0;
     assert!(!bft.withdraw_shared_request(token));
     assert!(base.withdraw_shared_request(token));
     assert_eq!(bft.shared_pending_requests().len(), 1);
     {
-        lock(&shared.0).retain_shared_intents(Consumer::Base, vec![address(80)]);
+        lock(&shared.0).retain_shared_intents(Consumer::Base, vec![address(80)], Instant::now());
     }
     assert!(
         !base.withdraw_shared_request(token),
@@ -613,7 +616,7 @@ fn coalesced_consumer_withdrawal_and_stale_tokens_are_scoped() {
     let old = base.shared_pending_requests()[0].0;
     let replacement = shared.attach(Consumer::Base);
     {
-        lock(&shared.0).retain_shared_intents(Consumer::Base, vec![address(80)]);
+        lock(&shared.0).retain_shared_intents(Consumer::Base, vec![address(80)], Instant::now());
     }
     assert!(
         !replacement.withdraw_shared_request(old),
@@ -1056,4 +1059,257 @@ fn overlap_promotion_demotion_and_configuration_churn_stay_disjoint() {
         joint_dials::Class::Seed
     );
     assert_eq!(h.peers.len(), 31);
+}
+
+#[test]
+fn group_eligibility_precedes_retention_without_rejecting_global_capacity_wait() {
+    fn setup() -> (SharedTransport, Pump, Instant, Vec<(STPAddress, [u8; 64])>) {
+        let (mut h, pump, _, now) = fixture(0, true);
+        // Four floor-protected ordinary peers fill one public group. The only
+        // shared owners are in other groups, so recalling one cannot help it.
+        for index in 20..=23 {
+            let mut peer = h.peers.remove(&address(index).connection_key()).unwrap();
+            peer.address.ip = address(20).ip;
+            h.peers.insert(peer.address.connection_key(), peer);
+        }
+        let wanted = h
+            .peers
+            .values()
+            .map(|p| (p.address.clone(), p.handshake_hash))
+            .collect();
+        let shared = hub_for(h);
+        lock(&shared.0).consumers[0].attached = true;
+        (shared, pump, now, wanted)
+    }
+    let (shared, _pump, now, wanted) = setup();
+    let blocked: Vec<_> = (100..132)
+        .map(|index| {
+            let mut a = address(index);
+            a.ip = address(20).ip;
+            a
+        })
+        .collect();
+    let honest = address(220);
+    let key = honest.connection_key();
+    {
+        let mut hub = lock(&shared.0);
+        hub.service_with_clock(
+            Consumer::Base,
+            NetworkThreadPush {
+                wanted_connections: wanted.clone(),
+                initiate_connections: blocked,
+                ..Default::default()
+            },
+            || now,
+        );
+        assert_eq!(
+            hub.consumers[0].shared_intents.len(),
+            0,
+            "ineligible prefix never consumes retained capacity"
+        );
+        assert!(hub.handle.shared_group_room(&honest, None));
+        assert!(hub.handle.shared_leases.retiring.is_empty());
+        for step in 1..=100 {
+            hub.service_with_clock(
+                Consumer::Base,
+                NetworkThreadPush {
+                    wanted_connections: wanted.clone(),
+                    initiate_connections: vec![honest.clone()],
+                    ..Default::default()
+                },
+                || now + Duration::from_secs(step),
+            );
+            assert!(hub.consumers[0].shared_intents.contains_key(&key));
+            assert!(
+                !hub.handle.connecting.contains_key(&key),
+                "no native terminal release supplied"
+            );
+            assert_eq!(hub.handle.shared_leases.retiring.len(), 1);
+        }
+        eprintln!(
+            "production Hub:32 group-blocked offers rejected before retention; honest request survives100 waits for confirmed release"
+        );
+    }
+    // Negative control: global capacity is equally full, but the honest one-shot
+    // offer is retained and can cause a recall when the blocked prefix is absent.
+    let (control, _control_pump, at, wanted) = setup();
+    let mut hub = lock(&control.0);
+    hub.service_with_clock(
+        Consumer::Base,
+        NetworkThreadPush {
+            wanted_connections: wanted,
+            initiate_connections: vec![honest],
+            ..Default::default()
+        },
+        || at,
+    );
+    assert!(hub.consumers[0].shared_intents.contains_key(&key));
+    assert_eq!(hub.handle.shared_leases.retiring.len(), 1);
+}
+
+#[test]
+fn young_same_group_shared_donor_allows_one_shot_retention_with_full_controls() {
+    let (mut h, _pump, _, now) = fixture(0, true);
+    for index in 24..=26 {
+        let mut p = h.peers.remove(&address(index).connection_key()).unwrap();
+        p.address.ip = address(26).ip;
+        h.peers.insert(p.address.connection_key(), p);
+    }
+    let mut donor = h.peers.remove(&address(30).connection_key()).unwrap();
+    donor.address.ip = address(26).ip;
+    donor.admitted_at = now;
+    donor.connected_at = now;
+    let donor_key = donor.address.connection_key();
+    h.peers.insert(donor_key, donor);
+    while h.endpoint.try_disconnect(address(250).connection_key()) {}
+    let wanted: Vec<_> = h
+        .peers
+        .values()
+        .map(|p| (p.address.clone(), p.handshake_hash))
+        .collect();
+    let shared = hub_for(h);
+    let mut hub = lock(&shared.0);
+    hub.consumers[0].attached = true;
+    let mut offer = address(200);
+    offer.ip = address(26).ip;
+    let key = offer.connection_key();
+    hub.service_with_clock(
+        Consumer::Base,
+        NetworkThreadPush {
+            wanted_connections: wanted.clone(),
+            initiate_connections: vec![offer],
+            ..Default::default()
+        },
+        || now,
+    );
+    assert!(hub.handle.shared_leases.owners.contains_key(&donor_key));
+    assert!(hub.consumers[0].shared_intents.contains_key(&key));
+    assert!(
+        hub.handle.shared_leases.retiring.is_empty(),
+        "young donor keeps its service window"
+    );
+    hub.service_with_clock(
+        Consumer::Base,
+        NetworkThreadPush {
+            wanted_connections: wanted,
+            ..Default::default()
+        },
+        || now + Duration::from_secs(31),
+    );
+    assert!(
+        hub.consumers[0].shared_intents.contains_key(&key),
+        "no reoffer needed"
+    );
+    assert!(hub.handle.shared_leases.is_retiring(&donor_key));
+    assert!(!hub.handle.shared_leases.control_was_sent(&donor_key));
+    assert!(
+        hub.handle.peers[&donor_key].closing,
+        "full command ring retains physical ownership"
+    );
+    assert!(!hub.handle.connecting.contains_key(&key));
+}
+#[test]
+fn held_or_native_owned_full_identity_rejects_alternate_until_actual_release() {
+    for state in 0..4 {
+        let (mut h, _pump, _, now) = fixture(0, true);
+        let original = address(80);
+        h.peers.clear();
+        if state == 0 || state == 3 {
+            let before = now - Duration::from_secs(100);
+            h.peers.insert(
+                original.connection_key(),
+                PeerState {
+                    address: original.clone(),
+                    handshake_hash: [80; 64],
+                    connected_at: before,
+                    admitted_at: before,
+                    outboxes: Default::default(),
+                    closing: false,
+                    inbound: false,
+                    tier: PeerTier::Other,
+                    reconnecting: false,
+                },
+            );
+        } else {
+            h.initiate(original.clone(), now);
+            assert!(h.connecting.contains_key(&original.connection_key()));
+            if state == 2 {
+                h.flush_controls();
+                assert!(h.pending_connects.is_empty());
+            }
+        }
+        if state == 3 {
+            h.close_at(original.connection_key(), now);
+            h.flush_controls();
+            assert!(!h.peers.contains_key(&original.connection_key()));
+            assert!(h.shared_leases.is_retiring(&original.connection_key()));
+        }
+        let mut alternate = address(81);
+        alternate.key = original.key.clone();
+        assert_ne!(alternate.connection_key(), original.connection_key());
+        let shared = hub_for(h);
+        let mut hub = lock(&shared.0);
+        hub.consumers[0].attached = true;
+        hub.retain_shared_intents(Consumer::Base, vec![alternate.clone()], now);
+        assert!(
+            hub.consumers[0].shared_intents.is_empty(),
+            "held/queued/started full identity is not a second opportunity"
+        );
+        if state == 0 || state == 3 {
+            hub.handle.handle_event(
+                Event::Disconnected {
+                    peer: original.connection_key(),
+                    reason: if state == 3 {
+                        DisconnectReason::Local
+                    } else {
+                        DisconnectReason::TimedOut
+                    },
+                },
+                &mut SessionMessages::new(),
+                now,
+            );
+        } else {
+            hub.handle.handle_event(
+                Event::ConnectFailed {
+                    address: original,
+                    reason: shielded_transport_pigeon::pump::ConnectFailure::TimedOut,
+                },
+                &mut SessionMessages::new(),
+                now,
+            );
+        }
+        hub.retain_shared_intents(Consumer::Base, vec![alternate.clone()], now);
+        assert!(
+            hub.consumers[0]
+                .shared_intents
+                .contains_key(&alternate.connection_key()),
+            "an alternate remains valid fallback after terminal release"
+        );
+    }
+}
+#[test]
+fn later_group_churn_does_not_evict_previously_retained_one_shot() {
+    let (h, _pump, _, now) = fixture(0, true);
+    let shared = hub_for(h);
+    let mut hub = lock(&shared.0);
+    hub.consumers[0].attached = true;
+    let offer = address(80);
+    let key = offer.connection_key();
+    hub.retain_shared_intents(Consumer::Base, vec![offer.clone()], now);
+    let token = hub.consumers[0].shared_intents[&key].token;
+    for index in 20..=23 {
+        let mut peer = hub
+            .handle
+            .peers
+            .remove(&address(index).connection_key())
+            .unwrap();
+        peer.address.ip = offer.ip;
+        hub.handle.peers.insert(peer.address.connection_key(), peer);
+    }
+    assert!(!hub.handle.shared_group_room(&offer, None));
+    hub.retain_shared_intents(Consumer::Base, vec![], now);
+    assert_eq!(
+        hub.consumers[0].shared_intents[&key].token, token,
+        "later ineligibility preserves the accepted one-shot; churn fairness remains conditional"
+    );
 }

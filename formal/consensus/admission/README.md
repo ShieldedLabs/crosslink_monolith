@@ -933,3 +933,13 @@ at most six seconds for aggregate external release, service and fresh dispatch.
 Concurrency determines the number of conditional release batches; it does not
 prove their duration. Omitting an external budget reports the maximum compatible
 assumption, and cannot verify it. Best effort remains an explicit weaker option.
+
+New ordinary intents are now checked before the finite retained-entry limit.
+A controlled production trace previously let 32 protected-group-blocked offers
+exclude 100 reoffers from an eligible outside-group peer. The gate admits work
+that fits now or can fit after a real shared owner releases, ignoring temporary
+lease age. Full-key aliases of held or native-owned identities also cannot fill
+the registry. Genuine capacity waits and accepted one-shot intents survive.
+Both regressions fail when only this gate is removed in copied source.
+The full transport suite passes 133 tests. Later group churn does not evict
+accepted intents, so per-key admission under that churn remains conditional.
