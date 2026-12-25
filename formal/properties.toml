@@ -4849,7 +4849,7 @@ id = "NET-L001"
 aliases = ["P-103"]
 category = "Networking"
 title = "Eventual seed recovery"
-origin = "Seed model"
+origin = "Engineering requirement"
 limitation = """
 The retry deadline only bounds attempts. The separate lifecycle experiment assumes fair retry and eventual transport success. Authentication and useful delivery need further premises.
 Evidence classification. General conditional stage composition requires the same identity,
