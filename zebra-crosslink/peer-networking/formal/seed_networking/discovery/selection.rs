@@ -11,7 +11,7 @@ pub struct Entry {
     pub held_group: bool,
 }
 
-pub fn permits(entries: &[Entry], output: &[usize]) -> bool {
+pub fn permits(entries: &[Entry], output: &[usize], owed: bool, next: bool) -> bool {
     if output.len() > 2 || output.iter().any(|&i| i >= entries.len()) {
         return false;
     }
@@ -33,6 +33,27 @@ pub fn permits(entries: &[Entry], output: &[usize]) -> bool {
         if output.len() != indices().filter(|&i| eligible(i)).count().min(2) {
             return false;
         }
+        // Enumerate the admissible table sequence after live filtering.
+        // A noncontest preserves the outstanding obligation.
+        let recent = indices()
+            .filter(|&i| eligible(i) && entries[i].recent)
+            .count();
+        let gossip = indices().any(|i| eligible(i) && !entries[i].recent);
+        let (prefix, expected) = match (recent, gossip, owed) {
+            (0, _, _) => (0, owed),
+            (1, _, _) => (1, owed),
+            (_, false, _) => (2, owed),
+            (_, true, false) => (2, true),
+            (_, true, true) => (1, false),
+        };
+        if next != expected
+            || output
+                .iter()
+                .enumerate()
+                .any(|(pos, &i)| entries[i].recent != (pos < prefix))
+        {
+            return false;
+        }
         output.iter().enumerate().all(|(pos, &i)| {
             let before = &output[..pos];
             let first = !before
@@ -43,11 +64,10 @@ pub fn permits(entries: &[Entry], output: &[usize]) -> bool {
                 && !indices().any(|j| {
                     eligible(j)
                         && !before.contains(&j)
-                        && ((entries[j].recent && !entries[i].recent)
-                            || (first
-                                && entries[i].recent == entries[j].recent
-                                && entries[i].held_group
-                                && !entries[j].held_group))
+                        && first
+                        && entries[i].recent == entries[j].recent
+                        && entries[i].held_group
+                        && !entries[j].held_group
                 })
         })
     })

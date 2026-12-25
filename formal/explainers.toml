@@ -1046,13 +1046,15 @@ can take back a queued ordinary request while no seed is connected. It
 leaves handed-off commands alone. If live peers fill the outbound table,
 it can close one ordinary session above the configured floor after grace.
 Retries cannot spend that claim again until a configured seed connects.
-Zebra’s additional selection gives recent addresses first use of two requests.
-A live key can consume a bucket draw without producing a dial. A recent
-selection can mark the responding peer as selected for tip reporting.
-Unconfirmed gossip alone earns no such marker. Two recent buckets can
-take both requests every pass while a fresh gossip candidate waits.
-The proposed first-request rotation gives each available source a turn. Transaction relay uses
-the lower median of selected peers’ nonzero tip reports when available.
+Zebra selects up to two extra addresses separately from configured seeds.
+When two recent candidates and a gossip candidate compete, two contested
+passes give three requests to recent peers and one to gossip. Passes
+without competition preserve the turn. A live key can consume a bucket
+draw without producing a dial. A recent selection can mark the responding
+peer as selected for tip reporting. Gossip alone earns no such marker.
+This rotation cannot ensure a particular address is sampled or admitted.
+
+Transaction relay uses the lower median of selected peers’ nonzero tip reports when available.
 Even a single such report can decide that comparison. No reports give
 zero, so relay activity alone supplies no evidence of fresh connectivity.
 

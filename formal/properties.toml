@@ -4598,6 +4598,9 @@ use cooldowns. Preserve useful links, consensus checks and finality. Seek sustai
 connectivity and corroborated chain progress. Track connectivity recovery separately
 from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
 limitation = """
+After sampling, Zebra gives recent and alleged candidates three and one extra requests
+respectively over two contested passes. This is table-level request sharing. It cannot
+guarantee selection within a bucket or transport admission.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded

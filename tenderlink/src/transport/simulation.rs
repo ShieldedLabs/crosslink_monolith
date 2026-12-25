@@ -89,6 +89,13 @@ impl SeedSimulation {
         self.bft_seeds = seeds;
     }
 
+    /// Set the opt-in ordinary floor before the first simulated service.
+    pub fn configure_recovery(&mut self, floor: std::num::NonZeroUsize) {
+        let handle = &mut self.hub.handle;
+        assert!(handle.connecting.is_empty() && handle.peers.is_empty());
+        handle.recovery.configure(Some(floor));
+    }
+
     /// Local reservations include commands already handed to the simulated endpoint.
     pub fn reservations(&self) -> HashSet<ConnectionKey> {
         self.hub.handle.connecting.keys().copied().collect()

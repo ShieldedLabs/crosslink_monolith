@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use rand::seq::{IndexedRandom, IteratorRandom, SliceRandom};
+use rand::seq::{IteratorRandom, SliceRandom};
 use rand::RngExt;
 use static_assertions::const_assert;
 use tenderlink::stp::{
@@ -141,6 +141,8 @@ pub struct PeerManager {
     recent: HashMap<u16, HashMap<STPAddress, RecentPeerAddress>>,
     // Bucketed by sender. The latest sender can relay a hole-punch request for the address.
     alleged: HashMap<u16, HashMap<STPAddress, ConnectionKey>>,
+    // The second extra request alternates only when both tables can use it.
+    gossip_turn: bool,
     pending_selected: HashMap<ConnectionKey, Instant>,
     hello_sessions: HelloSessions,
 }
@@ -155,6 +157,7 @@ impl PeerManager {
             address_secret,
             recent: HashMap::new(),
             alleged: HashMap::new(),
+            gossip_turn: false,
             pending_selected: HashMap::new(),
             hello_sessions: HelloSessions::default(),
         }
@@ -232,8 +235,8 @@ impl PeerManager {
         const PEERS_TO_ASK_PUNCH_FOR_RECENTS: usize = 5;
         const PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS: usize = 2;
 
-        // The first dial prefers an address group we have no connection to. The others do not, or
-        // a few peers advertising dead addresses in new groups would get all of them.
+        // The first request from each table prefers an unconnected group.
+        // Further requests from that table keep their sampled order.
         let connected_groups: HashSet<u128> = current_connections
             .iter()
             .filter_map(|(address, _)| address_group(address.ip))
@@ -258,10 +261,26 @@ impl PeerManager {
         if let Some(new) = recents.iter().position(|address| !group_is_connected(address)) {
             recents.swap(0, new);
         }
-        for address in recents {
-            if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
-                break;
-            }
+        let mut allegeds: Vec<_> = self.alleged.iter().collect();
+        allegeds.shuffle(rng);
+        let mut allegeds: Vec<(&STPAddress, &ConnectionKey)> = allegeds
+            .into_iter()
+            .filter_map(|(_, map)| map.iter().choose(rng))
+            .filter(|(address, _)| !is_connected(address))
+            .collect();
+        if let Some(new) = allegeds.iter().position(|(address, _)| !group_is_connected(address)) {
+            allegeds.swap(0, new);
+        }
+
+        // Give recent peers three of four extra requests across two contested
+        // passes. A live bucket draw cannot spend a turn. Existing seed requests
+        // are separate. This schedules requests before transport admission.
+        let contested = recents.len() >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT && !allegeds.is_empty();
+        let reserve = usize::from(contested && self.gossip_turn);
+        if contested {
+            self.gossip_turn = !self.gossip_turn;
+        }
+        for address in recents.into_iter().take(MAX_PEERS_TO_CONNECT_PER_ATTEMPT - reserve) {
             initiate_connections.push(address.clone());
 
             connection_attempts += 1;
@@ -278,16 +297,6 @@ impl PeerManager {
             }
         }
 
-        let mut allegeds: Vec<_> = self.alleged.iter().collect();
-        allegeds.shuffle(rng);
-        let mut allegeds: Vec<(&STPAddress, &ConnectionKey)> = allegeds
-            .into_iter()
-            .filter_map(|(_, map)| map.iter().choose(rng))
-            .filter(|(address, _)| !is_connected(address))
-            .collect();
-        if let Some(new) = allegeds.iter().position(|(address, _)| !group_is_connected(address)) {
-            allegeds.swap(0, new);
-        }
         for (address, sender_connection_key) in allegeds {
             if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
                 break;
@@ -933,36 +942,39 @@ mod selection_checks {
                             }
                             entries.push(entry);
                         }
-                        // Existing seed requests must survive the append unchanged.
-                        let mut dials = vec![sender.clone()];
-                        manager.select_peers(
-                            now,
-                            &connections,
-                            &mut rng,
-                            &mut dials,
-                            &mut Vec::new(),
-                        );
-                        assert_eq!(dials[0], sender);
-                        let output: Vec<_> = dials[1..]
-                            .iter()
-                            .map(|a| peers.iter().position(|p| p == a).unwrap())
-                            .collect();
-                        assert!(permits(&entries, &output), "{entries:?} -> {output:?}");
-                        counts[output.len()] += 1;
-                        manager.expire_selections(now + Duration::from_millis(29999));
-                        for (i, p) in peers.iter().enumerate() {
-                            let key = p.connection_key();
-                            assert_eq!(
-                                manager.take_selected(key),
-                                entries[i].recent && output.contains(&i)
+                        for owed in [false, true] {
+                            manager.gossip_turn = owed;
+                            // Existing seed requests must survive the append unchanged.
+                            let mut dials = vec![sender.clone()];
+                            manager.select_peers(
+                                now,
+                                &connections,
+                                &mut rng,
+                                &mut dials,
+                                &mut Vec::new(),
                             );
-                            assert!(!manager.take_selected(key));
+                            assert_eq!(dials[0], sender);
+                            let output: Vec<_> = dials[1..]
+                                .iter()
+                                .map(|a| peers.iter().position(|p| p == a).unwrap())
+                                .collect();
+                            assert!(permits(&entries, &output, owed, manager.gossip_turn), "{entries:?} -> {output:?}");
+                            counts[output.len()] += 1;
+                            manager.expire_selections(now + Duration::from_millis(29999));
+                            for (i, p) in peers.iter().enumerate() {
+                                let key = p.connection_key();
+                                assert_eq!(
+                                    manager.take_selected(key),
+                                    entries[i].recent && output.contains(&i)
+                                );
+                                assert!(!manager.take_selected(key));
+                            }
                         }
                     }
                 }
             }
         }
-        assert_eq!(counts.iter().sum::<usize>(), 2048);
+        assert_eq!(counts.iter().sum::<usize>(), 4096);
         assert!(counts.iter().all(|&n| n > 0));
     }
 
@@ -993,7 +1005,11 @@ mod selection_checks {
                 ..held
             },
         ];
-        assert!(permits(&entries, &[1, 0]));
+        assert!(permits(&entries, &[1, 0], false, true));
+        assert!(permits(&entries, &[1, 2], true, false));
+        assert!(!permits(&entries, &[1, 0], true, false));
+        assert!(!permits(&entries, &[1, 2], true, true));
+        assert!(!permits(&entries, &[2, 1], true, false));
         for wrong in [
             &[][..],
             &[1],
@@ -1004,9 +1020,9 @@ mod selection_checks {
             &[1, 4],
             &[1, 0, 2],
         ] {
-            assert!(!permits(&entries, wrong), "{wrong:?}");
+            assert!(!permits(&entries, wrong, false, true), "{wrong:?}");
         }
-        assert!(!permits(&[held, Entry { bucket: 0, ..fresh }], &[1, 0]));
+        assert!(!permits(&[held, Entry { bucket: 0, ..fresh }], &[1, 0], false, false));
     }
     #[test]
     fn expiry_refresh_restart_and_seed_requests() {
@@ -1142,15 +1158,17 @@ mod selection_checks {
     }
 
     #[test]
-    fn two_recent_buckets_can_exclude_a_continuously_advertised_peer() {
+    fn contested_passes_give_three_recent_requests_and_one_gossip_request() {
         let mut rng = StdRng::seed_from_u64(345);
         let now = Instant::now();
         let relay = public(2, 2);
         let fresh = public(3, 3);
         let first = public(4, 4);
         let bucket = |a: &STPAddress| address_bucket(19, a) & (MAX_RECENT_BUCKETS - 1);
-        let second = (5..=255).map(|i| public(i, i))
-            .find(|a| bucket(a) != bucket(&first)).unwrap();
+        let second = (5..=255)
+            .map(|i| public(i, i))
+            .find(|a| bucket(a) != bucket(&first))
+            .unwrap();
         let mut source = PeerManager::new(relay.clone(), vec![], 20);
         source.mark_recent(fresh.clone(), 0);
         let live = [(relay.clone(), [1; 64])];
@@ -1176,14 +1194,43 @@ mod selection_checks {
                 let mut dials = Vec::new();
                 manager.select_peers(at, &live, &mut rng, &mut dials, &mut Vec::new());
                 assert_eq!(dials.len(), (filled + 1).min(2));
-                assert_eq!(dials.contains(&fresh), filled < 2);
+                assert_eq!(dials.contains(&fresh), filled < 2 || pass % 2 == 1);
+                assert!(!manager.take_selected(fresh.connection_key()));
+                for a in [&first, &second] {
+                    assert_eq!(manager.take_selected(a.connection_key()), dials.contains(a));
+                }
+            }
+            if filled == 2 {
+                // The middle pass samples a now-live gossip address. It must
+                // leave the second contested pass due even when time advances.
+                let both = [live[0].clone(), (fresh.clone(), [3; 64])];
+                for (i, connections) in [live.as_slice(), both.as_slice(), live.as_slice()]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut requests = Vec::new();
+                    manager.select_peers(
+                        now + Duration::from_secs(200 + i as u64 * 6),
+                        connections,
+                        &mut rng,
+                        &mut requests,
+                        &mut Vec::new(),
+                    );
+                    assert_eq!(requests.len(), 2);
+                    assert_eq!(requests.contains(&fresh), i == 2);
+                }
             }
             manager.expire_addresses(RECENT_ADDRESS_TTL_NS);
             assert_eq!(manager.address_counts(), (filled, 1));
             manager.expire_addresses(RECENT_ADDRESS_TTL_NS + 1);
             let mut after = Vec::new();
-            manager.select_peers(now + Duration::from_nanos(RECENT_ADDRESS_TTL_NS + 1), &live, &mut rng,
-                                 &mut after, &mut Vec::new());
+            manager.select_peers(
+                now + Duration::from_nanos(RECENT_ADDRESS_TTL_NS + 1),
+                &live,
+                &mut rng,
+                &mut after,
+                &mut Vec::new(),
+            );
             assert_eq!(after, vec![fresh.clone()]);
         }
     }

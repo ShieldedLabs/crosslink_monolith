@@ -290,4 +290,42 @@ example : (1 + 2 * (1 - 1)) / 1 + 1 = 2 := by decide
 example : (∀ t : Nat, (fun _ => 1) t + (fun _ => 0) t = 1) ∧
     ¬ (1 + 1 ≤ 1 + 0) := by simp
 
+-- Only passes with two eligible recent samples and at least one eligible
+-- gossip sample contend for the second request. Other passes leave the
+-- cursor unchanged. Count requests on contested passes only.
+def contestedTurns : List Bool → Bool → Nat × Bool
+  | [], owed => (0, owed)
+  | false :: rest, owed => contestedTurns rest owed
+  | true :: rest, owed =>
+      let later := contestedTurns rest (!owed)
+      (owed.toNat + later.1, later.2)
+
+-- Each owed turn is exactly half a pair carried across the boundary.
+-- Consequently two contests anywhere in a run give one gossip request,
+-- and three recent requests, regardless of which table starts.
+theorem tableBalance (passes : List Bool) (owed : Bool) :
+    2 * (contestedTurns passes owed).1 + (contestedTurns passes owed).2.toNat =
+    passes.countP id + owed.toNat := by
+  induction passes generalizing owed with
+  | nil => simp [contestedTurns]
+  | cons head rest ih =>
+    cases head with
+    | false => simpa [contestedTurns, List.countP_cons] using ih owed
+    | true =>
+      have next := ih (!owed)
+      cases owed <;> simp [contestedTurns, Bool.toNat] at * <;> omega
+
+theorem threeToOne (passes : List Bool) (owed : Bool) (pair : passes.countP id = 2) :
+    (contestedTurns passes owed).1 = 1 := by
+  have h := tableBalance passes owed
+  rw [pair] at h
+  have bit (x : Bool) : x.toNat ≤ 1 := by cases x <;> decide
+  have initial := bit owed
+  have final := bit (contestedTurns passes owed).2
+  omega
+
+-- Resetting on every service call (or restarting between the two passes)
+-- removes this guarantee.
+example : (contestedTurns [true] false).1 + (contestedTurns [true] false).1 = 0 := by decide
+
 end Rotation

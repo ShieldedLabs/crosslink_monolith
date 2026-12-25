@@ -439,8 +439,8 @@ It is neither a refinement proof nor a measurement of production recovery.
 
 | Surface | Actual behavior in this module | Desired policy checked separately |
 | --- | --- | --- |
-| Selection | Samples one representative per recent bucket, filters live identities, prefers an unheld address group, then selects up to two; alleged selection uses remaining capacity and its own preference pass | Sampled candidates respect live exclusion, cap, and first unheld group preference |
-| Diversity | Recent buckets use prefix and selector; alleged buckets use sender prefix and selector; recent table has priority | Group and source controls are separate model parameters; different groups alone imply no ownership guarantee |
+| Selection | Samples one representative per recent bucket, filters live identities, prefers an unheld address group, then selects up to two; the second contested request alternates between recent and alleged candidates | Sampled candidates respect live exclusion, cap, and first unheld group preference |
+| Diversity | Recent buckets use prefix and selector; alleged buckets use sender prefix and selector; recent table gets first choice | Group and source controls are separate model parameters; different groups alone imply no ownership guarantee |
 | Ongoing discovery | `select_peers`, `gossip`, and seed reconnect are callable operations; this module supplies no scheduler guarantee | A service round continues querying even with existing records |
 | Records | `new` creates empty recent, alleged and pending maps; recent entries expire after ten minutes; seeds are separately configured | Records and provenance survive restart, transient failures reset |
 | Provenance | Alleged entries retain a relay connection key in a sender bucket; recent entries retain reception time and a failure field | Model stores identity/source pairs, without treating them as live connection evidence |
@@ -451,9 +451,10 @@ It is neither a refinement proof nor a measurement of production recovery.
 
 Run `cargo test --locked -p peer-networking --lib selection_checks` from Zebra.
 [The relation](discovery/selection.rs) accepts a dial sequence only if some
-one-per-bucket sample explains the whole sequence, including recent-table
-priority, live-key filtering and the first preference in each table. Rust
-draws one sample for each of 2,048 four-key snapshots across both tables.
+one-per-bucket sample explains the whole sequence, including the next
+turn, live-key filtering and group preference in each table. Rust draws
+one sample for each of 2,048 four-key snapshots in both turn states
+(4,096 comparisons).
 The tests include overlapping prefixes, bucket collisions and a live peer
 outside the tables. They check that earlier requests survive, and that only
 a recent dial earns a one-use selection marker just before 30 seconds.
@@ -595,10 +596,13 @@ the peer map lifecycle and transaction delivery.
 
 ### Repeated selection and reputation
 
-`two_recent_buckets_can_exclude_a_continuously_advertised_peer` sends the
-same valid gossip in 32 consecutive selection passes. Two distinct recent
-buckets fill both requests every time. With zero or one recent bucket the
-advertised peer gets a request every pass. Entries timestamped at zero
+`contested_passes_give_three_recent_requests_and_one_gossip_request`
+checks 32 consecutive passes. With two distinct eligible recent buckets
+and a gossip candidate, the first pass requests both recent addresses.
+The second requests one recent and one gossip address. A pass without
+competition preserves the turn. Restart begins with recent priority.
+With zero or one recent bucket the advertised peer gets a request every
+pass. Only recent requests earn a selection marker. Entries timestamped at zero
 remain recent at 600 seconds and expire one nanosecond later. This checks
 request selection only. In particular a recent request need not produce a
 new connection or even a new reservation.
@@ -634,9 +638,10 @@ implement that durable policy.
 
 Run `cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios discovery_requests`
 from Zebra. Over ten six-second passes with one configured seed and two
-recent buckets, the current selector offers no gossip address. With four
-pending and outbound places, the simulated endpoint accepts only three
-distinct commands. With one recent bucket, the gossip peer is offered ten
+recent buckets, the selector requests the gossip address five times.
+With four pending and outbound places, the simulated endpoint accepts four
+distinct commands, including that address. Before alternation, it accepted
+only three. With one recent bucket, the gossip peer is offered ten
 times but obtains no grant when only two places exist. A fourth place
 allows its handoff. No terminal events occur and the pump never sends.
 
@@ -644,6 +649,20 @@ The policy checker compares 19,683 four-pass histories after sampling and
 live-key exclusion. With two eligible recent representatives and at least
 one alleged representative, recent priority gives both requests to recents,
 alternation shares one on every second contested pass, and an even split
-shares one on every contested pass. Other passes use available candidates
+shares one on every contested pass. Zebra implements alternation.
+Other passes use available candidates
 without consuming an owed turn. These are table-level choices. None
 guarantees sampling a particular address, admission or authentic delivery.
+
+[Rotation.lean](../../../../formal/consensus/admission/Rotation.lean) proves
+`tableBalance` over arbitrary pass histories. Two contested passes give
+one gossip request even with intervening noncontests. Resetting the cursor
+between contests can invalidate the bound. This assumes the same manager,
+a two-request budget and the post-sampling eligibility used by the model.
+
+The separate simulation `recovery_claim_is_shared_across_both_consumers`
+checks eight combinations of consumer order, queue pressure and opt-in
+recovery. Both consumers see the same protected place after expiry. A
+queued ordinary request can be withdrawn. A handed-off command remains
+untouched. Trace counts must match the simulated endpoint. These checks
+do not run the STP pump.
