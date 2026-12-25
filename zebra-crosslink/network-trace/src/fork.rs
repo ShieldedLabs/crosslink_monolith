@@ -30,7 +30,7 @@ impl Writer {
             .spawn(move || {
                 let result = (|| {
                     let mut written = 0u64;
-                    for row in pending {
+                    for row in &pending {
                         output.write_all(&row)?;
                         written += 1;
                     }
@@ -39,9 +39,6 @@ impl Writer {
                     }
                     Ok(())
                 })();
-                if let Err(error) = &result {
-                    tracing::error!(%error, "fork trace write failed");
-                }
                 let _ = done.send(result);
             })?;
         Ok(Self {
@@ -61,10 +58,14 @@ impl Writer {
         } else {
             rows.try_send(row).map_err(io::Error::other)
         };
-        if result.is_err() {
+        if let Err(error) = result {
             self.rows.take();
+            return match self.complete.try_recv() {
+                Ok(Err(write_error)) => Err(write_error),
+                _ => Err(error),
+            };
         }
-        result
+        Ok(())
     }
 
     fn seal(mut self) -> Option<Finish> {

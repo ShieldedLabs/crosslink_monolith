@@ -22,6 +22,12 @@ Commit {C} {B} {B} - | {C} {B} {B} true true - false false true -
 
 
 class BatchTests(unittest.TestCase):
+    def test_sealed_writer_keeps_the_same_batches(self):
+        current = FORK.replace("ForkChoice 2", "ForkChoice 4", 1)
+        self.assertEqual(batches(current + "End 4\n", BFT), batches(FORK, BFT))
+        with self.assertRaisesRegex(ValueError, "completion"):
+            batches(current, BFT)
+
     def test_intermediate_marker_repaired_by_last_block(self):
         result = replay(FORK, "L4", bft=BFT)
         self.assertEqual(result.returncode, 0, result.stdout)

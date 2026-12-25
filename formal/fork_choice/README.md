@@ -301,7 +301,7 @@ both heights from the harness's `SET_PARAMS` instruction and matches each admitt
 [TLC](traces/ActivationReplay.tla) checks the selected tip and its marker starting at genesis.
 An unset marker is an observation, including at activation.
 
-For a complete version 2 writer capture from a `FromChain` network, supply its configured
+For a complete writer capture from a `FromChain` network, supply its configured
 heights. Replace 10 and 111 with the actual values outside this test.
 
 ```sh
@@ -340,7 +340,7 @@ already set. Both import TFCs through [store_decision][store]. No PoW block is w
 decision in either scenario. The tests assume fixed eligibility during that call.
 
 To capture these events, set `FORK_TRACE_DECISIONS=1` alongside `FORK_TRACE` on a fresh run.
-This selects version 3. The initial and commit rows keep their version 2 format. Decisions
+This selects version 5. The initial and commit rows keep their version 4 format. Decisions
 share their sequence numbers with the other events in one ordered stream.
 
 ```text
@@ -358,7 +358,7 @@ python3 -B formal/fork_choice/traces/replay.py "$FORK_TRACE" --rule Decision
 ```
 
 A standalone replay needs at least one decision. Only the harness provides an independent
-list of expected events. Keep version 2 for the other fork-choice replay commands.
+list of expected events. Use version 4 for the other fork-choice replay commands.
 
 ## BFT-final snapshot
 
@@ -802,15 +802,18 @@ pruning. An empty in-memory chain alone cannot establish that there is no tip.
 The capture covers the writer's completed decisions. The inner publication during
 `handle_crosslink_finalize`, concurrent readers, startup before restoration, checkpoint imports
 and failed admissions are outside that boundary. A rejected block leaves no commit row.
-Trace I/O is synchronous and can affect timing. Use for bounded diagnostic captures.
+The state writer formats each row and submits it to a bounded queue. A separate thread
+writes rows in order. Opening the file and writing its header happen at startup. Row
+construction still reads ancestry on the state writer.
 
 Each row begins with a consecutive sequence number. Hashes are 64 lowercase hex digits.
 A field ending in H gives the height of the following block.
 
 ```text
-ForkChoice 2
+ForkChoice 4
 1 Initial bestH best finH fin [ancestors...]
 2 Commit childH child parent bestH best finH fin [ancestors...] | work limit sigma snapshot
+End 2
 ```
 
 - A single dash replaces the marker and its ancestors before fin is defined.
@@ -825,14 +828,16 @@ ForkChoice 2
   each suffix oldest first. Missing links, incomplete lines and disappearing markers are
   evidence errors. F1 requires a defined marker. A conflicting path reaches [TLC][replay].
 - F1 also accepts older `FC-S001 1` traces without the additional inputs. F2 and L1 require
-  version 2 and all admissions starting at genesis. [Transition replay](traces/TransitionReplay.tla)
+  admission inputs and a trace starting at genesis. [Transition replay](traces/TransitionReplay.tla)
   rebuilds paths from raw parent edges. Python sums integer work exactly and maps each pair
   of totals to ordered ranks for TLC, preserving ties even beyond TLC's integer range.
   The checks assume successful admission implies eligibility. They cannot catch a valid
   chain wrongly rejected before the probe.
-- Replay checks only the recorded prefix.
-  There is no end-of-run guarantee for a standalone capture. Check node logs for recorder
-  errors. A missing final row cannot be detected from sequence numbers alone.
+- Versions 4 and 5 require `End n`, where `n` counts the rows preceding it.
+  The recorder writes it after sealing and successfully writing every queued row.
+  Queue overflow, oversized rows and write errors leave the capture incomplete.
+  The seal marks the writer cutoff and does not attest filesystem durability.
+  Version 2 and 3 captures remain replayable with their original prefix scope.
 
 ### Capture and replay
 
@@ -843,9 +848,15 @@ absolute file path for each run. Run these commands from the repository root.
 cargo build --locked --manifest-path zebra-crosslink/Cargo.toml -p zebrad
 capture=$(mktemp -d)
 FORK_TRACE="$capture/writer.trace" zebra-crosslink/target/debug/zebrad start
-# Stop the node before replay. Select F1, F2 or L1.
+# Shut the node down gracefully before replay. Select F1, F2 or L1.
 python3 -B formal/fork_choice/traces/replay.py "$capture/writer.trace" --rule F2
 ```
+
+[ForkRecorder](spec/ForkRecorder.tla) models the bounded queue, one in-flight row,
+failures and the explicit seal. The [configuration](traces/ForkRecorder.cfg) checks
+five offers and queue capacity two. Its completion invariant requires an explicit seal
+and a fully written prefix. Disabling either condition produces a counterexample.
+The model does not assume a blocked file will become writable.
 
 ### Independent checks
 

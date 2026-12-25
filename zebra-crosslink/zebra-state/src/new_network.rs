@@ -836,7 +836,10 @@ pub(crate) enum SyncWake {
     /// callers are this node's own (RPC, miner), not peers, so they cannot spin the loop.
     Now,
     /// Seal a test capture on its owning writer before a scripted process exit.
-    SealForkTrace(tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>),
+    SealTestTrace {
+        feedback: bool,
+        answer: tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>,
+    },
 }
 
 // A std channel rather than a tokio one: the receiver blocks the sync thread in the idle part of
@@ -858,14 +861,17 @@ pub(crate) fn wake_sync_thread_now() {
     }
 }
 
-/// Complete a fork capture before the regtest driver exits without running destructors.
-pub async fn finish_test_fork_trace() {
+/// Seal the writer's trace samples at the regtest cutoff and wait for queued fork rows.
+pub async fn finish_test_trace(feedback: bool) {
     if std::env::var_os("FORK_TRACE").is_none() {
+        if feedback {
+            network_trace::finality::feedback(|| "End".into());
+        }
         return;
     }
     let Some(sync) = SYNC_WAKE_SENDER.get() else { return };
     let (reply, completed) = tokio::sync::oneshot::channel();
-    if sync.send(SyncWake::SealForkTrace(reply)).is_err() {
+    if sync.send(SyncWake::SealTestTrace { feedback, answer: reply }).is_err() {
         return;
     }
     match tokio::time::timeout(std::time::Duration::from_secs(2), completed).await {
@@ -879,6 +885,18 @@ pub async fn finish_test_fork_trace() {
         Ok(Ok(None)) => {}
         _ => tracing::warn!("could not seal fork trace before test exit"),
     }
+}
+
+fn seal_test_trace(
+    block_writer: &mut crate::service::write::WriteBlockWorkerTask,
+    feedback: bool,
+    answer: tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>,
+) {
+    let finish = block_writer.seal_fork_trace();
+    if feedback {
+        network_trace::finality::feedback(|| "End".into());
+    }
+    let _ = answer.send(finish);
 }
 
 /// The receiving end of the sync thread's wakes, and the wakes it has met but not acted on.
@@ -914,8 +932,8 @@ impl SyncWakes {
                 Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
-                Ok(SyncWake::SealForkTrace(reply)) => {
-                    let _ = reply.send(block_writer.seal_fork_trace());
+                Ok(SyncWake::SealTestTrace { feedback, answer }) => {
+                    seal_test_trace(block_writer, feedback, answer);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -937,8 +955,8 @@ impl SyncWakes {
                 Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
-                Ok(SyncWake::SealForkTrace(reply)) => {
-                    let _ = reply.send(block_writer.seal_fork_trace());
+                Ok(SyncWake::SealTestTrace { feedback, answer }) => {
+                    seal_test_trace(block_writer, feedback, answer);
                 }
                 Err(_) => break,
             }

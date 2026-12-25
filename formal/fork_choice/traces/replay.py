@@ -215,6 +215,7 @@ def batches(text, bft):
     from participation import history
     if not bft:
         raise ValueError("L4 requires the matching BFT history")
+    text = fork_capture(text)
     steps = transitions(text, "L4")
     events = history(bft)
     commits = [r for r in events if r["commit"]]
