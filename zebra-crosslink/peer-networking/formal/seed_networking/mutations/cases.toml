@@ -19,9 +19,9 @@ failure = "handoff mismatch"
 [[mutation]]
 name = "ignore-callback"
 source = "tenderlink/src/transport.rs"
-before = "let inbound = self.connecting.remove(&peer).is_none();"
+before = "let inbound = self.connecting.remove(&peer).is_none() && !lease_retiring;"
 after = """if self.connecting.contains_key(&peer) { return; }
-                let inbound = self.connecting.remove(&peer).is_none();"""
+                let inbound = self.connecting.remove(&peer).is_none() && !lease_retiring;"""
 case = "CallbackTwice"
 failure = "session mismatch"
 
