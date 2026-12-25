@@ -1149,7 +1149,8 @@ def run_seed(prop, run, out, report, tier, planning=False):
             report["coverage"] = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     if tier in ("all", "fast"):
         run("Fast", "Registry regression tests",
-            PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require=python_tests_passed)
+            PYTHON + ["-m", "unittest", "-v", "test_verify", "test_seed_mutations"],
+            ROOT / "formal/tools", require=python_tests_passed)
         run("Fast", "Peer selection and trace contracts",
             peer + ["--lib"], require=lambda text: rust_tests_passed(text, allow_selection=True))
         run("Fast", "Transport and Tenderlink runtime",

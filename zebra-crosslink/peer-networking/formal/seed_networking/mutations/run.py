@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,36 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 TARGET = ROOT / "zebra-crosslink/target/formal-mutations"
 SOURCES = ("tenderlink/src/transport.rs", "zebra-crosslink/peer-networking/src/discovery.rs")
+
+
+def prepare(root, mutations):
+    if not mutations:
+        raise ValueError("empty mutation list")
+    prepared = []
+    names = {"baseline"}
+    for edit in mutations:
+        for field in ("name", "source", "before", "after", "case", "failure"):
+            if not isinstance(edit.get(field), str) or not edit[field]:
+                raise ValueError(f"missing or empty mutation field: {field}")
+        name = edit["name"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) or name in names:
+            raise ValueError(f"invalid or duplicate mutation name: {name}")
+        names.add(name)
+        if edit["source"] not in SOURCES:
+            raise ValueError("mutation target outside copied sources")
+        path = root / edit["source"]
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError("mutation target outside copied sources")
+        original = path.read_text()
+        if original.count(edit["before"]) != 1:
+            raise ValueError(f"stale or ambiguous mutation: {name}")
+        if edit["before"] == edit["after"] or edit["after"] in original:
+            raise ValueError(f"unchanged or colliding mutation: {name}")
+        changed = original.replace(edit["before"], edit["after"], 1)
+        if changed.count(edit["after"]) != 1:
+            raise ValueError(f"ambiguous replacement: {name}")
+        prepared.append((edit, path, original, changed))
+    return prepared
 
 
 def link(dest, source):
@@ -50,6 +81,18 @@ def sandbox(root):
                 link(dest / item.name, item)
 
 
+def completed_test(log, failed=False):
+    status, passed, failures, result = ("FAILED", 0, 1, "FAILED") if failed else ("ok", 1, 0, "ok")
+    starts = re.findall(r"^running (\d+) tests?\r?$", log, re.M)
+    summaries = re.findall(r"^test result: [^\r\n]+\r?$", log, re.M)
+    tests = re.findall(r"^test (\S+) \.\.\. ([^\r\n]+)\r?$", log, re.M)
+    return (starts == ["1"] and tests == [("replay_seed_scenarios", result)]
+            and len(summaries) == 1 and re.fullmatch(
+                rf"test result: {status}\. {passed} passed; {failures} failed; "
+                r"0 ignored; 0 measured; \d+ filtered out; finished in [^\r\n]+\r?",
+                summaries[0]) is not None)
+
+
 def attempt(root, out, cases, mutation=None):
     name = mutation["name"] if mutation else "baseline"
     directory = out / name
@@ -69,10 +112,12 @@ def attempt(root, out, cases, mutation=None):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (directory / "cargo.log").write_text(result.stdout)
     if not mutation:
-        outcome = "passed" if result.returncode == 0 and "1 passed" in result.stdout else "error"
+        outcome = "passed" if result.returncode == 0 and completed_test(result.stdout) else "error"
     else:
         marker = f'scenario {mutation["case"]}: {mutation["failure"]}'
-        if result.returncode == 101 and marker in result.stdout and "1 failed" in result.stdout:
+        if (result.returncode == 101 and re.search(r"^" + re.escape(marker) + r"\r?$", result.stdout, re.M)
+                and completed_test(result.stdout, failed=True)
+                and "could not compile" not in result.stdout):
             outcome = "detected"
         else:
             outcome = "survived" if result.returncode == 0 else "error"
@@ -84,23 +129,16 @@ def attempt(root, out, cases, mutation=None):
 def run(cases, out):
     out.mkdir(parents=True, exist_ok=True)
     mutations = tomllib.loads((HERE / "cases.toml").read_text())["mutation"]
-    if not mutations:
-        raise ValueError("empty mutation list")
     with tempfile.TemporaryDirectory(prefix="crosslink-seed-") as tmp:
         root = Path(tmp)
         sandbox(root)
+        prepared = prepare(root, mutations)
         results = [attempt(root, out, cases)]
         if results[0]["outcome"] != "passed":
             raise RuntimeError(f"baseline failed, see {out}/baseline/cargo.log")
-        for edit in mutations:
-            if edit["source"] not in SOURCES:
-                raise ValueError("mutation target outside copied sources")
-            path = root / edit["source"]
-            original = path.read_text()
-            if not path.resolve().is_relative_to(root) or original.count(edit["before"]) != 1:
-                raise ValueError(f'stale or ambiguous mutation: {edit["name"]}')
+        for edit, path, original, changed in prepared:
             try:
-                path.write_text(original.replace(edit["before"], edit["after"]))
+                path.write_text(changed)
                 results.append(attempt(root, out, cases, edit))
             finally:
                 path.write_text(original)
