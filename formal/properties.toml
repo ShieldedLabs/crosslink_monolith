@@ -2097,12 +2097,13 @@ kind = "behaviour"
 invariant = "ObservedTL4"
 claim = """Bind evidence to the same proposal header. Reject the wrong value or round,
 a repeated signer, a missing quorum and a vote that bypasses a newer lock.
-Match fixture proof groups to the actual justification and prevote."""
-inspect = ["Replay#project", "Checks#audit_proofs", "Checks#faults",
+Match verified groups and locally counted votes to the actual justification and prevote."""
+inspect = ["Replay#project", "Checks#audit_proofs", "Checks#audit_refused_proofs", "Checks#faults",
            "Probe#observe_evidence",
            "Core#receive_inner",
            "Engine tests#reproposal_checks_prior_round_against_the_lock",
            "Engine tests#reproposal_proof_groups_and_actual_justification",
+           "Engine tests#prior_round_proof_distinguishes_locally_refused_votes",
            "Zebra#bft_after_nil_precommit"]
 
 [property.artifacts]

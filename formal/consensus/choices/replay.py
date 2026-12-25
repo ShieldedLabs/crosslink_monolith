@@ -28,9 +28,10 @@ def weights(text):
 
 def project(text, *, history=None):
     """Optionally retain the ordered changes and their matched outputs across engines."""
-    if not text.startswith("Choice 1\n") or not text.endswith("\n"):
-        raise ValueError("missing Choice 1 header or truncated record")
-    ids, proofs = {}, {}
+    if not text.startswith(("Choice 1\n", "Choice 2\n")) or not text.endswith("\n"):
+        raise ValueError("missing Choice header or truncated record")
+    records_unrefused = text.startswith("Choice 2\n")
+    ids, proofs, rosters = {}, {}, {}
     result = defaultdict(list)
 
     def value(raw):
@@ -63,6 +64,25 @@ def project(text, *, history=None):
         phase, r, v = descriptor.split(":")
         return dict(phase=phase, round=number(r), value=value(v), votes=votes(rows))
 
+    def local_proof(cert, subset, claimed):
+        """Verify the observed local quorum without consulting Rust's key policy."""
+        accepted = votes(subset)
+        raw = cert["votes"]
+        w = rosters.get((height, me))
+        require(w and cert["phase"] == "V", "proof lacks its active roster or prevote phase")
+        require(raw and len({v["signer"] for v in raw}) == len(raw)
+                and all(1 <= v["signer"] <= len(w) and v["phase"] == "V"
+                        and v["round"] == cert["round"] and v["value"] == cert["value"] for v in raw)
+                and accepted == [v for v in raw if v in accepted],
+                "locally counted votes are not an ordered subset of the verified polka")
+
+        def quorum(ballots):
+            return 3 * sum(w[v["signer"] - 1] for v in ballots) > 2 * sum(w)
+
+        holds = quorum(accepted)
+        require(quorum(raw) and holds == flag(claimed), "misreported raw or local proof quorum")
+        return dict(cert, votes=accepted) if holds else None
+
     def package(raw):
         p, group = raw.split("/", 1)
         return proposal(p), certificate(group)
@@ -84,6 +104,7 @@ def project(text, *, history=None):
         r, next_step = number(rest[7]), rest[8]
         before, after = roles(old), roles(new)
         w = weights(powers)
+        rosters[height, me] = w
         require(me <= len(w), "signer outside roster")
         require(step != "Decided" and r >= current, "change after decision or regression")
         if history is not None:
@@ -182,9 +203,12 @@ def project(text, *, history=None):
                 slot, allowed = fields
                 approval = (context, slot) if flag(allowed) else None
             elif action == "Proof":
-                key, group = fields
+                key, group, *local = fields
                 p, cert = header(key), certificate(group)
-                if cert["round"] == p["prior"] and cert["value"] == p["value"]:
+                require(len(local) == (2 if records_unrefused else 0), "wrong proof observation fields")
+                if records_unrefused:
+                    cert = local_proof(cert, *local)
+                if cert is not None and cert["round"] == p["prior"] and cert["value"] == p["value"]:
                     proofs.setdefault((height, me), {})[key] = cert
             elif action == "Change":
                 change(fields)

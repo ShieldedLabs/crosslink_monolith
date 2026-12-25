@@ -4,7 +4,7 @@
 use super::{lines::Lines, tally::Ballot};
 use std::{fmt::Write, sync::LazyLock};
 
-static TRACE: LazyLock<Lines> = LazyLock::new(|| Lines::open("CHOICE_TRACE", "Choice 1"));
+static TRACE: LazyLock<Lines> = LazyLock::new(|| Lines::open("CHOICE_TRACE", "Choice 2"));
 
 /// Avoid copying consensus state when no trace has been requested.
 pub fn enabled() -> bool {

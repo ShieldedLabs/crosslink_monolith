@@ -257,16 +257,18 @@ impl<S: Storage> Engine<S> {
         )
     }
 
-    pub(super) fn observe_evidence(&self, p: ProposalContent, groups: &[Group<'_>]) {
+    pub(super) fn observe_evidence(&self, p: ProposalContent, frame: Frame<'_>) {
         if choice::enabled() && p.valid_round.is_some() {
-            for (i, group) in groups.iter().enumerate() {
+            for (i, group) in frame.groups.iter().enumerate() {
                 if self.group_ok[i] && matches!(group.kind, CertKind::Polka { .. }) {
                     choice::record(|| {
                         format!(
-                            "Proof {} {} {}",
+                            "Proof {} {} {} {} {}",
                             self.context(self.d()),
                             Self::observed_header(p),
-                            Self::observed_group(*group)
+                            Self::observed_group(*group),
+                            choice::votes(self.unrefused_group_votes(frame, i).map(ballot)),
+                            self.group_holds_quorum_unrefused(frame, i),
                         )
                     });
                 }

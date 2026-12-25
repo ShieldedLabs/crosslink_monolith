@@ -292,8 +292,83 @@ def audit_proofs():
     print("Matched ordered proof groups and actual justification across three modes; rejected five controls.")
 
 
+def refusal_witness(log):
+    def rows(prefix):
+        return [line.split(prefix, 1)[1] for line in log.splitlines() if prefix in line]
+    return rows("CHOICE_REFUSAL "), rows("CHOICE_REFUSAL_OUTCOME ")
+
+
+def match_refused_proofs(trace, witness):
+    inputs, outcomes = witness
+    frames = [line.split(maxsplit=1) for line in inputs]
+    require([label for label, _ in frames] == ["lost", "competing", "competing", "survives"],
+            "missing ordered independent refusal inputs")
+    outcomes = [line.split() for line in outcomes]
+    require(len(outcomes) == 3 and all(len(row) == 4 for row in outcomes),
+            "missing independently observed refusal outcomes")
+    value = outcomes[1][-1]
+    require(value != "-" and outcomes == [
+        ["lost", "false", "1", "-"],
+        ["competing", "true", "1", value],
+        ["survives", "true", "1", value],
+    ], "local justification, refusal count or actual prevote differs")
+    observed = [line for line in trace.splitlines() if line.startswith("Proof ")]
+    require(observed == [line for _, line in frames],
+            "proof differs from raw groups or unrefused votes at the engine boundary")
+    data = project(trace)
+    cases = data.get(4, [])
+    require([row["p"]["justified"] for row in cases] == [False, True, True]
+            and [[v["signer"] for v in row["proof"]["votes"]] for row in cases]
+            == [[], [2, 3], [2, 3]]
+            and all(row["vote"] == (row["p"]["value"] if row["p"]["justified"] else 0)
+                    for row in cases),
+            "replay supplied an ineligible or wrong prior-round proof")
+    return cases
+
+
+def audit_refused_proofs():
+    captures = [
+        engine_capture(["prior_round_proof_distinguishes_locally_refused_votes"], "CHOICE_TRACE",
+                       capture_log=True, mode=mode, extra={"CHOICE_REFUSAL_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witnesses = [refusal_witness(capture["log"]) for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2],
+            "locally counted proof votes or outcomes differ across recorder modes")
+    trace = captures[0]["CHOICE_TRACE"]
+    replay(4, match_refused_proofs(trace, witnesses[0]), "P110 raw and unrefused proof witness")
+    lines = trace.splitlines(keepends=True)
+    first = next(i for i, line in enumerate(lines) if line.startswith("Proof "))
+    require(lines[first].endswith(" false\n"), "first group must lose local quorum")
+    invented = lines.copy()
+    invented[first] = invented[first].removesuffix(" false\n") + " true\n"
+    try:
+        project("".join(invented))
+    except ValueError as exc:
+        require("misreported raw or local proof quorum" in str(exc), str(exc))
+    else:
+        raise ValueError("accepted invented quorum on the unrefused subset")
+    try:
+        match_refused_proofs("".join(lines[:first] + lines[first+1:]), witnesses[0])
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted a missing raw group")
+
+    # A real nil deadline used to fail correspondence: the older proof
+    # format carried the verified group but could not convey local refusal.
+    legacy = "Choice 1\n" + "".join(
+        line.rsplit(maxsplit=2)[0] + "\n" if line.startswith("Proof ") else line
+        for line in lines[1:]
+    )
+    expect(check(4, project(legacy)[4][:1]), "Raw verified quorum misrepresents refusal",
+           violation="ObservedTL4")
+    print("Matched refused and surviving quorums across three modes; reproduced the legacy replay fault.")
+
+
 def change_lifetimes(trace):
-    require(trace.startswith("Choice 1\n") and trace.endswith("\n"), "incomplete choice capture")
+    require(trace.startswith(("Choice 1\n", "Choice 2\n")) and trace.endswith("\n"),
+            "incomplete choice capture")
     lifetimes = []
     for raw in trace.splitlines()[1:]:
         row = raw.split()
@@ -390,6 +465,7 @@ def engine(rules):
         audit_proposed()
     if 4 in rules:
         audit_proofs()
+        audit_refused_proofs()
     if 7 in rules:
         audit_late_changes()
     for rule in sorted(rules):

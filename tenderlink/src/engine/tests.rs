@@ -1285,7 +1285,7 @@ fn reproposal_proof_groups_and_actual_justification() {
                     .collect::<Vec<_>>()
                     .join(",");
                 println!(
-                    "CHOICE_PROOF_INPUT {stage} Proof {} {} {} {:?} {}:{}:{}:{prior}:{} V:{round}:{}/{ballots}",
+                    "CHOICE_PROOF_INPUT {stage} Proof {} {} {} {:?} {}:{}:{}:{prior}:{} V:{round}:{}/{ballots} {ballots} true",
                     e.d().height,
                     e.d().round,
                     e.local_index().unwrap(),
@@ -1322,6 +1322,180 @@ fn reproposal_proof_groups_and_actual_justification() {
                 e.d().justified,
                 hex::encode(body_id(installed.body)),
                 own,
+            );
+        }
+    }
+}
+
+#[test]
+fn prior_round_proof_distinguishes_locally_refused_votes() {
+    use zcash_primitives::bft::scheme::Scheme;
+    let key = |seat: u8| HotKeys::derived([40 + seat; 32], Scheme::Ed25519, [50 + seat; 32], 0);
+    let keys = [0, 1, 2, 3].map(key);
+    let c = Config::new(
+        [17; 32],
+        keys.iter()
+            .zip([1, 6, 2, 1])
+            .map(|(key, weight)| Member {
+                identity: key.identity(),
+                hot_key: key.public_key(0).unwrap(),
+                key_version: 0,
+                weight,
+            })
+            .collect(),
+        1024,
+        10,
+        config([1; 4]).timeouts(),
+    )
+    .unwrap();
+    let rotated = key(1);
+    let new_key = rotated.public_key(1).unwrap();
+    assert_eq!(rotated.follow_published(Some((1, &new_key))), Some(0));
+    let height = BftHeight64(4);
+    let body = b"rotation-proof";
+    let id = c.body_id(body);
+    let h = Header::try_sign(
+        &c,
+        &keys[2],
+        ProposalContent {
+            height,
+            round: 2,
+            valid_round: Some(0),
+            id,
+            signer: 2,
+        },
+    )
+    .unwrap();
+    let ballot = |signer, key: &HotKeys| {
+        Vote::try_sign(
+            &c,
+            key,
+            VoteContent {
+                height,
+                round: 0,
+                kind: VoteKind::Prevote,
+                id: Some(id),
+                signer,
+            },
+        )
+        .unwrap()
+    };
+    let loses = [ballot(1, &keys[1]), ballot(3, &keys[3])];
+    let repairs = [ballot(1, &rotated), ballot(2, &keys[2])];
+    let survives = [
+        ballot(1, &keys[1]),
+        ballot(2, &keys[2]),
+        ballot(3, &keys[3]),
+    ];
+    assert!(loses[0].cosig.is_none() && repairs[0].cosig.is_some());
+    let stages: [(&str, u8, &[(&[Vote], &[usize])], bool); 3] = [
+        ("lost", 1, &[(&loses, &[1])], false),
+        ("competing", 1, &[(&loses, &[1]), (&repairs, &[0, 1])], true),
+        ("survives", 3, &[(&survives, &[0, 1])], true),
+    ];
+    let audit = std::env::var("CHOICE_REFUSAL_AUDIT").ok();
+    if let Some(mode) = &audit {
+        assert_eq!(network_trace::choice::enabled(), mode == "on");
+    }
+    for (stage, refused, declared, justified) in stages {
+        let mine = key(0);
+        let watch = mine.watch();
+        let refused_key = &keys[usize::from(refused)];
+        watch.set_published_hot_keys(
+            height,
+            [(
+                refused_key.identity(),
+                1,
+                refused_key.public_key(1).unwrap(),
+            )],
+        );
+        let mut e = Engine::boot(MemoryStore::default(), mine.clone(), c.clone()).unwrap();
+        let mut out = Out::default();
+        e.init(&c, height, 0, &mut out).unwrap();
+        let enter = Vote::try_sign(
+            &c,
+            &keys[1],
+            VoteContent {
+                height,
+                round: 2,
+                kind: VoteKind::Enter,
+                id: None,
+                signer: 1,
+            },
+        )
+        .unwrap()
+        .with_verified_cosig(&c, watch);
+        // This jump is unrelated to the prior-round group. Send it under
+        // the current key when that member is the one with a rotation.
+        let enter = if refused == 1 {
+            Vote::try_sign(&c, &rotated, enter.content)
+                .unwrap()
+                .with_verified_cosig(&c, watch)
+        } else {
+            enter
+        };
+        e.receive(ordinary(Some(&enter), None, &[]), None, &mut out)
+            .unwrap();
+        assert_eq!((e.d().round, e.d().step), (2, Step::Propose));
+
+        let verified: Vec<Vec<_>> = declared
+            .iter()
+            .map(|(votes, _)| {
+                votes
+                    .iter()
+                    .map(|vote| vote.with_verified_cosig(&c, watch))
+                    .collect()
+            })
+            .collect();
+        let groups: Vec<_> = verified
+            .iter()
+            .map(|votes| Group {
+                kind: CertKind::Polka { round: 0, id },
+                votes: Votes::Dense(votes),
+            })
+            .collect();
+        if audit.is_some() {
+            let token = |v: &Vote| format!("{height}:0:V:{}:{}", v.content.signer, hex::encode(id));
+            for (votes, (_, survivors)) in verified.iter().zip(declared) {
+                assert!(votes.iter().all(|vote| vote.verify(&c)));
+                let raw = votes.iter().map(token).collect::<Vec<_>>().join(",");
+                let local = survivors
+                    .iter()
+                    .map(|&i| token(&votes[i]))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let weight: u64 = survivors
+                    .iter()
+                    .map(|&i| c.members()[votes[i].content.signer as usize].weight)
+                    .sum();
+                println!(
+                    "CHOICE_REFUSAL {stage} Proof {height} 2 0 Propose {height}:2:2:0:{value} V:0:{value}/{raw} {local} {}",
+                    3 * weight > 20,
+                    value = hex::encode(id),
+                );
+            }
+        }
+        e.receive(
+            ordinary(None, Some(Proposal { header: &h, body }), &groups),
+            Some(Status::Valid),
+            &mut out,
+        )
+        .unwrap();
+        let proposal = e.proposal(e.d().slot.unwrap());
+        assert_eq!((proposal.header, proposal.body), (&h, body.as_slice()));
+        assert_eq!(watch.votes_refused(), 1);
+        assert_eq!(e.d().justified, justified);
+        if !justified {
+            assert!(e.own_current(VoteKind::Prevote).is_none());
+            e.elapse(c.timeouts().at(0, 2).unwrap(), &mut out).unwrap();
+        }
+        let vote = e.own_current(VoteKind::Prevote).unwrap();
+        assert_eq!(vote.content.id, justified.then_some(id));
+        if audit.is_some() {
+            let chosen = vote.content.id.map_or_else(|| "-".into(), hex::encode);
+            println!(
+                "CHOICE_REFUSAL_OUTCOME {stage} {justified} {} {chosen}",
+                watch.votes_refused()
             );
         }
     }

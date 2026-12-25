@@ -17,14 +17,22 @@ impl<S: Storage> Engine<S> {
     /// Whether group `group` of `f`, valid by the chain's rule, still holds its quorum without
     /// the votes this node refused on arrival (`rx_refused`): only then does it stand here as the
     /// certificate it claims to be. Called after `index_frame`.
-    fn group_holds_quorum_unrefused(&self, f: Frame<'_>, group: usize) -> bool {
-        let first = usize::from(f.outer.is_some());
-        let weight = (first..self.rx_positions.len())
-            .filter(|&position| self.rx_positions[position].0 == group)
-            .filter_map(|position| self.accepted_vote(f, position))
+    pub(super) fn group_holds_quorum_unrefused(&self, f: Frame<'_>, group: usize) -> bool {
+        let weight = self
+            .unrefused_group_votes(f, group)
             .map(|v| self.c().members[v.content.signer as usize].weight)
             .sum();
         self.group_ok[group] && self.c().quorum(weight)
+    }
+    pub(super) fn unrefused_group_votes<'a>(
+        &'a self,
+        f: Frame<'a>,
+        group: usize,
+    ) -> impl Iterator<Item = &'a Vote> + 'a {
+        let first = usize::from(f.outer.is_some());
+        (first..self.rx_positions.len())
+            .filter(move |&position| self.rx_positions[position].0 == group)
+            .filter_map(move |position| self.accepted_vote(f, position))
     }
     // Only a fully verified, current-frame outer vote may supply this shortcut.
     // Equality includes the signature bytes; group kind, distinctness and weight
@@ -387,7 +395,7 @@ impl<S: Storage> Engine<S> {
                                 )))
                 });
                 if replace {
-                    self.observe_evidence(p.header.content, f.groups);
+                    self.observe_evidence(p.header.content, f);
                     let exact = self
                         .d()
                         .slot
