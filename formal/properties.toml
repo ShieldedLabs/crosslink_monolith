@@ -4539,6 +4539,9 @@ STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
 deadlines, overload recovery and general service bounds remain open.
+The staged admission order moves successful borrowers behind waiters. Lean bounds
+visible fitting opportunities if every miss removes a predecessor and none join ahead.
+The two- and three-peer comparisons do not establish live ring visibility.
 Lean bounds successful busy receive calls until a retained FIFO pop under
 stable peer rotation and one deferred entry at most per pop. Admission,
 continued service and verified completion remain separate premises."""

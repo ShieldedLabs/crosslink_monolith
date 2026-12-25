@@ -684,11 +684,19 @@ and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
 and 4 flexible places including one trial. A pending dial consumes both
 budgets. A role label alone cannot prove eligibility or safe recall.
 
-The staged `admission_plan.rs` compares 65,536 schedules with a separate
-window calculation. Both classes spend reserved counts and bytes before
-sharing slack. An absent owner retains its turn. Empty offers spend nothing.
-The bound assumes a stable authenticated roster and work fitting its share.
-It starts after offers become visible, excluding earlier receive ring drops.
+The staged `admission_plan.rs` compares 65,536 two-peer schedules and
+32,768 three-peer schedules. Both classes spend reserved counts and bytes
+before sharing slack. Empty offers spend nothing. With three peers, a
+silent owner and fixed borrower order can exclude the third forever.
+Move each successful borrower to the tail. Keep other waiters in order
+and append newcomers. The three-peer oracle uses last admission times.
+
+In `Rotation.lean`, `AdmissionOrder.withinOpportunities` proves that a
+continuously rostered session with n predecessors needs at most n+1
+opportunities if each miss removes at least one predecessor and none join
+ahead. Count only windows where the session offers a visible whole head
+fitting its protected count and bytes. Silent peers need no visibility
+assumption. Earlier receive ring drops can still hide every offer.
 The admission planner does not drive the live queues.
 
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity

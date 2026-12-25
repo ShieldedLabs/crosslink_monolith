@@ -329,3 +329,51 @@ theorem threeToOne (passes : List Bool) (owed : Bool) (pair : passes.countP id =
 example : (contestedTurns [true] false).1 + (contestedTurns [true] false).1 = 0 := by decide
 
 end Rotation
+
+namespace AdmissionOrder
+
+-- Follow one continuously rostered session in one class. Label every
+-- predecessor by whether it remains ahead through the next opportunity.
+-- Successful borrowers and departures leave this prefix. Entrants append.
+-- A visible head fits its reservation, so a miss requires at least one
+-- predecessor to have spent reservation capacity and moved behind it.
+theorem shrinks (ahead : List Bool) (spent : false ∈ ahead) :
+    (ahead.filter id).length < ahead.length := by
+  induction ahead with
+  | nil => simp at spent
+  | cons head tail ih =>
+    cases head with
+    | false =>
+      have h := List.length_filter_le id tail
+      simpa using Nat.lt_succ_of_le h
+    | true =>
+      simp at spent
+      simpa using ih spent
+
+-- Index only windows where this session offers a fitting head. Other
+-- windows must not insert predecessors. No visibility premise for peers
+-- that remain silent, and no claim about time or processing after admission.
+theorem withinOpportunities (ahead : Nat → List Bool) (served : Nat → Prop)
+    (miss : ∀ t, ¬ served t → false ∈ ahead t ∧
+      (ahead (t+1)).length ≤ ((ahead t).filter id).length)
+    (start : Nat) : ∃ t, start ≤ t ∧ t ≤ start + (ahead start).length ∧ served t := by
+  suffices ∀ n s, (ahead s).length ≤ n →
+      ∃ t, s ≤ t ∧ t ≤ s + n ∧ served t from this _ start (Nat.le_refl _)
+  intro n
+  induction n with
+  | zero =>
+    intro s h
+    by_cases hs : served s
+    · exact ⟨s, by omega, by omega, hs⟩
+    · have := shrinks _ (miss s hs).1
+      omega
+  | succ n ih =>
+    intro s h
+    by_cases hs : served s
+    · exact ⟨s, by omega, by omega, hs⟩
+    · obtain ⟨spent, remaining⟩ := miss s hs
+      have := shrinks _ spent
+      obtain ⟨t, hlo, hhi, ht⟩ := ih (s+1) (by omega)
+      exact ⟨t, by omega, by omega, ht⟩
+
+end AdmissionOrder

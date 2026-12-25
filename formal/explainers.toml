@@ -992,7 +992,9 @@ The earlier STP receive ring remains a best-effort drop point. Variable-size rec
 competition among authenticated peers still need a fuller admission and fairness argument.
 The staged planner protects a turn for an authenticated peer and lends unused
 bytes and message slots after both classes have had a chance to spend their share.
-It cannot restore work lost before that turn.
+If A is silent, B and C must take turns borrowing. Always starting at B
+could exclude C. Each admitted borrower moves behind the waiters.
+The planner cannot restore work lost before the queue.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup

@@ -2,11 +2,11 @@
 //!
 //! A window admits at most one offered whole message per authenticated session.
 //! Each class has disjoint count/byte reservations; either class may borrow slack
-//! after both reservation passes. Claims move only when their owner is admitted.
-//! Conditional opportunity bound: with a fixed roster of N sessions in a class,
-//! a positive reserved count, heads fitting its reserved bytes, and each session
-//! visible at least once every G windows, every session is admitted within N*G
-//! windows. Oversized or absent heads keep their claims but permit borrowing.
+//! after both reservation passes. Only admitted sessions move to the tail.
+//! Given a positive reserved count, a session initially at rank N that stays
+//! in its class is admitted within N windows where its head is visible and
+//! fits its reserved bytes. Absent or oversized peers may retain their
+//! places. Newly rostered sessions join behind incumbents.
 //! This guarantees admission opportunities, not protocol processing or completion.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,7 +58,7 @@ pub struct Offer {
 pub struct AdmissionPlan {
     policy: Policy,
     roster: BTreeMap<Session, Class>,
-    claims: [Option<Session>; 2],
+    order: [Vec<Session>; 2],
 }
 impl AdmissionPlan {
     pub fn new(policy: Policy) -> Result<Self, Error> {
@@ -76,7 +76,7 @@ impl AdmissionPlan {
         Ok(Self {
             policy,
             roster: BTreeMap::new(),
-            claims: [None; 2],
+            order: [Vec::new(), Vec::new()],
         })
     }
 
@@ -93,17 +93,18 @@ impl AdmissionPlan {
             next.insert(session, class);
         }
         for class in [Class::Consensus, Class::Ordinary] {
-            let i = class.index();
-            if self.claims[i].and_then(|s| next.get(&s)).copied() != Some(class) {
-                self.claims[i] = next.iter().find(|(_, c)| **c == class).map(|(s, _)| *s);
-            }
+            let order = &mut self.order[class.index()];
+            order.retain(|s| next.get(s) == Some(&class));
+            order.extend(next.iter().filter_map(|(&s, &c)| {
+                (c == class && self.roster.get(&s) != Some(&class)).then_some(s)
+            }));
         }
         self.roster = next;
         Ok(())
     }
 
     pub fn claim(&self, class: Class) -> Option<Session> {
-        self.claims[class.index()]
+        self.order[class.index()].first().copied()
     }
 
     /// A window is an accounting boundary supplied by the caller. Offers are
@@ -141,20 +142,9 @@ impl AdmissionPlan {
         budget: &mut Limit,
         global: &mut Limit,
     ) {
-        let members: Vec<_> = self
-            .roster
-            .iter()
-            .filter(|(_, c)| **c == class)
-            .map(|(s, _)| *s)
-            .collect();
-        if members.is_empty() {
-            return;
-        }
-        let owner = self.claims[class.index()].expect("nonempty authenticated class has a claim");
-        let start = members.iter().position(|s| *s == owner).unwrap();
-        for offset in 0..members.len() {
-            let pos = (start + offset) % members.len();
-            let session = members[pos];
+        let order = &mut self.order[class.index()];
+        let mut served = Vec::new();
+        for &session in order.iter() {
             if admitted.iter().any(|o| o.session == session) {
                 continue;
             }
@@ -172,10 +162,14 @@ impl AdmissionPlan {
                 global.count -= 1;
                 global.bytes -= offer.bytes;
                 admitted.push(offer);
-                if self.claims[class.index()] == Some(session) {
-                    self.claims[class.index()] = Some(members[(pos + 1) % members.len()]);
-                }
+                served.push(session);
             }
+        }
+        // An idle claimant can lend repeatedly. Move every successful
+        // borrower behind the remaining waiters, keeping their order.
+        if !served.is_empty() {
+            order.retain(|s| !served.contains(s));
+            order.extend(served);
         }
     }
 }
@@ -429,5 +423,69 @@ mod tests {
             Err(Error::DuplicateOffer)
         );
         assert_eq!(p.claim(Class::Consensus), before);
+    }
+    #[test]
+    fn silent_owner_and_joining_peers_cannot_pin_borrower_order() {
+        let mut p = plan();
+        let roster = [0, 1, 2].map(|i| (s(i), Class::Consensus));
+        p.authenticated_roster(&roster).unwrap();
+        let offered = [1, 2].map(|i| Offer {
+            session: s(i),
+            bytes: 2,
+        });
+        for n in 0..8 {
+            assert_eq!(p.window(&offered).unwrap(), [offered[n % 2]]);
+            assert_eq!(p.claim(Class::Consensus), Some(s(0)));
+        }
+        // A lower numbered newcomer must not jump an incumbent.
+        p.authenticated_roster(&roster[1..]).unwrap();
+        p.authenticated_roster(&roster).unwrap();
+        assert_eq!(p.claim(Class::Consensus), Some(s(1)));
+    }
+
+    #[test]
+    fn three_peer_windows_match_oldest_unserved_offer() {
+        let mut missed_by_old_policy = 0;
+        for mut code in 0..8usize.pow(5) {
+            let mut p = plan();
+            p.authenticated_roster(&[0, 1, 2].map(|i| (s(i), Class::Consensus)))
+                .unwrap();
+            // Independent oracle: last successful time, then initial rank.
+            let mut last = [0; 3];
+            let mut old_claim = 0;
+            let mut waiting = [0; 3];
+            for tick in 1..=5 {
+                let visible = code % 8;
+                code /= 8;
+                let present = |i: &usize| visible & (1 << i) != 0;
+                let expected = (0..3).filter(present).min_by_key(|&i| (last[i], i));
+                let old = (0..3).map(|i| (i + old_claim) % 3).find(present);
+                if old == Some(old_claim) {
+                    old_claim = (old_claim + 1) % 3;
+                }
+                missed_by_old_policy += usize::from(old != expected);
+                let offers: Vec<_> = (0..3)
+                    .rev()
+                    .filter(present)
+                    .map(|i| Offer {
+                        session: s(i as u64),
+                        bytes: 3,
+                    })
+                    .collect();
+                let out = p.window(&offers).unwrap();
+                assert_eq!(out.len(), usize::from(expected.is_some()));
+                assert_eq!(out.first().map(|o| o.session.identity as usize), expected);
+                for i in 0..3 {
+                    if expected == Some(i) {
+                        last[i] = tick;
+                        waiting[i] = 0;
+                    } else if present(&i) {
+                        waiting[i] += 1;
+                        assert!(waiting[i] < 3);
+                    }
+                }
+            }
+        }
+        assert!(missed_by_old_policy > 0);
     }
 }
