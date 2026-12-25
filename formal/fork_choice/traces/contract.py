@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from harness_observations import ordered_observations
-from replay import observations
+from replay import fork_capture, observations
 
 HASH = "[0-9a-f]{64}"
 AUDITED_SCENE = "crosslink_finality_diagram_2_benign_reorg"
@@ -24,7 +24,7 @@ def check_admissions(trace, log):
     admitted = pow_loads(output)
     # Bonded setup and scene P1 submit the same block. Only the first commits.
     admitted = list(dict.fromkeys(admitted))
-    rows = [line.split() for line in trace.splitlines()[1:]]
+    rows = [line.split() for line in fork_capture(trace).splitlines()[1:]]
     if not admitted or not rows or rows[0][:3] != ["1", "Initial", "0"]:
         raise ValueError("missing genesis observation or successful harness loads")
     if rows[0][3] != admitted[0][2]:
@@ -103,7 +103,7 @@ def contract(trace, log, series=False, timing=None):
         if (tuple(rows[-1][5:7]) != readers["EXPECT_POW_TIP"]
                 or tuple(rows[-1][7:9]) != readers["EXPECT_FINALIZED_TIP"]):
             raise ValueError("writer tip or marker differs from the actual terminal read")
-    if trace.startswith("ForkChoice 2\n"):
+    if trace.startswith(("ForkChoice 2\n", "ForkChoice 4\n")):
         loaded = re.findall(r"^ +P +LOAD_POS \([0-9a-f]{64}, snapshot: ([0-9a-f]{64}),", output, re.M)
         cited = {row[-1] for row in rows[1:] if row[-1] != "-"}
         if not cited or not cited <= set(loaded):

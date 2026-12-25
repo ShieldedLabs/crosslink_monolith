@@ -20,8 +20,24 @@ def tlc_budget(rule, observations):
     return 120
 
 
+def fork_capture(text):
+    """Validate the completion boundary before using the existing raw row checks."""
+    header, _, data = text.partition("\n")
+    legacy = {"ForkChoice 4": "ForkChoice 2", "ForkChoice 5": "ForkChoice 3"}.get(header)
+    if legacy is None:
+        return text
+    if not data.endswith("\n"):
+        raise ValueError("partial fork trace")
+    rows, sep, footer = data[:-1].rpartition("\n")
+    count = rows.count("\n") + 1
+    if not sep or footer != f"End {count}":
+        raise ValueError("missing or inconsistent fork trace completion")
+    return f"{legacy}\n{rows}\n"
+
+
 def observations(text, allow_undefined=False):
     """Validate raw identities and rebuild paths. Leave membership entirely to TLA+."""
+    text = fork_capture(text)
     if not text.endswith("\n") or not text.startswith(("FC-S001 1\n", "ForkChoice 2\n")):
         raise ValueError("wrong trace header or partial final row")
     heights, parents = {}, {}
@@ -97,6 +113,7 @@ def observations(text, allow_undefined=False):
 
 def transitions(text, rule, activation=None):
     """Rebuild both paths and cumulative work from successful admissions since genesis."""
+    text = fork_capture(text)
     if not text.startswith("ForkChoice 2\n"):
         raise ValueError(f"{rule} requires a version 2 writer capture")
     # Validate the shared sequence, parent links, heights, marker and suffix evidence.
@@ -243,6 +260,7 @@ def batches(text, bft):
 
 def decision_capture(text):
     """Check the mixed sequence before projecting its PoW admissions and decision rows."""
+    text = fork_capture(text)
     if not text.startswith("ForkChoice 3\n") or not text.endswith("\n"):
         raise ValueError("expected a complete version 3 fork trace")
     blocks, decisions = [], []

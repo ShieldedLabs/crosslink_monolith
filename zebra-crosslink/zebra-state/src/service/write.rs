@@ -298,6 +298,10 @@ impl WriteBlockWorkerTask {
         }
     }
 
+    pub(crate) fn seal_fork_trace(&mut self) -> Option<network_trace::fork::Finish> {
+        self.fork_trace.take()?.seal()
+    }
+
     /// Finish the last non-finalized backup after all commits have completed.
     /// The runtime must stay alive until this returns; no backup is detached.
     pub(crate) async fn finish_backup(&mut self) {

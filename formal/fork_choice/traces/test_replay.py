@@ -98,6 +98,15 @@ class DecisionTests(unittest.TestCase):
     first = initial + f"2 Commit 1 {A} {G} 1 {A} 0 {G} {G} | 1 1 1 -\n"
     second = first + f"3 Commit 2 {B} {A} 2 {B} 1 {A} {A} | 1 1 1 {A}\n"
 
+    def test_async_capture_requires_the_exact_end(self):
+        current = self.second.replace("ForkChoice 2", "ForkChoice 4", 1)
+        self.assertEqual(transitions(current + "End 3\n", "F2"), transitions(self.second, "F2"))
+        for torn in (current, current + "End 3", current + "End 2\n",
+                     current.replace("3 Commit", "4 Commit") + "End 3\n",
+                     current + "End 3\nEnd 3\n"):
+            with self.subTest(torn=torn), self.assertRaises(ValueError):
+                transitions(torn, "F2")
+
     def check(self, text, rule, passes):
         result = replay(text, rule)
         self.assertEqual(result.returncode, 0 if passes else 12, result.stdout)

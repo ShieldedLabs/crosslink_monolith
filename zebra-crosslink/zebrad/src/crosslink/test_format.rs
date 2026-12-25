@@ -4822,6 +4822,7 @@ async fn restart(
         }
         std::process::abort();
     }
+    zebra_state::new_network::finish_test_fork_trace().await;
     std::process::exit(RESTART_EXIT_CODE);
 }
 
@@ -4922,6 +4923,7 @@ pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
 
     // Seal only after every instruction and its success assertions completed.
     network_trace::finality::feedback(|| "End".into());
+    zebra_state::new_network::finish_test_fork_trace().await;
     TEST_SHUTDOWN_FN.lock().unwrap()();
 }
 

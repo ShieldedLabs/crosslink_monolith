@@ -835,6 +835,8 @@ pub(crate) enum SyncWake {
     /// Work a local caller is waiting on, such as a submitted block: the wait ends at once. Local
     /// callers are this node's own (RPC, miner), not peers, so they cannot spin the loop.
     Now,
+    /// Seal a test capture on its owning writer before a scripted process exit.
+    SealForkTrace(tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>),
 }
 
 // A std channel rather than a tokio one: the receiver blocks the sync thread in the idle part of
@@ -853,6 +855,29 @@ pub(crate) fn wake_sync_thread() {
 pub(crate) fn wake_sync_thread_now() {
     if let Some(tx) = SYNC_WAKE_SENDER.get() {
         let _ = tx.send(SyncWake::Now);
+    }
+}
+
+/// Complete a fork capture before the regtest driver exits without running destructors.
+pub async fn finish_test_fork_trace() {
+    if std::env::var_os("FORK_TRACE").is_none() {
+        return;
+    }
+    let Some(sync) = SYNC_WAKE_SENDER.get() else { return };
+    let (reply, completed) = tokio::sync::oneshot::channel();
+    if sync.send(SyncWake::SealForkTrace(reply)).is_err() {
+        return;
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(2), completed).await {
+        Ok(Ok(Some(finish))) => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(error) = finish.wait() {
+                    tracing::warn!(%error, "cannot finish fork trace");
+                }
+            }).await;
+        }
+        Ok(Ok(None)) => {}
+        _ => tracing::warn!("could not seal fork trace before test exit"),
     }
 }
 
@@ -889,6 +914,9 @@ impl SyncWakes {
                 Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
+                Ok(SyncWake::SealForkTrace(reply)) => {
+                    let _ = reply.send(block_writer.seal_fork_trace());
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     std::thread::sleep(until - now);
@@ -909,6 +937,9 @@ impl SyncWakes {
                 Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
+                Ok(SyncWake::SealForkTrace(reply)) => {
+                    let _ = reply.send(block_writer.seal_fork_trace());
+                }
                 Err(_) => break,
             }
         }
@@ -4907,6 +4938,11 @@ pub fn sync(
     if let Some(controller) = public_policy { controller.shutdown(&mut peer_manager); }
     rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
+    if let Some(finish) = block_writer.seal_fork_trace() {
+        if let Err(error) = finish.wait() {
+            tracing::warn!(%error, "cannot finish fork trace");
+        }
+    }
     tracing::info!("NewNet: writer stopped after completing in-flight commits");
 }
 
