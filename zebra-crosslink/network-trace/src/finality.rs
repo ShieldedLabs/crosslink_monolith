@@ -6,6 +6,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::sync::{LazyLock, Mutex};
 
+use crate::trace_writer::{Finish, Footer, QUEUED_ROWS, Writer};
+
 pub type Locations = Vec<(u32, usize)>;
 
 pub enum Event<H> {
@@ -49,43 +51,63 @@ static CAPTURE: LazyLock<io::Result<Option<Mutex<File>>>> = LazyLock::new(|| {
 // One sequence per node process. The ordinal orders local observations only.
 // Cross-node causality must come from an actual shared decision or block.
 struct Feedback {
-    file: File,
+    writer: Writer,
     sequence: u64,
-    sealed: bool,
 }
 
-static FEEDBACK: LazyLock<io::Result<Option<Mutex<Feedback>>>> = LazyLock::new(|| {
-    let Some(path) = std::env::var_os("BFT_FEEDBACK_TRACE") else {
-        return Ok(None);
-    };
-    let node = std::env::var("BFT_FEEDBACK_NODE").map_err(io::Error::other)?;
-    if node.is_empty() || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(io::Error::other("invalid feedback node label"));
+impl Feedback {
+    fn from_env() -> io::Result<Option<Self>> {
+        let Some(path) = std::env::var_os("BFT_FEEDBACK_TRACE") else {
+            return Ok(None);
+        };
+        let node = std::env::var("BFT_FEEDBACK_NODE").map_err(io::Error::other)?;
+        if node.is_empty() || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(io::Error::other("invalid feedback node label"));
+        }
+        let mut file = File::create_new(path)?;
+        writeln!(file, "Feedback 1 {node}")?;
+        Ok(Some(Self {
+            writer: Writer::start(file, QUEUED_ROWS, Footer::Ordinal)?,
+            sequence: 0,
+        }))
     }
-    let mut file = File::create_new(path)?;
-    writeln!(file, "Feedback 1 {node}")?;
-    Ok(Some(Mutex::new(Feedback { file, sequence: 0, sealed: false })))
-});
+}
+
+static FEEDBACK: LazyLock<Option<Mutex<Option<Feedback>>>> =
+    LazyLock::new(|| match Feedback::from_env() {
+        Ok(feedback) => feedback.map(|trace| Mutex::new(Some(trace))),
+        Err(error) => {
+            tracing::warn!(%error, "cannot start branch feedback trace");
+            None
+        }
+    });
 
 /// Whether this process has a writable branch feedback trace.
 pub fn feedback_enabled() -> bool {
-    matches!(&*FEEDBACK, Ok(Some(_)))
+    FEEDBACK
+        .as_ref()
+        .is_some_and(|trace| trace.lock().unwrap().is_some())
 }
 
 /// Append one local observation, evaluating its payload only for an active capture.
 pub fn feedback(row: impl FnOnce() -> String) {
-    let Ok(Some(capture)) = &*FEEDBACK else { return };
+    let Some(capture) = &*FEEDBACK else { return };
     // Never acquire application locks while holding the trace lock.
     let row = row();
-    let mut trace = capture.lock().unwrap();
-    if trace.sealed { return; }
+    let mut guard = capture.lock().unwrap();
+    let Some(trace) = guard.as_mut() else { return };
     trace.sequence += 1;
-    let ordinal = trace.sequence;
-    trace.sealed = row == "End";
-    if let Err(error) = writeln!(trace.file, "{ordinal} {row}") {
-        trace.sealed = true;
+    let line = format!("{} {row}\n", trace.sequence);
+    if let Err(error) = trace.writer.enqueue(line.into_bytes()) {
+        guard.take();
+        drop(guard);
         tracing::warn!(%error, "incomplete branch feedback trace");
     }
+}
+
+/// Cut off branch feedback and let its file writer finish the admitted rows.
+pub fn seal_feedback() -> Option<Finish> {
+    FEEDBACK.as_ref()?.lock().unwrap().take()?.writer.seal()
 }
 
 pub struct FinalityTrace(Option<&'static Mutex<File>>);
@@ -137,7 +159,8 @@ impl FinalityTrace {
         // Version 4 opens the lifetime before the runner can emit any output.
         feedback(|| format!("Begin {limit} {sigma}"));
         let file = match CAPTURE.as_ref() {
-            Ok(Some(file)) => match writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}") {
+            Ok(Some(file)) => match writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")
+            {
                 Ok(()) => Some(file),
                 Err(error) => {
                     tracing::error!(%error, "cannot start BFT finality trace");

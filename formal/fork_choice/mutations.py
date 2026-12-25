@@ -5,8 +5,8 @@ import subprocess
 import sys
 
 
-TEST = "tests::fork_trace_keeps_raw_edges_and_distinguishes_losing_commits"
-# The recorder is std-only. Build its test directly to avoid copying or editing the node.
+TEST = "fork::tests::fork_trace_keeps_raw_edges_and_distinguishes_losing_commits"
+# The recorder is std-only. Build its modules directly to avoid copying or editing the node.
 EDITS = {
     "baseline": None,
     "replace_work_with_height": (
@@ -32,6 +32,7 @@ EDITS = {
 def run(source, directory):
     directory.mkdir()
     original = source.read_text()
+    (directory / "trace_writer.rs").write_text(source.with_name("trace_writer.rs").read_text())
     for name, edit in EDITS.items():
         text = original
         if edit:
@@ -42,7 +43,9 @@ def run(source, directory):
         path = directory / f"{name}.rs"
         path.write_text(text)
         binary = directory / name
-        subprocess.run(["rustc", "--edition=2021", "--test", path, "-o", binary],
+        wrapper = directory / f"test_{name}.rs"
+        wrapper.write_text(f'mod trace_writer;\n#[path = "{path.name}"]\nmod fork;\n')
+        subprocess.run(["rustc", "--edition=2021", "--test", wrapper, "-o", binary],
                        check=True, timeout=120)
         result = subprocess.run([binary, "--exact", TEST], text=True, timeout=30,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

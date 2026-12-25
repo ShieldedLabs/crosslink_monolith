@@ -554,6 +554,11 @@ decision packets and mined block as its complete capture. The comparison collaps
 consecutive identical empty proposal polls. The bounded scenes contain no live peer delivery,
 midstream write failure, or restart.
 
+Branch feedback queues rows without waiting for its file. An explicit cutoff closes the
+queue. The writer appends the ordinal `End` only after draining it. A full queue or file
+error leaves an incomplete capture. The separate BFT finality file still records its
+observations synchronously.
+
 Repeated captures can differ in diagnostic rows such as template polling IDs and nil
 votes. The audit compares exported bytes across modes. Separate TLC replays validate
 the observations that each enabled capture produced.

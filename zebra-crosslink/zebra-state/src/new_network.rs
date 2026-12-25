@@ -825,6 +825,8 @@ fn bft_startup_holding(peers: &HashMap<ConnectionKey, Peer>, our_len: u64, until
         && !(!reported.is_empty() && reported.iter().all(|peer| peer.their_bft_len <= our_len + BFT_CATCH_UP_SLACK))
 }
 
+type SealedTraces = [Option<network_trace::fork::Finish>; 2];
+
 /// What reaches the sync thread while it waits out the idle part of its tick.
 pub(crate) enum SyncWake {
     /// Served where it arrives, without ending the wait.
@@ -838,7 +840,7 @@ pub(crate) enum SyncWake {
     /// Seal a test capture on its owning writer before a scripted process exit.
     SealTestTrace {
         feedback: bool,
-        answer: tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>,
+        answer: tokio::sync::oneshot::Sender<SealedTraces>,
     },
 }
 
@@ -861,12 +863,11 @@ pub(crate) fn wake_sync_thread_now() {
     }
 }
 
-/// Seal the writer's trace samples at the regtest cutoff and wait for queued fork rows.
+/// Seal the writer's trace samples at the regtest cutoff and wait for queued rows.
 pub async fn finish_test_trace(feedback: bool) {
-    if std::env::var_os("FORK_TRACE").is_none() {
-        if feedback {
-            network_trace::finality::feedback(|| "End".into());
-        }
+    let fork_active = std::env::var_os("FORK_TRACE").is_some();
+    let feedback_active = feedback && std::env::var_os("BFT_FEEDBACK_TRACE").is_some();
+    if !fork_active && !feedback_active {
         return;
     }
     let Some(sync) = SYNC_WAKE_SENDER.get() else { return };
@@ -875,28 +876,31 @@ pub async fn finish_test_trace(feedback: bool) {
         return;
     }
     match tokio::time::timeout(std::time::Duration::from_secs(2), completed).await {
-        Ok(Ok(Some(finish))) => {
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(error) = finish.wait() {
-                    tracing::warn!(%error, "cannot finish fork trace");
-                }
-            }).await;
+        Ok(Ok(sealed)) => {
+            let _ = tokio::task::spawn_blocking(move || wait_for_trace_writers(sealed)).await;
         }
-        Ok(Ok(None)) => {}
-        _ => tracing::warn!("could not seal fork trace before test exit"),
+        _ => tracing::warn!("could not seal writer traces before test exit"),
     }
 }
 
-fn seal_test_trace(
+fn seal_traces(
     block_writer: &mut crate::service::write::WriteBlockWorkerTask,
     feedback: bool,
-    answer: tokio::sync::oneshot::Sender<Option<network_trace::fork::Finish>>,
-) {
-    let finish = block_writer.seal_fork_trace();
-    if feedback {
-        network_trace::finality::feedback(|| "End".into());
+) -> SealedTraces {
+    [
+        block_writer.seal_fork_trace(),
+        if feedback { network_trace::finality::seal_feedback() } else { None },
+    ]
+}
+
+fn wait_for_trace_writers([fork, feedback]: SealedTraces) {
+    for (trace, writer) in [("fork", fork), ("branch feedback", feedback)] {
+        if let Some(writer) = writer {
+            if let Err(error) = writer.wait() {
+                tracing::warn!(trace, %error, "cannot finish trace");
+            }
+        }
     }
-    let _ = answer.send(finish);
 }
 
 /// The receiving end of the sync thread's wakes, and the wakes it has met but not acted on.
@@ -933,7 +937,7 @@ impl SyncWakes {
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
                 Ok(SyncWake::SealTestTrace { feedback, answer }) => {
-                    seal_test_trace(block_writer, feedback, answer);
+                    let _ = answer.send(seal_traces(block_writer, feedback));
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -956,7 +960,7 @@ impl SyncWakes {
                 Ok(SyncWake::Work) => self.woken = true,
                 Ok(SyncWake::Now) => self.woken_now = true,
                 Ok(SyncWake::SealTestTrace { feedback, answer }) => {
-                    seal_test_trace(block_writer, feedback, answer);
+                    let _ = answer.send(seal_traces(block_writer, feedback));
                 }
                 Err(_) => break,
             }
@@ -4956,11 +4960,7 @@ pub fn sync(
     if let Some(controller) = public_policy { controller.shutdown(&mut peer_manager); }
     rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
-    if let Some(finish) = block_writer.seal_fork_trace() {
-        if let Err(error) = finish.wait() {
-            tracing::warn!(%error, "cannot finish fork trace");
-        }
-    }
+    wait_for_trace_writers(seal_traces(&mut block_writer, true));
     tracing::info!("NewNet: writer stopped after completing in-flight commits");
 }
 
