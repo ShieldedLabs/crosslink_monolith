@@ -202,6 +202,40 @@ impl Recovery {
             provenance_capacity_reset: self.resets,
         }
     }
+    /// Called only when private, host-local diagnostics are explicitly enabled.
+    /// Omit endpoint, handshake bytes, message contents and source identities.
+    pub(super) fn local_report(&self, now: Instant, wall: u64) -> String {
+        use std::fmt::Write;
+        let mut report = format!("unix_seconds={wall}\nidentity group outbound known_source selected trial commits request_timeouts last_committed_request_age_ms\n");
+        for live in self.live.values() {
+            let s = &live.session;
+            for byte in s.identity {
+                write!(report, "{byte:02x}").unwrap();
+            }
+            let age = live
+                .latest
+                .and_then(|at| now.checked_duration_since(at))
+                .map(|age| age.as_millis().to_string())
+                .unwrap_or_else(|| "-".into());
+            writeln!(
+                report,
+                " {} {} {} {} {} {} {} {}",
+                s.public_group
+                    .map(|g| g.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                s.outbound,
+                s.original_source.is_some(),
+                s.independently_selected,
+                self.current_trial() == Some(s.session),
+                live.contributions,
+                s.requested_timeouts,
+                age
+            )
+            .unwrap();
+        }
+        report
+    }
+
     pub(crate) fn current_trial(&self) -> Option<[u8; 64]> {
         self.trials.current()
     }

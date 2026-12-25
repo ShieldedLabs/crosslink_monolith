@@ -20,6 +20,9 @@ pub struct PublicPeerPolicy {
     pub seed_service_and_dispatch_ms: Option<u64>,
     /// Pending command limit, applied jointly with the outbound limit.
     pub pending: usize,
+    /// Write a temporary private per-session diagnostic snapshot on this host.
+    /// No peer data from the snapshot is exported to metrics, logs or RPC.
+    pub local_peer_diagnostics: bool,
     /// Maximum ordinary records persisted per network.
     pub records: usize,
     /// Maximum recent sources per successful peer.
@@ -36,6 +39,7 @@ impl Default for PublicPeerPolicy {
             seed_deadline_best_effort: false,
             seed_service_and_dispatch_ms: None,
             pending: TransportLimits::default().max_pending_connects,
+            local_peer_diagnostics: false,
             records: 4096,
             recent_sources: 8,
         }

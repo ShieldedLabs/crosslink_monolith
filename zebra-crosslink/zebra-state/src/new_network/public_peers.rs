@@ -23,7 +23,10 @@ fn unix() -> u64 {
         .as_secs()
 }
 
+mod local_report;
+
 pub(super) struct Controller {
+    report: Option<local_report::Writer>,
     monitor: Recovery,
     previous: HashMap<[u8; 64], STPAddress>,
     chosen: HashSet<[u8; 64]>,
@@ -71,7 +74,10 @@ impl Controller {
             )
             .map_err(|e| format!("{e:?}"))?;
         manager.set_record_ordinary_target(plan.outbound.ordinary)?;
+        let report = local_report::Writer::start(policy.local_peer_diagnostics)
+            .map_err(|e| e.to_string())?;
         Ok(Some(Self {
+            report,
             monitor: Recovery::new(now, Default::default())?,
             previous: HashMap::new(),
             chosen: HashSet::new(),
@@ -250,6 +256,9 @@ impl Controller {
                 groups=diagnostics.groups, sources=diagnostics.sources, verified_trials=diagnostics.replacements,
                 promotions=self.promotions, released=diagnostics.released_trials,
                 resets=diagnostics.provenance_capacity_reset, capacity=?transport.connectivity());
+            if let Some(report) = &self.report {
+                report.submit(self.monitor.local_report(now, wall));
+            }
             self.last_report = now;
             self.last_progress = false;
         }

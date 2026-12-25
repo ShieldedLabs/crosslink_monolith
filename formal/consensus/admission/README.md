@@ -674,6 +674,14 @@ prevotes and the other decides with a three-vote certificate. The caller
 supplies snapshots directly. Transport, leases, host validation and service
 across height changes remain separate obligations.
 
+Zebra's `write_bft_decision` stores a decision before the new BFT tip is
+published. The two Zebra tests `pending_decision_warning_survives_reopen_until_decision_is_stored`
+and `host_pending_recovery_pauses_until_the_exact_decision_is_stored`
+exercise the durable boundary. Historical BFT requests can read those
+rows. A request for complete signatures still needs signature availability.
+Scope retirement clears live interests. A decision archive alone does
+not establish continuous service of every original round or proposal.
+
 ### Receive calls before a retained pop
 
 [Rotation.lean](Rotation.lean) bounds cached completions while a target

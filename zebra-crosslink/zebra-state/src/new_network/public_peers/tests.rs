@@ -27,6 +27,7 @@ fn fixture() -> (Controller, PeerManager, SharedTransport, Instant) {
         .enable_memory_records(Default::default(), 1000)
         .unwrap();
     let controller = Controller {
+        report: None,
         monitor: Recovery::new(now, Default::default()).unwrap(),
         previous: HashMap::new(),
         chosen: HashSet::new(),

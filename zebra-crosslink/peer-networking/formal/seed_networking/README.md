@@ -796,6 +796,13 @@ and groups form one topology signal. Too few sources and no fresh verified
 block are separate warnings. Diagnostics report aggregate counts and
 chain progress separately. A trial also needs a current replaceable donor.
 
+Set `local_peer_diagnostics = true` only for local diagnosis. The node
+reports a temporary directory containing the latest `sessions.txt` snapshot.
+The snapshot lists transport identities, group, direction, selection,
+trial status, commit count, timeouts and request age. It omits handshakes
+and source identities. A busy writer may skip a report. Clean shutdown
+removes the directory. After a crash it may need local cleanup.
+
 The controller checkpoints every 30 seconds and at clean shutdown in
 `cache_dir/public-peers/<network>/peers-v1`. Ephemeral nodes use memory.
 A crash can lose recent changes. The ordinary outbound source target is
