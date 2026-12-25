@@ -556,22 +556,47 @@ def version(*cmd):
     return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
 
 
-def rust_tests_passed(log, required):
-    """Require named libtest successes and a complete, consistent summary."""
+def rust_tests_passed(log, required=(), *, allow_selection=False):
+    """Require executed libtest successes and a complete, consistent summary."""
     required = set(required)
     starts = re.findall(r"^running (\d+) tests?\r?$", log, re.MULTILINE)
     summaries = re.findall(
         r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
         r"(\d+) measured; (\d+) filtered out; finished in [^\r\n]+\r?$",
         log, re.MULTILINE)
-    results = re.findall(r"^test (\S+) \.\.\. ([^\r\n]+)\r?$", log, re.MULTILINE)
-    if not required or len(starts) != 1 or len(summaries) != 1:
+    results = re.findall(r"^test (\S+)(?: - should panic)? \.\.\. ([^\r\n]+)\r?$", log, re.MULTILINE)
+    if (not required and not allow_selection) or len(starts) != 1 or len(summaries) != 1:
         return False
-    status, passed, *other = summaries[0]
+    status, passed, failed, ignored, measured, filtered = summaries[0]
+    passed, failed, ignored, measured, filtered = map(int, (passed, failed, ignored, measured, filtered))
     names = [name for name, outcome in results if outcome == "ok"]
-    return (status == "ok" and int(passed) > 0 and all(int(n) == 0 for n in other)
-            and int(starts[0]) == int(passed) == len(results) == len(names) == len(set(names))
+    skipped = [name for name, outcome in results if outcome == "ignored" or outcome.startswith("ignored, ")]
+    return (status == "ok" and passed > 0 and failed == measured == 0
+            and (allow_selection or ignored == filtered == 0)
+            and int(starts[0]) == passed + ignored == len(results)
+            and passed == len(names) and ignored == len(skipped)
+            and len(results) == len(set(name for name, _ in results))
             and required <= set(names))
+
+
+def python_tests_passed(log):
+    """Require a successful summary with evidence of an unskipped unittest method.
+
+    Skipped subtests can make summary counts ambiguous; reject those conservatively.
+    """
+    runs = re.findall(r"^Ran (\d+) tests? in [^\r\n]+\r?$", log, re.MULTILINE)
+    successes = re.findall(r"^OK(?: \(([^\r\n()]+)\))?\r?$", log, re.MULTILINE)
+    if len(runs) != 1 or len(successes) != 1:
+        return False
+    counts = {}
+    for option in successes[0].split(", ") if successes[0] else ():
+        match = re.fullmatch(r"(skipped|expected failures)=(\d+)", option)
+        if not match or match[1] in counts:
+            return False
+        counts[match[1]] = int(match[2])
+    executed = int(runs[0]) - counts.get("skipped", 0)
+    return (executed > 0 and counts.get("expected failures", 0) <= executed
+            and not re.search(r"^FAILED(?: \([^\r\n]*\))?\r?$", log, re.MULTILINE))
 
 
 def fingerprint():
@@ -707,7 +732,7 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
         elif rule == "L4":
             if tier in ("extensive", "all"):
                 run("Extensive", "Batch boundaries, inconsistent histories and marker mutations",
-                    PYTHON + ["-m", "unittest", "-v", "test_batch"], directory / "traces", require="OK")
+                    PYTHON + ["-m", "unittest", "-v", "test_batch"], directory / "traces", require=python_tests_passed)
         elif rule == "Decision":
             run_decision_checks(directory, run, out, rows, tier)
         elif rule in ("B2", "B3", "B4", "R1"):
@@ -730,7 +755,7 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
             captures = run_writer_checks(directory, run, out, rows, paired=rule == "L4")
             traces = directory / "traces"
             run("Medium", "Writer replay regressions",
-                PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require="OK")
+                PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require=python_tests_passed)
             for path in captures:
                 extra = ["--bft", path.with_suffix(".bft")] if rule == "L4" else []
                 run("Medium", f"TLC {rule} writer replay · " + path.stem,
@@ -833,14 +858,14 @@ def run_fork_choice(prop, run, out, planning=False):
 def run_objective_checks(directory, run, out, tier):
     if tier in ("extensive", "all"):
         run("Extensive", "S2 comparison premises and individual output fields",
-            PYTHON + ["-m", "unittest", "-v", "test_objective"], directory / "traces", require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_objective"], directory / "traces", require=python_tests_passed)
     for suite, label in (("s2_roster", "Roster"), ("s2_ledger", "Ledger")):
         folder = ROOT / "formal/consensus" / suite
         if tier in ("fast", "all"):
             run("Fast", f"{label} models", PYTHON + [folder / "check.py"])
         if tier in ("extensive", "all"):
             run("Extensive", f"{label} trace contracts and controls",
-                PYTHON + ["-m", "unittest", "discover", "-v", "-s", "traces"], folder, require="OK")
+                PYTHON + ["-m", "unittest", "discover", "-v", "-s", "traces"], folder, require=python_tests_passed)
         if tier in ("medium", "all"):
             run("Medium", f"{label} node replay and mutations",
                 PYTHON + [folder / "check.py", "--node-only"])
@@ -854,7 +879,7 @@ def run_status_checks(directory, run, out, rows, tier):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "Malformed captures and mutated answers",
-            PYTHON + ["-m", "unittest", "-v", "test_status"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_status"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     regression = ("service::finalized_state::zebra_db::block::tests::"
@@ -884,7 +909,7 @@ def run_agreement_checks(directory, run, out, rows, tier, rule):
                         if rule == "C2" else
                         ("Cross-time conflicts, failed PoW premise and capture pairing", "AgreementTests"))
         run("Extensive", label, PYTHON + ["-m", "unittest", "-v", "test_agreement." + suite],
-            traces, require="OK")
+            traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     captures = []
@@ -911,7 +936,7 @@ def run_ancestry_checks(directory, run, out, rows, tier, rule):
     if tier in ("extensive", "all"):
         run("Extensive", "Forked histories and malformed captures",
             PYTHON + ["-m", "unittest", "-v", "test_ancestry.AncestryTests.test_incomplete",
-                      "test_ancestry.AncestryTests.test_" + rule.lower()], traces, require="OK")
+                      "test_ancestry.AncestryTests.test_" + rule.lower()], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     path = out / "ancestry.trace"
@@ -932,7 +957,7 @@ def run_storage_checks(directory, run, out, rows, tier):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "L2 replay controls and trace contract regressions",
-            PYTHON + ["-m", "unittest", "-v", "test_storage"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_storage"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     path = out / "fin.trace"
@@ -955,7 +980,7 @@ def run_activation_checks(directory, run, out, rows, tier):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "L3 replay controls and bootstrap contract",
-            PYTHON + ["-m", "unittest", "-v", "test_activation"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_activation"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     path = out / "activation.trace"
@@ -976,7 +1001,7 @@ def run_decision_checks(directory, run, out, rows, tier):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "Decision replay and trace contract regressions",
-            PYTHON + ["-m", "unittest", "-v", "test_decision"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_decision"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     run("Medium", "Record distinct inputs and outputs in writer order",
@@ -1004,7 +1029,7 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
     if tier in ("extensive", "all"):
         run("Extensive", f"{rule} replay mutations and trace validation",
             PYTHON + ["-m", "unittest", "-v", "test_participation.Common",
-                      f"test_participation.{rule}"], traces, require="OK")
+                      f"test_participation.{rule}"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     if rule == "B4":
@@ -1047,7 +1072,7 @@ def run_snapshot_checks(directory, run, out, rows, tier):
     traces = directory / "traces"
     if tier in ("extensive", "all"):
         run("Extensive", "Snapshot replay and trace contract regressions",
-            PYTHON + ["-m", "unittest", "-v", "test_snapshot"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_snapshot"], traces, require=python_tests_passed)
     if tier not in ("medium", "all"):
         return
     run("Medium", "Preserve separate reader values across restarts",
@@ -1124,15 +1149,15 @@ def run_seed(prop, run, out, report, tier, planning=False):
             report["coverage"] = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     if tier in ("all", "fast"):
         run("Fast", "Registry regression tests",
-            PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require=python_tests_passed)
         run("Fast", "Peer selection and trace contracts",
-            peer + ["--lib"], require="test result: ok.")
+            peer + ["--lib"], require=lambda text: rust_tests_passed(text, allow_selection=True))
         run("Fast", "Transport and Tenderlink runtime",
             cargo("test", "--lib", "--",
                   "transport::", "engine::runtime::tests::", cwd=ROOT / "tenderlink"),
-            ROOT / "tenderlink", require="test result: ok.")
+            ROOT / "tenderlink", require=lambda text: rust_tests_passed(text, allow_selection=True))
         run("Fast", "Trace validator regression tests",
-            PYTHON + ["-m", "unittest", "-v", "test_trace"], traces, require="OK")
+            PYTHON + ["-m", "unittest", "-v", "test_trace"], traces, require=python_tests_passed)
         if generated:
             rust = run("Fast", "Rust virtual clock scenarios",
                        peer + ["--features", "seed-simulation", "--test", "seed_scenarios",

@@ -68,6 +68,43 @@ class RustTestSuccessTests(unittest.TestCase):
                 self.assertFalse(self.passed(bad))
         self.assertFalse(verify.rust_tests_passed(log, ()))
 
+    def test_selection_allows_filtered_and_ignored_tests_with_actual_successes(self):
+        log = ("running 3 tests\n"
+               "test module::first ... ok\n"
+               "test module::second - should panic ... ok\n"
+               "test module::slow ... ignored, deliberately slow\n"
+               "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; "
+               "211 filtered out; finished in 0.01s\n")
+        self.assertTrue(verify.rust_tests_passed(log, allow_selection=True))
+        self.assertTrue(verify.rust_tests_passed(log, ["module::first"], allow_selection=True))
+        self.assertFalse(verify.rust_tests_passed(log, ["module::slow"], allow_selection=True))
+        self.assertFalse(verify.rust_tests_passed(log, ["module::first"]))
+        for bad in (log.replace("2 passed", "1 passed"), log.replace("1 ignored", "0 ignored"),
+                    log.replace("0 failed", "1 failed"), log.replace("0 measured", "1 measured"),
+                    log.replace("module::slow", "module::first"), log.replace(" ... ok", " ... FAILED")):
+            with self.subTest(log=bad):
+                self.assertFalse(verify.rust_tests_passed(bad, allow_selection=True))
+
+    def test_selection_rejects_all_filtered_or_ignored(self):
+        for log in ("running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; "
+                    "0 measured; 141 filtered out; finished in 0.00s\n",
+                    "running 1 test\ntest module::slow ... ignored\n"
+                    "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; "
+                    "211 filtered out; finished in 0.00s\n"):
+            with self.subTest(log=log):
+                self.assertFalse(verify.rust_tests_passed(log, allow_selection=True))
+
+    def test_seed_library_gates_require_nonempty_successful_selections(self):
+        steps = {}
+        def record(_group, name, _command, *_args, **kwargs):
+            steps[name] = kwargs.get("require")
+            return True
+        verify.run_seed(verify.registry()["NET-S001"], record, Path("unused-plan"), {}, "fast", planning=True)
+        for name in ("Peer selection and trace contracts", "Transport and Tenderlink runtime"):
+            with self.subTest(name=name):
+                self.assertTrue(steps[name](self.log(["module::actual"]).replace("0 filtered out", "211 filtered out")))
+                self.assertFalse(steps[name](self.log([])))
+
     def test_predicate_requirement_and_exit_status_gate_followup(self):
         for text, returncode, passed in ((self.log(), 0, True), (self.log([]), 0, False),
                                          (self.log(), 1, False)):
@@ -115,6 +152,33 @@ class RustTestSuccessTests(unittest.TestCase):
                 verify.run_seed(dict(directory="zebra-crosslink/peer-networking/formal/seed_networking"),
                                 run, Path("formal-plan"), {}, "medium", planning=True)
                 self.assertEqual("TLC replay of loopback packets" in calls, replayed)
+
+
+class PythonTestSuccessTests(unittest.TestCase):
+    def test_success_and_partial_skips(self):
+        for log in ("Ran 1 test in 0.001s\n\nOK\n",
+                    "Ran 3 tests in 0.001s\n\nOK (skipped=1)\n",
+                    "Ran 1 test in 0.001s\n\nOK (expected failures=1)\n",
+                    "Ran 3 tests in 0.001s\n\nOK (skipped=1, expected failures=1)\n"):
+            with self.subTest(log=log):
+                self.assertTrue(verify.python_tests_passed(log))
+                self.assertTrue(verify.python_tests_passed(log.replace("\n", "\r\n")))
+
+    def test_zero_all_skipped_failed_and_incomplete_summaries(self):
+        for log in ("Ran 0 tests in 0.000s\n\nOK\n",
+                    "Ran 3 tests in 0.001s\n\nOK (skipped=3)\n",
+                    "Ran 3 tests in 0.001s\n\nOK (skipped=4)\n",
+                    "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n",
+                    "Ran 1 test in 0.001s\n\nFAILED (failures=1)\nOK\n",
+                    "Ran 1 test in 0.001s\nOK (expected failures=2)\n",
+                    "Ran 3 tests in 0.001s\nOK (skipped=2, expected failures=2)\n",
+                    "Ran 3 tests in 0.001s\nOK (skipped=1, skipped=1)\n",
+                    "Ran 3 tests in 0.001s\nOK (unknown=1)\n",
+                    "Ran 1 test in 0.001s\n", "OK\n",
+                    "Ran 1 test in 0.001s\nRan 1 test in 0.001s\nOK\n",
+                    "Ran 1 test in 0.001s\nOK\nOK\n"):
+            with self.subTest(log=log):
+                self.assertFalse(verify.python_tests_passed(log))
 
 
 class TLCVersionTests(unittest.TestCase):

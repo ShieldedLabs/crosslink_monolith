@@ -90,9 +90,16 @@ def run_step(group, number, command, *, timeout=1200):
             except OSError as error:
                 output.write(f"\nCannot start subprocess: {error}\n")
                 exit_code = 127
+    ok = exit_code == 0
+    argv = command["argv"]
+    if ok and "-m" in argv and argv[argv.index("-m") + 1:][:1] == ["unittest"]:
+        ok = verify.python_tests_passed(log.read_text(encoding="utf-8", errors="replace"))
+        if not ok:
+            with log.open("a", encoding="utf-8") as output:
+                output.write("\nMissing successful unittest summary with an unskipped test.\n")
     return dict(group=group, name=command["name"], argv=command["argv"],
                 cwd=command["cwd"], log=str(log.relative_to(ROOT)),
-                exit_code=exit_code, ok=exit_code == 0,
+                exit_code=exit_code, ok=ok,
                 seconds=round(time.monotonic() - started, 3))
 
 
@@ -111,7 +118,7 @@ def run(selected):
             row = run_step(group, number, command)
             report["checks"].append(row)
             code = row["exit_code"] if row["exit_code"] >= 0 else 128 - row["exit_code"]
-            first_failure = first_failure or code
+            first_failure = first_failure or code or (0 if row["ok"] else 1)
             store(report)
             print(f"  {'PASS' if row['ok'] else 'FAIL'} ({row['exit_code']}) {row['log']}", flush=True)
     try:

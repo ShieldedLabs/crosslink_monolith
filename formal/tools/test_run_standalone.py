@@ -76,6 +76,62 @@ class StandaloneTests(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertFalse(report["stable"])
 
+    def test_all_skipped_discovery_is_not_success(self):
+        directory = self.root / "formal/consensus/performance"
+        directory.mkdir(parents=True)
+        (directory / "test_cases.py").write_text(
+            'import unittest\n@unittest.skip("unavailable")\n'
+            'class Cases(unittest.TestCase):\n def test_one(self): pass\n')
+        with patch.object(runner.plan_reruns, "source_identity", return_value=("a" * 40, "b" * 64)):
+            self.assertEqual(runner.run(["performance"]), 1)
+        report = json.loads(runner.REPORT.read_text())
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["checks"][0]["ok"])
+        self.assertEqual(report["checks"][0]["exit_code"], 0)
+        log = (self.root / report["checks"][0]["log"]).read_text()
+        self.assertIn("OK (skipped=1)", log)
+        self.assertIn("Missing successful unittest summary", log)
+
+    def test_discovery_allows_a_partial_skip(self):
+        directory = self.root / "formal/consensus/performance"
+        directory.mkdir(parents=True)
+        (directory / "test_cases.py").write_text(
+            'import unittest\nclass Cases(unittest.TestCase):\n'
+            ' @unittest.skip("unavailable")\n def test_optional(self): pass\n'
+            ' @unittest.expectedFailure\n def test_expected(self): self.fail("negative control")\n'
+            ' def test_actual(self): self.assertEqual(2 + 2, 4)\n')
+        with patch.object(runner.plan_reruns, "source_identity", return_value=("a" * 40, "b" * 64)):
+            self.assertEqual(runner.run(["performance"]), 0)
+        report = json.loads(runner.REPORT.read_text())
+        self.assertTrue(report["passed"])
+        self.assertIn("OK (skipped=1, expected failures=1)", (self.root / report["checks"][0]["log"]).read_text())
+
+    def test_zero_test_summary_with_zero_process_exit_is_rejected(self):
+        def empty_run(*_args, stdout, **_kwargs):
+            stdout.write("Ran 0 tests in 0.000s\n\nOK\n")
+            return type("Result", (), {"returncode": 0})()
+        command = runner.step("empty discovery", ".", "-m", "unittest", "discover")
+        with patch.object(runner.subprocess, "run", side_effect=empty_run):
+            row = runner.run_step("performance", 1, command)
+        self.assertEqual(row["exit_code"], 0)
+        self.assertFalse(row["ok"])
+
+    def test_ambiguous_skipped_subtest_summary_is_conservatively_rejected(self):
+        directory = self.root / "formal/consensus/performance"
+        directory.mkdir(parents=True)
+        (directory / "test_cases.py").write_text(
+            'import unittest\nclass Cases(unittest.TestCase):\n def test_mixed(self):\n'
+            '  with self.subTest(part="optional"): self.skipTest("unavailable")\n'
+            '  with self.subTest(part="actual"): self.assertEqual(2 + 2, 4)\n')
+        with patch.object(runner.plan_reruns, "source_identity", return_value=("a" * 40, "b" * 64)):
+            self.assertEqual(runner.run(["performance"]), 1)
+        report = json.loads(runner.REPORT.read_text())
+        self.assertEqual(report["checks"][0]["exit_code"], 0)
+        self.assertFalse(report["passed"])
+        log = (self.root / report["checks"][0]["log"]).read_text()
+        self.assertIn("Ran 1 test", log)
+        self.assertIn("OK (skipped=1)", log)
+
     def test_uncommitted_checkout_fails_before_overwriting_report(self):
         runner.REPORT.write_text("previous report")
         with patch.object(runner.plan_reruns, "source_identity", side_effect=ValueError("dirty")):
