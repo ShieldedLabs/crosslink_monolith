@@ -438,31 +438,35 @@ fn assert_propose_checkpoint(e: &Engine<DurableStore<Disk>>) {
     assert!(e.own_current(VoteKind::Enter).unwrap().verify(e.c()));
 }
 
+fn propose_checkpoint(elapsed: u64) -> Vec<u8> {
+    let c = config([1, 2, 3, 1]);
+    let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
+    let mut e = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+    let mut out = Out::default();
+    e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
+    jump(&mut e, 2, &mut out).unwrap();
+    if elapsed > 0 {
+        e.elapse(elapsed, &mut out).unwrap();
+    }
+    assert_propose_checkpoint(&e);
+    e.checkpoint().unwrap();
+    e.into_storage().into_backend().bytes.unwrap()
+}
+
 #[test]
 fn reopened_propose_starts_choice_capture_with_a_proof() {
     let mode = std::env::var("CHOICE_REOPEN_MODE").ok();
-    let checkpoint = || {
-        let c = config([1, 2, 3, 1]);
-        let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
-        let mut e = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
-        let mut out = Out::default();
-        e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
-        jump(&mut e, 2, &mut out).unwrap();
-        assert_propose_checkpoint(&e);
-        e.checkpoint().unwrap();
-        e.into_storage().into_backend().bytes.unwrap()
-    };
     let path = || std::env::var_os("CHOICE_REOPEN_IMAGE").unwrap();
     let bytes = match mode.as_deref() {
         Some("prepare") => {
             assert!(!network_trace::choice::enabled());
-            let bytes = checkpoint();
+            let bytes = propose_checkpoint(0);
             std::fs::write(path(), &bytes).unwrap();
             println!("CHOICE_REOPEN_IMAGE {}", blake3::hash(&bytes));
             return;
         }
         Some("on" | "off" | "open-failure") => std::fs::read(path()).unwrap(),
-        None => checkpoint(),
+        None => propose_checkpoint(0),
         Some(other) => panic!("unknown checkpoint audit mode {other}"),
     };
     let image = blake3::hash(&bytes);
@@ -533,6 +537,115 @@ fn reopened_propose_starts_choice_capture_with_a_proof() {
             hex::encode(body_id(retained.body)),
         );
         println!("CHOICE_REOPEN_PREVOTE {}", vote_identity(own.content));
+    }
+}
+
+fn round_checkpoint_state(store: &impl Storage) -> String {
+    let descriptor = store.descriptor().expect("checkpoint has a round");
+    let own = store
+        .own(VoteKind::Enter)
+        .expect("checkpoint has its original ENTER");
+    let times = descriptor
+        .timers
+        .map(|timer| {
+            if timer.active {
+                format!("{}:{}:{}", timer.height, timer.round, timer.remaining)
+            } else {
+                "-".into()
+            }
+        })
+        .join(",");
+    let weights = store
+        .config()
+        .unwrap()
+        .members()
+        .iter()
+        .map(|member| member.weight.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(own.content.id, None);
+    format!(
+        "{} {} {} {:?} {weights} {times} {}:{}:E:{}:-",
+        descriptor.height,
+        descriptor.round,
+        own.content.signer,
+        descriptor.step,
+        own.content.height,
+        own.content.round,
+        own.content.signer
+    )
+}
+
+#[test]
+fn reopened_propose_starts_round_capture_from_saved_timer() {
+    let mode = std::env::var("ROUND_REOPEN_MODE").ok();
+    let path = || std::env::var_os("ROUND_REOPEN_IMAGE").unwrap();
+    let bytes = match mode.as_deref() {
+        Some("prepare") => {
+            assert!(!network_trace::rounds::enabled());
+            let bytes = propose_checkpoint(1);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path())
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+            println!("ROUND_REOPEN_IMAGE {}", blake3::hash(&bytes));
+            return;
+        }
+        Some("on" | "off" | "open-failure") => std::fs::read(path()).unwrap(),
+        None => propose_checkpoint(1),
+        Some(other) => panic!("unknown round checkpoint audit mode {other}"),
+    };
+    if let Some(mode) = &mode {
+        assert_eq!(network_trace::rounds::enabled(), mode == "on");
+    }
+    let image = blake3::hash(&bytes);
+    let disk = Disk {
+        bytes: Some(bytes),
+        ..Disk::default()
+    };
+    let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+    let opened = round_checkpoint_state(&store);
+    let mut timers = store.descriptor().unwrap().timers;
+    assert_eq!(
+        timers[0],
+        Timer {
+            active: true,
+            height: BftHeight64(4),
+            round: 2,
+            remaining: 35,
+        }
+    );
+    assert!(timers[1..].iter().all(|timer| !timer.active));
+    let own = store.own(VoteKind::Enter).unwrap().clone();
+
+    let mut out = Out::default();
+    let mut e = Engine::recover(store, keys()[0].clone(), &mut out).unwrap();
+    assert_propose_checkpoint(&e);
+    assert_eq!(e.own_current(VoteKind::Enter), Some(&own));
+    assert_eq!(out.sent.len(), 1);
+    assert_eq!(out.sent[0].1.as_ref(), Some(&own));
+    assert!(e.pv.iter().chain(&e.pc).all(Option::is_none));
+    let restored = round_checkpoint_state(&e.store);
+    assert_eq!(restored, opened);
+
+    e.elapse(1, &mut out).unwrap();
+    timers[0].remaining -= 1;
+    assert_eq!(e.d().timers, timers);
+    assert_propose_checkpoint(&e);
+    assert_eq!(out.sent.len(), 1);
+    assert!(e.pv.iter().chain(&e.pc).all(Option::is_none));
+    let ticked = round_checkpoint_state(&e.store);
+    e.checkpoint().unwrap();
+    let persisted = DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
+    assert_eq!(round_checkpoint_state(&persisted), ticked);
+    assert_eq!(persisted.own(VoteKind::Enter), Some(&own));
+    if mode.is_some() {
+        println!("ROUND_REOPEN opened {image} {opened}");
+        println!("ROUND_REOPEN restored {restored}");
+        println!("ROUND_REOPEN ticked {ticked}");
     }
 }
 

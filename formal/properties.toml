@@ -2892,7 +2892,8 @@ id = "TL-S001-C02"
 kind = "behaviour"
 invariant = "ObservedTL1"
 claim = """Inspect carried roles and actual entry votes before requesting a proposal. Compare both
-online clock implementations at stored countdown updates."""
+online clock implementations at stored countdown updates. Match the first Propose timer
+sample and tick after recovery to a partially elapsed timer reopened from its checkpoint."""
 inspect = ["Probe#observe_entry",
            "Engine#start",
            "Engine#commit_progress",
@@ -2900,7 +2901,9 @@ inspect = ["Probe#observe_entry",
            "Core#elapse_coalesced_inner",
            "Zebra#crosslink_bft_late_quorum_changes_the_next_proposal_without_a_second_precommit",
            "Observations#project",
-           "Checks#faults"]
+           "Checks#faults",
+           "Checks#audit_reopened_timer",
+           "Checkpoint fixture#reopened_propose_starts_round_capture_from_saved_timer"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
@@ -2911,6 +2914,7 @@ inspect = ["Probe#observe_entry",
 "Engine" = "tenderlink/src/engine.rs"
 "Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Checkpoint fixture" = "tenderlink/src/engine/tests/signing.rs"
 
 [[property]]
 id = "TL-S005"
