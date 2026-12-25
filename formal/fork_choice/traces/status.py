@@ -66,6 +66,28 @@ def compare_recorder_modes(on, off, failed):
     print(f"Matched {len(expected)} actual responses and the writer history across three recorder modes.")
 
 
+def status_overlap_contract(trace, witness):
+    """Check one RPC sampled before a switch and returned after it, with fin unset."""
+    try:
+        before, after, reads = (witness[key] for key in ("before", "after", "reads"))
+        old, new, sibling = before["tip"], after["tip"], after["at_old_height"]
+        expected = [(old, "NotYetFinalized"), (old, "CantBeFinalized"), (sibling, "NotYetFinalized")]
+        observed = [(read["hash"], read["answer"]) for read in reads]
+        first = reads[0]
+        order = [before["at_ns"], first["start_ns"], witness["sampled_ns"], after["at_ns"],
+                 first["end_ns"], *[t for r in reads[1:] for t in (r["start_ns"], r["end_ns"])]]
+        if (len({old, new, sibling}) != 3 or any(not re.fullmatch(HASH, h) for h in (old, new, sibling))
+                or before["fin"] is not None or after["fin"] is not None or observed != expected):
+            raise ValueError("wrong pre-switch or post-switch RPC evidence")
+        if any(type(t) is not int or t < 0 for t in order) or order != sorted(set(order)):
+            raise ValueError("the sampled request did not span the observed switch")
+    except (KeyError, TypeError, IndexError) as error:
+        raise ValueError("incomplete concurrent RPC evidence") from error
+    actual = [(row["query"], row["answer"]) for row in status_rows([dict(fin="-", finalized=[])], trace)]
+    if actual != observed:
+        raise ValueError("status rows differ from the concurrent RPC results")
+
+
 def basic_finality_markers(instructions, parents):
     """This scene extends the best chain with one citation after each imported TFC."""
     markers = ["-"]

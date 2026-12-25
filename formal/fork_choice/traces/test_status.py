@@ -6,6 +6,7 @@ import unittest
 from replay import replay, transitions
 from status import (
     basic_finality_markers, compare_recorder_modes, observed_status_answers, status_contract, status_rows,
+    status_overlap_contract,
 )
 
 G, A, B, X, U = (f"{i:064x}" for i in range(5))
@@ -26,6 +27,30 @@ READS = f"""BlockStatus 1
 
 
 class StatusTests(unittest.TestCase):
+    def test_concurrent_rpc_requires_an_observed_switch_and_exact_answers(self):
+        witness = dict(
+            before=dict(tip=A, at_ns=1, fin=None),
+            after=dict(tip=X, at_old_height=B, at_ns=4, fin=None),
+            sampled_ns=3,
+            reads=[
+                dict(hash=A, answer="NotYetFinalized", start_ns=2, end_ns=5),
+                dict(hash=A, answer="CantBeFinalized", start_ns=6, end_ns=7),
+                dict(hash=B, answer="NotYetFinalized", start_ns=8, end_ns=9),
+            ],
+        )
+        trace = f"BlockStatus 1\n1 {A} - NotYetFinalized\n2 {A} - CantBeFinalized\n3 {B} - NotYetFinalized\n"
+        status_overlap_contract(trace, witness)
+        for bad_witness in (
+            dict(witness, after=dict(witness["after"], at_ns=10)),
+            dict(witness, after=dict(witness["after"], at_old_height=A)),
+            dict(witness, after=dict(witness["after"], fin=G)),
+            dict(witness, reads=witness["reads"][1:]),
+        ):
+            with self.subTest(bad_witness=bad_witness), self.assertRaises(ValueError):
+                status_overlap_contract(trace, bad_witness)
+        with self.assertRaisesRegex(ValueError, "differ"):
+            status_overlap_contract(trace.replace(f"2 {A}", f"2 {B}"), witness)
+
     def test_final_prefix(self):
         result = replay(WRITER, "S1", status=READS)
         self.assertEqual(result.returncode, 0, result.stdout)
