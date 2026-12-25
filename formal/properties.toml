@@ -44,7 +44,11 @@ For simultaneous silent reservations the shared hub can exceed 90 seconds
 between local handoffs even when every command is accepted immediately.
 Four protected places with five silent seeds and 60-second release can produce
 120-second handoff gaps under pressure. The scaled loopback sample used shorter
-release times. The provisioning calculation and bounded schedules are under NET-R002."""
+release times. The public experiment rejects insufficient protected places by default.
+Its first-wave calculation allows 60 seconds for an existing dial followed by
+20 seconds of grace. The remaining delay through actual dispatch is a premise.
+Legacy operation and explicit best effort have no provisioning guarantee.
+The provisioning calculation and bounded schedules are under NET-R002."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]

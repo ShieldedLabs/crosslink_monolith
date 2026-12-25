@@ -214,4 +214,26 @@ theorem release {used pending limit cap ordinary floor queued closed : Nat}
     floor ≤ ordinary - queued - closed := by
   omega
 
+-- Conditional startup arithmetic for the public preset. The first loan
+-- may occupy 60 seconds before becoming a session with 20 seconds of
+-- eviction grace. The loss clock runs concurrently. Extra includes all
+-- unaccounted delay through the first fresh packet, not only handoff.
+-- Reserve positive margin. Flexible places are not guaranteed.
+theorem publicProvision (keys places grace extra : Nat) :
+    (∃ later : Nat, keys ≤ (later + 1) * places ∧
+      max 80000 grace + later * 60000 + extra ≤ 90000 ∧
+      (later + 1) * 60000 + extra ≤ 90000) ↔
+      keys ≤ places ∧ max 80000 grace + extra ≤ 90000 := by
+  constructor
+  · rintro ⟨later, covers, first, recurring⟩
+    have zero : later = 0 := by omega
+    subst later
+    simp at covers
+    omega
+  · rintro ⟨covers, fits⟩
+    refine ⟨0, ?_, ?_, ?_⟩
+    · simpa using covers
+    · omega
+    · omega
+
 end JointDials

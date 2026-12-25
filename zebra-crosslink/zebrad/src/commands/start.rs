@@ -536,6 +536,9 @@ impl StartCmd {
 
         let config = APPLICATION.config();
         config.state.validate_public_peer_policy().map_err(|err| eyre!(err))?;
+        if config.state.network_public_peer_policy.is_none() && !config.state.network_initial_peers.is_empty() {
+            tracing::warn!("Legacy seed rotation has no provisioned 90-second fresh packet bound. Joint public peer policy is disabled");
+        }
         config.state.check_public_peer_storage(&config.network.network)?;
         let bft_payload_mode = config.state.bft_payload_mode().map_err(|err| eyre!(err))?;
         // Resolve migration/errors before starting the network or database. The

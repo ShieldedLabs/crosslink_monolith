@@ -722,6 +722,28 @@ five silent sockets shared four places. All five received two fresh hellos
 within 61 seconds. Loopback bypasses public group limits. Advertised
 finalizer status is a test input. The 90-second property remains open.
 
+For the opt-in policy, startup requires the target for **all** distinct
+configured seeds unless `seed_deadline_best_effort = true`. This explicit
+exception retains rotation and never bypasses structural minima. Legacy
+operation without this table remains outside the check. With five public
+seeds at 32 outbound, raise `seed_reservation_cap` to five. Eight require
+at least 36 outbound and pending, with cap eight and the default shares.
+Only protected places count. The runtime charges finalizer overlap once.
+Any overlap still needs eligible service through the finalizer path.
+
+Startup budgets 60 seconds per wave of silent local reservations. An
+ordinary loan can instead connect near expiry and receive 20 seconds of
+grace. Take the maximum of 80 seconds, the loss grace and the local kill
+backoff cap for the initial wave. Additional delay includes observation,
+repeated churn, actual release, service and fresh packet dispatch across
+the entire deadline. The optional `seed_service_and_dispatch_ms` states a
+positive upper bound on this combined delay. If absent, startup reports
+the maximum compatible bound (10,000 ms with defaults). Neither accepting
+a configuration nor local expiry establishes that bound. Private group
+exemptions lack the recall premise. Continued eligibility, a stable ring
+and service of every wave are required. Lean checks this arithmetic in
+`JointDials.publicProvision` and the conditional grant rule in `Rotation.lean`.
+
 ## Opt-in public peer policies
 
 Run the independent monitor comparison from this directory with

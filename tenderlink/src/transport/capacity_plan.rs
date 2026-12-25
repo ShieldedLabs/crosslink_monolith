@@ -47,6 +47,39 @@ pub struct CapacityPlan {
     pub distinct_seeds: usize,
 }
 
+/// Provisioning only. No elapsed-time or STP release guarantee is implied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedSchedule {
+    pub protected: usize,
+    pub waves: usize,
+    pub initial_ms: u128,
+    pub recurring_ms: u128,
+}
+
+impl CapacityPlan {
+    /// Assume one cohort of already-started loans. A late success can require
+    /// connection grace AFTER local dial expiry time. Seed-loss grace starts
+    /// at observation, in parallel. Continued eligibility and timely release
+    /// are external obligations. No flexible slot is assumed available.
+    pub fn seed_schedule(self, loss_grace: std::time::Duration) -> Option<SeedSchedule> {
+        let protected = self.pending.seeds.min(self.outbound.seeds);
+        if protected == 0 || self.distinct_seeds == 0 {
+            return None;
+        }
+        let waves = self.distinct_seeds.div_ceil(protected);
+        let wave = super::TransportLimits::default().connect_timeout.as_millis();
+        let first = (wave + super::EVICTION_GRACE.as_millis())
+            .max(loss_grace.as_millis())
+            .max(super::REDIAL_BACKOFF_MAX.as_millis());
+        Some(SeedSchedule {
+            protected,
+            waves,
+            initial_ms: first + (waves - 1) as u128 * wave,
+            recurring_ms: waves as u128 * wave,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapacityError {
     InvalidFraction,
@@ -255,6 +288,33 @@ mod tests {
                 },
             })
             .collect()
+    }
+
+    #[test]
+    fn compare_seed_schedule_to_individual_service_slots() {
+        use std::time::Duration;
+        // Independently assign every seed to the earliest reusable slot.
+        for count in 1..=32 {
+            for cap in 1..=7 {
+                let plan = CapacityPolicy { seed_reservation_cap: cap, ..Default::default() }
+                    .resolve(32, 32, count).unwrap();
+                for grace in [0, 10, 80, 90, 120] {
+                    let s = plan.seed_schedule(Duration::from_secs(grace)).unwrap();
+                    let finish = |first: u64| {
+                        let mut slots = vec![first; cap];
+                        let mut last = 0;
+                        for _ in 0..count {
+                            let slot = slots.iter_mut().min().unwrap();
+                            last = *slot;
+                            *slot += 60;
+                        }
+                        u128::from(last) * 1000
+                    };
+                    assert_eq!(s.initial_ms, finish(grace.max(80)));
+                    assert_eq!(s.recurring_ms, finish(60));
+                }
+            }
+        }
     }
 
     #[test]
