@@ -1006,3 +1006,140 @@ fn recovery_leaves_the_only_pending_place_shared() {
         assert_eq!(h.stats.seed_queue_recalls, 0);
     }
 }
+
+#[test]
+fn directional_slots_follow_live_churn_and_repeated_handshakes() {
+    use slots::{DirectedSeat, Room, Seat};
+    let mut rng = ChaCha20Rng::seed_from_u64(355);
+    let mut coverage = [[0usize; 3]; 2];
+    let mut pooled_errors = [0usize; 2];
+    let mut departures = [0usize; 2];
+    let mut handshakes = [0usize; 2];
+    for capacity in [3, 8, 9] {
+        for reverse in [false, true] {
+            let (mut h, _pump) = node(capacity, capacity);
+            let start = Instant::now();
+            let mut live: Vec<(STPAddress, DirectedSeat)> = Vec::new();
+            for inbound in [false, true] {
+                for group in 0..capacity {
+                    let a = address(in_group(group as u16, &mut rng), &mut rng);
+                    let admitted = if reverse {
+                        start
+                    } else {
+                        start + Duration::from_millis(group as u64)
+                    };
+                    if !inbound {
+                        h.connecting.insert(a.connection_key(), admitted);
+                    }
+                    assert!(connect(&mut h, &a, [1; 64], admitted));
+                    live.push((
+                        a,
+                        DirectedSeat {
+                            seat: Seat {
+                                group,
+                                role: 0,
+                                operator: false,
+                                eligible: true,
+                            },
+                            inbound,
+                        },
+                    ));
+                }
+            }
+            // Equal-age incumbents rank by key within each direction.
+            if reverse {
+                live.sort_by_key(|(a, _)| a.connection_key());
+            }
+            for step in 0..96 {
+                let now = start + (EVICTION_GRACE + Duration::from_secs(1)) * (step + 1);
+                // Repeated handshakes retain each incumbent's direction and slot age.
+                for (a, p) in &live {
+                    let key = a.connection_key();
+                    let admitted = h.peers[&key].admitted_at;
+                    assert!(connect(&mut h, a, [step as u8 + 2; 64], now));
+                    assert_eq!(h.peers[&key].inbound, p.inbound);
+                    assert_eq!(h.peers[&key].admitted_at, admitted);
+                    handshakes[usize::from(p.inbound)] += 1;
+                }
+                let inbound = (step % 2 == 0) ^ reverse;
+                if step % 7 == 0 {
+                    if let Some(i) = live.iter().position(|(_, p)| p.inbound == inbound) {
+                        let (a, _) = live.remove(i);
+                        h.handle_event(
+                            Event::Disconnected {
+                                peer: a.connection_key(),
+                                reason: DisconnectReason::TimedOut,
+                            },
+                            &mut SessionMessages::new(),
+                            now,
+                        );
+                        departures[usize::from(inbound)] += 1;
+                    }
+                }
+                let group = step as usize % 3;
+                let operator = step % 5 == 0;
+                let a = address(in_group(group as u16, &mut rng), &mut rng);
+                let key = a.connection_key();
+                if operator {
+                    h.configured.insert(key);
+                }
+                let model: Vec<_> = live.iter().map(|(_, p)| *p).collect();
+                let expected = slots::directional_room(&model, capacity, inbound, group, operator);
+                // A single pooled table must disagree on admission in both directions.
+                let mut pooled = model.clone();
+                for peer in &mut pooled {
+                    peer.inbound = inbound;
+                }
+                let wrong = slots::directional_room(&pooled, capacity, inbound, group, operator);
+                if (expected == Room::Refuse) != (wrong == Room::Refuse) {
+                    pooled_errors[usize::from(inbound)] += 1;
+                }
+                if !inbound {
+                    h.connecting.insert(key, now);
+                }
+                assert_eq!(
+                    connect(&mut h, &a, [step as u8 + 2; 64], now),
+                    expected != Room::Refuse
+                );
+                for (i, (old, p)) in live.iter().enumerate() {
+                    assert_eq!(
+                        h.peers[&old.connection_key()].closing,
+                        expected == Room::Replace(i)
+                    );
+                    if p.inbound != inbound {
+                        assert!(h.is_connected(old.connection_key()));
+                    }
+                }
+                coverage[usize::from(inbound)][match expected {
+                    Room::Free => 0,
+                    Room::Replace(_) => 1,
+                    Room::Refuse => 2,
+                }] += 1;
+                if let Room::Replace(i) = expected {
+                    live.remove(i);
+                }
+                if expected != Room::Refuse {
+                    live.push((
+                        a,
+                        DirectedSeat {
+                            seat: Seat {
+                                group,
+                                role: 0,
+                                operator,
+                                eligible: true,
+                            },
+                            inbound,
+                        },
+                    ));
+                }
+                drop_closed(&mut h);
+                assert_eq!(h.peers.len(), live.len());
+            }
+        }
+    }
+    assert_eq!(coverage.iter().flatten().sum::<usize>(), 576);
+    assert!(coverage.iter().flatten().all(|&n| n > 0), "{coverage:?}");
+    assert!(pooled_errors.iter().all(|&n| n > 0), "{pooled_errors:?}");
+    assert!(departures.iter().all(|&n| n > 0));
+    assert!(handshakes.iter().all(|&n| n > 1000));
+}

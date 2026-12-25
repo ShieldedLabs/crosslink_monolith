@@ -232,6 +232,15 @@ sticky close intent. These are synthetic transitions from constructed
 snapshots, including states that may be unreachable. No network delivery,
 equal-time tie coverage or general refinement proof follows.
 
+Run `cargo test --locked --lib directional_slots_follow_live_churn` in
+Tenderlink for another 576 decisions with both directions present.
+The test projects the ordered model onto the arriving direction and
+checks the exact victim, repeated handshake age, departures and survival
+of the opposite direction. It includes tied initial ages ordered by key.
+A mutant pooling both directions changes admission in each direction.
+Outbound handshakes here start with synthetic pending entries, bypassing
+the earlier dial check. No independence of ownership follows.
+
 Defaults are 64 inbound, 32 outbound and 256 pending. In each direction
 configured peers and the top ceil(slots/2) proved finalizers are protected
 from make_room, current before next, then oldest and lowest key. Reconnecting
