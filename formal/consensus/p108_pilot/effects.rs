@@ -201,6 +201,12 @@ impl Machine {
                     .as_ref()
                     .ok_or("signing without installed image")?;
                 let intent = image.intent.ok_or("signing without installed intent")?;
+                if image.own.is_some() {
+                    return Err("signing repeated after signed record was installed");
+                }
+                if self.sign_ready.is_some() {
+                    return Err("signing repeated before signed record was installed");
+                }
                 if Some(intent) != self.authorized || Some(intent) != legal {
                     return Err("signing unauthorized choice");
                 }

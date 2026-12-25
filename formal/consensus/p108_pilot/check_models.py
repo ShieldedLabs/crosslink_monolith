@@ -48,7 +48,7 @@ MUTANTS = (
 
 def run(output):
     sources = {name: (HERE / name).read_text() for name in
-               ("model_tests.rs", "spec.rs", "effects.rs")}
+               ("model_tests.rs", "spec.rs", "effects.rs", "validation_effects.rs")}
     result = {}
     for name, mutation, test, marker in [("reference", None, None, None)] + [
             (name, (old, new), test, marker) for name, old, new, test, marker in MUTANTS]:
@@ -80,7 +80,7 @@ def run(output):
             result[name] = "expected semantic fault detected"
         else:
             counts = re.search(r"(\d+) states, (\d+) transitions, (\d+) rejected inputs; closed graph", check.stdout)
-            if (check.returncode or "10 passed; 0 failed;" not in check.stdout or not counts
+            if (check.returncode or "13 passed; 0 failed;" not in check.stdout or not counts
                     or any(int(v) <= 0 for v in counts.groups())):
                 raise ValueError(f"reference check failed or lacked coverage; see {folder / 'check.log'}")
             result[name] = dict(states=int(counts[1]), transitions=int(counts[2]), rejected=int(counts[3]))

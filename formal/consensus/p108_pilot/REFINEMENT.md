@@ -82,6 +82,23 @@ Repeated state and ordered request, reply and push observations match in three e
 This is a finite four-finalizer/nonmember-observer witness under the fixture's initial
 conditions, not general admission or decision refinement.
 
+The validation effect reference takes request identities at submission and completion.
+The public witness supplies the current and pending acquisition roles at the boundaries
+of its script. It allows one validation in flight at one height and supplies
+authenticated decision evidence before the successful reply. The reference predicts
+whether each reply leaves the descriptor unchanged or makes the pending decision ready.
+It also requires the decision push and its successful acknowledgement in order. The
+adapter compares those predictions with observed Rust state and effects, using the
+existing certificate and callback payload checks for the exact decision. The reference
+does not establish admission of the certificate, arbitration among multiple requests,
+or behavior for failed or deferred validation and decision callbacks.
+
+The ordered callback and multi-round voting adapters also preserve the engine-issued
+`BodyTag` across completion. They map the exact signed header to a token within the
+script. The multi-round comparison includes equal bodies under distinct headers and
+checks that changing the header alone is enough to reject the reply. The Boolean matrix
+continues to use one synthetic acquisition.
+
 Effects compared with the voting reference are a projection: votes, approval queries, lock
 and valid-value changes, including prevote retransmission when its timer is first armed.
 Whether the extra prevote retransmission belongs in the authoritative spec needs fidelity review.
@@ -93,6 +110,20 @@ the callback value is a negative control. This does not establish that every wir
 refines an abstract protocol effect.
 
 ## Intermediate effects and crashes
+
+The precommit and lock witness runs a real four-member engine over two rounds. It
+establishes a lock on A in round zero. In round one, a timely quorum for B must stage
+the new lock, valid certificate and value precommit intent together. A timeout instead
+stages a nil intent while still in prevote and preserves the earlier lock. If a quorum
+for B arrives after that nil vote, only the certified value advances. The checker
+projects working descriptor writes, flushes, signer calls and the exact sent vote at
+each selected reaction. It matches them to the independent voting reference and
+checks the staged certificate's subject, distinct signers and strict quorum.
+
+This witness uses the eager test store. The flush observations establish ordering
+at the storage interface. The buffered witness below separately checks installed
+bytes and crash behavior. Controls alter the lock at a staged boundary and move a
+signing call before its flush.
 
 `effects.rs` models one fixed configuration, height and round's pending precommit,
 separately from the voting rules.
@@ -128,6 +159,18 @@ The abstract effect machine now treats a returned signature as process-local evi
 If a crash leaves only an unsigned intent, a later signed-image installation requires a
 new observed signing call. A signed image already durable at restart remains valid.
 
+The first replacement that contains a signed precommit is exercised for value and nil
+votes with both write-error outcomes. The backend records the prior and attempted image
+bytes and checks which image actually survives. Recovery signs exactly once when only
+the intent survives and reuses the exact installed vote when the signed image survives.
+The sink compares each published vote against that installed record, including its
+co-signature field, which ordinary vote equality ignores. The fixture uses single-key
+signers. It checks one signer call before the signed-image cut and zero or one on
+recovery according to the surviving bytes. Model controls reject a second call both
+before installing the signed image and after recovering it. The buffered byte comparison
+uses the backend's actual prior and attempted images. The runtime checkpoint fixture
+separately compares attempted bytes with a successful control and does not exercise signing.
+
 The observer also checks that a retained certified value cannot be lost or changed at the
 same round. A later valid value can advance while an earlier lock and a nil vote remain.
 Buffered failures exercise both surviving images during that transition.
@@ -138,6 +181,39 @@ runtime's participation permit checks before invoking the signing closure, propa
 failures, and returns success once that closure succeeds. A late-quorum regression uses only honest, non-equivocating peers: after an uncertain nil
 signature at the timeout, the old engine signs a value from the late quorum. `SignOnce`
 rejects that actual trace. No live-node exploit or full regtest reproduction is claimed.
+
+## External decision admission and composition
+
+The decision admission reference checks one certificate at one height for a known
+four-member roster. The adapter supplies the authenticated header and ballots and
+the digest of the submitted body. The reference independently checks the decision
+subject, distinct signer seats and strict weighted quorum. The adapter shares production
+identity, digest and signature primitives. The admission comparison does not independently
+verify those primitives. The Rust cases reject a
+missing proposal, mismatched body or certificate round, insufficient weight, a repeated
+signer and mismatched ballot kinds or subjects. A valid certificate can wait for
+validation or decide immediately if the body is already valid. With weights 5, 2, 1, 1,
+the fixture rejects exactly 6 of 9 and accepts 7 of 9 from two signers. The comparison checks
+the full signed header, body and ordered votes delivered to the callback. Replaying the
+same package after decision leaves storage and callback count unchanged. The callback is
+checked immediately after the valid reply and again after replay. These checks concern
+a live kernel. Recovery from a decided image deliberately re-emits the kernel callback.
+
+The composed witness starts at the failed signed-value replacement and reopens each
+possible surviving image. After the authorized precommit is recovered, a later-round
+certificate arrives twice for the same body under a different signed header. A reply
+for the still-live current proposal leaves the deferred decision unchanged. A reply
+with the pending header and the current acquisition generation is rejected. The reply
+for the exact pending acquisition produces one kernel decision callback with the
+admitted certificate. The earlier lock and recovered precommit stay intact, with no
+new signing or vote publication. The kernel callback is this witness's endpoint.
+Host push and acknowledgement are covered by the separate retirement witness.
+
+The public retirement witness checks the body bytes received by the real validation
+callback as well as the outstanding acquisition tag. Push and acknowledgement are checked
+against the actual pushed body, certificate pointer and returned tip in the Rust harness.
+The reference effect replay associates those separately checked events with the expected
+pending identity. It is not a separate oracle for those callback payloads.
 
 ## Runtime pass checks
 

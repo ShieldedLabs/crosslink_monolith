@@ -19,6 +19,12 @@ fn choice(v: VoteContent) -> Choice {
         value: v.id,
     }
 }
+fn installed_precommit(s: &impl Storage) -> Option<&Vote> {
+    let d = s.descriptor()?;
+    s.own(VoteKind::Precommit)
+        .filter(|v| (v.content.height, v.content.round) == (d.height, d.round))
+}
+
 fn image(s: &impl Storage) -> Option<Image> {
     let d = s.descriptor()?;
     Some(Image {
@@ -79,10 +85,7 @@ fn image(s: &impl Storage) -> Option<Image> {
                 .body_id(s.body(vc.proposal.index))
         }),
         intent: d.intents[2].map(choice),
-        own: s
-            .own(VoteKind::Precommit)
-            .filter(|v| (v.content.height, v.content.round) == (d.height, d.round))
-            .map(|v| choice(v.content)),
+        own: installed_precommit(s).map(|v| choice(v.content)),
     })
 }
 #[derive(Default)]
@@ -90,6 +93,12 @@ struct Observation {
     machine: Machine,
     legal: Option<Choice>,
     events: Vec<Event>,
+    installed_vote: Option<Vote>,
+    failed_write: Option<FailedWrite>,
+}
+struct FailedWrite {
+    prior: Option<Vec<u8>>,
+    replacement: Vec<u8>,
 }
 impl Observation {
     fn event(&mut self, event: Event) {
@@ -127,6 +136,12 @@ impl AtomicBlockStore for Backend {
         let failed = self.fail.is_some_and(|(at, _)| at == self.attempts);
         let lands = !failed || self.fail.unwrap().1;
         self.attempts += 1;
+        if failed && let Some(observe) = &self.observe {
+            observe.borrow_mut().failed_write = Some(FailedWrite {
+                prior: self.bytes.clone(),
+                replacement: next.to_vec(),
+            });
+        }
         if lands {
             // Decode real backend bytes, not the engine's staged descriptor.
             let reader = Backend {
@@ -137,7 +152,9 @@ impl AtomicBlockStore for Backend {
             };
             let decoded = DurableStore::open_buffered(reader, LIMITS)?;
             if let (Some(observe), Some(image)) = (&self.observe, image(&decoded)) {
-                observe.borrow_mut().event(Event::Installed(image));
+                let mut observe = observe.borrow_mut();
+                observe.event(Event::Installed(image));
+                observe.installed_vote = installed_precommit(&decoded).cloned();
             }
             self.bytes = Some(next.to_vec());
         }
@@ -182,9 +199,10 @@ impl Sink for Effects {
                 v.verify(&self.config),
                 "published precommit signature must verify"
             );
-            self.observe
-                .borrow_mut()
-                .event(Event::Sent(choice(v.content)));
+            let mut observe = self.observe.borrow_mut();
+            assert_eq!(observe.installed_vote.as_ref(), Some(v));
+            assert_eq!(observe.installed_vote.as_ref().unwrap().cosig, v.cosig);
+            observe.event(Event::Sent(choice(v.content)));
         }
     }
     fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
@@ -195,6 +213,8 @@ impl Sink for Effects {
 fn buffered_pending_effects_and_uncertain_writes() {
     let mut failures = 0;
     let mut successes = 0;
+    let mut signed_image_cuts = [[false; 2]; 2];
+    let mut composed = [false; 2];
     for value in [false, true] {
         for lands in [false, true] {
             for cut in 0..5 {
@@ -275,7 +295,46 @@ fn buffered_pending_effects_and_uncertain_writes() {
                 }
                 let mut backend = e.into_storage().into_backend();
                 backend.fail = None;
+                let failed_write = observation.borrow_mut().failed_write.take();
+                let mut signed_image_cut = false;
+                if let Some(failed) = failed_write {
+                    let expected = if lands {
+                        Some(&failed.replacement)
+                    } else {
+                        failed.prior.as_ref()
+                    };
+                    assert!(
+                        backend.bytes.as_ref() == expected,
+                        "wrong image survived a failed replacement"
+                    );
+                    let decode = |bytes| {
+                        DurableStore::open_buffered(
+                            Backend {
+                                bytes,
+                                attempts: 0,
+                                fail: None,
+                                observe: None,
+                            },
+                            LIMITS,
+                        )
+                        .unwrap()
+                    };
+                    let prior = decode(failed.prior);
+                    let attempted = decode(Some(failed.replacement));
+                    if installed_precommit(&prior).is_none()
+                        && installed_precommit(&attempted).is_some()
+                    {
+                        assert!(prior.descriptor().unwrap().intents[2].is_some());
+                        assert_eq!(observation.borrow().machine.signs, 1);
+                        assert_eq!(observation.borrow().machine.sends, 0);
+                        signed_image_cut = true;
+                        signed_image_cuts[usize::from(value)][usize::from(lands)] = true;
+                    }
+                }
                 let store = DurableStore::open_buffered(backend, LIMITS).unwrap();
+                let durable_vote = installed_precommit(&store).cloned();
+                let signs_before = observation.borrow().machine.signs;
+                assert_eq!(observation.borrow().installed_vote, durable_vote);
                 observation
                     .borrow_mut()
                     .event(Event::Restart(image(&store)));
@@ -294,12 +353,162 @@ fn buffered_pending_effects_and_uncertain_writes() {
                 );
                 assert!(observation.borrow().machine.signs >= 1);
                 assert!(observation.borrow().machine.sends >= 1);
+                assert_eq!(
+                    observation.borrow().machine.signs - signs_before,
+                    usize::from(durable_vote.is_none())
+                );
+                if let Some(vote) = durable_vote {
+                    let recovered_vote = recovered.own_current(VoteKind::Precommit).unwrap();
+                    assert_eq!(recovered_vote, &vote);
+                    assert_eq!(recovered_vote.cosig, vote.cosig);
+                }
+                if value && signed_image_cut {
+                    compose_recovered_precommit_with_decision(&mut recovered, &mut sink, &c);
+                    composed[usize::from(lands)] = true;
+                }
             }
         }
     }
     assert!(failures > 0 && successes > 0);
+    assert_eq!(signed_image_cuts, [[true; 2]; 2]);
+    assert_eq!(composed, [true; 2]);
     eprintln!(
-        "P108 buffered effects: {failures} uncertain/retained failures, {successes} complete transitions"
+        "P108 buffered effects: {failures} uncertain/retained failures, {successes} complete transitions, two composed decision schedules"
+    );
+}
+
+fn compose_recovered_precommit_with_decision(
+    engine: &mut Engine<DurableStore<Backend>>,
+    voting_sink: &mut Effects,
+    c: &Config,
+) {
+    use super::refinement_decision::{Decision, decision_frame, prediction};
+    use crate::engine::runtime::p108_validation_effects as validation;
+
+    struct Decisions<'a> {
+        voting: &'a mut Effects,
+        delivered: Vec<Decision>,
+    }
+    impl Sink for Decisions<'_> {
+        fn with_signing_permit<T>(
+            &self,
+            _: Option<VoteKind>,
+            _: impl FnOnce() -> Result<T>,
+        ) -> Result<T> {
+            panic!("decision admission must not sign");
+        }
+        fn send(&mut self, target: Target, frame: Frame<'_>) {
+            assert!(frame.outer.is_none(), "decision admission must not publish a vote");
+            self.voting.send(target, frame);
+        }
+        fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, group: Group<'_>) {
+            self.delivered
+                .push(Decision::observed(height, proposal, group));
+        }
+    }
+
+    let observe = voting_sink.observe.clone();
+    let mut sink = Decisions {
+        voting: voting_sink,
+        delivered: Vec::new(),
+    };
+    let authorized = engine.own_current(VoteKind::Precommit).unwrap().clone();
+    let signs = observe.borrow().machine.signs;
+    let sends = observe.borrow().machine.sends;
+    let lock = (engine.d().locked_round, engine.d().locked_id);
+    let slot = engine.d().slot.unwrap();
+    let current = engine.body_tag(slot);
+    let request = |tag: BodyTag| validation::RequestId {
+        height: tag.height.0,
+        header: tag.header,
+        generation: tag.generation,
+    };
+    let mut replies = validation::Machine::default();
+    replies.set_live(validation::Live {
+        current: Some(request(current)),
+        pending: None,
+    });
+    replies.submit(request(current)).unwrap();
+
+    // The same body arrives under a freshly signed header and an independent
+    // later-round certificate. The already validated round-zero slot cannot
+    // stand in for the acquisition that the new certificate names.
+    let bytes = b"pilot";
+    let h = header(c, 1, None, bytes);
+    assert_eq!(authorized.content.id, Some(h.content.id));
+    let proposal = Proposal {
+        header: &h,
+        body: bytes,
+    };
+    let votes = [2, 0, 1].map(|i| vote(c, i, 1, VoteKind::Precommit, Some(h.content.id)));
+    let groups = [Group {
+        kind: CertKind::Decision {
+            round: 1,
+            id: h.content.id,
+        },
+        votes: Votes::Dense(&votes),
+    }];
+    let expected = prediction(c, engine.d().height, Some(proposal), groups[0], None).unwrap();
+    assert!(!expected.ready);
+    let frame = decision_frame(Some(proposal), &groups);
+    engine.receive(frame, None, &mut sink).unwrap();
+    let pending = engine.body_tag(engine.d().pending.unwrap().proposal);
+    assert_eq!(pending.header, expected.signed_header);
+    assert_ne!(pending.header, current.header);
+    assert_ne!(pending.generation, current.generation);
+    let deferred = engine.d().clone();
+    engine.receive(frame, None, &mut sink).unwrap();
+    assert_eq!(engine.d(), &deferred);
+    assert!(sink.delivered.is_empty());
+    replies.set_live(validation::Live {
+        current: Some(request(current)),
+        pending: Some(request(pending)),
+    });
+    assert_eq!(
+        replies.complete(request(current)),
+        Ok(validation::Completion::Validated(request(current)))
+    );
+    engine.validity(current, Status::Valid, &mut sink).unwrap();
+    assert_eq!(engine.d(), &deferred);
+    assert!(sink.delivered.is_empty());
+
+    replies.submit(request(pending)).unwrap();
+    let mismatched = BodyTag {
+        generation: current.generation,
+        ..pending
+    };
+    assert!(replies.complete(request(mismatched)).is_err());
+    assert_eq!(
+        engine.validity(mismatched, Status::Valid, &mut sink),
+        Err(Error::Stale)
+    );
+    assert_eq!(engine.d(), &deferred);
+    assert!(sink.delivered.is_empty());
+    assert_eq!(
+        replies.complete(request(pending)),
+        Ok(validation::Completion::Decided(request(pending)))
+    );
+    engine.validity(pending, Status::Valid, &mut sink).unwrap();
+    let expected_delivery = Decision::expected(c, &expected, proposal, &votes);
+    assert_eq!(
+        sink.delivered.as_slice(),
+        std::slice::from_ref(&expected_delivery)
+    );
+    let decided = engine.d().clone();
+    engine
+        .receive(frame, Some(Status::Valid), &mut sink)
+        .unwrap();
+    assert_eq!(sink.delivered, [expected_delivery]);
+    assert_eq!(engine.d(), &decided);
+    assert_eq!(engine.d().step, Step::Decided);
+    assert_eq!((engine.d().locked_round, engine.d().locked_id), lock);
+    assert_eq!(engine.own_current(VoteKind::Precommit), Some(&authorized));
+    assert_eq!(
+        (
+            observe.borrow().machine.signs,
+            observe.borrow().machine.sends
+        ),
+        (signs, sends)
     );
 }
 

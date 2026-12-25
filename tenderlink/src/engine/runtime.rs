@@ -2608,6 +2608,9 @@ mod catchup;
 #[cfg(test)]
 mod p108_pass_replay;
 #[cfg(test)]
+#[path = "../../../formal/consensus/p108_pilot/validation_effects.rs"]
+pub(super) mod p108_validation_effects;
+#[cfg(test)]
 mod status_admission_correspondence;
 
 #[cfg(test)]

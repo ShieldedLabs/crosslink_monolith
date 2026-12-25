@@ -73,26 +73,6 @@ fn ordered_callback_replies_are_part_of_the_input() {
         }
         host.events.clear();
         host.answers = answers.clone().into();
-        let effects = m
-            .steps_recorded(
-                &[
-                    model::Input::Proposal(
-                        model::Proposal {
-                            header: 1,
-                            generation: 0,
-                            value: 1,
-                            prior: None,
-                            justified: false,
-                        },
-                        Some(true),
-                    ),
-                    model::Input::Poll,
-                ],
-                [1; 4],
-                Some(3),
-                &answers,
-            )
-            .unwrap();
         e.receive(
             ordinary(
                 None,
@@ -106,6 +86,31 @@ fn ordered_callback_replies_are_part_of_the_input() {
             &mut host,
         )
         .unwrap();
+        // This script has one height and one signed header. Only that exact
+        // identity maps to reference header 1, independent of body equality.
+        let tag = e.body_tag(e.d().slot.expect("scripted proposal is retained"));
+        assert_eq!(tag.height, BftHeight64(4));
+        assert_eq!(tag.header, h.identity(&c));
+        let effects = m
+            .steps_recorded(
+                &[
+                    model::Input::Proposal(
+                        model::Proposal {
+                            header: 1,
+                            generation: tag.generation,
+                            value: 1,
+                            prior: None,
+                            justified: false,
+                        },
+                        Some(true),
+                    ),
+                    model::Input::Poll,
+                ],
+                [1; 4],
+                Some(3),
+                &answers,
+            )
+            .unwrap();
         assert!(host.answers.is_empty());
         assert_eq!(host.events, expected(effects, h.content.id));
         assert_eq!(
@@ -128,9 +133,13 @@ fn ordered_callback_replies_are_part_of_the_input() {
             host.events.clear();
             host.answers = replies.clone().into();
             let effects = m
-                .step_recorded(model::Input::Validity(1, 0, true), [1; 4], Some(3), &replies)
+                .step_recorded(
+                    model::Input::Validity(1, tag.generation, true),
+                    [1; 4],
+                    Some(3),
+                    &replies,
+                )
                 .unwrap();
-            let tag = e.body_tag(e.d().slot.unwrap());
             e.validity(tag, Status::Valid, &mut host).unwrap();
             assert_eq!(host.events, expected(effects, h.content.id));
             assert!(host.answers.is_empty());

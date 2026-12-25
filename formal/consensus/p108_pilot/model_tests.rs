@@ -173,6 +173,95 @@ fn canonical_two_value_reference_safety() {
 #[path = "effects.rs"]
 mod effects;
 
+#[path = "validation_effects.rs"]
+mod validation_effects;
+
+mod validation_effect_controls {
+    use super::validation_effects::*;
+
+    const ORIGINAL: RequestId = RequestId {
+        height: 4,
+        header: [1; 32],
+        generation: 1,
+    };
+    const REACQUIRED: RequestId = RequestId {
+        generation: 2,
+        ..ORIGINAL
+    };
+
+    #[test]
+    fn stale_completion_preserves_pending_and_fresh_completion_decides() {
+        let mut model = Machine::default();
+        model.set_live(Live {
+            current: Some(ORIGINAL),
+            pending: None,
+        });
+        model.submit(ORIGINAL).unwrap();
+        model.set_live(Live {
+            current: None,
+            pending: Some(REACQUIRED),
+        });
+        assert!(model.submit(REACQUIRED).is_err());
+        assert!(model.complete(REACQUIRED).is_err());
+        assert_eq!(model.complete(ORIGINAL), Ok(Completion::Unchanged));
+        assert!(model.push(REACQUIRED).is_err());
+
+        model.submit(REACQUIRED).unwrap();
+        assert_eq!(
+            model.complete(REACQUIRED),
+            Ok(Completion::Decided(REACQUIRED))
+        );
+        assert!(model.finish().is_err());
+        assert!(model.acknowledge(REACQUIRED).is_err());
+        assert!(model.push(ORIGINAL).is_err());
+        model.push(REACQUIRED).unwrap();
+        assert!(model.finish().is_err());
+        assert!(model.push(REACQUIRED).is_err());
+        assert!(model.acknowledge(ORIGINAL).is_err());
+        model.acknowledge(REACQUIRED).unwrap();
+        assert!(model.acknowledge(REACQUIRED).is_err());
+        model.finish().unwrap();
+    }
+
+    #[test]
+    fn one_outstanding_reply_can_serve_a_retained_pending_role() {
+        let mut model = Machine::default();
+        model.set_live(Live {
+            current: Some(ORIGINAL),
+            pending: None,
+        });
+        model.submit(ORIGINAL).unwrap();
+        model.set_live(Live {
+            current: None,
+            pending: Some(ORIGINAL),
+        });
+        assert_eq!(model.complete(ORIGINAL), Ok(Completion::Decided(ORIGINAL)));
+        model.push(ORIGINAL).unwrap();
+        model.acknowledge(ORIGINAL).unwrap();
+        model.finish().unwrap();
+    }
+
+    #[test]
+    fn current_reply_cannot_authorize_a_distinct_pending_header() {
+        let other_header = RequestId {
+            header: [2; 32],
+            ..ORIGINAL
+        };
+        let mut model = Machine::default();
+        model.set_live(Live {
+            current: Some(ORIGINAL),
+            pending: Some(other_header),
+        });
+        model.submit(ORIGINAL).unwrap();
+        assert_eq!(
+            model.complete(ORIGINAL),
+            Ok(Completion::Validated(ORIGINAL))
+        );
+        assert!(model.push(other_header).is_err());
+        model.finish().unwrap();
+    }
+}
+
 mod pending_effect_controls {
     use super::effects::*;
     fn prepared() -> (Image, Choice) {
@@ -246,6 +335,23 @@ mod pending_effect_controls {
                 vec![Event::Installed(intent.clone()), Event::Sent(vote)],
                 Some(vote),
                 "send before signed record is installed",
+            ),
+            (
+                vec![Event::Installed(intent.clone()), Event::Sign, Event::Sign],
+                Some(vote),
+                "signing repeated before signed record was installed",
+            ),
+            (
+                vec![
+                    Event::Installed(intent.clone()),
+                    Event::Sign,
+                    Event::Installed(signed.clone()),
+                    Event::Failed,
+                    Event::Restart(Some(signed.clone())),
+                    Event::Sign,
+                ],
+                Some(vote),
+                "signing repeated after signed record was installed",
             ),
             (
                 vec![
@@ -749,15 +855,20 @@ fn reacquiring_the_same_header_requires_a_new_validity_answer() {
     assert_eq!(state.validity, Some(true));
     state
         .step(
-            Input::Proposal(Proposal { generation: 2, ..first }, None),
+            Input::Proposal(
+                Proposal {
+                    generation: 2,
+                    ..first
+                },
+                None,
+            ),
             weights,
             None,
             true,
         )
         .unwrap();
     assert_eq!(
-        state.validity,
-        None,
+        state.validity, None,
         "reacquiring the same header reused a completed answer"
     );
     let before = state.clone();
