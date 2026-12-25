@@ -262,6 +262,43 @@ mod tests {
         }
     }
     #[test]
+    fn opt_in_priority_does_not_remove_authenticated_finalizer_status_exception() {
+        let (config, mut engine, mut events, mut network) = runtime_fixture(true);
+        network.rx_limit = ReceiveUsage {
+            messages: 1,
+            bytes: wire::STATUS_BYTES,
+        };
+        network.rx_peer_limit = network.rx_limit;
+        network.peers[0].member = None;
+        network.peers[0].public = None;
+        let old = network.peers[0].address.connection_key();
+        let finalizer = network.peers[1].address.connection_key();
+        network.rx_admission.refused(network.peers[0].generation, 0);
+        let status = wire::encode_status(wire::WireStatus {
+            sequence: 9,
+            request: None,
+            snapshot: engine.status().unwrap(),
+        })
+        .unwrap();
+        // Reordering puts the earlier refused, unproved HELLO before STATUS.
+        // The existing bounded finalizer exception must still retain STATUS.
+        network.pull.received_unreliable_messages = VecDeque::from([
+            (finalizer, status),
+            (old, vec![wire::HELLO_TAG, wire::VERSION]),
+        ]);
+        network
+            .receive(
+                &mut engine,
+                &config,
+                &mut events,
+                config.initial_roster[0].pub_key,
+                1,
+            )
+            .unwrap();
+        assert_eq!(network.peers[1].last_sequence, Some(9));
+        assert!(network.peers[0].member.is_none());
+    }
+    #[test]
     fn visible_head_reordering_preserves_fifo_skips_silence_and_retires_sessions() {
         let (_config, _engine, _events, mut network) = runtime_fixture(true);
         let a = network.peers[0].address.connection_key();
