@@ -290,4 +290,90 @@ example : (1 + 2 * (1 - 1)) / 1 + 1 = 2 := by decide
 example : (∀ t : Nat, (fun _ => 1) t + (fun _ => 0) t = 1) ∧
     ¬ (1 + 1 ≤ 1 + 0) := by simp
 
+-- Only passes with two eligible recent samples and at least one eligible
+-- gossip sample contend for the second request. Other passes leave the
+-- cursor unchanged. Count requests on contested passes only.
+def contestedTurns : List Bool → Bool → Nat × Bool
+  | [], owed => (0, owed)
+  | false :: rest, owed => contestedTurns rest owed
+  | true :: rest, owed =>
+      let later := contestedTurns rest (!owed)
+      (owed.toNat + later.1, later.2)
+
+-- Each owed turn is exactly half a pair carried across the boundary.
+-- Consequently two contests anywhere in a run give one gossip request,
+-- and three recent requests, regardless of which table starts.
+theorem tableBalance (passes : List Bool) (owed : Bool) :
+    2 * (contestedTurns passes owed).1 + (contestedTurns passes owed).2.toNat =
+    passes.countP id + owed.toNat := by
+  induction passes generalizing owed with
+  | nil => simp [contestedTurns]
+  | cons head rest ih =>
+    cases head with
+    | false => simpa [contestedTurns, List.countP_cons] using ih owed
+    | true =>
+      have next := ih (!owed)
+      cases owed <;> simp [contestedTurns, Bool.toNat] at * <;> omega
+
+theorem threeToOne (passes : List Bool) (owed : Bool) (pair : passes.countP id = 2) :
+    (contestedTurns passes owed).1 = 1 := by
+  have h := tableBalance passes owed
+  rw [pair] at h
+  have bit (x : Bool) : x.toNat ≤ 1 := by cases x <;> decide
+  have initial := bit owed
+  have final := bit (contestedTurns passes owed).2
+  omega
+
+-- Resetting on every service call (or restarting between the two passes)
+-- removes this guarantee.
+example : (contestedTurns [true] false).1 + (contestedTurns [true] false).1 = 0 := by decide
+
 end Rotation
+
+namespace AdmissionOrder
+
+-- Follow one continuously rostered session in one class. Label every
+-- predecessor by whether it remains ahead through the next opportunity.
+-- Successful borrowers and departures leave this prefix. Entrants append.
+-- A visible head fits its reservation, so a miss requires at least one
+-- predecessor to have spent reservation capacity and moved behind it.
+theorem shrinks (ahead : List Bool) (spent : false ∈ ahead) :
+    (ahead.filter id).length < ahead.length := by
+  induction ahead with
+  | nil => simp at spent
+  | cons head tail ih =>
+    cases head with
+    | false =>
+      have h := List.length_filter_le id tail
+      simpa using Nat.lt_succ_of_le h
+    | true =>
+      simp at spent
+      simpa using ih spent
+
+-- Index only windows where this session offers a fitting head. Other
+-- windows must not insert predecessors. No visibility premise for peers
+-- that remain silent, and no claim about time or processing after admission.
+theorem withinOpportunities (ahead : Nat → List Bool) (served : Nat → Prop)
+    (miss : ∀ t, ¬ served t → false ∈ ahead t ∧
+      (ahead (t+1)).length ≤ ((ahead t).filter id).length)
+    (start : Nat) : ∃ t, start ≤ t ∧ t ≤ start + (ahead start).length ∧ served t := by
+  suffices ∀ n s, (ahead s).length ≤ n →
+      ∃ t, s ≤ t ∧ t ≤ s + n ∧ served t from this _ start (Nat.le_refl _)
+  intro n
+  induction n with
+  | zero =>
+    intro s h
+    by_cases hs : served s
+    · exact ⟨s, by omega, by omega, hs⟩
+    · have := shrinks _ (miss s hs).1
+      omega
+  | succ n ih =>
+    intro s h
+    by_cases hs : served s
+    · exact ⟨s, by omega, by omega, hs⟩
+    · obtain ⟨spent, remaining⟩ := miss s hs
+      have := shrinks _ spent
+      obtain ⟨t, hlo, hhi, ht⟩ := ih (s+1) (by omega)
+      exact ⟨t, by omega, by omega, ht⟩
+
+end AdmissionOrder

@@ -3,6 +3,7 @@
 //! a reservation, protect its place across failures without further recall.
 use super::{ConnectionKey, EVICTION_GRACE, Instant, NetworkThreadHandle, PeerTier};
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 #[derive(Default, PartialEq)]
 enum Phase {
@@ -12,10 +13,22 @@ enum Phase {
     Reserved,
 }
 
-#[derive(Default)]
 pub(super) struct Recovery {
+    pub(super) grace: Duration,
+    pub(super) lost_at: Option<Instant>,
     floor: Option<NonZeroUsize>,
     phase: Phase,
+}
+
+impl Default for Recovery {
+    fn default() -> Self {
+        Self {
+            grace: Duration::from_secs(10),
+            lost_at: None,
+            floor: None,
+            phase: Phase::Idle,
+        }
+    }
 }
 
 impl Recovery {
@@ -26,6 +39,7 @@ impl Recovery {
 
     pub(super) fn connected(&mut self) {
         self.phase = Phase::Idle;
+        self.lost_at = None;
     }
 
     pub(super) fn granted(&mut self) {
@@ -96,6 +110,15 @@ impl NetworkThreadHandle {
                 self.stats.seed_queue_recalls += 1;
                 return 0;
             }
+        }
+        // A brief loss can resolve on its own. Never delay free grants
+        // or withdrawals of unsent commands. Admission grace still applies.
+        if self
+            .recovery
+            .lost_at
+            .is_some_and(|lost| now.saturating_duration_since(lost) < self.recovery.grace)
+        {
+            return 0;
         }
         // Only a completely occupied live table justifies closing a session.
         // Never close when a pending command alone blocks the seed.

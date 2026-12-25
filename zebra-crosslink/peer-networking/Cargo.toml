@@ -15,16 +15,16 @@ blake3 = "1.8.2"
 rand = { workspace = true }
 static_assertions = { workspace = true }
 tenderlink = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile = { workspace = true }
 
 [[test]]
 name = "seed_scenarios"
 required-features = ["seed-simulation"]
 
 [dev-dependencies]
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 network-trace = { workspace = true, features = ["test-support"] }
-tempfile = { workspace = true }
 proptest = { workspace = true }
 rand_chacha = { workspace = true }
 

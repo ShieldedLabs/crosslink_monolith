@@ -675,3 +675,54 @@ The discovery checker covers 4,096 short windows including equality and
 overlap controls. Production prefix limits count occupied slots, not all
 attempts over time. They cannot supply these caps. Independent control,
 honest availability and bounded service still need separate evidence.
+
+### Configurable public peer budgets
+
+Tenderlink `capacity_plan.rs` validates disjoint reservation
+assignments and simultaneous pending and outbound occupancy. At 32 places
+and four seeds the defaults allocate 8 ordinary, 16 finalizer, 4 seed
+and 4 flexible places including one trial. A pending dial consumes both
+budgets. A role label alone cannot prove eligibility or safe recall.
+
+The staged `admission_plan.rs` compares 65,536 two-peer schedules and
+32,768 three-peer schedules. Both classes spend reserved counts and bytes
+before sharing slack. Empty offers spend nothing. With three peers, a
+silent owner and fixed borrower order can exclude the third forever.
+Move each successful borrower to the tail. Keep other waiters in order
+and append newcomers. The three-peer oracle uses last admission times.
+
+In `Rotation.lean`, `AdmissionOrder.withinOpportunities` proves that a
+continuously rostered session with n predecessors needs at most n+1
+opportunities if each miss removes at least one predecessor and none join
+ahead. Count only windows where the session offers a visible whole head
+fitting its protected count and bytes. Silent peers need no visibility
+assumption. Earlier receive ring drops can still hide every offer.
+The admission planner does not drive the live queues.
+
+The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
+plan in `initiate`. The node leaves this switch off. It overrides one-place
+recovery and withholds trial room. It classifies a seed with a finalizer
+address as a finalizer, even before proof, for accounting only. Excess
+seeds compete for flexible room. Public ordinary peers can borrow idle
+places. A seed or finalizer below its share may withdraw an unsent loan
+or recall a live borrower after grace. Started ordinary dials delay live
+recall. Observed seed demand stays reserved through failures until policy
+or seed configuration changes. An advertised address is not evidence of
+current roster membership.
+
+`slots.rs` searches for a minimum release on 9,504 public snapshots with
+one protected seed demand. The transport tests also exercise four seed
+places, sixteen finalizer places, overlapping roles, started commands
+and retry after failed grants. Lean `JointDials` proves the arithmetic for
+each dimension under stable classifications, valid initial shares and
+actual release. Local expiry does not establish STP release. Roster
+changes, trial promotion and command completion need separate checks.
+The ignored loopback test `joint_dials_reach_second_seed_while_first_is_still_pending`
+requires a complete HELLO and an outstanding silent dial. It does not
+exercise public prefix recall or useful protocol verification.
+
+Live one-place recovery remains opt-in. On loss of a visible configured
+session, including local close, established recall waits ten seconds by
+default. The incumbent's existing grace still applies. Free grants and
+unsent withdrawals need no delay. Aggregate hub snapshots distinguish
+occupied places from visible sessions and queued from started commands.

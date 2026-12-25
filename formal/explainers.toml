@@ -990,6 +990,11 @@ at both transport and runtime inboxes. The runtime regression uses default limit
 transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
+The staged planner protects a turn for an authenticated peer and lends unused
+bytes and message slots after both classes have had a chance to spend their share.
+If A is silent, B and C must take turns borrowing. Always starting at B
+could exclude C. Each admitted borrower moves behind the waiters.
+The planner cannot restore work lost before the queue.
 
 If validation times out from the caller's point of view, the worker may still
 hold memory and consume CPU. Charge those resources until work ends or cleanup
@@ -1045,14 +1050,29 @@ preserved class minimums. With one-place recovery enabled, the transport
 can take back a queued ordinary request while no seed is connected. It
 leaves handed-off commands alone. If live peers fill the outbound table,
 it can close one ordinary session above the configured floor after grace.
+After losing a configured session, live recall waits ten seconds by default.
 Retries cannot spend that claim again until a configured seed connects.
-Zebra’s additional selection gives recent addresses first use of two requests.
-A live key can consume a bucket draw without producing a dial. A recent
-selection can mark the responding peer as selected for tip reporting.
-Unconfirmed gossip alone earns no such marker. Two recent buckets can
-take both requests every pass while a fresh gossip candidate waits.
-The proposed first-request rotation gives each available source a turn. Transaction relay uses
-the lower median of selected peers’ nonzero tip reports when available.
+The experimental 32-place dial plan protects eight ordinary and sixteen finalizer
+places, up to four seeds and a trial within the flexible remainder.
+It counts every pending dial toward both limits. Once requested, a seed
+place stays reserved across failures until configuration changes.
+The staged monitor requires three consecutive windows of verified replies.
+A stored address, heartbeat or change of prefix alone cannot clear isolation.
+Zebra selects up to two extra addresses separately from configured seeds.
+When two recent candidates and a gossip candidate compete, two contested
+passes give three requests to recent peers and one to gossip. Passes
+without competition preserve the turn. A live key can consume a bucket
+draw without producing a dial. A recent selection can mark the responding
+peer as selected for tip reporting. Gossip alone earns no such marker.
+Zebra clears this status and the peer's old BFT answers when a poll sees
+a replacement handshake. The first packet can still claim a pending
+marker before decoding, so selection alone gives no verification credit.
+Zebra separately counts sessions with a recently requested and committed
+block. A fully caught-up peer may have nothing new to send. Zero such
+sessions alone cannot diagnose isolation.
+This rotation cannot ensure a particular address is sampled or admitted.
+
+Transaction relay uses the lower median of selected peers’ nonzero tip reports when available.
 Even a single such report can decide that comparison. No reports give
 zero, so relay activity alone supplies no evidence of fresh connectivity.
 

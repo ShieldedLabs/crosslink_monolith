@@ -168,3 +168,50 @@ example : room ⟨4, 4, 1, 1, 1, 1, 0, 0⟩ = 1 := by decide
 example : ((90 - 30) / 60) * 2 = 2 ∧ ((90 - 31) / 60) * 2 = 0 := by decide
 
 end Capacity
+
+namespace JointDials
+
+-- A dial or visible outbound session has one class, even for an overlap.
+-- Slots here include trial room. Apply separately to pending and outbound
+-- with their respective counts and budgets.
+def WithinShares (seeds finalizers seedMin finalizerMin shared : Nat) : Prop :=
+  (seeds - seedMin) + (finalizers - finalizerMin) ≤ shared
+
+-- Under stable class labels, extra protected peers cannot consume ordinary
+-- minima or trial places. Unused protected minima can still have borrowers.
+theorem remaining {slots trial ordinary seedMin finalizerMin shared seeds finalizers : Nat}
+    (budget : slots = trial + ordinary + seedMin + finalizerMin + shared)
+    (bounded : WithinShares seeds finalizers seedMin finalizerMin shared) :
+    ordinary + trial + seeds + finalizers ≤ slots := by
+  unfold WithinShares at bounded
+  omega
+
+theorem grantSeed {seedMin finalizerMin shared seeds finalizers : Nat}
+    (bounded : WithinShares seeds finalizers seedMin finalizerMin shared)
+    (eligible : seeds < seedMin ∨
+      (seeds - seedMin) + (finalizers - finalizerMin) < shared) :
+    WithinShares (seeds + 1) finalizers seedMin finalizerMin shared := by
+  unfold WithinShares at *
+  omega
+
+theorem grantFinalizer {seedMin finalizerMin shared seeds finalizers : Nat}
+    (bounded : WithinShares seeds finalizers seedMin finalizerMin shared)
+    (eligible : finalizers < finalizerMin ∨
+      (seeds - seedMin) + (finalizers - finalizerMin) < shared) :
+    WithinShares seeds (finalizers + 1) seedMin finalizerMin shared := by
+  unfold WithinShares at *
+  omega
+
+-- One disjoint local withdrawal or a live close before handoff suffices.
+-- A live close does not release pending capacity.
+theorem release {used pending limit cap ordinary floor queued closed : Nat}
+    (valid : used ≤ limit ∧ pending ≤ cap)
+    (surplus : floor < ordinary)
+    (one : queued + closed = 1)
+    (real : queued ≤ pending ∧ ordinary ≤ used)
+    (room : pending < cap ∨ queued = 1) :
+    used - queued - closed + 1 ≤ limit ∧ pending - queued + 1 ≤ cap ∧
+    floor ≤ ordinary - queued - closed := by
+  omega
+
+end JointDials

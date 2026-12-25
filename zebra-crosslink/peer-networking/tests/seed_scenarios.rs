@@ -401,11 +401,68 @@ fn discovery_requests_and_actual_grants_have_different_budgets() {
                 grants.extend(sim.take_commands());
                 assert!(sim.queued().is_empty());
             }
-            assert_eq!(offered, if recent == 1 { 10 } else { 0 });
+            assert_eq!(offered, if recent == 1 { 10 } else { 5 });
             assert_eq!(grants[0], seed);
-            assert_eq!(grants.len(), slots.min(3));
-            assert_eq!(grants.contains(&fresh), slots == 4 && recent == 1);
+            assert_eq!(grants.len(), slots.min(recent + 2));
+            assert_eq!(grants.contains(&fresh), slots == 4);
             assert_eq!(sim.reservations().len(), grants.len());
+        }
+    }
+}
+
+#[test]
+fn recovery_claim_is_shared_across_both_consumers() {
+    let [seed, first, last] = [2, 3, 4].map(|id| {
+        let mut peer = address(id);
+        peer.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+        peer
+    });
+    let ordinary = vec![first.clone(), last.clone()];
+    let manager = PeerManager::new(address(1), vec![seed.clone()], 0);
+    for enabled in [false, true] {
+        for queued in [false, true] {
+            for bft_first in [false, true] {
+                let probe = TraceProbe::new(&seed);
+                let mut sim = SeedSimulation::new(seed.clone(), probe.observer());
+                sim.configure_dials(vec![seed.clone()], 2, 2);
+                if enabled {
+                    sim.configure_recovery(std::num::NonZeroUsize::new(1).unwrap());
+                }
+                sim.set_full(queued);
+                sim.base(ordinary.clone());
+                assert_eq!(sim.reservations().len(), 2);
+                poll(&manager, &mut sim, true, bft_first);
+                let recall = enabled && queued;
+                let replacement = vec![first.clone(), seed.clone()];
+                let expected = if recall { &replacement } else { &ordinary };
+                if queued {
+                    assert_eq!(&sim.queued(), expected);
+                    assert!(sim.take_commands().is_empty());
+                }
+                sim.set_full(false);
+                sim.advance_to(1);
+                poll(&manager, &mut sim, true, !bft_first);
+                assert_eq!(&sim.take_commands(), expected);
+                assert!(sim.queued().is_empty());
+                // The same ordinary requests arrive first on expiry. Waiting
+                // or spent, the shared claim protects one reservation.
+                sim.advance_to(60);
+                sim.base(ordinary.clone());
+                poll(&manager, &mut sim, true, bft_first);
+                assert_eq!(
+                    &sim.take_commands(),
+                    if enabled { &replacement } else { &ordinary }
+                );
+                assert_eq!(sim.reservations().len(), 2);
+                let rows = probe.take_events();
+                let expected_count = usize::from(recall) + usize::from(enabled);
+                for kind in ["Queued", "HandedOff"] {
+                    assert_eq!(
+                        rows.iter().filter(|r| r.as_str() == kind).count(),
+                        expected_count
+                    );
+                }
+            }
         }
     }
 }

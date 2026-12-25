@@ -151,3 +151,57 @@ pub fn directional_room(
         decision => decision,
     }
 }
+
+// One fresh protected request. The incumbent ordinary population consists
+// of established public sessions, withdrawable offers and started dials.
+// Both limits here already exclude trial room. Search for the smallest
+// permissible release whose post-state satisfies both inequalities.
+#[derive(Clone, Copy, Debug)]
+pub struct Joint {
+    pub outbound: usize,
+    pub pending: usize,
+    pub minimum: usize,
+    pub live: usize,
+    pub queued: usize,
+    pub started: usize,
+    pub grace_elapsed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Grant {
+    Free,
+    Withdraw,
+    Close,
+    Blocked,
+}
+
+impl Joint {
+    pub fn grant(self) -> Grant {
+        let pending = self.queued + self.started;
+        let total = self.live + pending;
+        if total > self.outbound || pending > self.pending {
+            return Grant::Blocked;
+        }
+        for (withdraw, close, action) in [
+            (0, 0, Grant::Free),
+            (1, 0, Grant::Withdraw),
+            (0, 1, Grant::Close),
+        ] {
+            if withdraw > self.queued
+                || close > self.live
+                || (close > 0 && (!self.grace_elapsed || pending > 0))
+            {
+                continue;
+            }
+            let left = total - withdraw - close;
+            if left >= total.min(self.minimum)
+                && left < self.outbound
+                && pending - withdraw < self.pending
+                && (pending < self.pending || pending - withdraw >= self.minimum)
+            {
+                return action;
+            }
+        }
+        Grant::Blocked
+    }
+}

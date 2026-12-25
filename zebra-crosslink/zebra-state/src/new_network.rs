@@ -45,6 +45,7 @@ pub mod bft_sync;
 mod kat_tests;
 pub mod tx_relay;
 mod relay_tip;
+mod block_observation;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub use tx_relay_state::STRIKE_BACKOFF_MIN as TX_RELAY_STRIKE_BACKOFF_MIN;
@@ -1269,6 +1270,7 @@ struct PeerPowBlockDownload {
     // `block_download_expired`); set once per slot generation and never moved by a retry, a
     // fragment or any other traffic from the peer.
     first_requested: Option<std::time::Instant>,
+    observation: Option<block_observation::Request>,
 }
 impl Default for PeerPowBlockDownload {
     fn default() -> Self {
@@ -1281,6 +1283,7 @@ impl Default for PeerPowBlockDownload {
             last_requested: None,
             request_attempts: 0,
             first_requested: None,
+            observation: None,
         }
     }
 }
@@ -1573,6 +1576,7 @@ impl BlockDownloads {
                 last_requested: None,
                 request_attempts: 0,
                 first_requested: None,
+                observation: None,
             };
             self.used_flags |= 1 << dl_i;
             Some(dl_i)
@@ -1636,6 +1640,7 @@ impl BlockDownloads {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Peer {
     origin: PeerOrigin,
+    latest_committed_request: Option<std::time::Instant>,
     their_tree: NearTipBranches,
     their_queue: HashSet<Hash>,
 
@@ -2171,6 +2176,7 @@ async fn submit_to_new_network(
 struct BlockFate {
     reply: Option<tokio::sync::oneshot::Sender<IngestOutcome>>,
     delivered_by: Option<ConnectionKey>,
+    observation: Option<block_observation::Request>,
     cheap_checks: Option<CheapBlockChecks>,
     pending_told: bool,
     /// Submitted with [`submit_trusted_block_to_new_network`]: `verify_expensive` is skipped.
@@ -2492,6 +2498,7 @@ pub fn sync(
 
     shared_transport.set_configured_seed_order(initial_peer_addresses.iter().map(|address| address.connection_key()));
     shared_transport.set_seed_recovery_floor(config.network_seed_recovery_min_ordinary);
+    shared_transport.set_seed_recall_grace(std::time::Duration::from_secs(config.network_seed_recall_grace_secs));
     if config.network_connect_only {
         shared_transport.dial_only(initial_peer_addresses.iter().map(|address| address.connection_key()).collect());
         tracing::info!("NewNet: Dialling only the {} initial peers (network_connect_only)", initial_peer_addresses.len());
@@ -3384,7 +3391,17 @@ pub fn sync(
                         if !block_request_due(&mut peer.block_downloads.slots[dl_i], clock(), block_response_deadline) {
                             continue 'downloads;
                         }
-                        let dl = &peer.block_downloads.slots[dl_i];
+                        let dl = &mut peer.block_downloads.slots[dl_i];
+                        if dl.request_attempts == 1 {
+                            let session = current_connections.iter()
+                                .find(|(address, _)| address.connection_key() == *connection_key)
+                                .map(|(_, hash)| *hash);
+                            dl.observation = dl.first_requested.and_then(|at| block_observation::Request::start(
+                                at, session,
+                                synthetic_peers.iter().any(|p| p.address.connection_key() == *connection_key),
+                                !dl.reassembly.received.is_empty(),
+                            ));
+                        }
 
                         // resume from the highest contiguous prefix we've already reassembled
                         let offset = match dl.reassembly.received.first() {
@@ -3667,6 +3684,7 @@ pub fn sync(
             });
         }
 
+        let mut previous_sessions = None;
         let mut packets_received = match service_connections(&mut network_thread_handle, NetworkThreadPush {
             initiate_connections,
             wanted_connections: current_connections.iter().filter(|(addr, _)| !synthetic_peers.iter().any(|p| p.address == *addr)).cloned().collect(),
@@ -3675,7 +3693,7 @@ pub fn sync(
             ..Default::default()
         }) {
             Some(resp) => {
-                current_connections = resp.current_connections;
+                previous_sessions = Some(std::mem::replace(&mut current_connections, resp.current_connections));
                 resp.received_unreliable_messages
             }
             None => Default::default(),
@@ -3684,6 +3702,15 @@ pub fn sync(
             let key = synthetic.address.connection_key();
             current_connections.push((synthetic.address.clone(), [0; 64]));
             packets_received.extend(synthetic.inbound.try_iter().map(|packet| (key, packet)));
+        }
+        // A replacement can arrive in the same poll that retired its
+        // predecessor. Clear selection, download and proof state before the
+        // first packet can reuse a previous session's capabilities or answers.
+        if let Some(previous) = previous_sessions {
+            peer_manager.retire_changed_sessions(&previous, &current_connections, |key| {
+                peers.remove(&key);
+                fly_peers.remove(&key);
+            });
         }
         POW_PEERS.send_replace(
             current_connections
@@ -3698,12 +3725,12 @@ pub fn sync(
         'process_packets: while let Some((connection_key, msg)) = packets_received.pop_front() {
 
             // Skip processing packets from now-disconnected peers
-            let connection_address = {
-                let Some((addr, _)) = current_connections.iter().find(|(addr, _)| addr.connection_key() == connection_key) else {
+            let (connection_address, connection_session) = {
+                let Some((addr, session)) = current_connections.iter().find(|(addr, _)| addr.connection_key() == connection_key) else {
                     tracing::debug!(name: "network.disconnected_peer_message", peer = ?connection_key);
                     continue 'process_packets;
                 };
-                addr.clone()
+                (addr.clone(), *session)
             };
 
             let peer = peers.entry(connection_key).or_insert(Peer::default());
@@ -4016,7 +4043,9 @@ pub fn sync(
 
                 if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}: All fragments received ({} bytes)", hdr.size); }
 
-                let block_data_vec = peer.block_downloads.remove(dl_i).reassembly.buf;
+                let download = peer.block_downloads.remove(dl_i);
+                let observation = download.observation.and_then(|r| r.completed(connection_session));
+                let block_data_vec = download.reassembly.buf;
                 let block_data = &block_data_vec[..];
 
                 // TODO: we should be able to early out once we have chunk 0 or a hdr-contained parent hash
@@ -4148,7 +4177,7 @@ pub fn sync(
 
                 tracing::debug!(name: "block.queued", %hash);
                 blocks_to_commit.push((hash, std::sync::Arc::new(block)));
-                fates.insert(hash, BlockFate { delivered_by: Some(connection_key), ..Default::default() });
+                fates.insert(hash, BlockFate { delivered_by: Some(connection_key), observation, ..Default::default() });
             } else if packet_type == PACKET_TYPE_HELLO {
                 let Some((version, capabilities)) = some_or_kill!(peer.protocol.receive_hello(msg), "Malformed HELLO") else {
                     continue 'process_packets;
@@ -4640,6 +4669,13 @@ pub fn sync(
                 committed_blocks.push((height, hash, block_arc.header.time.timestamp()));
             }
             commit_head.get_or_insert(if failed { CommitHead::Failed } else { CommitHead::Committed });
+            if let (Some(request), Some(key)) = (fate.observation, fate.delivered_by) {
+                let session = current_connections.iter().find(|(a, _)| a.connection_key() == key)
+                    .map(|(_, hash)| *hash);
+                if let Some(peer) = peers.get_mut(&key) {
+                    request.committed(session, fate.trusted, res.is_ok(), &mut peer.latest_committed_request);
+                }
+            }
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
 
             // Only a bad header gets the peer killed: the hash commits to the header and nothing
@@ -4683,6 +4719,13 @@ pub fn sync(
         sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());
         if sync_profile.since.elapsed() >= SYNC_PROFILE_INTERVAL {
             let height = read_state.best_tip().map_or(0, |(h, _)| h.0);
+            let now = clock();
+            let window = std::time::Duration::from_millis(peer_networking::isolation::Config::default().window_ms);
+            let recent_block_sessions = current_connections.iter()
+                .filter_map(|(address, _)| peers.get(&address.connection_key()))
+                .filter(|peer| block_observation::fresh(peer.latest_committed_request, now, window))
+                .count();
+            tracing::debug!(name: "network.connectivity", totals = ?shared_transport.connectivity(), recent_block_sessions);
             sync_profile.report(
                 catching_up || peers.values().any(|p| p.their_tree.tip_height > height),
                 height,

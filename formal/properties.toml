@@ -4539,6 +4539,9 @@ STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
 deadlines, overload recovery and general service bounds remain open.
+The staged admission order moves successful borrowers behind waiters. Lean bounds
+visible fitting opportunities if every miss removes a predecessor and none join ahead.
+The two- and three-peer comparisons do not establish live ring visibility.
 Lean bounds successful busy receive calls until a retained FIFO pop under
 stable peer rotation and one deferred entry at most per pop. Admission,
 continued service and verified completion remain separate premises."""
@@ -4546,6 +4549,7 @@ source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Staged admission windows" = "tenderlink/src/transport/admission_plan.rs"
 "Retained receive bound" = "formal/consensus/admission/Rotation.lean"
 "Cached completion checks" = "tenderlink/src/engine/runtime/payload/tests.rs"
 "Transport inbox" = "formal/consensus/admission/inbox.rs"
@@ -4598,13 +4602,20 @@ use cooldowns. Preserve useful links, consensus checks and finality. Seek sustai
 connectivity and corroborated chain progress. Track connectivity recovery separately
 from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
 limitation = """
+After sampling, Zebra gives recent and alleged candidates three and one extra requests
+respectively over two contested passes. This is table-level request sharing. It cannot
+guarantee selection within a bucket or transport admission.
+Zebra retires peer state across observed handshake changes. The first packet can
+still consume a key-based dial marker before validation. A one-identity history
+comparison checks staged record expiry, provenance and penalty escalation.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
 comparison covers two keys with both consumers. Grant timing and fresh packet dispatch
 remain assumptions. Opt-in one-place recovery preserves a configured ordinary floor
-during live recall. General class service, multi-place capacity and independent discovery
-recovery remain open.
+during live recall. Experimental joint dial accounting compares minimum release
+on 9,504 public snapshots. A loopback HELLO can arrive while another dial is pending.
+General class service, live roster changes and independent discovery recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 The deterministic discovery bound additionally needs per-window attempt caps for
 controlled sources and groups, and a bound on other ineligible opportunities.
@@ -4614,12 +4625,21 @@ Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
-Discovery intervals, capacity defaults and diversity targets remain open. Strict per-source
-caps are undecided. ASN diversity and whether stronger isolation evidence should suspend
+Staged planners check the proposed capacity split and recovery cadence. Peer records,
+penalties, trials and monitoring still require live session and verification evidence.
+The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend
 proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"Experimental joint dial path" = "tenderlink/src/transport/joint_dials.rs"
+"Capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
+"Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
+"Recovery monitor" = "zebra-crosslink/peer-networking/src/isolation.rs"
+"Durable history projection" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/durable.rs"
+"Peer identity records" = "zebra-crosslink/peer-networking/src/records.rs"
+"Peer record storage" = "zebra-crosslink/peer-networking/src/record_file.rs"
+"Verified replacement trial" = "zebra-crosslink/peer-networking/src/replacement.rs"
 "One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
 "Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
 "Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
@@ -4640,6 +4660,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Discovery selection relation" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/selection.rs"
 "Transaction relay counter comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/check_reputation.py"
 "Transaction relay history oracle" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/reputation.rs"
+"Requested block observation" = "zebra-crosslink/zebra-state/src/new_network/block_observation.rs"
 "Reported tip gate" = "zebra-crosslink/zebra-state/src/new_network/relay_tip.rs"
 "Reported tip comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/relay_tip.rs"
 "Record policy" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/policy_model.py"

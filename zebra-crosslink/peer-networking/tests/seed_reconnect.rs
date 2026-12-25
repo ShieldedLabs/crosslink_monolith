@@ -186,10 +186,20 @@ fn production_observers_follow_seed_selection_and_shared_transport() {
 #[test]
 #[ignore = "IPv6 loopback, waits for a real silent handshake timeout"]
 fn single_place_reaches_second_seed_after_silent_first() {
+    second_seed_hello(false);
+}
+
+#[test]
+#[ignore = "runs two real STP pumps and a silent UDP listener"]
+fn joint_dials_reach_second_seed_while_first_is_still_pending() {
+    second_seed_hello(true);
+}
+
+fn second_seed_hello(joint: bool) {
     use peer_networking::{PACKET_TYPE_HELLO, PROTOCOL_VERSION, PeerProtocol};
     let (client, local) = with_limits(TransportLimits {
-        max_pending_connects: 1,
-        max_outbound_connections: 1,
+        max_pending_connects: if joint { 12 } else { 1 },
+        max_outbound_connections: if joint { 12 } else { 1 },
         ..Default::default()
     });
     let sink = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
@@ -200,6 +210,9 @@ fn single_place_reaches_second_seed_after_silent_first() {
     let (server, responsive) = node();
     let seeds = vec![silent, responsive.clone()];
     client.set_configured_seed_order(seeds.iter().map(STPAddress::connection_key));
+    if joint {
+        client.set_joint_dial_policy(Some(Default::default())).unwrap();
+    }
     let mut base = client.attach(Consumer::Base);
     let mut remote = server.attach(Consumer::Base);
     let manager = PeerManager::new(local.clone(), seeds, 0);
@@ -236,6 +249,12 @@ fn single_place_reaches_second_seed_after_silent_first() {
             let mut protocol = PeerProtocol::default();
             let (version, _) = protocol.receive_hello(&bytes[1..]).expect("complete HELLO");
             assert_eq!(version, PROTOCOL_VERSION);
+            if joint {
+                let counts = client.connectivity();
+                assert_eq!(counts.pending_seeds, 1);
+                assert_eq!(counts.queued, 0);
+                assert_eq!(counts.visible_seeds, 1);
+            }
             return;
         }
         let mut reply = NetworkThreadPush::default();
