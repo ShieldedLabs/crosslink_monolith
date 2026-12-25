@@ -138,17 +138,23 @@ pub struct Config {
     pub network_identity_seed_string: Option<String>,
     /// UDP port this node listens on for the crosslink peer protocol.
     pub network_local_port: u16,
+    /// Optional local STP bind address. Linux only; omit to listen on all interfaces.
+    /// This selects an interface address, not permitted peers or discovery ownership.
+    pub network_bind_ip: Option<std::net::IpAddr>,
     /// Addresses of peers to connect to on startup. Both protocols share a
     /// rotation in first-listed order among distinct configured connection
     /// keys. Each new local dial reservation advances the rotation.
     pub network_initial_peers: Vec<String>,
-    /// Experimental public peer policy. Omit to keep legacy operation.
+    /// Public peer protections, enabled when omitted. Set `false` for explicit
+    /// legacy rollback, `true` for defaults, or a table for policy settings.
+    #[serde(with = "public_peer_config::policy_setting")]
     pub network_public_peer_policy: Option<PublicPeerPolicy>,
     /// Optional minimum ordinary outbound count for one-place seed recovery.
     /// When no configured peer remains connected, a seed can reclaim one
     /// queued dial or, after grace, one ordinary outbound connection above
     /// this floor. Omit to disable. Must be positive and below the outbound
-    /// limit. Recovery also needs at least two pending dial places.
+    /// limit. Recovery also needs at least two pending dial places. This legacy
+    /// alternative requires `network_public_peer_policy = false`.
     pub network_seed_recovery_min_ordinary: Option<std::num::NonZeroUsize>,
     /// With recovery enabled, wait this long after losing a configured session
     /// before recalling an established connection. Unsent requests can be
@@ -374,8 +380,9 @@ impl Default for Config {
             debug_skip_non_finalized_state_backup_task: false,
             network_identity_seed_string: None,
             network_local_port: 0,
+            network_bind_ip: None,
             network_initial_peers: Vec::new(),
-            network_public_peer_policy: None,
+            network_public_peer_policy: Some(PublicPeerPolicy::default()),
             network_seed_recovery_min_ordinary: None,
             network_seed_recall_grace_secs: 10,
             network_connect_only: false,

@@ -2438,13 +2438,16 @@ pub fn sync(
         download_pps = ?limits.rate_limits.in_total,
         "NewNet: STP limits configured"
     );
-    let shared_transport = SharedTransport::with_limits(
-        my_keypairs.clone(),
-        actual_network_local_port,
-        None,
-        (1_000_000, 512 * 1024, 256 * 1024 * 1024),
-        limits,
-    );
+    let shared_transport = match config.network_bind_ip {
+        Some(ip) => SharedTransport::with_bind_ip(
+            my_keypairs.clone(), actual_network_local_port, None,
+            (1_000_000, 512 * 1024, 256 * 1024 * 1024), limits, ip,
+        ),
+        None => SharedTransport::with_limits(
+            my_keypairs.clone(), actual_network_local_port, None,
+            (1_000_000, 512 * 1024, 256 * 1024 * 1024), limits,
+        ),
+    };
     // Packets that arrive between ticks start the next tick (WOKEN_TICK_MIN_MS apart), rather
     // than waiting out the tick's idle part.
     let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(wake_sync_thread));
@@ -2455,7 +2458,11 @@ pub fn sync(
     // A fresh peer string for other nodes' network_initial_peers (replace the IP with this
     // node's reachable one). 1.x and 0.x configs name peers with older selectors, which
     // `initial_peer` replaces with this one.
-    let local_address = STPAddress::from(std::net::Ipv6Addr::LOCALHOST, actual_network_local_port, &network_keypair);
+    let local_ip = config.network_bind_ip.map(|ip| match ip {
+        std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        std::net::IpAddr::V6(ip) => ip,
+    }).unwrap_or(std::net::Ipv6Addr::LOCALHOST);
+    let local_address = STPAddress::from(local_ip, actual_network_local_port, &network_keypair);
     tracing::info!(name: "network.listening", address = ?local_address);
 
     let mut current_connections = Vec::<(STPAddress, [u8; 64])>::new();

@@ -1,4 +1,4 @@
-//! Experimental public peer policy. The whole table is absent by default.
+//! Public peer protections with explicit legacy rollback and bounded settings.
 use serde::{Deserialize, Serialize};
 use tenderlink::transport::{
     admission_plan,
@@ -6,7 +6,46 @@ use tenderlink::transport::{
     TransportLimits,
 };
 
-/// Experimental joint dial, admission, peer storage and recovery controls.
+/// Keep the Option API while making explicit rollback representable in TOML.
+/// An absent field is supplied by Config::default; null is not an off switch.
+pub(super) mod policy_setting {
+    use super::PublicPeerPolicy;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        policy: &Option<PublicPeerPolicy>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match policy {
+            Some(policy) => policy.serialize(serializer),
+            None => false.serialize(serializer),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PublicPeerPolicy>, D::Error> {
+        struct SettingVisitor;
+        impl<'de> serde::de::Visitor<'de> for SettingVisitor {
+            type Value = Option<PublicPeerPolicy>;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a boolean or a public peer policy table")
+            }
+            fn visit_bool<E: serde::de::Error>(self, enabled: bool) -> Result<Self::Value, E> {
+                Ok(enabled.then(PublicPeerPolicy::default))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                PublicPeerPolicy::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(Some)
+            }
+        }
+        deserializer.deserialize_any(SettingVisitor)
+    }
+}
+
+/// Default joint dial, admission, peer storage and recovery controls.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PublicPeerPolicy {
@@ -18,7 +57,7 @@ pub struct PublicPeerPolicy {
     pub seed_reservation_cap: usize,
     /// Accept rotating opportunities without the conditional 90-second target.
     pub seed_deadline_best_effort: bool,
-    /// Explicit shared-place timing and release limits. Absent by default.
+    /// Shared-place timing and release limits, with production defaults.
     pub shared_lease: Option<SharedLeaseConfig>,
     /// Optional assumed upper bound on combined extra delay per deadline,
     /// including observation, all native release batches (also when recall concurrency
@@ -36,8 +75,8 @@ pub struct PublicPeerPolicy {
     pub recent_sources: usize,
 }
 
-/// Operator-supplied parameters for rotating shared ordinary and excess-seed loans.
-/// All fields are required when this table is present. These values do not prove
+/// Parameters for rotating shared ordinary and excess-seed loans.
+/// All fields remain required when this table is explicitly present. These values do not prove
 /// that the transport or a remote peer supplies the declared service window.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +91,18 @@ pub struct SharedLeaseConfig {
     pub recall_interval_ms: u64,
     /// Maximum outstanding recalls, bounded by genuine shared capacity.
     pub max_releasing: usize,
+}
+
+impl Default for SharedLeaseConfig {
+    fn default() -> Self {
+        Self {
+            lease_ms: 30_000,
+            service_window_ms: 3_000,
+            min_established_ms: 20_000,
+            recall_interval_ms: 1_000,
+            max_releasing: 1,
+        }
+    }
 }
 
 impl SharedLeaseConfig {
@@ -75,7 +126,7 @@ impl Default for PublicPeerPolicy {
             finalizer_basis_points: shares.finalizer_basis_points,
             seed_reservation_cap: shares.seed_reservation_cap,
             seed_deadline_best_effort: false,
-            shared_lease: None,
+            shared_lease: Some(SharedLeaseConfig::default()),
             seed_service_and_dispatch_ms: None,
             pending: TransportLimits::default().max_pending_connects,
             local_peer_diagnostics: false,
@@ -201,7 +252,6 @@ impl super::Config {
             return Ok(());
         }
         let path = self.peer_record_path(network);
-        std::fs::create_dir_all(path.parent().expect("record directory"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -209,15 +259,19 @@ impl super::Config {
         match peer_networking::record_file::load(&path, policy.record_policy(), &[], now) {
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(std::io::Error::new(
-                e.kind(),
-                format!("{}: {e}", path.display()),
-            )),
+            Err(error) => {
+                tracing::warn!(error_kind=?error.kind(),
+                    "Derived public peer cache unavailable; networking will rebuild memory-only records without overwriting the original");
+                Ok(())
+            }
         }
     }
 
-    /// Reject incompatible experimental minima before the network starts.
+    /// Reject incompatible minima before the network starts.
     pub fn validate_public_peer_policy(&self) -> Result<(), String> {
+        if self.network_bind_ip.is_some() && !cfg!(target_os = "linux") {
+            return Err("network_bind_ip requires Linux explicit STP binding".into());
+        }
         let Some(policy) = &self.network_public_peer_policy else {
             return Ok(());
         };
@@ -236,6 +290,7 @@ impl super::Config {
         policy.record_policy().validate()?;
         let mut seeds = std::collections::HashMap::new();
         let mut identities = std::collections::HashSet::new();
+        let mut public_seeds = std::collections::HashSet::new();
         for entry in &self.network_initial_peers {
             use peer_networking::InitialPeer::*;
             let address = match peer_networking::initial_peer(entry) {
@@ -245,12 +300,10 @@ impl super::Config {
             if address.key.len() != 32 {
                 return Err("configured STP peer requires a full key".into());
             }
-            if !policy.seed_deadline_best_effort
-                && tenderlink::transport::address_group(address.ip).is_none()
-            {
-                return Err("conditional seed recall requires a public address group for every seed. Use public seeds or explicitly set seed_deadline_best_effort = true".into());
-            }
             let key = address.connection_key();
+            if tenderlink::transport::address_group(address.ip).is_some() {
+                public_seeds.insert(key);
+            }
             if let Some(old) = seeds.insert(key, address.key.clone()) {
                 if old != address.key {
                     return Err("ambiguous configured transport key".into());
@@ -284,9 +337,18 @@ impl super::Config {
         if policy.seed_service_and_dispatch_ms == Some(0) {
             return Err("seed_service_and_dispatch_ms must include positive service and fresh dispatch time".into());
         }
-        if let Some(schedule) = plan.seed_schedule(std::time::Duration::from_secs(
-            self.network_seed_recall_grace_secs,
-        )) {
+        if public_seeds.len() < seeds.len() {
+            tracing::warn!(private_or_local=seeds.len()-public_seeds.len(),public=public_seeds.len(),
+                "Private/local configured peers remain enabled outside public-Internet seed opportunity and 90-second guarantees; their capacity use still competes with public peers");
+        }
+        if let Some(schedule) = (!public_seeds.is_empty())
+            .then(|| {
+                plan.seed_schedule(std::time::Duration::from_secs(
+                    self.network_seed_recall_grace_secs,
+                ))
+            })
+            .flatten()
+        {
             const DEADLINE_MS: u128 = 90_000;
             let timing = seed_timing(schedule, seeds.len(), policy.shared_lease_policy());
             let remaining = DEADLINE_MS.saturating_sub(timing.initial_ms.max(timing.recurring_ms));
@@ -302,7 +364,7 @@ impl super::Config {
                 );
             } else if remaining == 0 || assumed > remaining {
                 return Err(format!(
-                    "90-second fresh packet target infeasible for {} configured seeds with {} protected places (initial {} ms, recurring {} ms, {} ms left for service and dispatch). Increase seed_reservation_cap and capacity, reduce seed count or explicitly set seed_deadline_best_effort = true",
+                    "90-second public seed target has no supported conservative bound for {} configured seeds competing for {} protected places (initial {} ms, recurring {} ms, {} ms left for service and dispatch). Increase seed_reservation_cap and capacity, reduce seed count or explicitly set seed_deadline_best_effort = true",
                     seeds.len(),
                     schedule.protected,
                     timing.initial_ms,
@@ -325,7 +387,7 @@ impl super::Config {
 #[test]
 fn incompatible_joint_capacity_is_rejected_before_dialing() {
     let mut c = super::Config::default();
-    assert!(c.network_public_peer_policy.is_none());
+    assert!(c.network_public_peer_policy.is_some());
     c.network_public_peer_policy = Some(PublicPeerPolicy::default());
     assert!(c.validate_public_peer_policy().is_ok());
     c.network_public_peer_policy.as_mut().unwrap().pending = 8;
@@ -345,8 +407,9 @@ fn invalid_public_checkpoint_is_reported_before_startup_and_preserved() {
     let network = zebra_chain::parameters::Network::Mainnet;
     config.check_public_peer_storage(&network).unwrap();
     let path = config.peer_record_path(&network);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"incomplete").unwrap();
-    assert!(config.check_public_peer_storage(&network).is_err());
+    assert!(config.check_public_peer_storage(&network).is_ok());
     assert_eq!(std::fs::read(path).unwrap(), b"incomplete");
     config.ephemeral = true;
     config.check_public_peer_storage(&network).unwrap();
@@ -382,7 +445,8 @@ fn four_places_do_not_silently_downgrade_five_seeds() {
     let err = config.validate_public_peer_policy().unwrap_err();
     assert!(
         err.contains("5 configured seeds")
-            && err.contains("120000")
+            && err.contains("145000")
+            && err.contains("125000")
             && err.contains("seed_deadline_best_effort")
     );
     config
@@ -397,6 +461,11 @@ fn four_places_do_not_silently_downgrade_five_seeds() {
         .as_mut()
         .unwrap()
         .seed_deadline_best_effort = true;
+    config
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .shared_lease = None;
     assert!(config
         .validate_public_peer_policy()
         .unwrap_err()
@@ -419,13 +488,15 @@ fn eight_reserved_seeds_preserve_both_percentage_floors_and_trial() {
         .as_mut()
         .unwrap()
         .seed_reservation_cap = 8;
-    for total in 32..36 {
+    for total in 32..40 {
         config.network_max_stp_outbound_connections = total;
         assert!(config.validate_public_peer_policy().is_err());
     }
-    config.network_max_stp_outbound_connections = 36;
+    // 36 fits the disjoint minima but leaves no genuine shared recall place.
+    // The enabled shared lease also needs one such place; 40 is the first fit.
+    config.network_max_stp_outbound_connections = 40;
     config.validate_public_peer_policy().unwrap();
-    config.network_public_peer_policy.as_mut().unwrap().pending = 35;
+    config.network_public_peer_policy.as_mut().unwrap().pending = 38;
     assert!(config.validate_public_peer_policy().is_err());
 }
 
@@ -433,10 +504,10 @@ fn eight_reserved_seeds_preserve_both_percentage_floors_and_trial() {
 fn started_loan_and_dispatch_consume_the_first_deadline() {
     let mut config = public_config(4);
     for (grace, delay, fits) in [
-        (10, 10000, true),
-        (10, 10001, false),
-        (85, 5000, true),
-        (85, 5001, false),
+        (10, 6000, true),
+        (10, 6001, false),
+        (85, 1000, true),
+        (85, 1001, false),
         (90, 1, false),
         (u64::MAX, u64::MAX, false),
     ] {
@@ -455,7 +526,7 @@ fn malformed_or_exempt_seed_cannot_be_counted_as_protected() {
     let mut config = public_config(1);
     config.network_initial_peers[0] =
         config.network_initial_peers[0].replace("45.1.1.1", "127.0.0.1");
-    assert!(config.validate_public_peer_policy().is_err());
+    config.validate_public_peer_policy().unwrap();
     config
         .network_public_peer_policy
         .as_mut()
@@ -468,7 +539,7 @@ fn malformed_or_exempt_seed_cannot_be_counted_as_protected() {
 
 #[cfg(test)]
 fn lease_fixture() -> SharedLeaseConfig {
-    // Finite test inputs. Production has no shared lease timing defaults.
+    // Finite test inputs matching the approved production timing defaults.
     SharedLeaseConfig {
         lease_ms: 30_000,
         service_window_ms: 3_000,
@@ -481,7 +552,7 @@ fn lease_fixture() -> SharedLeaseConfig {
 #[test]
 fn shared_lease_requires_complete_explicit_parameters_and_real_shared_room() {
     let policy: PublicPeerPolicy = toml::from_str("").unwrap();
-    assert!(policy.shared_lease.is_none());
+    assert_eq!(policy.shared_lease, Some(SharedLeaseConfig::default()));
     assert!(toml::from_str::<PublicPeerPolicy>("[shared_lease]\nlease_ms=30000\n").is_err());
     let mut config = public_config(7);
     let policy = config.network_public_peer_policy.as_mut().unwrap();
@@ -596,4 +667,166 @@ fn strict_seed_deadline_includes_shared_recall_pacing_loan_hold_and_release_batc
     let batched = seed_timing(schedule, 4, Some(concurrent));
     assert_eq!(batched.release_batches, 3);
     assert_eq!((batched.initial_ms, batched.recurring_ms), (84_000, 84_000));
+}
+
+#[test]
+fn policy_setting_omitted_empty_table_true_and_legacy_table_enable_protections() {
+    for source in [
+        "",
+        "network_public_peer_policy = true",
+        "[network_public_peer_policy]",
+    ] {
+        let config: super::Config = toml::from_str(source).unwrap();
+        assert_eq!(
+            config.network_public_peer_policy,
+            Some(PublicPeerPolicy::default()),
+            "{source}"
+        );
+        config.validate_public_peer_policy().unwrap();
+    }
+    let config: super::Config =
+        toml::from_str("[network_public_peer_policy]\nrecords = 2048\nrecent_sources = 3\n")
+            .unwrap();
+    let policy = config.network_public_peer_policy.unwrap();
+    assert_eq!((policy.records, policy.recent_sources), (2048, 3));
+    assert_eq!(policy.ordinary_basis_points, 2500);
+}
+
+#[test]
+fn policy_setting_explicit_false_survives_toml_roundtrips() {
+    let off: super::Config = toml::from_str("network_public_peer_policy = false").unwrap();
+    assert!(off.network_public_peer_policy.is_none());
+    off.validate_public_peer_policy().unwrap();
+    let encoded = toml::to_string(&off).unwrap();
+    assert!(encoded.contains("network_public_peer_policy = false"));
+    let decoded: super::Config = toml::from_str(&encoded).unwrap();
+    assert!(decoded.network_public_peer_policy.is_none());
+    let enabled = super::Config::default();
+    let encoded = toml::to_string(&enabled).unwrap();
+    assert_eq!(
+        toml::from_str::<super::Config>(&encoded)
+            .unwrap()
+            .network_public_peer_policy,
+        enabled.network_public_peer_policy
+    );
+}
+
+#[test]
+fn policy_setting_rejects_bad_types_null_and_incomplete_shared_tables() {
+    for source in [
+        "network_public_peer_policy = 0",
+        "network_public_peer_policy = \"false\"",
+        "network_public_peer_policy = []",
+        "[network_public_peer_policy]\nunknown_key=1",
+        "[network_public_peer_policy.shared_lease]\nlease_ms=30000",
+    ] {
+        assert!(toml::from_str::<super::Config>(source).is_err(), "{source}");
+    }
+    use serde::de::value::{Error, StrDeserializer, UnitDeserializer};
+    assert!(policy_setting::deserialize(UnitDeserializer::<Error>::new()).is_err());
+    assert!(policy_setting::deserialize(StrDeserializer::<Error>::new("false")).is_err());
+}
+
+#[test]
+fn default_enabled_policy_rejects_incompatible_legacy_settings_without_fallback() {
+    let empty = super::Config::default();
+    assert!(empty.network_public_peer_policy.is_some());
+    empty.validate_public_peer_policy().unwrap();
+    let mut private = public_config(1);
+    let mut address = match peer_networking::initial_peer(&private.network_initial_peers[0]) {
+        peer_networking::InitialPeer::Dial(address)
+        | peer_networking::InitialPeer::Updated(address) => address,
+        peer_networking::InitialPeer::Skipped(_) => unreachable!(),
+    };
+    address.ip = std::net::Ipv6Addr::LOCALHOST;
+    private.network_initial_peers = vec![format!("{address:?}")];
+    private.validate_public_peer_policy().unwrap();
+    let excess = public_config(5);
+    assert!(excess
+        .validate_public_peer_policy()
+        .unwrap_err()
+        .contains("5 configured seeds"));
+    assert!(
+        !excess
+            .network_public_peer_policy
+            .as_ref()
+            .unwrap()
+            .seed_deadline_best_effort
+    );
+    let mut legacy = public_config(1);
+    legacy.network_seed_recovery_min_ordinary = std::num::NonZeroUsize::new(1);
+    assert!(legacy
+        .validate_public_peer_policy()
+        .unwrap_err()
+        .contains("either"));
+    let mut small = public_config(4);
+    small.network_max_stp_outbound_connections = 16;
+    assert!(small
+        .validate_public_peer_policy()
+        .unwrap_err()
+        .contains("IncompatibleMinima"));
+    let mut no_shared = public_config(3);
+    no_shared.network_max_stp_outbound_connections = 16;
+    no_shared
+        .network_public_peer_policy
+        .as_mut()
+        .unwrap()
+        .shared_lease = Some(lease_fixture());
+    assert!(no_shared
+        .validate_public_peer_policy()
+        .unwrap_err()
+        .contains("shared lease"));
+    assert!(no_shared
+        .network_public_peer_policy
+        .as_ref()
+        .unwrap()
+        .shared_lease
+        .is_some());
+}
+
+#[test]
+fn local_seed_compatibility_keeps_mixed_public_competition_in_strict_bound() {
+    for count in [4, 5] {
+        let mut config = public_config(count);
+        for index in 0..count as usize {
+            let mut address =
+                match peer_networking::initial_peer(&config.network_initial_peers[index]) {
+                    peer_networking::InitialPeer::Dial(a)
+                    | peer_networking::InitialPeer::Updated(a) => a,
+                    peer_networking::InitialPeer::Skipped(_) => unreachable!(),
+                };
+            address.ip = std::net::Ipv6Addr::LOCALHOST;
+            address.port += index as u16;
+            config.network_initial_peers[index] = format!("{address:?}");
+        }
+        config.validate_public_peer_policy().unwrap(); // entirely outside public target scope
+        let public = public_config(1).network_initial_peers.remove(0);
+        config.network_initial_peers[0] = public;
+        assert_eq!(config.validate_public_peer_policy().is_ok(), count == 4);
+        if count == 5 {
+            config
+                .network_public_peer_policy
+                .as_mut()
+                .unwrap()
+                .seed_deadline_best_effort = true;
+            config.validate_public_peer_policy().unwrap();
+        }
+    }
+}
+
+#[test]
+fn derived_peer_cache_parent_blocker_warns_without_mutating_or_stopping_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not_a_directory");
+    std::fs::write(&blocker, b"preserve this unrelated file").unwrap();
+    let mut config = super::Config::default();
+    config.ephemeral = false;
+    config.cache_dir = blocker.clone();
+    config
+        .check_public_peer_storage(&zebra_chain::parameters::Network::Mainnet)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(blocker).unwrap(),
+        b"preserve this unrelated file"
+    );
 }

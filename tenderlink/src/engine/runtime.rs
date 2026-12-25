@@ -410,7 +410,7 @@ pub struct RuntimeConfig {
     pub max_body: usize,
     /// Inline remains the production default until outlined profiling is accepted.
     pub payload_mode: PayloadMode,
-    /// Opt-in scoped retention of bounded authenticated outlined evidence while
+    /// Default scoped retention of bounded authenticated outlined evidence while
     /// bodies remain needed, with capped exponential body-request retries.
     pub persistent_payload_repair: bool,
     pub rho: u64,
@@ -439,7 +439,7 @@ pub struct RuntimeConfig {
     /// Reorder visible current-session heads after bounded receive refusals.
     /// Requires positive control/bulk count and byte shares globally and per
     /// peer. Recurring priority applies to heads fitting their own class shares.
-    /// Disabled by default; this establishes no upstream delivery deadline.
+    /// Enabled by default; this establishes no upstream delivery deadline.
     pub fair_receive_admission: bool,
     /// The most finalizer addresses the published address map holds. Zero publishes none.
     pub max_bft_addresses: usize,
@@ -478,7 +478,7 @@ impl RuntimeConfig {
             max_members: active_roster_max_n.max(1),
             max_body: crate::PROPOSAL_MAX_SIZE,
             payload_mode: PayloadMode::Inline,
-            persistent_payload_repair: false,
+            persistent_payload_repair: true,
             rho: 500,
             timeouts: DEFAULT_TIMEOUTS,
             transport,
@@ -493,7 +493,7 @@ impl RuntimeConfig {
             max_outgoing: 2,
             max_incoming: 1,
             max_receive_per_tick: 32,
-            fair_receive_admission: false,
+            fair_receive_admission: true,
             max_bft_addresses: crate::DEFAULT_MAX_BFT_ADDRESSES,
             metrics: None,
             #[cfg(test)]
@@ -3579,6 +3579,7 @@ mod tests {
         // never enters the queue. This deliberately constrains the global
         // control budget to two messages for two admitted peers.
         let (mut config, _, mut engine, mut events, mut network) = metrics_fixture();
+        config.fair_receive_admission = false; // Explicit legacy negative control.
         config.max_receive_per_tick = 1;
         network.rx_limit = ReceiveUsage {
             messages: 2,

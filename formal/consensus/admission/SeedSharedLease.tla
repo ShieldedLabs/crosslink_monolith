@@ -1,7 +1,7 @@
 --------------------------- MODULE SeedSharedLease ---------------------------
-\* # Approved opt-in shared-place rotation — parameters remain open
+\* # Approved shared-place rotation — abstract parameters
 \*
-\* The user approved this policy for opt-in implementation. Numeric limits remain open.
+\* The user approved default node enablement with configurable timing values.
 \* Rust has an explicit opt-in implementation; this abstraction is not a refinement proof.
 \* It addresses the actual WAN case with seven configured seeds: four application-silent
 \* established seeds and three ordinary borrowers occupied all available places; the
@@ -48,9 +48,11 @@
 \* available, preserving verified partial work across leases or a separately bounded
 \* renewal policy needs review; silently assuming completed service is not acceptable.
 \*
-\* **Numbers still requiring review:** L; D; maximum close/release delay **R**; maximum
+\* Node defaults are L=30s, service_window=3s, min_established=20s, recall_interval=1s
+\* and max_releasing=1. They do not establish concrete D or release timing.
+\* **Premises still requiring evidence:** D; maximum close/release delay **R**; maximum
 \* interval **Δ** between actual scheduler opportunities; recall concurrency/rate;
-\* and any minimum established-session grace. No values are selected here. Whether
+\* and the composition with established-session grace. Abstract values remain parameters. Whether
 \* verified useful service can renew a shared lease is also open: unconditional
 \* renewal can recreate starvation, so it needs a hard limit or a narrower guarantee.
 \*
@@ -69,7 +71,7 @@
 
 EXTENDS Naturals, Sequences, FiniteSets
 
-\* Abstract opt-in shared-place policy. No adopted timing defaults.
+\* Abstract shared-place policy. Concrete defaults do not determine abstract step time.
 \* SeedCapacity/SeedPressure distinguish allocation opportunities from transport
 \* completion and preserve ordinary minima on whole-place recall. SeedRotation
 \* rotates only actual grants. This model supplies the missing RELEASE premise.

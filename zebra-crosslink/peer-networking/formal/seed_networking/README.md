@@ -420,6 +420,38 @@ measures receipt as a proxy for sending, including local scheduling delay. It dr
 peer manager and shared transport with a test loop. This leaves the full Zebra scheduler,
 Tenderlink's concurrent use of the transport and eventual recovery outside this trace check.
 
+### Real-node ledger and controller check
+
+Run the existing runner with `--verified-blocks --binary /absolute/path/zebrad
+--output /tmp/NEW`. It pins the executable and runs two real nodes in a fresh,
+verified rootless network namespace. Addresses 45.1.1.1 and 45.2.1.1 are aliases
+inside that namespace. `state.network_bind_ip` selects the existing Linux STP bind
+API; omitting it preserves the wildcard listener. Explicit binding is rejected on
+unsupported platforms. No STP protocol or crate changes are needed.
+
+The source mines three blocks before receiver startup. The receiver must match
+its height, best hash and serialized block through real ledger RPCs, without
+submission or shared database state. Then the receiver stops, two further blocks
+are mined and its restart must catch up. Each boot also needs a fresh local
+controller contribution for the exact source identity and address group. The
+snapshot's wall age and stored request age share one observation budget. A new
+report directory is required after restart. Missing, stale, duplicate or zero
+credit cannot pass. Run `python3 -B -m unittest test_regtest -v` from `traces/`
+for these capture controls.
+
+Both phases passed at heights 3 and 5. This observes ledger delivery alongside
+current-session useful credit; it does not identify which committed hash supplied
+that credit. The public-classified aliases are isolated local fixtures, not WAN
+or independent providers. Two nodes do not establish all class floors, diverse
+isolation recovery or default rollout readiness.
+
+Separately, the existing real-STP runtime tests pass delayed host callbacks, each
+of four missing-validator positions and a 20-height certificate-backed mock chain
+in each payload mode. A debug-build functional `benchmarks/perf.py` case completed
+ten measured heights with 25±5ms delay and 1% loss in a private netns. Mock host
+acceptance is distinct from ledger validation. No production performance or
+universal delivery bound follows from these observations.
+
 [probe]: ../../../network-trace/src/testing.rs
 [contracts]: ../../../../tenderlink/src/transport/trace_contract.rs
 [recorder]: ../../../network-trace/src/lib.rs
@@ -723,29 +755,32 @@ five silent sockets shared four places. All five received two fresh hellos
 within 61 seconds. Loopback bypasses public group limits. Advertised
 finalizer status is a test input. The 90-second property remains open.
 
-For the opt-in policy, startup requires the target for **all** distinct
-configured seeds unless `seed_deadline_best_effort = true`. This explicit
-exception retains rotation and never bypasses structural minima. Legacy
-operation without this table remains outside the check. With five public
-seeds at 32 outbound, raise `seed_reservation_cap` to five. Eight require
-at least 36 outbound and pending, with cap eight and the default shares.
-Only protected places count. The runtime charges finalizer overlap once.
-Any overlap still needs eligible service through the finalizer path.
+The default node policy checks the conditional target for public configured
+seeds unless `seed_deadline_best_effort = true`. Private and localhost seeds
+remain accepted with a warning that they lie outside public-internet guarantees.
+Mixed configurations count **all** configured seeds in capacity and conservative
+timing checks; private competitors do not supply free public capacity. Explicit
+best effort retains shared rotation and never bypasses structural minima.
+With five public seeds at 32 outbound, raise `seed_reservation_cap` to five.
+Eight protected seeds require at least 40 outbound and pending places with
+current shares and shared rotation, because 36 leaves no genuine shared place.
+Physical overlap is counted once; proved finalizer service is credited separately.
 
-Startup budgets 60 seconds per wave of silent local reservations. An
-ordinary loan can instead connect near expiry and receive 20 seconds of
-grace. Take the maximum of 80 seconds, the loss grace and the local kill
-backoff cap for the initial wave. Additional delay includes observation,
-repeated churn, actual release, service and fresh packet dispatch across
-the entire deadline. The optional `seed_service_and_dispatch_ms` states a
-positive upper bound on this combined delay. If absent, startup reports
-the maximum compatible bound (10,000 ms with defaults). Neither accepting
-a configuration nor local expiry establishes that bound. Private group
-exemptions lack the recall premise. Continued eligibility, a stable ring
-and service of every wave are required. Lean checks this arithmetic in
-`JointDials.publicProvision` and the conditional grant rule in `Rotation.lean`.
+Startup includes the nominal 60-second started-dial allowance and possible
+20-second late-connection grace, configured loan retention and recall pacing.
+Shared defaults are 30-second leases, a declared three-second service window,
+20-second minimum establishment, one-second recall pacing and one release at
+a time. Four seeds therefore have an 84-second conservative local allowance,
+leaving at most six seconds for **aggregate** observation, native release,
+service and fresh dispatch across all conditional release batches. Neither
+configuration acceptance nor local expiry establishes this external bound.
+`seed_service_and_dispatch_ms` can state a positive assumed budget; omission
+reports the maximum compatible assumption. No public target is claimed for
+private-only configurations. Continued eligibility and actual service remain
+necessary. The Lean arithmetic and abstract rotation model retain their own
+stated premises; they are not a Rust wall-clock refinement proof.
 
-## Opt-in public peer policies
+## Default public peer protections
 
 Run the independent monitor comparison from this directory with
 
@@ -777,8 +812,9 @@ a fresh group classification. A record cannot authenticate a new session.
 `replacement.rs` rechecks protection and group counts before promotion,
 with a 30-second trial and 60 seconds from promotion to the next trial.
 
-An explicit `[state.network_public_peer_policy]` table enables the public
-peer experiment. Omit it to leave defaults unchanged. The default split at
+Omitting `state.network_public_peer_policy` enables the protections. `true` or
+an empty table also selects defaults; a table overrides settings. Explicit
+`false` selects legacy rollback and survives a TOML save/reload. The default split at
 32 outbound is 8 ordinary, 16 finalizers, up to 4 distinct seeds and the
 remaining places flexible, including one trial. Pending capacity defaults
 to 256. Each consumer splits its existing inbox count and byte limits
@@ -805,18 +841,25 @@ and source identities. A busy writer may skip a report. Clean shutdown
 removes the directory. After a crash it may need local cleanup.
 
 The controller checkpoints every 30 seconds and at clean shutdown in
-`cache_dir/public-peers/<network>/peers-v1`. Ephemeral nodes use memory.
+`cache_dir/public-peers/<network>/peers-v1`, inside the application chain
+namespace. Ephemeral nodes use memory. A corrupt or initially unwritable derived
+cache is preserved with an aggregate warning and fresh memory-only records;
+no checkpoint writer or shutdown overwrite is retained on that fallback path.
+Ledger and signing storage keep their existing failure rules.
 A crash can lose recent changes. The ordinary outbound source target is
-soft. Selection excludes live identities but lacks pending and backoff
-state. The current misconduct input is an authenticated block fragment
+soft. Selection filters live, penalized and known locally unavailable identities
+before bucket draws. This does not establish remote reachability or per-key fairness. The current misconduct input is an authenticated block fragment
 extending beyond its own declared size. Interrupted progress or a timeout
 breaks continuity for penalty decay. Neither is misconduct. These bounded
-checks and local tests supply no public-network validation.
+checks and local tests supply no general public-network proof.
 
 Public transport experiments and the independent blackhole recorder are described
 in the [admission guide](../../../../formal/consensus/admission/README.md#public-internet-transport-experiments).
 They exercise three public regions, actual STP sessions and signed fixture responses.
-The current excess-seed policy can still exclude a useful seed indefinitely. Test
-rosters and HELLO challenges supply no production roster or consensus repair credit.
-Isolation exit, trial promotion and durable peer handling require separate node-level
-WAN validation before the opt-in defaults can be enabled.
+The lease-disabled baseline can exclude a useful excess seed indefinitely.
+Default shared rotation addresses that retained eligible-demand case. Test rosters
+and HELLO challenges supply no production roster or consensus repair credit. The
+real-node ledger check above separately exercises default controller wiring and
+restart catchup. These observations do not prove their full composition under
+WAN pressure, live roster churn or diversity trial promotion. The approved
+default rollout retains those limits and a later timing/churn tuning pass.

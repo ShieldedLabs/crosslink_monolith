@@ -346,6 +346,7 @@ fn wrong_canonical_height_and_noncanonical_bodies_never_gain_a_core_role() {
 #[test]
 fn retry_rotates_sources_and_late_authenticated_body_still_completes() {
     let mut node = Node::new();
+    node.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     assert!(node.inject(1, node.outline(&body(1)), 0));
     node.poll(1, true);
     let first = node.request(1);
@@ -403,6 +404,7 @@ fn retired_height_reset_and_reconnect_cannot_resurrect_old_body_requests() {
 #[test]
 fn pending_is_global_bounded_coalesced_and_decision_does_not_lose_to_proposal() {
     let mut node = Node::new();
+    node.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     node.config.max_requests = 1;
     let payload = body(1);
     assert!(node.inject(1, node.outline(&payload), 0));
@@ -522,7 +524,7 @@ fn body_leases_survive_handoff_are_global_and_prevent_duplicate_queued_offers() 
 fn production_default_stays_inline_and_merkle_checks_leaf_geometry() {
     let (mut config, _) = crate::engine::runtime::tests::fixture();
     assert_eq!(config.payload_mode, PayloadMode::Inline);
-    assert!(!config.persistent_payload_repair);
+    assert!(config.persistent_payload_repair);
     for leaf_bytes in [32768, 102400, 262144, 1048576] {
         config.payload_mode = PayloadMode::Merkle { leaf_bytes };
         assert!(Network::new(&config).is_ok());
@@ -538,6 +540,7 @@ fn production_default_stays_inline_and_merkle_checks_leaf_geometry() {
 #[test]
 fn same_source_retry_accepts_late_issued_tokens_for_existing_interest() {
     let mut node = Node::new();
+    node.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     node.network.peers.truncate(1);
     assert!(node.inject(0, node.outline(&body(1)), 0));
     node.poll(1, true);
@@ -777,6 +780,7 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
 #[test]
 fn two_pending_bodies_can_exchange_sources_after_attempt_deadlines() {
     let mut node = Node::new();
+    node.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     let a = body(1);
     let mut b = a.clone();
     b[0] ^= 1; // distinct ID; only source scheduling is under test
@@ -981,7 +985,7 @@ fn retained_status_waits_for_one_cached_completion_then_gets_its_turn() {
 #[test]
 fn persistent_repair_keeps_verified_metadata_and_accepts_late_body_after_ttl() {
     let mut node = Node::new();
-    node.config.persistent_payload_repair = true;
+    assert!(node.config.persistent_payload_repair);
     node.config.max_requests = 1;
     let payload = body(1);
     assert!(node.inject(1, node.outline(&payload), 0));
@@ -1015,7 +1019,7 @@ fn persistent_repair_keeps_verified_metadata_and_accepts_late_body_after_ttl() {
 #[test]
 fn persistent_body_retries_back_off_to_cap_and_rotate_authenticated_sources() {
     let mut node = Node::new();
-    node.config.persistent_payload_repair = true;
+    assert!(node.config.persistent_payload_repair);
     node.config.request_timeout = 10;
     node.config.status_ttl = 20;
     assert!(node.inject(1, node.outline(&body(1)), 0));
@@ -1048,7 +1052,7 @@ fn persistent_body_retries_back_off_to_cap_and_rotate_authenticated_sources() {
 #[test]
 fn invalid_body_cannot_complete_persistent_repair_or_reset_its_backoff() {
     let mut node = Node::new();
-    node.config.persistent_payload_repair = true;
+    assert!(node.config.persistent_payload_repair);
     node.config.request_timeout = 10;
     assert!(node.inject(1, node.outline(&body(1)), 0));
     node.poll(1, true);
@@ -1071,7 +1075,7 @@ fn invalid_body_cannot_complete_persistent_repair_or_reset_its_backoff() {
 #[test]
 fn invalid_old_body_token_does_not_cancel_a_newer_same_source_attempt() {
     let mut node = Node::new();
-    node.config.persistent_payload_repair = true;
+    assert!(node.config.persistent_payload_repair);
     node.config.request_timeout = 10;
     node.config.status_ttl = 20;
     node.network.peers.truncate(1);

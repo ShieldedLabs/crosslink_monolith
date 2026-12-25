@@ -103,6 +103,33 @@ pub fn load(path: &Path, config: Config, seeds: &[Identity], now: u64) -> io::Re
 mod tests {
     use super::*;
     #[test]
+    fn default_capacity_empty_seed_restart_retains_bounded_history_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        let config = Config::default();
+        assert_eq!(config.max_records, 4096);
+        let mut peers = Records::new(config.clone()).unwrap();
+        peers.set_seeds([]).unwrap();
+        let endpoint = "45.1.1.1:1729".parse().unwrap();
+        let group = tenderlink::transport::address_group("::ffff:45.1.1.1".parse().unwrap())
+            .map(|g| g as u64);
+        for n in 0u32..4097 {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&n.to_le_bytes());
+            peers.authenticated_success(key, [7; 32], endpoint, group, 10);
+        }
+        let snapshot = peers.snapshot(10);
+        assert_eq!(snapshot.records.len(), 4096);
+        assert!(snapshot.seeds.is_empty());
+        save(&path, &peers, 10).unwrap();
+        let restored = load(&path, config.clone(), &[], 11).unwrap();
+        assert_eq!(restored.snapshot(11).records.len(), 4096);
+        assert!(restored.snapshot(11).records.iter().all(|r| r.good_since.is_none()));
+        assert!(load(&path, config.clone(), &[], 10 + config.retention)
+            .unwrap().snapshot(10 + config.retention).records.is_empty());
+    }
+
+    #[test]
     fn restart_preserves_provenance_without_authorizing_a_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peers");
