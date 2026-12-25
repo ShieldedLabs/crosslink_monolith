@@ -641,8 +641,10 @@ fixture demonstrates progress in one history with BFT active. B4 stops are perma
 `Proposal <considered> <offered>` records the host's candidate hash before the ancestry
 check and the snapshot in its reply. A dash means absent. This differs from
 `Output Proposal`, which records signing. R1 replay requires a proposal attempt with
-a candidate on the divergent branch. The fixture also checks both switches and all
-three replies independently against the node test.
+a candidate on the divergent branch. The audit brackets each actual host reply with
+independent best-tip and fin reads. It derives candidates from those tips and the
+harness's PoW admissions. All three recorder modes agree on the observed outcomes.
+The fixture stops at the host reply.
 
 ### Replay B2–B4, L1 and R1
 

@@ -215,6 +215,7 @@ def participation_rows(text, rule):
 DROP_TEST = "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"
 PARKED_TEST = "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"
 SIGNING_TEST = "crosslink_bft_round_decides_the_nodes_proposal"
+REORG_TEST = "crosslink_reorg_below_decided_snapshot"
 
 
 def drop_observations(timing, log):
@@ -240,6 +241,13 @@ def signing_observations(timing, log):
     return instructions, body[0]
 
 
+def reorg_observations(timing, log):
+    instructions, restarts = ordered_observations(timing, log, REORG_TEST)
+    if restarts:
+        raise ValueError("proposal-gating test must stay in one process")
+    return instructions, restarts
+
+
 def harness_effects(timing, log, scene):
     """Comparable effects of the script with timing-dependent fields removed."""
     detailed = {
@@ -257,6 +265,9 @@ def harness_effects(timing, log, scene):
         observations, body = signing_observations(timing, log)
         restarts = []
         detailed.update(("BFT_RECV_VOTE", "EXPECT_BFT_SENT", "EXPECT_BFT_STEP"))
+    elif scene == "reorg":
+        observations, restarts = reorg_observations(timing, log)
+        detailed.add("EXPECT_PROPOSAL_SNAPSHOT")
     else:
         raise ValueError("unknown BFT audit scene")
     effects = [
@@ -281,10 +292,11 @@ def observed_best(instruction):
 
 
 def observed_fin(instruction):
-    return matched_read(
-        instruction, rf'finalized tip: expected .+, actually Some\(\(\d+, block::Hash\("({HASH})"\)\)\)',
+    match = matched_read(
+        instruction, rf'finalized tip: expected .+, actually (?:None|Some\(\(\d+, block::Hash\("({HASH})"\)\)\))',
         "finalized tip",
-    )[1]
+    )
+    return match[1] or "-"
 
 
 def observed_stop(instruction):
@@ -526,6 +538,67 @@ def audit_signing(rows, log, timing, parents):
         raise ValueError("missing handoff probe after a delivered vote phase")
 
 
+def audit_reorg(rows, log, timing, parents):
+    """Join each R1 proposal to the actual host reply and independent bracket reads."""
+    instructions, _ = reorg_observations(timing, log)
+    params = re.findall(r"^ +P +SET_PARAMS \((\d+) Supplied, roster \d+\)$", log, re.M)
+    if (len(params) != 1 or not 0 < int(params[0]) <= len(parents)
+            or instructions[0]["kind"] != "SET_PARAMS" or not instructions[0]["accepted"]):
+        raise ValueError("missing accepted proposal-gating parameters")
+    sigma = int(params[0])
+    anchors = 0
+    proposals, tips, fins, applied, stops = {}, {}, {}, {}, {}
+    admissions = {
+        "LOAD_POW": ("Commit", "accepted: PoW ingest ok"),
+        "LOAD_POS": ("Decision", "accepted: PoS force feed ok"),
+    }
+    for entry in instructions:
+        kind, index = entry["kind"], entry["index"]
+        if kind in admissions or kind == "EXPECT_PROPOSAL_SNAPSHOT":
+            event = admissions[kind][0] if kind in admissions else "Proposal"
+            anchors += 1
+            if anchors >= len(rows) or rows[anchors]["event"] != event:
+                raise ValueError(f"trace event does not match harness instruction {index}")
+            if kind in admissions:
+                if entry["accepted"] is not True or entry["message"] != admissions[kind][1]:
+                    raise ValueError(f"harness admission has no confirmed effect at instruction {index}")
+            else:
+                offered = matched_read(
+                    entry, rf'expected proposal .+, got (?:None|Some\(block::Hash\("({HASH})"\)\))',
+                    "proposal reply",
+                )[1] or "-"
+                if offered != rows[anchors]["offered"]:
+                    raise ValueError("trace proposal differs from the actual host reply")
+                proposals[index] = rows[anchors]
+        elif kind == "EXPECT_POW_TIP":
+            tips[index] = observed_best(entry)
+        elif kind == "EXPECT_FINALIZED_TIP":
+            fins[index] = observed_fin(entry)
+        elif kind == "EXPECT_POS_CHAIN_LENGTH":
+            applied[index] = int(matched_read(
+                entry, r"PoS chain length: expected 4, actually (\d+)", "applied TFC count",
+            )[1])
+        elif kind == "EXPECT_BFT_DROPPED":
+            stops[index] = observed_stop(entry)
+
+    if (len(proposals) != 3 or anchors != len(rows) - 1 or any(row["outputs"] for row in rows)
+            or stops != {list(proposals)[1] - 3: None}
+            or applied != {index + 3: 4 for index in proposals}
+            or set(fins) != {index + offset for index in proposals for offset in (-1, 2)}
+            or set(tips) != {index + offset for index in proposals for offset in (-2, 1)}):
+        raise ValueError("incomplete or reordered proposal-gating observations")
+    for index, row in proposals.items():
+        best, fin = tips[index - 2], fins[index - 1]
+        if (tips[index + 1] != best or fins[index + 2] != fin
+                or row["best"][-1] != best or row["fin"] != fin):
+            raise ValueError("proposal trace or host changed the independently read best tip or fin")
+        candidate = best
+        for _ in range(sigma):
+            candidate = parents.get(candidate)
+        if candidate is None or row["sigma"] != sigma or row["args"][0] != candidate:
+            raise ValueError("candidate differs from the independently reconstructed PoW ancestry")
+
+
 def contract(text, log, scene, timing=None):
     rows = history(text)
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
@@ -591,11 +664,12 @@ def contract(text, log, scene, timing=None):
     if not any(r["required"] for r in rows):
         raise ValueError("no bond created on the snapshot path")
     if timing is not None:
-        audits = {"drop": audit_drop, "parked": audit_parked, "signing": audit_signing}
-        if scene not in audits or not text.startswith("BftFinality 4 "):
+        audits = {"drop": audit_drop, "parked": audit_parked}
+        with_parents = {"signing": audit_signing, "reorg": audit_reorg}
+        if scene not in audits.keys() | with_parents.keys() or not text.startswith("BftFinality 4 "):
             raise ValueError("independent harness audit requires a version 4 trace")
-        if scene == "signing":
-            audit_signing(rows, log, timing, parents)
+        if scene in with_parents:
+            with_parents[scene](rows, log, timing, parents)
         else:
             audits[scene](rows, log, timing)
     print(f"Matched admissions={len(commits)}, decisions={len(decisions)}, starts={len(boots)}.")

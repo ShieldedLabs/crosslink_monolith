@@ -1260,12 +1260,12 @@ id = "FC-S012-C02"
 kind = "behaviour"
 invariant = "ObservedR1"
 claim = """
-Ask the host before, during and after a reorganization with the same decision. Compare
-each candidate with the block sigma steps behind the tip in this short fixture and
-each reply with the harness. Check the common prefix on every observed row."""
+Ask the host before, during and after a reorganization with the same decision.
+Compare actual replies and bracketed best-tip and fin reads across recorder modes.
+Derive each candidate from PoW admissions and check the common prefix on observed rows."""
 inspect = ["Binary scenarios#crosslink_reorg_below_decided_snapshot", "BFT runner#propose",
            "BFT runner#handle", "Writer#trace_finality", "Recorder#observe",
-           "Replay#history", "Replay#contract", "Writer#crosslink_update_fin"]
+           "Replay#history", "Replay#contract", "Replay#audit_reorg", "Writer#crosslink_update_fin"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

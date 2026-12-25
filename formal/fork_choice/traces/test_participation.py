@@ -3,8 +3,8 @@
 import json
 import unittest
 
-from compare_b4_modes import compare
-from participation import DROP_TEST, PARKED_TEST, SIGNING_TEST, audit_drop, contract, harness_effects, history
+from compare_participation_modes import compare
+from participation import DROP_TEST, PARKED_TEST, REORG_TEST, SIGNING_TEST, audit_drop, audit_reorg, contract, harness_effects, history
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
@@ -197,6 +197,64 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_reorg_audit_checks_live_replies_and_bracketing_state(self):
+        returned = "6" * 64
+        log = " P SET_PARAMS (1 Supplied, roster 4)\n"
+        identity = dict(run="run", test=REORG_TEST, failed=False)
+        rows, instructions = [dict(event="Boot", outputs=[])], []
+
+        def record(kind, message, event=None, **state):
+            instructions.append(dict(identity, type="instr", index=len(instructions), kind=kind,
+                                     message=message, accepted=True, should_fail=False))
+            if event:
+                rows.append(dict(event=event, outputs=[], **state))
+
+        def proposal(best, fin, candidate, reply):
+            def read_pair():
+                record("EXPECT_POW_TIP", f"PoW tip: expected {best}, actually {best} @ 3")
+                actual = "None" if fin == "-" else f'Some((1, block::Hash("{fin}")))'
+                record("EXPECT_FINALIZED_TIP", f"finalized tip: expected {fin}, actually {actual}")
+
+            read_pair()
+            actual = "None" if reply == "-" else f'Some(block::Hash("{reply}"))'
+            record("EXPECT_PROPOSAL_SNAPSHOT", f"expected proposal {actual}, got {actual}",
+                   "Proposal", best=[best], fin=fin, sigma=1, args=[candidate, reply], offered=reply)
+            read_pair()
+            record("EXPECT_POS_CHAIN_LENGTH", "PoS chain length: expected 4, actually 4")
+
+        record("SET_PARAMS", "parameters agreed")
+        for _ in range(3):
+            record("LOAD_POW", "accepted: PoW ingest ok", "Commit")
+        record("LOAD_POS", "accepted: PoS force feed ok", "Decision")
+        proposal(X, "-", A, A)
+        record("LOAD_POW", "accepted: PoW ingest ok", "Commit")
+        record("LOAD_POW", "accepted: PoW ingest ok", "Commit")
+        record("EXPECT_BFT_DROPPED", "EXPECT_BFT_DROPPED: BFT dropped in memory: false; database record: None")
+        proposal(Y, H, B, "-")
+        record("LOAD_POW", "accepted: PoW ingest ok", "Commit")
+        proposal(returned, A, X, X)
+        instructions.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(instructions)))
+        timing = "".join(json.dumps(row) + "\n" for row in instructions)
+        parents = {H: G, A: H, X: A, B: H, Y: B, returned: X}
+        audit_reorg(rows, log, timing, parents)
+
+        first = next(i for i, row in enumerate(rows) if row["event"] == "Proposal")
+        for incorrect in (
+            timing.replace("got None", f'got Some(block::Hash(\\"{B}\\"))'),
+            timing.replace(f"actually {X} @ 3", f"actually {Y} @ 3", 1),
+            timing.replace("actually None", f'actually Some((1, block::Hash(\\"{H}\\")))', 1),
+            timing.replace("actually 4", "actually 5", 1),
+            "\n".join(timing.splitlines()[:-1]) + "\n",
+        ):
+            with self.assertRaises(ValueError):
+                audit_reorg(rows, log, incorrect, parents)
+        for incorrect in (
+            rows[:first] + rows[first + 1:],
+            rows[:first] + [dict(rows[first], args=[Y, A])] + rows[first + 1:],
+        ):
+            with self.assertRaises(ValueError):
+                audit_reorg(incorrect, log, timing, parents)
+
     def test_signing_audit_checks_delivered_votes_and_writer_order(self):
         trace, log, timing, subject = signing_audit_fixture()
         contract(trace, log, "signing", timing)

@@ -2422,6 +2422,14 @@ fn crosslink_bidirectional_ancestry() {
 fn crosslink_reorg_below_decided_snapshot() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let ask = |tf: &mut TF, tip: &BlockHash, fin: Option<&BlockHash>, proposal: Option<&BlockHash>| {
+        tf.push_instr_expect_pow_tip(tip, 0);
+        tf.push_instr_expect_finalized_tip(fin, 0);
+        tf.push_instr_expect_proposal_snapshot(proposal, 0);
+        tf.push_instr_expect_pow_tip(tip, 0);
+        tf.push_instr_expect_finalized_tip(fin, 0);
+        tf.push_instr_expect_pos_chain_length(4, 0);
+    };
 
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
     let network = regtest_network(&HARNESS_PARAMETERS);
@@ -2449,7 +2457,7 @@ fn crosslink_reorg_below_decided_snapshot() {
     // Decide pow[9] without citing it yet. The fork at pow[8] is still admissible.
     let decision = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
     push_decided_pos(&mut tf, &decision, 0);
-    tf.push_instr_expect_proposal_snapshot(Some(&pow[10].hash()), 0);
+    ask(&mut tf, &gen.tip.hash(), None, Some(&pow[10].hash()));
 
     // A higher snapshot on the competing branch cannot extend pow[9].
     for i in 0..7 {
@@ -2460,9 +2468,8 @@ fn crosslink_reorg_below_decided_snapshot() {
         }
         tf.push_instr_load_pow(&alt.tip, 0);
     }
-    tf.push_instr_expect_finalized_tip(Some(&pow[1].hash()), 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
-    tf.push_instr_expect_proposal_snapshot(None, 0);
+    ask(&mut tf, &alt.tip.hash(), Some(&pow[1].hash()), None);
 
     // Return to the original branch and cite the decision so fin can advance.
     for i in 0..4 {
@@ -2473,8 +2480,7 @@ fn crosslink_reorg_below_decided_snapshot() {
         pow.push(gen.tip.clone());
         tf.push_instr_load_pow(&gen.tip, 0);
     }
-    tf.push_instr_expect_finalized_tip(Some(&pow[9].hash()), 0);
-    tf.push_instr_expect_proposal_snapshot(Some(&pow[14].hash()), 0);
+    ask(&mut tf, &gen.tip.hash(), Some(&pow[9].hash()), Some(&pow[14].hash()));
     test_bytes(tf.write_to_bytes());
 }
 
