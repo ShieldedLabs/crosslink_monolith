@@ -1093,3 +1093,111 @@ fn checked_cache_hits_still_reject_fresh_bad_headers_certificates_and_scope() {
     assert!(n.engine.view().unwrap().pending.is_some());
     assert_eq!(n.network.payload.merkle.owned.len(), 1);
 }
+
+#[test]
+fn persistent_missing_leaves_back_off_rotate_and_keep_verified_parts() {
+    let mut n = Node::new(102400);
+    n.config.persistent_payload_repair = true;
+    n.config.status_ttl = 1000;
+    let b = body(3000);
+    let (h, outline) = n.outline(&b, 0);
+    let (tree, auth, have) = n.source(&b, h, None);
+    assert!(tree.leaf_count() > 1);
+    assert!(n.inject(0, outline, 0));
+    assert!(n.inject(0, have.clone(), 1));
+    assert!(n.inject(1, have.clone(), 1));
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 2));
+    let mut now = 202;
+    let mut previous_source = None;
+    for attempt in 0u32..9 {
+        assert!(n.inject(0, have.clone(), now - 1));
+        assert!(n.inject(1, have.clone(), now - 1));
+        let (push, _) = n.poll(now);
+        let (source, _) = n.wants(&push).into_iter()
+            .find(|(_, want)| want.indices().contains(&1)).expect("still-needed leaf request");
+        if let Some(previous) = previous_source { assert_ne!(source, previous); }
+        previous_source = Some(source);
+        let owner = &n.network.payload.merkle.owned[0];
+        assert!(owner.bitmap().have(0).unwrap());
+        assert!(!owner.complete());
+        let retry = owner.retries[1];
+        assert_eq!(retry.attempts, attempt + 1);
+        let scale = 1u64 << attempt.min(6);
+        assert!((RETRY_MIN_MS * scale..=(RETRY_MIN_MS + RETRY_JITTER_MS) * scale)
+            .contains(&(retry.at - now)));
+        let (early, _) = n.poll(retry.at - 1);
+        assert!(!n.wants(&early).iter().any(|(_, want)| want.indices().contains(&1)));
+        assert_eq!(n.network.payload.merkle.owned[0].retries[1].at, retry.at);
+        now = retry.at;
+    }
+    assert_eq!(n.network.payload.pending.len(), 1);
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 1), now));
+    for index in 2..tree.leaf_count() as u32 {
+        assert!(n.inject(1, packet(&tree, &b, auth.clone(), index), now + 1));
+    }
+    assert!(n.network.payload.merkle.owned[0].complete());
+    assert!(n.network.payload.pending.is_empty());
+    assert_ne!(n.engine.view().unwrap().step, Step::Decided);
+    n.finish();
+}
+
+#[test]
+fn persistent_leaf_repair_does_not_spend_attempts_without_local_admission() {
+    let mut n = Node::new(102400);
+    n.config.persistent_payload_repair = true;
+    let b = body(3000);
+    let (h, outline) = n.outline(&b, 0);
+    let (_, _, have) = n.source(&b, h, None);
+    assert!(n.inject(0, outline, 0));
+    assert!(n.inject(0, have, 1));
+    let capacity = n.capacity(0, 0, 0);
+    let (push, _) = n.poll_with(201, &capacity, NetworkThreadPush::default());
+    assert!(n.wants(&push).is_empty());
+    assert!(n.network.payload.merkle.owned[0].retries.iter()
+        .all(|retry| retry.attempts == 0 && retry.at == 0));
+    let (push, _) = n.poll(202);
+    assert!(!n.wants(&push).is_empty());
+}
+
+#[test]
+fn persistent_leaf_repair_keeps_cache_without_retrying_retired_interest() {
+    let mut n = Node::new(102400);
+    n.config.persistent_payload_repair = true;
+    let b = body(3000);
+    let (h, outline) = n.outline(&b, 0);
+    let (tree, auth, have) = n.source(&b, h, None);
+    assert!(n.inject(0, outline, 0));
+    assert!(n.inject(0, have, 1));
+    assert!(n.inject(0, packet(&tree, &b, auth, 0), 2));
+    // Model retirement of the outlined interest without retiring this scope.
+    n.network.payload.pending.clear();
+    let (push, _) = n.poll(202);
+    assert!(n.wants(&push).is_empty());
+    assert!(n.network.payload.merkle.owned[0].bitmap().have(0).unwrap());
+    assert!(!n.network.payload.merkle.owned[0].complete());
+}
+
+#[test]
+fn persistent_leaf_rotation_skips_locally_blocked_advertiser() {
+    let mut n = Node::new(102400);
+    n.config.persistent_payload_repair = true;
+    let b = body(3000);
+    let (h, outline) = n.outline(&b, 0);
+    let (_, _, have) = n.source(&b, h, None);
+    assert!(n.inject(0, outline, 0));
+    assert!(n.inject(0, have.clone(), 1));
+    assert!(n.inject(1, have, 1));
+    let (push, _) = n.poll(201);
+    let (source, _) = n.wants(&push).into_iter()
+        .find(|(_, want)| want.indices().contains(&0)).unwrap();
+    let deadline = n.network.payload.merkle.owned[0].retries[0].at;
+    let blocked = n.network.peers[1 - source].address.connection_key();
+    let mut capacity = n.capacity(u64::MAX, usize::MAX, 0);
+    for lane in &mut capacity {
+        let (_, cap) = lane.peers.iter_mut().find(|(peer, _)| *peer == blocked).unwrap();
+        cap.available_bytes = 0;
+        cap.outbox_slots = 0;
+    }
+    let (push, _) = n.poll_with(deadline, &capacity, NetworkThreadPush::default());
+    assert!(n.wants(&push).iter().any(|(peer, want)| *peer == source && want.indices().contains(&0)));
+}

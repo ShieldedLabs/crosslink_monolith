@@ -108,22 +108,22 @@ impl Admission {
                 as u64,
         }
     }
-    fn reserve(&mut self, connection: ConnectionKey, bulk: bool, size: usize) -> bool {
+    fn can_reserve(&self, connection: ConnectionKey, bulk: bool, size: usize) -> bool {
         let lane = usize::from(bulk);
-        let Some(peer) = self.peers.iter_mut().find(|p| p.connection == connection) else {
+        let Some(peer) = self.peers.iter().find(|p| p.connection == connection) else {
             return false;
         };
         let size = size as u64;
-        if self.messages >= MAX_PUSH_MESSAGES
-            || size > self.limit.saturating_sub(self.bytes)
-            || size
-                > peer.channels[lane]
-                    .available_bytes
-                    .saturating_sub(peer.pending_bytes[lane])
-            || peer.pending_messages[lane] >= peer.channels[lane].outbox_slots
-        {
-            return false;
-        }
+        self.messages < MAX_PUSH_MESSAGES
+            && size <= self.limit.saturating_sub(self.bytes)
+            && size <= peer.channels[lane].available_bytes.saturating_sub(peer.pending_bytes[lane])
+            && peer.pending_messages[lane] < peer.channels[lane].outbox_slots
+    }
+    fn reserve(&mut self, connection: ConnectionKey, bulk: bool, size: usize) -> bool {
+        if !self.can_reserve(connection, bulk, size) { return false; }
+        let lane = usize::from(bulk);
+        let peer = self.peers.iter_mut().find(|p| p.connection == connection).expect("checked peer");
+        let size = size as u64;
         self.bytes += size;
         self.messages += 1;
         peer.pending_bytes[lane] += size;
@@ -233,6 +233,7 @@ struct LeafPeer {
 struct Retry {
     at: u64,
     source: Option<u32>,
+    attempts: u32,
 }
 enum Inventory {
     Empty(Bitmap),
@@ -615,7 +616,8 @@ impl MerkleState {
     }
     fn offers<S: Storage>(
         &mut self,
-        _engine: &Engine<S>,
+        engine: &Engine<S>,
+        pending: &[Pending],
         peers: &[Peer],
         config: &RuntimeConfig,
         now: u64,
@@ -679,6 +681,15 @@ impl MerkleState {
                 continue;
             }
             let reference = self.owned[ai].auth.reference;
+            // Persist the bounded owner and independently verified parts, but
+            // actively repair only evidence still needed by the core/interest.
+            // Scope retirement and existing fair cache eviction remain intact.
+            if config.persistent_payload_repair
+                && !pending.iter().any(|p| p.key == reference.key())
+                && !retained_headers(engine).iter().any(|(key, _)| *key == reference.key())
+            {
+                continue;
+            }
             let mut missing: Vec<_> = self.owned[ai]
                 .bitmap()
                 .missing()
@@ -695,6 +706,10 @@ impl MerkleState {
                 let mut candidates: Vec<_> = (0..n)
                     .filter(|&pi| {
                         wants[pi].is_none_or(|w| usize::from(w.count) < MAX_WANT)
+                            && (!config.persistent_payload_repair || address(peers, &self.peers[pi]).is_some_and(|connection| {
+                                let count = wants[pi].map_or(1, |want| usize::from(want.count) + 1);
+                                admission.can_reserve(connection, false, codec::want_size(count))
+                            }))
                             && self.peers[pi].bodies.iter().any(|b| {
                                 same_payload(b.reference, reference)
                                     && b.available.as_ref().is_some_and(|a| {
@@ -709,7 +724,16 @@ impl MerkleState {
                 if candidates.is_empty() {
                     continue;
                 }
-                let pi = candidates[self.rng.random_range(0..candidates.len())];
+                let pi = if config.persistent_payload_repair && previous.is_some() {
+                    // Cycle every currently eligible advertiser rather than
+                    // merely avoiding the last peer by another random draw.
+                    candidates.iter().copied()
+                        .filter(|&pi| previous.is_none_or(|member| self.peers[pi].member > member))
+                        .min_by_key(|&pi| self.peers[pi].member)
+                        .unwrap_or_else(|| *candidates.iter().min_by_key(|&&pi| self.peers[pi].member).unwrap())
+                } else {
+                    candidates[self.rng.random_range(0..candidates.len())]
+                };
                 match &mut wants[pi] {
                     Some(w) => {
                         w.add(leaf as u32);
@@ -730,11 +754,14 @@ impl MerkleState {
                 }
                 let bytes = codec::encode_want(want, config.max_body).map_err(core_error)?;
                 for &leaf in want.indices() {
-                    self.owned[ai].retries[leaf as usize] = Retry {
+                    let retry = &mut self.owned[ai].retries[leaf as usize];
+                    let shift = if config.persistent_payload_repair { retry.attempts.min(6) } else { 0 };
+                    let delay = (RETRY_MIN_MS + self.rng.random_range(0..=RETRY_JITTER_MS))
+                        .saturating_mul(1u64 << shift);
+                    *retry = Retry {
                         source: Some(self.peers[pi].member),
-                        at: now.saturating_add(
-                            RETRY_MIN_MS + self.rng.random_range(0..=RETRY_JITTER_MS),
-                        ),
+                        at: now.saturating_add(delay),
+                        attempts: retry.attempts.saturating_add(1),
                     };
                 }
                 counts.leaf_requests = counts.leaf_requests.saturating_add(u64::from(want.count));
@@ -867,7 +894,7 @@ impl PayloadState {
             .refresh_cache(engine, &self.pending, config, key, leaf_bytes, now)?;
         let admission = Admission::new(peers, config, push, capacity);
         self.merkle
-            .offers(engine, peers, config, now, push, counts, admission)
+            .offers(engine, &self.pending, peers, config, now, push, counts, admission)
     }
 }
 impl Network {

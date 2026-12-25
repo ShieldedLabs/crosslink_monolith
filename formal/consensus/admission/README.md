@@ -614,7 +614,10 @@ Tenderlink's opt-in `persistent_payload_repair` keeps outlined evidence
 within the height, configuration and pending count limits. Body timeouts
 back off to 64 times the request timeout. A late invalid reply cannot
 cancel a newer attempt to the same peer. A full pending set may still
-defer other bodies. The tests cover sink refusal and retained complete
+defer other bodies. Merkle repair retains verified leaves within the scope and cache limits,
+rotates eligible advertisers after initial selection and applies capped
+exponential jitter per admitted leaf request. The opt-in path stops active
+fetches after interest retires. The tests cover sink refusal and retained complete
 responses, without proving service for every peer or historical continuity.
 
 In Guided mode the receiver renews authenticated requests carrying fresh
@@ -732,7 +735,7 @@ byte recall, later consumer attachment and a real one-message loopback
 window. A delivery to the consumer may still be dropped by the runtime.
 
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
-plan in `initiate`. The node leaves this switch off. It overrides one-place
+plan in `initiate`. Zebra enables it only with the public peer table. It overrides one-place
 recovery and withholds trial room. It classifies a seed with a finalizer
 address as a finalizer, even before proof, for accounting only. Excess
 seeds compete for flexible room. Public ordinary peers can borrow idle

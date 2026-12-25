@@ -4661,6 +4661,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Draft BFT protocol" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
 "Draft repair obligations" = "formal/consensus/catchup/RepairDraft.tla"
 "Conditional verified repair" = "formal/consensus/catchup/RepairParts.tla"
+"Missing Merkle leaves" = "tenderlink/src/engine/runtime/payload/merkle.rs"
 "Missing body repair" = "tenderlink/src/engine/runtime/payload.rs"
 "Repair window model" = "formal/consensus/catchup/RepairWindow.tla"
 "Conditional repair clock" = "formal/consensus/catchup/RepairClock.tla"
