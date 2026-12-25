@@ -1,4 +1,6 @@
 //! Boolean projection of the executable voting reference for the one-value matrix.
+//! Its fixed header and generation represent a single synthetic acquisition.
+//! Signed-header and delayed-reply identity are checked in separate fixtures.
 #[path = "../../../../formal/consensus/p108_pilot/spec.rs"]
 pub(crate) mod spec;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -1,7 +1,9 @@
 mod public_retirement {
+    use super::super::p108_validation_effects as reference;
     use super::*;
     use crate::engine::{CertKind, Header, MemoryStore, Storage, Votes};
     use std::sync::Mutex;
+    use zcash_primitives::bft::{Certificate, FatPointerToTFC, TFCHash, scheme::TaggedSignature};
 
     #[derive(Default)]
     struct ProtocolOut {
@@ -57,60 +59,107 @@ mod public_retirement {
     }
     #[derive(Debug, PartialEq, Eq)]
     struct Boundary {
-        original_request: BodyTag,
-        live_tag: BodyTag,
-        completed_identity: BodyTag,
         before: Observation,
         after: Observation,
     }
-    #[derive(Debug, PartialEq, Eq)]
-    enum Violation {
-        PrematureDecision,
-        ConsensusChanged,
-        StorageWrite,
-        VoteChanged,
-        CallbackChanged,
-    }
 
-    // This oracle receives only observations, never the fault selector.
-    fn admissible(boundary: &Boundary) -> Result<(), Violation> {
-        if boundary.original_request == boundary.live_tag {
-            return Ok(());
-        }
+    fn compare_successor(
+        boundary: &Boundary,
+        expected: reference::Completion,
+        pending: BodyTag,
+    ) -> Result<(), &'static str> {
         let (before, after) = (&boundary.before, &boundary.after);
-        if before.descriptor.step != Step::Decided && after.descriptor.step == Step::Decided {
-            return Err(Violation::PrematureDecision);
+        let mut descriptor = before.descriptor.clone();
+        match expected {
+            reference::Completion::Unchanged => {
+                if before.writes != after.writes {
+                    return Err("stale completion wrote storage");
+                }
+            }
+            reference::Completion::Decided(id) if id == identity(pending) => {
+                let slot = descriptor
+                    .pending
+                    .expect("authenticated pending decision")
+                    .proposal;
+                descriptor.statuses[slot.index] = Status::Valid;
+                descriptor.step = Step::Decided;
+                if after.writes <= before.writes {
+                    return Err("decision changed without writing storage");
+                }
+            }
+            _ => return Err("completion outside this pending-decision fixture"),
         }
-        if before.descriptor != after.descriptor {
-            return Err(Violation::ConsensusChanged);
-        }
-        if before.writes != after.writes {
-            return Err(Violation::StorageWrite);
+        if descriptor != after.descriptor {
+            return Err("validation successor differs from reference");
         }
         if before.votes != after.votes {
-            return Err(Violation::VoteChanged);
+            return Err("nonmember emitted a vote on validation completion");
         }
         if before.pushes != after.pushes || before.decision_scheduled != after.decision_scheduled {
-            return Err(Violation::CallbackChanged);
+            return Err("decision callback occurred in the validation poll");
         }
         Ok(())
+    }
+    fn identity(tag: BodyTag) -> reference::RequestId {
+        reference::RequestId {
+            height: tag.height.0,
+            header: tag.header,
+            generation: tag.generation,
+        }
     }
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Effect {
         Requested(BodyTag),
         Answered(BodyTag),
         Pushed,
+        Acknowledged,
     }
     #[derive(Debug, PartialEq, Eq)]
     struct Outcome {
-        boundary: Boundary,
-        requests: Vec<BodyTag>,
+        initial_current: BodyTag,
+        pending: BodyTag,
+        completions: Vec<Boundary>,
         effects: Vec<Effect>,
         descriptor: crate::engine::Descriptor,
         header: Header,
         certificate: Vec<Vote>,
         peer_votes: Vec<Vec<Vote>>,
-        pushed: Vec<(Vec<u8>, zcash_primitives::bft::FatPointerToTFC)>,
+        pushed: Vec<(Vec<u8>, FatPointerToTFC)>,
+    }
+
+    // The schedule supplies live roles. The reference uses the submitted and
+    // completed identities to decide whether each answer can change state.
+    fn compare(outcome: &Outcome) -> Result<(), &'static str> {
+        let mut model = reference::Machine::default();
+        model.set_live(reference::Live {
+            current: Some(identity(outcome.initial_current)),
+            pending: None,
+        });
+        let mut boundaries = outcome.completions.iter();
+        let pending = identity(outcome.pending);
+        for effect in &outcome.effects {
+            match *effect {
+                Effect::Requested(tag) => model.submit(identity(tag))?,
+                Effect::Answered(tag) => {
+                    model.set_live(reference::Live {
+                        current: None,
+                        pending: Some(pending),
+                    });
+                    let expected = model.complete(identity(tag))?;
+                    compare_successor(
+                        boundaries.next().ok_or("missing validation boundary")?,
+                        expected,
+                        outcome.pending,
+                    )?;
+                }
+                Effect::Pushed => model.push(pending)?,
+                Effect::Acknowledged => model.acknowledge(pending)?,
+            }
+        }
+        if boundaries.next().is_some() {
+            return Err("validation boundary without completion");
+        }
+        model.finish()
     }
 
     fn run(retain_pending: bool, misattribute: bool, emission: Emission) -> Outcome {
@@ -274,15 +323,31 @@ mod public_retirement {
                 &mut events,
             )
             .unwrap();
-        let (mut host, release, calls) = blocked_validator();
+        let (mut host, _, _) = blocked_validator();
+        let (release, gate) = std::sync::mpsc::channel();
+        let gate = Mutex::new(gate);
+        let validated = Arc::new(Mutex::new(Vec::new()));
+        let observed_validations = validated.clone();
+        host.validate = ClosureToValidateProposedBlock(Arc::new(move |value| {
+            observed_validations.lock().unwrap().push(value.0.clone());
+            gate.lock().unwrap().recv().unwrap();
+            Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
+        }));
         let pushes = Arc::new(Mutex::new(Vec::new()));
         let observed = pushes.clone();
         let effects = Arc::new(Mutex::new(Vec::new()));
         let observed_effects = effects.clone();
+        let (acknowledge, acknowledgement) = tokio::sync::oneshot::channel();
+        let acknowledgement = Mutex::new(Some(acknowledgement));
         host.push_decided = ClosureToPushDecidedBlock(Arc::new(move |value, pointer| {
             observed.lock().unwrap().push((value, pointer));
             observed_effects.lock().unwrap().push(Effect::Pushed);
-            Box::pin(std::future::pending())
+            let reply = acknowledgement
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one decision push");
+            Box::pin(async move { reply.await.expect("decision acknowledgement") })
         }));
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -290,9 +355,10 @@ mod public_retirement {
         let mut work = HostWork::default();
         work.schedule(&mut engine, &host, &mut events, 0, &config)
             .unwrap();
-        let old = work.validations[0].tag;
-        assert_eq!(work.asker.asked.unwrap().0, Asked::Body(old));
-        let mut requests = vec![old];
+        let initial_current = engine.body_tag(engine.view().unwrap().slot.unwrap());
+        let Asked::Body(old) = work.asker.asked.unwrap().0 else {
+            panic!("received body request");
+        };
         effects.lock().unwrap().push(Effect::Requested(old));
         if retain_pending {
             engine.receive(decision, None, &mut events).unwrap();
@@ -336,17 +402,19 @@ mod public_retirement {
         );
         assert_eq!(engine.storage().body(pending.proposal.index), bytes);
         assert_eq!(engine.proposal(pending.proposal).header.content.round, 0);
-        let expected_pointer = chain::decision_fat_pointer(
-            &c,
-            config.active_roster_max_n,
-            height,
-            Proposal {
-                header: &header,
-                body: &bytes,
-            },
-            groups[0],
-        )
+        let expected_signatures = Certificate::from_signers(certificate.iter().map(|vote| {
+            (
+                vote.content.signer.try_into().unwrap(),
+                TaggedSignature::from_bytes(vote.signature.as_bytes()).unwrap(),
+            )
+        }))
         .unwrap();
+        let expected_pointer = FatPointerToTFC::from_parts(
+            TFCHash(header.content.id),
+            height,
+            header.content.round.try_into().unwrap(),
+            expected_signatures,
+        );
         // The sole mutation is an explicit negative control on callback identity.
         if misattribute {
             work.asker.asked.as_mut().unwrap().0 = Asked::Body(new);
@@ -359,55 +427,74 @@ mod public_retirement {
                 pushes: pushes.lock().unwrap().len(),
                 decision_scheduled: work.decision.is_some(),
             };
-        let before = observe(&engine, &work, &events);
-        let Asked::Body(completed_identity) = work.asker.asked.unwrap().0 else {
-            panic!("body request");
-        };
-        release.send(()).unwrap();
-        await_validator(&work);
-        effects
-            .lock()
-            .unwrap()
-            .push(Effect::Answered(completed_identity));
-        rt.block_on(work.poll(&mut engine, &mut events, 2, &config, &host))
-            .unwrap();
-        let boundary = Boundary {
-            original_request: old,
-            live_tag: new,
-            completed_identity,
-            before,
-            after: observe(&engine, &work, &events),
-        };
+        let complete =
+            |engine: &mut Engine<MemoryStore>, work: &mut HostWork, events: &mut Events, now| {
+                let before = observe(engine, work, events);
+                let Asked::Body(completed_identity) = work.asker.asked.unwrap().0 else {
+                    panic!("received body completion");
+                };
+                release.send(()).unwrap();
+                await_validator(work);
+                rt.block_on(work.poll(engine, events, now, &config, &host))
+                    .unwrap();
+                assert!(work.asker.asked.is_none());
+                effects
+                    .lock()
+                    .unwrap()
+                    .push(Effect::Answered(completed_identity));
+                Boundary {
+                    before,
+                    after: observe(engine, work, events),
+                }
+            };
+        let mut completions = vec![complete(&mut engine, &mut work, &mut events, 2)];
         // Fresh arbitration is outside the stale-answer boundary. Its submission
         // is a legitimate effect, even though the old answer itself must do nothing.
         if engine.view().unwrap().step != Step::Decided {
             work.schedule(&mut engine, &host, &mut events, 3, &config)
                 .unwrap();
-            assert_eq!(work.asker.asked.unwrap().0, Asked::Body(new));
-            requests.push(new);
-            effects.lock().unwrap().push(Effect::Requested(new));
-            release.send(()).unwrap();
-            await_validator(&work);
-            effects.lock().unwrap().push(Effect::Answered(new));
-            rt.block_on(work.poll(&mut engine, &mut events, 3, &config, &host))
-                .unwrap();
+            let Asked::Body(requested) = work.asker.asked.unwrap().0 else {
+                panic!("received body request");
+            };
+            effects.lock().unwrap().push(Effect::Requested(requested));
+            completions.push(complete(&mut engine, &mut work, &mut events, 3));
         }
         assert_eq!(engine.view().unwrap().step, Step::Decided);
         work.schedule(&mut engine, &host, &mut events, 4, &config)
             .unwrap();
         work.schedule(&mut engine, &host, &mut events, 5, &config)
             .unwrap();
+        assert!(
+            rt.block_on(work.poll(&mut engine, &mut events, 5, &config, &host))
+                .unwrap()
+                .is_none()
+        );
+        assert!(work.decision.is_some());
         let pushes = pushes.lock().unwrap();
         assert_eq!(pushes.len(), 1);
         assert_eq!(pushes[0].0.0, bytes);
         assert_eq!(pushes[0].1, expected_pointer);
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            requests.len()
-        );
+        acknowledge
+            .send(HostTip {
+                height,
+                certificate: pushes[0].1.clone(),
+                next_roster: config.initial_roster.clone(),
+                next_vote_namespace: zcash_primitives::bft::VoteNamespace(config.vote_namespace),
+            })
+            .unwrap();
+        let tip = rt
+            .block_on(work.poll(&mut engine, &mut events, 6, &config, &host))
+            .unwrap()
+            .expect("decision acknowledgement returned by the runtime");
+        assert_eq!(tip.height, height);
+        assert_eq!(tip.certificate, expected_pointer);
+        assert!(work.decision.is_none());
+        effects.lock().unwrap().push(Effect::Acknowledged);
+        assert_eq!(*validated.lock().unwrap(), vec![bytes.clone(); completions.len()]);
         Outcome {
-            boundary,
-            requests,
+            initial_current,
+            pending: new,
+            completions,
             effects: effects.lock().unwrap().clone(),
             descriptor: engine.view().unwrap().clone(),
             header,
@@ -423,18 +510,8 @@ mod public_retirement {
     fn public_protocol_delayed_validation_reacquisition() {
         for mode in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
             let first = run(false, false, mode);
-            assert_eq!(admissible(&first.boundary), Ok(()));
-            assert_eq!(first.requests.len(), 2);
-            assert_eq!(
-                first.effects,
-                vec![
-                    Effect::Requested(first.requests[0]),
-                    Effect::Answered(first.requests[0]),
-                    Effect::Requested(first.requests[1]),
-                    Effect::Answered(first.requests[1]),
-                    Effect::Pushed
-                ]
-            );
+            assert_eq!(compare(&first), Ok(()));
+            assert_eq!(first.completions.len(), 2);
             assert_eq!(first, run(false, false, mode));
         }
     }
@@ -442,17 +519,8 @@ mod public_retirement {
     fn public_protocol_retained_validation_sharing() {
         for mode in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
             let first = run(true, false, mode);
-            assert_eq!(admissible(&first.boundary), Ok(()));
-            assert_eq!(first.boundary.after.descriptor.step, Step::Decided);
-            assert_eq!(first.requests.len(), 1);
-            assert_eq!(
-                first.effects,
-                vec![
-                    Effect::Requested(first.requests[0]),
-                    Effect::Answered(first.requests[0]),
-                    Effect::Pushed
-                ]
-            );
+            assert_eq!(compare(&first), Ok(()));
+            assert_eq!(first.completions.len(), 1);
             assert_eq!(first, run(true, false, mode));
         }
     }
@@ -461,18 +529,14 @@ mod public_retirement {
         for mode in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
             let first = run(false, true, mode);
             assert_eq!(
-                admissible(&first.boundary),
-                Err(Violation::PrematureDecision)
+                compare(&first),
+                Err("validation reply differs from submitted identity")
             );
-            assert_eq!(first.requests.len(), 1);
-            assert_eq!(
-                first.effects,
-                vec![
-                    Effect::Requested(first.requests[0]),
-                    Effect::Answered(first.boundary.live_tag),
-                    Effect::Pushed
-                ]
-            );
+            let [completion] = first.completions.as_slice() else {
+                panic!("the retagged reply suppressed the fresh request");
+            };
+            assert_ne!(completion.before.descriptor.step, Step::Decided);
+            assert_eq!(completion.after.descriptor.step, Step::Decided);
             assert_eq!(first, run(false, true, mode));
         }
     }

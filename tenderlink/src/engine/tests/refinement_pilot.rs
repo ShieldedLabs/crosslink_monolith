@@ -311,11 +311,13 @@ fn negative_missing_certificate() {
 }
 
 mod boundaries {
+    use super::reference::spec;
     use super::*;
     use std::{cell::RefCell, rc::Rc};
     #[derive(Clone)]
     enum Event {
-        Flush(Descriptor, Option<Vote>),
+        Stage(VotingState),
+        Flush(VotingState, Option<Vote>),
         Sign(VoteKind),
         Sent(Vote),
     }
@@ -334,10 +336,17 @@ mod boundaries {
             self.inner.flush()?;
             if let Some(d) = self.inner.descriptor() {
                 self.log.borrow_mut().push(Event::Flush(
-                    d.clone(),
+                    VotingState::observed(d, &self.inner),
                     self.inner.own(VoteKind::Precommit).cloned(),
                 ));
             }
+            Ok(())
+        }
+        fn write_descriptor(&mut self, d: &Descriptor) -> Result<()> {
+            self.inner.write_descriptor(d)?;
+            self.log
+                .borrow_mut()
+                .push(Event::Stage(VotingState::observed(d, &self.inner)));
             Ok(())
         }
         fn config(&self) -> Option<&Config> {
@@ -371,7 +380,6 @@ mod boundaries {
             begin_config(i:usize,m:ConfigMeta);
             write_config_member(i:usize,r:usize,m:Member);
             seal_config_bank(i:usize,h:Id);
-            write_descriptor(d:&Descriptor);
             write_body(i:usize,b:&[u8]);
             copy_body(a:usize,b:usize);
             write_header(i:usize,h:Header);
@@ -455,9 +463,8 @@ mod boundaries {
                             }
                         })
                         .expect("durability barrier before signing");
-                    assert_eq!(d.locked_id, Some(h.content.id));
-                    assert_eq!(d.locked_round, Some(0));
-                    assert_eq!(d.intents[2].unwrap().id, Some(h.content.id));
+                    assert_eq!(d.lock, Some((0, h.content.id)));
+                    assert_eq!(d.intent, Some(Some(h.content.id)));
                 }
                 Event::Sent(v) => {
                     sends += 1;
@@ -473,13 +480,316 @@ mod boundaries {
                         })
                         .expect("publication barrier before send");
                     assert_eq!(own.as_ref(), Some(v));
-                    assert_eq!(d.locked_id, v.content.id);
+                    assert_eq!(d.lock.map(|(_, id)| id), v.content.id);
                     assert_eq!(signs, 1);
                 }
                 _ => {}
             }
         }
         assert_eq!((signs, sends), (1, 1));
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct VotingState {
+        step: Step,
+        lock: Option<(Round, Id)>,
+        valid: Option<(Round, Id)>,
+        intent: Option<Option<Id>>,
+    }
+
+    impl VotingState {
+        fn observed(d: &Descriptor, store: &MemoryStore) -> Self {
+            assert_eq!(d.locked_round.is_some(), d.locked_id.is_some());
+            assert_eq!(d.valid_round.is_some(), d.vc.is_some());
+            let valid = d.valid_round.zip(d.vc).map(|(round, vc)| {
+                let value = store
+                    .header(vc.proposal.index)
+                    .expect("staged certified header")
+                    .content
+                    .id;
+                assert_eq!(
+                    store.region_header(vc.certificate.index).unwrap().kind,
+                    CertKind::Polka { round, id: value }
+                );
+                let config = store.config().unwrap();
+                let mut seen = [false; 4];
+                let mut weight = 0u128;
+                for vote in store.region_rows(vc.certificate.index).iter().flatten() {
+                    let ballot = &vote.content;
+                    let signer = ballot.signer as usize;
+                    assert_eq!(
+                        (ballot.height, ballot.round, ballot.kind, ballot.id),
+                        (d.height, round, VoteKind::Prevote, Some(value))
+                    );
+                    assert!(!seen[signer], "duplicate signer in staged certificate");
+                    seen[signer] = true;
+                    weight += u128::from(config.members[signer].weight);
+                }
+                let total: u128 = config.members.iter().map(|m| u128::from(m.weight)).sum();
+                assert!(3 * weight > 2 * total, "staged certificate lacks quorum");
+                (round, value)
+            });
+            Self {
+                step: d.step,
+                lock: d.locked_round.zip(d.locked_id),
+                valid,
+                intent: d.intents[2].map(|intent| {
+                    assert_eq!(
+                        (intent.height, intent.round, intent.kind),
+                        (d.height, d.round, VoteKind::Precommit)
+                    );
+                    intent.id
+                }),
+            }
+        }
+
+        fn reference(model: &spec::State) -> Self {
+            let certified = |c: spec::Certified| (c.round, value_id(c.value));
+            Self {
+                step: match model.phase {
+                    spec::Phase::Propose => Step::Propose,
+                    spec::Phase::Prevote => Step::Prevote,
+                    spec::Phase::Precommit => Step::Precommit,
+                },
+                lock: model.lock.map(certified),
+                valid: model.valid.map(certified),
+                intent: model.precommit.map(|v| v.map(value_id)),
+            }
+        }
+    }
+
+    fn value_id(value: spec::Value) -> Id {
+        body_id(match value {
+            1 => b"A",
+            2 => b"B",
+            _ => panic!("unknown fixture value"),
+        })
+    }
+
+    fn compare_boundaries(
+        events: &[Event],
+        start: VotingState,
+        end: VotingState,
+        choice: Option<Option<Id>>,
+    ) -> std::result::Result<(), &'static str> {
+        let mut previous = start;
+        let mut observed = Vec::new();
+        let mut durable = None;
+        let (mut signed, mut sent) = (false, false);
+        for event in events {
+            match event {
+                Event::Stage(state) if *state != previous => {
+                    previous = *state;
+                    observed.push(*state);
+                }
+                Event::Flush(state, own) => {
+                    if *state != previous {
+                        return Err("flush did not install the staged voting state");
+                    }
+                    durable = Some((*state, own.as_ref()));
+                }
+                Event::Sign(VoteKind::Precommit) => {
+                    let state = durable.ok_or("precommit signed before a flush")?.0;
+                    if signed
+                        || choice.is_none()
+                        || state.intent != choice
+                        || state.lock != end.lock
+                        || state.valid != end.valid
+                    {
+                        return Err("precommit signed without the reference lock and intent");
+                    }
+                    signed = true;
+                }
+                Event::Sent(vote) => {
+                    if sent
+                        || !signed
+                        || choice != Some(vote.content.id)
+                        || durable != Some((end, Some(vote)))
+                    {
+                        return Err("precommit sent before the signed state was installed");
+                    }
+                    sent = true;
+                }
+                _ => {}
+            }
+        }
+        let mut expected = Vec::new();
+        if choice == Some(None) {
+            // The nil choice is durably reserved while the Rust step is still
+            // prevote. Materialization and phase promotion follow the reservation.
+            expected.push(VotingState {
+                intent: Some(None),
+                ..start
+            });
+        }
+        if end != start {
+            expected.push(end);
+        }
+        if observed != expected || (signed, sent) != (choice.is_some(), choice.is_some()) {
+            return Err("staged transitions or emitted effects differ from the reference");
+        }
+        Ok(())
+    }
+
+    fn compare_reaction(
+        engine: &mut Engine<Store>,
+        model: &mut spec::State,
+        sink: &mut Effects,
+        input: spec::Input,
+        action: impl FnOnce(&mut Engine<Store>, &mut Effects) -> Result<()>,
+    ) -> Vec<Event> {
+        let start = VotingState::reference(model);
+        assert_eq!(
+            VotingState::observed(engine.d(), &engine.store.inner),
+            start
+        );
+        let effects = model.step(input, [1; 4], Some(3), true).unwrap();
+        let choice = effects.iter().find_map(|effect| match effect {
+            spec::Effect::Precommit(value) => Some(value.map(value_id)),
+            _ => None,
+        });
+        let end = VotingState::reference(model);
+        sink.0.borrow_mut().clear();
+        action(engine, sink).unwrap();
+        let events = sink.0.borrow().clone();
+        compare_boundaries(&events, start, end, choice).unwrap();
+        assert_eq!(VotingState::observed(engine.d(), &engine.store.inner), end);
+        events
+    }
+
+    #[test]
+    fn precommit_working_states_refine_value_nil_and_late_quorum() {
+        for nil_first in [false, true] {
+            let c = config([1; 4]);
+            let log = Log::default();
+            let mut sink = Effects(log.clone());
+            let store = Store {
+                inner: MemoryStore::default(),
+                log,
+            };
+            let mut engine = Engine::boot(store, keys()[3].clone(), c.clone()).unwrap();
+            engine.init(&c, BftHeight64(4), 0, &mut sink).unwrap();
+            let mut model = spec::State::new(0, None, None);
+            let proposal = |engine: &mut Engine<Store>,
+                            model: &mut spec::State,
+                            sink: &mut Effects,
+                            value,
+                            bytes| {
+                let signed = header(&c, model.round, None, bytes);
+                engine
+                    .receive(
+                        ordinary(
+                            None,
+                            Some(Proposal {
+                                header: &signed,
+                                body: bytes,
+                            }),
+                            &[],
+                        ),
+                        Some(Status::Valid),
+                        sink,
+                    )
+                    .unwrap();
+                let tag = engine.body_tag(engine.d().slot.unwrap());
+                assert_eq!(tag.header, signed.identity(&c));
+                model
+                    .step(
+                        spec::Input::Proposal(
+                            spec::Proposal {
+                                header: value,
+                                generation: tag.generation,
+                                value,
+                                prior: None,
+                                justified: false,
+                            },
+                            Some(true),
+                        ),
+                        [1; 4],
+                        Some(3),
+                        true,
+                    )
+                    .unwrap();
+            };
+            proposal(&mut engine, &mut model, &mut sink, 1, b"A");
+            let prevote = |engine: &mut Engine<Store>,
+                           model: &mut spec::State,
+                           sink: &mut Effects,
+                           signer,
+                           value| {
+                let ballot = vote(
+                    &c,
+                    signer,
+                    model.round,
+                    VoteKind::Prevote,
+                    Some(value_id(value)),
+                );
+                compare_reaction(
+                    engine,
+                    model,
+                    sink,
+                    spec::Input::Prevote(signer, Some(value)),
+                    |engine, sink| engine.receive(ordinary(Some(&ballot), None, &[]), None, sink),
+                )
+            };
+            prevote(&mut engine, &mut model, &mut sink, 0, 1);
+            prevote(&mut engine, &mut model, &mut sink, 1, 1);
+            for signer in [0, 1] {
+                let ballot = vote(&c, signer, 0, VoteKind::Precommit, None);
+                engine
+                    .receive(ordinary(Some(&ballot), None, &[]), None, &mut sink)
+                    .unwrap();
+            }
+            engine.elapse(c.timeouts.precommit, &mut sink).unwrap();
+            model.enter_round(1);
+            proposal(&mut engine, &mut model, &mut sink, 2, b"B");
+            for signer in [0, 1] {
+                prevote(&mut engine, &mut model, &mut sink, signer, 2);
+            }
+            let earlier_lock = model.lock;
+            if nil_first {
+                let start = VotingState::reference(&model);
+                let mut events = compare_reaction(
+                    &mut engine,
+                    &mut model,
+                    &mut sink,
+                    spec::Input::PrevoteExpired,
+                    |engine, sink| engine.elapse(c.timeouts.prevote + c.timeouts.inc_prevote, sink),
+                );
+                assert_eq!(model.precommit, Some(None));
+                assert_eq!(model.lock, earlier_lock);
+                let premature = events
+                    .iter()
+                    .position(|e| matches!(e, Event::Sign(_)))
+                    .unwrap();
+                events.swap(0, premature);
+                assert!(
+                    compare_boundaries(&events, start, VotingState::reference(&model), Some(None))
+                        .is_err()
+                );
+            }
+            let start = VotingState::reference(&model);
+            let mut events = prevote(&mut engine, &mut model, &mut sink, 2, 2);
+            let end = VotingState::reference(&model);
+            assert_eq!(model.valid, Some(spec::Certified { round: 1, value: 2 }));
+            let choice = if nil_first {
+                assert_eq!(model.precommit, Some(None));
+                assert_eq!(model.lock, earlier_lock);
+                None
+            } else {
+                assert_eq!(model.precommit, Some(Some(2)));
+                assert_eq!(model.lock, model.valid);
+                Some(Some(value_id(2)))
+            };
+            let stage = events
+                .iter_mut()
+                .find_map(|e| match e {
+                    Event::Stage(state) if *state == end => Some(state),
+                    _ => None,
+                })
+                .expect("the certified value is staged");
+            stage.lock = if nil_first { end.valid } else { start.lock };
+            assert!(compare_boundaries(&events, start, end, choice).is_err());
+        }
     }
 }
 

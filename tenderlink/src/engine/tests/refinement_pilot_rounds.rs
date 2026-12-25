@@ -4,6 +4,18 @@ use super::*;
 struct Output {
     allowed: bool,
     out: Out,
+    validation: Option<(u8, BodyTag)>,
+}
+#[derive(Clone, Copy, Debug)]
+enum Action {
+    Proposal {
+        value: model::Value,
+        prior: Option<u64>,
+        status: Option<bool>,
+    },
+    Prevote(usize, Option<model::Value>),
+    Validity(bool),
+    PrevoteExpired,
 }
 impl Sink for Output {
     fn send(&mut self, t: Target, f: Frame<'_>) {
@@ -81,20 +93,26 @@ fn act(
     e: &mut Engine<MemoryStore>,
     m: &mut model::State,
     out: &mut Output,
-    input: model::Input,
+    action: Action,
     me: Option<usize>,
 ) {
     let weights = std::array::from_fn(|i| c.members[i].weight);
-    let expected = m.step(input, weights, me, out.allowed).unwrap();
     let before = out.out.sent.len();
-    match input {
-        model::Input::Proposal(p, status) => {
-            let h = header(c, m.round, p.prior, bytes(p.value));
-            let proof=p.prior.map(|prior| {
-                let vc=e.d().vc.expect("re-proposal case retained a real polka");
-                let group=e.group(vc.certificate);
-                assert!(matches!(group.kind,CertKind::Polka{round,id:body} if round==prior && body==id(p.value)));
-                (group.kind,group.votes.iter().cloned().collect::<Vec<_>>())
+    let input = match action {
+        Action::Proposal {
+            value,
+            prior,
+            status,
+        } => {
+            let h = header(c, m.round, prior, bytes(value));
+            let proof = prior.map(|prior| {
+                let vc = e.d().vc.expect("re-proposal case retained a real polka");
+                let group = e.group(vc.certificate);
+                assert!(matches!(
+                    group.kind,
+                    CertKind::Polka { round, id: body } if round == prior && body == id(value)
+                ));
+                (group.kind, group.votes.iter().cloned().collect::<Vec<_>>())
             });
             let groups: Vec<_> = proof
                 .as_ref()
@@ -109,7 +127,7 @@ fn act(
                     None,
                     Some(Proposal {
                         header: &h,
-                        body: bytes(p.value),
+                        body: bytes(value),
                     }),
                     &groups,
                 ),
@@ -117,23 +135,42 @@ fn act(
                 out,
             )
             .unwrap();
+            let tag = e.body_tag(e.d().slot.expect("scripted proposal is retained"));
+            assert_eq!(tag.height, BftHeight64(4));
+            assert_eq!(tag.header, h.identity(c));
+            // These scripts use one signed header per round, including when a
+            // later round reuses the same value.
+            let header = u8::try_from(m.round + 1).unwrap();
+            out.validation = Some((header, tag));
+            model::Input::Proposal(
+                model::Proposal {
+                    header,
+                    generation: tag.generation,
+                    value,
+                    prior,
+                    justified: prior.is_some(),
+                },
+                status,
+            )
         }
-        model::Input::Prevote(signer, value) => {
+        Action::Prevote(signer, value) => {
             let v = vote(c, signer, m.round, VoteKind::Prevote, value.map(id));
             e.receive(ordinary(Some(&v), None, &[]), None, out).unwrap();
+            model::Input::Prevote(signer, value)
         }
-        model::Input::Validity(header, generation, yes) => {
-            assert_eq!(m.proposal.unwrap().header, header);
-            assert_eq!(m.proposal.unwrap().generation, generation);
-            let tag = e.body_tag(e.d().slot.unwrap());
+        Action::Validity(yes) => {
+            let (header, tag) = out.validation.expect("proposal acquired before reply");
             e.validity(tag, if yes { Status::Valid } else { Status::Invalid }, out)
                 .unwrap();
+            model::Input::Validity(header, tag.generation, yes)
         }
-        model::Input::PrevoteExpired => e
-            .elapse(c.timeouts.prevote + m.round * c.timeouts.inc_prevote, out)
-            .unwrap(),
-        _ => panic!("not part of this production-input driver"),
-    }
+        Action::PrevoteExpired => {
+            e.elapse(c.timeouts.prevote + m.round * c.timeouts.inc_prevote, out)
+                .unwrap();
+            model::Input::PrevoteExpired
+        }
+    };
+    let expected = m.step(input, weights, me, out.allowed).unwrap();
     compare(e, m, me.is_some());
     let expected: Vec<_> = expected
         .into_iter()
@@ -183,6 +220,7 @@ fn refinement_two_round_locks_and_effects() {
                         let mut out = Output {
                             allowed: true,
                             out: Out::default(),
+                            validation: None,
                         };
                         e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
                         let mut m = model::State::new(0, None, None);
@@ -191,18 +229,14 @@ fn refinement_two_round_locks_and_effects() {
                             &mut e,
                             &mut m,
                             &mut out,
-                            model::Input::Proposal(
-                                model::Proposal {
-                                    header: 1,
-                                    generation: 0,
-                                    value: 1,
-                                    prior: None,
-                                    justified: false,
-                                },
-                                Some(true),
-                            ),
+                            Action::Proposal {
+                                value: 1,
+                                prior: None,
+                                status: Some(true),
+                            },
                             me,
                         );
+                        let (old_header, old_tag) = out.validation.unwrap();
                         for signer in 0..4 {
                             if Some(signer) != me {
                                 act(
@@ -210,7 +244,7 @@ fn refinement_two_round_locks_and_effects() {
                                     &mut e,
                                     &mut m,
                                     &mut out,
-                                    model::Input::Prevote(signer, Some(1)),
+                                    Action::Prevote(signer, Some(1)),
                                     me,
                                 );
                             }
@@ -233,18 +267,49 @@ fn refinement_two_round_locks_and_effects() {
                             &mut e,
                             &mut m,
                             &mut out,
-                            model::Input::Proposal(
-                                model::Proposal {
-                                    header: next_value,
-                                    generation: 0,
-                                    value: next_value,
-                                    prior: None,
-                                    justified: false,
-                                },
-                                Some(true),
-                            ),
+                            Action::Proposal {
+                                value: next_value,
+                                prior: None,
+                                status: Some(true),
+                            },
                             me,
                         );
+                        if next_value == 1 {
+                            let (current_header, current_tag) = out.validation.unwrap();
+                            assert_ne!(old_header, current_header);
+                            assert_ne!(old_tag.header, current_tag.header);
+                            let before = m.clone();
+                            let descriptor_before = e.d().clone();
+                            let sent_before = out.out.sent.len();
+                            // Equal bodies under different signed headers cannot share
+                            // replies. The second input isolates the header check by
+                            // holding the current generation fixed.
+                            for tag in [
+                                old_tag,
+                                BodyTag {
+                                    generation: current_tag.generation,
+                                    ..old_tag
+                                },
+                            ] {
+                                assert_eq!(
+                                    m.step(
+                                        model::Input::Validity(old_header, tag.generation, true),
+                                        weights,
+                                        me,
+                                        out.allowed
+                                    ),
+                                    Err("validity for stale acquisition")
+                                );
+                                assert_eq!(
+                                    e.validity(tag, Status::Valid, &mut out),
+                                    Err(Error::Stale)
+                                );
+                                assert_eq!(m, before);
+                                assert_eq!(e.d(), &descriptor_before);
+                                assert_eq!(out.out.sent.len(), sent_before);
+                                compare(&e, &m, me.is_some());
+                            }
+                        }
                         out.allowed = !late;
                         for signer in 0..4 {
                             if Some(signer) != me {
@@ -253,29 +318,15 @@ fn refinement_two_round_locks_and_effects() {
                                     &mut e,
                                     &mut m,
                                     &mut out,
-                                    model::Input::Prevote(signer, remote_value),
+                                    Action::Prevote(signer, remote_value),
                                     me,
                                 );
                             }
                         }
-                        act(
-                            &c,
-                            &mut e,
-                            &mut m,
-                            &mut out,
-                            model::Input::PrevoteExpired,
-                            me,
-                        );
+                        act(&c, &mut e, &mut m, &mut out, Action::PrevoteExpired, me);
                         if late {
                             out.allowed = true;
-                            act(
-                                &c,
-                                &mut e,
-                                &mut m,
-                                &mut out,
-                                model::Input::Validity(next_value, 0, true),
-                                me,
-                            );
+                            act(&c, &mut e, &mut m, &mut out, Action::Validity(true), me);
                         }
                         e = Engine::recover(e.store.clone(), key.clone(), &mut out).unwrap();
                         compare(&e, &m, me.is_some());
@@ -300,16 +351,11 @@ fn refinement_two_round_locks_and_effects() {
                                 &mut e,
                                 &mut m,
                                 &mut out,
-                                model::Input::Proposal(
-                                    model::Proposal {
-                                        header: 2,
-                                        generation: 0,
-                                        value: 2,
-                                        prior: Some(1),
-                                        justified: true,
-                                    },
-                                    Some(true),
-                                ),
+                                Action::Proposal {
+                                    value: 2,
+                                    prior: Some(1),
+                                    status: Some(true),
+                                },
                                 me,
                             );
                             for signer in 0..4 {
@@ -319,7 +365,7 @@ fn refinement_two_round_locks_and_effects() {
                                         &mut e,
                                         &mut m,
                                         &mut out,
-                                        model::Input::Prevote(signer, Some(2)),
+                                        Action::Prevote(signer, Some(2)),
                                         me,
                                     );
                                 }
@@ -344,21 +390,22 @@ fn duplicate_header_preserves_final_validity() {
     for pending in [false, true] {
         let c = config([1; 4]);
         let (mut e, out) = engine(&c, 3, 4, 0);
-        let mut out = Output { allowed: true, out };
-        let mut m = model::State::new(0, None, None);
-        let p = model::Proposal {
-            header: 1,
-            generation: 0,
-            value: 1,
-            prior: None,
-            justified: false,
+        let mut out = Output {
+            allowed: true,
+            out,
+            validation: None,
         };
+        let mut m = model::State::new(0, None, None);
         act(
             &c,
             &mut e,
             &mut m,
             &mut out,
-            model::Input::Proposal(p, if pending { None } else { Some(true) }),
+            Action::Proposal {
+                value: 1,
+                prior: None,
+                status: (!pending).then_some(true),
+            },
             Some(3),
         );
         if pending {
@@ -367,7 +414,7 @@ fn duplicate_header_preserves_final_validity() {
                 &mut e,
                 &mut m,
                 &mut out,
-                model::Input::Validity(1, 0, true),
+                Action::Validity(true),
                 Some(3),
             );
         }
@@ -377,18 +424,27 @@ fn duplicate_header_preserves_final_validity() {
                 &mut e,
                 &mut m,
                 &mut out,
-                model::Input::Proposal(p, status),
+                Action::Proposal {
+                    value: 1,
+                    prior: None,
+                    status,
+                },
                 Some(3),
             );
             assert_eq!(m.validity, Some(true));
         }
         let before = m.clone();
+        let (header, tag) = out.validation.expect("proposal acquired before reply");
         assert_eq!(
-            m.step(model::Input::Validity(1, 0, false), [1; 4], Some(3), true),
+            m.step(
+                model::Input::Validity(header, tag.generation, false),
+                [1; 4],
+                Some(3),
+                true
+            ),
             Err("validity downgrade")
         );
         assert_eq!(m, before);
-        let tag = e.body_tag(e.d().slot.unwrap());
         assert_eq!(
             e.validity(tag, Status::Invalid, &mut out),
             Err(Error::Invalid)

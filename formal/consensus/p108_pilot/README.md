@@ -1,8 +1,9 @@
 # Local P-108 pilot
 
-Review [spec.rs](spec.rs) for voting choices and reaction order, then
-[effects.rs](effects.rs) for durable authorization of signing and publication.
-Both are candidate specifications requiring human fidelity review.
+Review [spec.rs](spec.rs) for voting choices and reaction order,
+[effects.rs](effects.rs) for durable authorization of signing and publication, and
+[validation_effects.rs](validation_effects.rs) for validation and decision callbacks.
+These candidate specifications require human fidelity review.
 [REFINEMENT.md](REFINEMENT.md) maps them to TLA+ and Rust and records coverage,
 assumptions and open obligations.
 
@@ -17,6 +18,7 @@ cargo test --locked --manifest-path tenderlink/Cargo.toml --lib refinement_pilot
 cargo test --locked --manifest-path tenderlink/Cargo.toml --lib signer_error_requires_recovery
 cargo test --offline --manifest-path tenderlink/Cargo.toml --test p108_runtime_replay
 cargo test --offline --manifest-path tenderlink/Cargo.toml --lib engine::runtime::p108_pass_replay
+cargo test --offline --locked --manifest-path tenderlink/Cargo.toml --lib public_retirement
 python3 -B formal/consensus/p108_pilot/check_models.py
 python3 -B formal/consensus/p108_pilot/check_replay.py
 python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'

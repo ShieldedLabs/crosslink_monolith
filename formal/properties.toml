@@ -4921,23 +4921,17 @@ crash behavior, effects and the resulting state. Extend executable reference mod
 complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
-limitation = """The precommit/lock candidate and pending-effect automaton have bounded and
-differential checks for selected calls and crash cuts. Validity answers are bound to the
-signed-header identity and acquisition generation. A same-header reacquisition regression
-compares the candidate's rejection with the real engine's stale-tag rejection; two
-generation mutations detect loss of matching. A runtime test reacquires the same signed
-decision before an old validation completes; only a fresh answer may complete it. A
-request-identity mutation triggers premature decision. The original fixture forces
-retirement. Separate finite runtime tests reach retirement and same-header reacquisition
-through public inputs, preserve exact old-round header/body/certificate binding, and check
-retained-live sharing and repeated request/reply/push ordering. A fixed decision callback
-is compared with the production probe; general admission, all effects and decisions,
-arbitrary rosters and runtime scheduling remain open;
-the candidate still needs human fidelity review."""
+limitation = """Bounded checks cover validation identity, precommit and locks, signing
+across two checkpoint failure outcomes, weighted certificate admission and one composed
+recovery-to-decision schedule. The composition ends at the live kernel callback. General
+refinement, arbitrary rosters and recovery schedules, and human review remain open."""
 
 [candidate.artifacts]
 "Voting candidate" = "formal/consensus/p108_pilot/spec.rs"
 "Pending-effect automaton" = "formal/consensus/p108_pilot/effects.rs"
+"Validation effects" = "formal/consensus/p108_pilot/validation_effects.rs"
+"Decision admission reference" = "formal/consensus/p108_pilot/decision_admission.rs"
+"Decision admission tests" = "tenderlink/src/engine/tests/refinement_decision.rs"
 "Differential tests" = "tenderlink/src/engine/tests/refinement_pilot_rounds.rs"
 "Reacquisition correspondence" = "tenderlink/src/engine/tests.rs"
 "Delayed runtime validation" = "tenderlink/src/engine/runtime.rs"

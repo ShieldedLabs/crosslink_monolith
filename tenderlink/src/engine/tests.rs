@@ -8,6 +8,7 @@ mod rounds;
 mod signing;
 mod signer_errors;
 
+mod refinement_decision;
 mod refinement_pilot;
 mod refinement_pilot_buffered;
 mod refinement_pilot_callbacks;
