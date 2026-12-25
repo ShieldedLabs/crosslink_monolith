@@ -249,4 +249,45 @@ theorem peerService {n : Nat} (target : Fin n)
       exact ⟨u, by omega, zero⟩
   simpa using walk _ 0 initial
 
+def total (f : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => total f n + f n
+
+-- Receive accounting before the first pop of a retained target. At entry
+-- cached work is bounded by K. A completion consumes one pending entry and
+-- each popped frame can add at most one new entry. Expiry only helps.
+theorem cached_budget (budget : Nat) (pending pops cached : Nat → Nat)
+    (calls : Nat)
+    (busy : ∀ t, t < calls → cached t + pops t = budget)
+    (charge : ∀ t, t < calls →
+        pending (t+1) + cached t ≤ pending t + pops t) :
+    calls * budget + pending calls ≤ pending 0 + 2 * total pops calls := by
+  induction calls with
+  | zero => simp [total]
+  | succ t ih =>
+    have old := ih (by intro i hi; exact busy i (by omega))
+                   (by intro i hi; exact charge i (by omega))
+    have step := charge t (by omega)
+    have full := busy t (by omega)
+    rw [Nat.succ_mul]
+    simp only [total] at old ⊢
+    omega
+
+-- P is the one-based service bound supplied by peerService. Before the
+-- target pop, no more than P-1 other messages can have been popped.
+theorem receive_calls (budget K P : Nat) (pending pops cached : Nat → Nat)
+    (calls : Nat) (positive : 0 < budget) (initial : pending 0 ≤ K)
+    (busy : ∀ t, t < calls → cached t + pops t = budget)
+    (charge : ∀ t, t < calls → pending (t+1) + cached t ≤ pending t + pops t)
+    (waiting : total pops calls < P) :
+    calls < (K + 2 * (P - 1)) / budget + 1 := by
+  have h := cached_budget budget pending pops cached calls busy charge
+  exact Nat.lt_succ_of_le ((Nat.le_div_iff_mul_le positive).2 (by omega))
+
+-- One initial completion can fill the first call. Allowing uncharged
+-- replenishment would permit this indefinitely, with no FIFO pops.
+example : (1 + 2 * (1 - 1)) / 1 + 1 = 2 := by decide
+example : (∀ t : Nat, (fun _ => 1) t + (fun _ => 0) t = 1) ∧
+    ¬ (1 + 1 ≤ 1 + 0) := by simp
+
 end Rotation

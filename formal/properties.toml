@@ -4538,11 +4538,16 @@ test uses default budgets; the direct transport test uses a scaled inbox. The ea
 STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
-deadlines, overload recovery and general service bounds remain open."""
+deadlines, overload recovery and general service bounds remain open.
+Lean bounds successful busy receive calls until a retained FIFO pop under
+stable peer rotation and one deferred entry at most per pop. Admission,
+continued service and verified completion remain separate premises."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [candidate.artifacts]
+"Retained receive bound" = "formal/consensus/admission/Rotation.lean"
+"Cached completion checks" = "tenderlink/src/engine/runtime/payload/tests.rs"
 "Transport inbox" = "formal/consensus/admission/inbox.rs"
 "Runtime carry" = "formal/consensus/admission/receive_room.rs"
 "Status eligibility" = "formal/consensus/admission/status_admission.rs"
@@ -4615,6 +4620,10 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
 "Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
 "Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
+"Proposed Guided ZIP contract" = "formal/consensus/spec/Repair.tla"
+"Repair window model" = "formal/consensus/catchup/RepairWindow.tla"
+"Repair window checks" = "formal/consensus/catchup/check_repair.py"
+"Guided core comparison" = "tenderlink/src/engine/tests/guided_repair.rs"
 "Guided repair checks" = "tenderlink/src/engine/runtime/catchup.rs"
 "Joint capacity and recall proof" = "formal/consensus/admission/Capacity.lean"
 "Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"

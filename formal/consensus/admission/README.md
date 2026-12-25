@@ -592,3 +592,66 @@ input streams, extra probe opportunities are separated by at least the
 configured spacing. Bypassing cooldown violates the bound. These counts
 are observation intervals. No interval duration, source independence,
 execution of a probe or production detector follows from the proof.
+
+### Proposed ZIP alternative for Guided repair
+
+For protocol review, [Repair.tla](../spec/Repair.tla) would permit either
+periodic retransmission or Guided repair for a retained proposal or decision.
+Keep periodic own round votes, existing validity and signature checks, and
+the same retention windows. Preserve the original signed content when
+assembling a reply. The current ZIP and runtime are unchanged.
+
+In Guided mode the receiver renews authenticated requests carrying fresh
+status while undecided. The source evaluates each admissible request against
+retained evidence and serves the planner's complete response when there is
+a gap. Count only admission, verification and processing of that response.
+A genuine no-gap evaluation satisfies the evaluation obligation alone.
+An expired lease or a skipped peer supplies no evaluation. Late replies may
+still be processed. Request renewal never resets the pair's service clock.
+
+This proposal uses [PULL(C)](../../../tenderlink/PROOF.md#observable-useful-service-premise-distinct-from-source-fairness)
+for each ordered correct pair alongside STATUS(S) and separate BARE(V)
+service for prevotes and precommits. Source-side REQUEST(A) alone cannot
+guarantee a receiver's request overlaps a responder poll. Neither a finite
+lease nor a successful status update implies this rendezvous.
+
+Run `python3 -B formal/consensus/catchup/check_repair.py` with TLC.
+[RepairWindow.tla](../catchup/RepairWindow.tla) fixes one pair, height
+and planner result. A service opportunity advances one stage or loses the
+exchange. With at most one loss, six stages suffice twice for Guided,
+four twice for periodic delivery and two twice for Guided no-gap evaluation.
+TLC checks 12 opportunities and rejects 11 for the combined contract.
+Separate controls reach the last stage for every case and check unbounded
+loss at each stage, stale or expired requests, incomplete evidence and
+mixed exchanges. This finite bound assumes recurring opportunities and
+stable evidence. It supplies no duration, moving-round proof or ZIP change.
+
+From Tenderlink run `cargo test --locked --lib guided_repair_`. The core
+tests compare Guided with Reference periodic offers, lose the first reply,
+serve again and pass complete frames into the receiver. One receiver
+prevotes and the other decides with a three-vote certificate. The caller
+supplies snapshots directly. Transport, leases, host validation and service
+across height changes remain separate obligations.
+
+### Receive calls before a retained pop
+
+[Rotation.lean](Rotation.lean) bounds cached completions while a target
+remains queued. Let K be the initial pending evidence count, B the positive
+receive budget and P the position bound in FIFO pops (at most 2nr under
+the stable rotation assumptions). The target is popped by call
+
+    floor((K + 2 × (P - 1)) / B) + 1.
+
+Every earlier successful busy receive call spends its budget on cached
+completions and pops. Each cached completion removes a pending entry.
+Each popped message adds at most one through `PayloadState::defer`.
+Expiry and replacement can only lower this charge. Thus before the target,
+at most K + P - 1 cached completions accompany at most P - 1 other pops.
+Injecting deferred work outside that accounting would invalidate the bound.
+
+The Tenderlink test `retained_status_waits_for_one_cached_completion`
+executes a real outlined frame and retained body followed by a valid status.
+One cached completion delays that status by one call at budget one and
+zero calls at budget two. This bound starts after admission and requires
+retention, stable peer positions and continued successful calls. A pop may
+still encounter a stale session, unavailable permit or invalid evidence.
