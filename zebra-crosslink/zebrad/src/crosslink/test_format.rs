@@ -692,8 +692,10 @@ impl TFInstr {
     /// 1 prevote, 2 precommit, 0xff any).
     pub const EXPECT_BFT_STEP: TFInstrKind = 32;
     /// The node has sent, since the test began, its own vote or proposal of kind `val[0]` (0
-    /// prevote, 1 precommit, 2 proposal) at `val[1]`, for the value id in the data; with no data,
-    /// a nil vote, or a proposal of any value. With SHOULD_FAIL, that it has sent no such thing.
+    /// prevote, 1 precommit, 2 proposal) at `val[1]`, for the value id in the data.
+    /// A prevote or precommit can name the node's delivered proposal via TF_BFT_FOR_NODE_PROPOSAL.
+    /// With no data or proposal flag, expect no vote id or a proposal of any value.
+    /// With SHOULD_FAIL, expect no matching send.
     pub const EXPECT_BFT_SENT: TFInstrKind = 33;
     /// The proposer at `val[1]` is synthetic finalizer `val[0]`, or the node when `val[0]` is
     /// `TF_BFT_THE_NODE`.
@@ -870,8 +872,13 @@ impl TFInstr {
             }
             Some(TestInstr::AdvanceTime { millis }) => str += &format!("{millis} ms"),
             Some(TestInstr::ExpectBftStep { height, round, step }) => str += &format!("{height}.{round} step {step}"),
-            Some(TestInstr::ExpectBftSent { kind, height, round, value_id }) => {
-                str += &format!("kind {kind} at {height}.{round} for {}", value_id.map_or("none".to_string(), |v| stored_hex32(&v)))
+            Some(TestInstr::ExpectBftSent { kind, height, round, value_id, for_node_proposal }) => {
+                let subject = if for_node_proposal {
+                    "the node's proposal".to_string()
+                } else {
+                    value_id.map_or("none".to_string(), |v| stored_hex32(&v))
+                };
+                str += &format!("kind {kind} at {height}.{round} for {subject}")
             }
             Some(TestInstr::ExpectBftProposer { finalizer, height, round }) => {
                 str += &format!("finalizer {finalizer} at {height}.{round}")
@@ -1420,10 +1427,16 @@ impl TF {
         self.push_instr_ex(TFInstr::EXPECT_BFT_STEP, flags, &[0; 0], [height, u64::from(round) << 8 | step])
     }
 
-    /// `kind` 0 prevote, 1 precommit, 2 proposal. `None` is a nil vote, or a proposal of any value.
+    /// `kind` 0 prevote, 1 precommit, 2 proposal. `None` is a nil vote or any proposal.
     pub fn push_instr_expect_bft_sent(&mut self, kind: u64, height: u64, round: u32, value_id: Option<&[u8; 32]>, flags: u32) {
         let data: &[u8] = match value_id { Some(value_id) => value_id, None => &[] };
         self.push_instr_ex(TFInstr::EXPECT_BFT_SENT, flags, data, [kind, bft_height_round(height, round)])
+    }
+
+    /// Expect the node's outbound vote to name the actual proposal it sent for this round.
+    pub fn push_instr_expect_bft_vote_for_own_proposal(&mut self, kind: u64, height: u64, round: u32, flags: u32) {
+        assert!(kind < 2, "only prevote and precommit name a proposal");
+        self.push_instr_expect_bft_sent(kind | TF_BFT_FOR_NODE_PROPOSAL, height, round, None, flags);
     }
 
     /// `finalizer` is a synthetic finalizer's index, or TF_BFT_THE_NODE.
@@ -2017,10 +2030,16 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         }),
         TFInstr::EXPECT_BFT_SENT => {
             let data = instr.data_slice(bytes);
+            let kind = instr.val[0] & !TF_BFT_FOR_NODE_PROPOSAL;
+            let for_node_proposal = instr.val[0] != kind;
+            if for_node_proposal && (kind >= 2 || !data.is_empty()) {
+                return None;
+            }
             Some(TestInstr::ExpectBftSent {
-                kind: instr.val[0],
+                kind,
                 height: BftHeight64(instr.val[1] >> 32),
                 round: instr.val[1] as u32,
+                for_node_proposal,
                 value_id: if data.is_empty() { None } else { Some(data.try_into().ok()?) },
             })
         }
@@ -2141,7 +2160,7 @@ pub(crate) enum TestInstr {
     BftRecvProposal { finalizer: u64, height: BftHeight64, round: u32, valid_round: i64, chunk_mask: u32, value: Vec<u8> },
     AdvanceTime { millis: u64 },
     ExpectBftStep { height: BftHeight64, round: u32, step: u64 },
-    ExpectBftSent { kind: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]> },
+    ExpectBftSent { kind: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]>, for_node_proposal: bool },
     ExpectBftCosigned { kind: u64, height: BftHeight64, round: u32, key_version: u64 },
     ExpectBftProposer { finalizer: u64, height: BftHeight64, round: u32 },
     ExpectProposalSnapshot(Option<ZebBlockHash>),
@@ -2529,11 +2548,20 @@ pub(crate) async fn handle_instr(
             }
         },
 
-        TestInstr::ExpectBftSent { kind, height, round, value_id } => {
+        TestInstr::ExpectBftSent { kind, height, round, value_id, for_node_proposal } => {
             let settled = if bft_engine_running() { bft_settle().await } else { Ok(()) };
             match settled.and_then(|()| bft_engine_view()) {
                 Err(err) => test_check_outcome(false, false, &format!("BFT sent: {err}")),
                 Ok(view) => {
+                    let value_id = if for_node_proposal {
+                        let Some(id) = node_proposal_id(internal_handle, &view, height, round) else {
+                            test_check_outcome(false, false, "BFT sent: no node proposal was delivered for this round");
+                            return;
+                        };
+                        Some(id)
+                    } else {
+                        value_id
+                    };
                     let node_i = view_at_height(&view, height).and_then(|at| node_roster_index(internal_handle, &at));
                     let node_proposes = node_proposes(internal_handle, &view, height, round);
                     use tenderlink::engine::{runtime::SentConsensus, VoteKind};

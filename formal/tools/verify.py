@@ -1152,14 +1152,16 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
             # The first marker appears on the last admission. No L1 step follows.
             continue
         path = out / (scene + ".trace")
-        audit = {"drop": "depth stop", "parked": "parked decision"}.get(scene) if rule == "B4" else None
+        audit = {"drop": "depth stop", "parked": "parked decision", "signing": "live signing"}.get(scene) if rule == "B4" else None
         timings = out / f"{scene}-trace-on.jsonl"
         command = binary + [name, "--", "--exact", "--nocapture"]
+        witness_env = ({"CROSSLINK_TEST_SNAPSHOT_EVIDENCE": "1", "CROSSLINK_TEST_PAYLOAD_MODE": "inline"}
+                       if audit and scene == "signing" else {})
         harness_env = ({"CROSSLINK_TEST_TIMINGS": str(timings),
                         "CROSSLINK_TEST_RUN_ID": f"b4-{audit.replace(' ', '-')}-trace-on"}
                        if audit else {"CROSSLINK_TEST_TIMINGS": "off"})
         if run("Medium", name, command,
-               extra={"BFT_FINALITY_TRACE": str(path), **harness_env},
+               extra={"BFT_FINALITY_TRACE": str(path), **harness_env, **witness_env},
                require="SET_PARAMS"):
             log = out / rows[-1]["log"]
             harness = ["--harness", timings] if audit else []
@@ -1169,10 +1171,10 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
                 PYTHON + [traces / "replay.py", path, "--rule", rule],
                 require="Model checking completed. No error has been found.")
             if audit:
-                run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, audit)
+                run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, audit, witness_env)
 
 
-def run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, label):
+def run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, label, witness_env):
     bad_trace = out / "absent-trace-directory" / f"{scene}.trace"
     witnesses = [timings, log]
     all_passed = True
@@ -1180,7 +1182,8 @@ def run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, 
         witness = out / f"{scene}-trace-{mode}.jsonl"
         passed = run("Medium", f"B4 {label} with trace {mode}", command,
                      extra={"CROSSLINK_TEST_TIMINGS": str(witness),
-                            "CROSSLINK_TEST_RUN_ID": f"b4-{label.replace(' ', '-')}-trace-{mode}", **trace_env},
+                            "CROSSLINK_TEST_RUN_ID": f"b4-{label.replace(' ', '-')}-trace-{mode}",
+                            **trace_env, **witness_env},
                      require="SET_PARAMS")
         witnesses.extend((witness, out / rows[-1]["log"]))
         all_passed &= passed

@@ -9,7 +9,7 @@ from participation import harness_effects
 
 
 MODES = ("on", "off", "open-failure")
-SCENES = {"drop": "depth-stop", "parked": "parked-decision"}
+SCENES = {"drop": "depth-stop", "parked": "parked-decision", "signing": "live-signing"}
 
 
 def compare(witnesses, scene="drop"):

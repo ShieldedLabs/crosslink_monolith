@@ -182,6 +182,7 @@ def history(text, *, require_decision=True):
     if boot or write_error != "-" or not rows or (require_decision and not decisions):
         raise ValueError("incomplete history or no decision")
     # Catch a late send even when no writer transition follows it.
+    rows[-1]["trailing_outputs"] = outputs
     rows[-1]["outputs"].extend(outputs)
     return rows
 
@@ -213,6 +214,7 @@ def participation_rows(text, rule):
 
 DROP_TEST = "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"
 PARKED_TEST = "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"
+SIGNING_TEST = "crosslink_bft_round_decides_the_nodes_proposal"
 
 
 def drop_observations(timing, log):
@@ -230,6 +232,14 @@ def parked_observations(timing, log):
     return instructions, restarts
 
 
+def signing_observations(timing, log):
+    instructions, restarts = ordered_observations(timing, log, SIGNING_TEST)
+    body = re.findall(rf"^BFT_SNAPSHOT_HARNESS_PROPOSAL 1\.0 ({HASH}) ({HASH})$", log, re.M)
+    if restarts or len(body) != 1:
+        raise ValueError("missing or duplicate delivered proposal in the one-process signing scene")
+    return instructions, body[0]
+
+
 def harness_effects(timing, log, scene):
     """Comparable effects of the script with timing-dependent fields removed."""
     detailed = {
@@ -243,13 +253,20 @@ def harness_effects(timing, log, scene):
         observations, restarts = parked_observations(timing, log)
         detailed.update(("BFT_RECV_PROPOSAL", "BFT_RECV_VOTE", "ADVANCE_TIME", "EXPECT_BFT_SENT",
                          "EXPECT_NODE_ALIVE"))
+    elif scene == "signing":
+        observations, body = signing_observations(timing, log)
+        restarts = []
+        detailed.update(("BFT_RECV_VOTE", "EXPECT_BFT_SENT", "EXPECT_BFT_STEP"))
     else:
-        raise ValueError("independent harness audit requires the depth-stop or parked-decision scene")
-    return restarts, [
+        raise ValueError("unknown BFT audit scene")
+    effects = [
         (r["index"], r["kind"], r.get("should_fail"), r.get("accepted"),
          r.get("message") if r["kind"] in detailed else None)
         for r in observations
     ]
+    if scene == "signing":
+        effects.append(("Delivered proposal body", *body))
+    return restarts, effects
 
 
 def matched_read(instruction, pattern, label):
@@ -467,6 +484,48 @@ def audit_parked(rows, log, timing):
         raise ValueError("incomplete or differing parked-decision harness reads")
 
 
+def audit_signing(rows, log, timing, parents):
+    """Match the local round to consensus packets delivered to synthetic peers."""
+    instructions, (tfc, first_header) = signing_observations(timing, log)
+    snapshot = parents.get(first_header)
+    decisions = [index for index, row in enumerate(rows) if row["decided"]]
+    proposals = [index for index, row in enumerate(rows) if row["event"] == "Proposal"]
+    if (snapshot is None or len(decisions) != 2 or len(proposals) != 1
+            or not decisions[0] < proposals[0] < decisions[1] == len(rows) - 1
+            or rows[proposals[0]]["offered"] != snapshot or rows[-1]["snapshot"] != snapshot
+            or any(row["stopped"] or row["suspended"] or row["failed"] != "-" for row in rows)):
+        raise ValueError("outbound proposal, host response and decided snapshot do not agree")
+
+    sends = [r for r in instructions if r["kind"] == "EXPECT_BFT_SENT"]
+    sent = [matched_read(
+        r, rf"BFT sent: the node sent kind (\d+) at 1\.0 for ({HASH}|none)", "live signing send",
+    ).groups() for r in sends]
+    received = [r for r in instructions if r["kind"] == "BFT_RECV_VOTE"]
+    applied = [r for r in instructions if r["kind"] == "EXPECT_POS_CHAIN_LENGTH"]
+    if (sent != [("2", "none"), ("0", tfc), ("1", tfc)]
+            or len(received) != 6 or any(r["accepted"] is not True for r in received)
+            or len(applied) != 1
+            or applied[0]["accepted"] is not True
+            or applied[0]["message"] != "PoS chain length: expected 2, actually 2"
+            or not (sends[0]["index"] < received[0]["index"] < received[2]["index"]
+                    < sends[1]["index"] < sends[2]["index"] < received[3]["index"] < received[-1]["index"]
+                    < applied[0]["index"])):
+        raise ValueError("missing or out-of-order delivered votes and applied decision")
+
+    tail = rows[-1]["trailing_outputs"]
+    before_apply = rows[-1]["outputs"][:-len(tail)] if tail else rows[-1]["outputs"]
+    early = [output for row in rows[decisions[0] + 1:proposals[0] + 1] for output in row["outputs"]]
+    later = [output for row in rows[proposals[0] + 1:-1] for output in row["outputs"]] + before_apply
+    if ([kind for kind in early if kind != "Handoff"] != ["Enter"]
+            or [kind for kind in later if kind != "Handoff"]
+            not in (["Proposal", "Prevote", "Precommit"], ["Proposal", "Prevote", "Precommit", "Enter"])
+            or any(kind not in ("Enter", "Handoff") for kind in tail)):
+        raise ValueError("missing, repeated or misplaced signature probe in the live round")
+    prevote, precommit = later.index("Prevote"), later.index("Precommit")
+    if "Handoff" not in later[prevote + 1:precommit] or "Handoff" not in later[precommit + 1:]:
+        raise ValueError("missing handoff probe after a delivered vote phase")
+
+
 def contract(text, log, scene, timing=None):
     rows = history(text)
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
@@ -532,10 +591,13 @@ def contract(text, log, scene, timing=None):
     if not any(r["required"] for r in rows):
         raise ValueError("no bond created on the snapshot path")
     if timing is not None:
-        audits = {"drop": audit_drop, "parked": audit_parked}
+        audits = {"drop": audit_drop, "parked": audit_parked, "signing": audit_signing}
         if scene not in audits or not text.startswith("BftFinality 4 "):
-            raise ValueError("independent harness audit requires a version 4 stop trace")
-        audits[scene](rows, log, timing)
+            raise ValueError("independent harness audit requires a version 4 trace")
+        if scene == "signing":
+            audit_signing(rows, log, timing, parents)
+        else:
+            audits[scene](rows, log, timing)
     print(f"Matched admissions={len(commits)}, decisions={len(decisions)}, starts={len(boots)}.")
 
 

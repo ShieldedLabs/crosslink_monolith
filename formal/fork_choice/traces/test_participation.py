@@ -4,7 +4,7 @@ import json
 import unittest
 
 from compare_b4_modes import compare
-from participation import DROP_TEST, PARKED_TEST, audit_drop, contract, harness_effects, history
+from participation import DROP_TEST, PARKED_TEST, SIGNING_TEST, audit_drop, contract, harness_effects, history
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
@@ -131,6 +131,45 @@ Commit {Y} {X} - - | {Y} {H} {H} true true 1:1 false true false false {B} {pendi
     return trace, log, "".join(json.dumps(row) + "\n" for row in records), pending
 
 
+def signing_audit_fixture():
+    subject = "6" * 64
+    trace = f"""BftFinality 4 1 1
+Boot | {G} - - false false - false false false false - -
+Commit {H} {G} - 1:1 | {H} - - false false - false false false false - -
+Decision | {H} {H} {H} true true 1:1 false false false false - -
+Commit {A} {H} - - | {A} {H} {H} true true 1:1 false false false true - -
+Commit {X} {A} - - | {X} {H} {H} true true 1:1 false false false true - -
+Output Enter
+Proposal {A} {A} | {X} {H} {H} true true 1:1 false false false true - -
+Output Proposal
+Output Prevote
+Output Handoff
+Output Precommit
+Output Handoff
+Decision | {X} {H} {A} true true 1:1 false false false true - -
+Output Enter
+Output Handoff
+"""
+    log = "".join(f" P LOAD_POW ({height} - {child}, parent: {parent})\n"
+                  for height, child, parent in ((1, H, G), (2, A, H), (3, X, A)))
+    log += f"BFT_SNAPSHOT_HARNESS_PROPOSAL 1.0 {subject} {X}\n"
+    log += " P EXPECT_BFT_SENT (kind 2 at 1.0 for none)\n"
+    send = lambda kind, target: ("EXPECT_BFT_SENT", f"BFT sent: the node sent kind {kind} at 1.0 for {target}")
+    vote = "BFT_RECV_VOTE", "taken in"
+    instructions = [
+        *[("LOAD_POW", "accepted: PoW ingest ok")] * 3,
+        send(2, "none"), vote, vote, vote,
+        send(0, subject), send(1, subject), vote, vote, vote,
+        ("EXPECT_POS_CHAIN_LENGTH", "PoS chain length: expected 2, actually 2"),
+    ]
+    identity = dict(run="run", test=SIGNING_TEST, failed=False)
+    records = [dict(identity, type="instr", index=index, kind=kind, accepted=True,
+                    should_fail=False, message=message)
+               for index, (kind, message) in enumerate(instructions)]
+    records.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(records)))
+    return trace, log, "".join(json.dumps(row) + "\n" for row in records), subject
+
+
 def with_pending(text):
     """A v3 capture that pauses output after the uncertain stop and restart."""
     warned = False
@@ -158,6 +197,22 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_signing_audit_checks_delivered_votes_and_writer_order(self):
+        trace, log, timing, subject = signing_audit_fixture()
+        contract(trace, log, "signing", timing)
+        for bad_trace, bad_log, bad_timing in (
+            (trace.replace("Output Prevote\n", "", 1), log, timing),
+            (trace.replace("Output Prevote\n", "Output Prevote\nOutput Prevote\n", 1), log, timing),
+            (trace.replace("Output Prevote\nOutput Handoff\n", "Output Prevote\n", 1), log, timing),
+            (trace.replace("Output Precommit\nOutput Handoff\n", "Output Precommit\n", 1), log, timing),
+            (trace + "Output Precommit\n", log, timing),
+            (trace, log.replace(f"1.0 {subject} {X}", f"1.0 {subject} {A}"), timing),
+            (trace, log, timing.replace(f"kind 1 at 1.0 for {subject}", f"kind 1 at 1.0 for {Y}")),
+            (trace, log, timing.replace("actually 2", "actually 1", 1)),
+        ):
+            with self.assertRaises(ValueError):
+                contract(bad_trace, bad_log, "signing", bad_timing)
+
     def test_parked_audit_checks_real_effect_witnesses(self):
         trace, log, timing, pending = parked_audit_fixture()
         contract(trace, log, "parked", timing)

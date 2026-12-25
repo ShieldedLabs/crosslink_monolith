@@ -686,7 +686,10 @@ harness observations. It checks the finalized marker, PoW tip, durable stop reas
 the mined block's parent in all three recorder modes. The parked-decision audit joins
 the observed prevote and the by-hash request answered by a synthetic peer to the parked
 TFC and confirmed conflict. It compares the stop record, applied BFT chain, fin and continued
-PoW across the same recorder modes. The signing scene exercises both vote phases.
+PoW across the same recorder modes. The live signing audit checks that synthetic peers
+receive the inline proposal and both votes for its exact TFC. It checks signature order
+and handoff intervals up to the applied decision in all three modes. Enter is observed
+only at the signer probe in this scene. Packet-by-packet attribution remains open.
 
 On a database error, `StopWriteFailed <hash>` follows the stop. A visible write can still
 be absent after a crash. Replay remembers the conflict across restarts in either case and

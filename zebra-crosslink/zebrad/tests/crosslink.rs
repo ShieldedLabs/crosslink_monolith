@@ -6430,6 +6430,8 @@ fn crosslink_bft_round_decides_the_nodes_proposal() {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
+    tf.push_instr_expect_bft_vote_for_own_proposal(0, 1, 0, 0);
+    tf.push_instr_expect_bft_vote_for_own_proposal(1, 1, 0, 0);
 
     for k in finalizers {
         tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL | TF_BFT_PRECOMMIT, 1, 0, &[0; 32], 0);
@@ -6437,6 +6439,7 @@ fn crosslink_bft_round_decides_the_nodes_proposal() {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(2, 0, None, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
 
     test_bytes(tf.write_to_bytes());
 }
