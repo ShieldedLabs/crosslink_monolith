@@ -855,8 +855,8 @@ FORK_TRACE="$capture/writer.trace" zebra-crosslink/target/debug/zebrad start
 python3 -B formal/fork_choice/traces/replay.py "$capture/writer.trace" --rule F2
 ```
 
-[ForkRecorder](spec/ForkRecorder.tla) models the bounded queue, one in-flight row,
-failures and the explicit seal. The [configuration](traces/ForkRecorder.cfg) checks
+[ForkRecorder](../../zebra-crosslink/network-trace/formal/ForkRecorder.tla) models the bounded queue, one in-flight row,
+failures and the explicit seal. The [configuration](../../zebra-crosslink/network-trace/formal/ForkRecorder.cfg) checks
 five offers and queue capacity two. Its completion invariant requires an explicit seal
 and a fully written prefix. Disabling either condition produces a counterexample.
 The model does not assume a blocked file will become writable.

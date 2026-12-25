@@ -5048,8 +5048,9 @@ require meaningful coverage across scenarios, and mark evidence stale when its b
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
 limitation = """
 Selected engine and node fixtures compare ordered probes with independent effects across
-recorder modes. Injected write errors leave incomplete captures in tested paths. A stalled
-synchronous write can delay admission. Other callers and failure schedules remain open."""
+recorder modes. The fork recorder requires a drained completion marker and preserves
+tested outcomes under a stalled or full queue. Synchronous BFT finality recording can
+still delay admission. Other callers and failure schedules remain open."""
 
 [candidate.artifacts]
 "Replay and probe checker" = "formal/consensus/p108_pilot/check_replay.py"
@@ -5057,6 +5058,7 @@ synchronous write can delay admission. Other callers and failure schedules remai
 "Capture fixture" = "tenderlink/src/engine/tests/refinement_pilot_replay.rs"
 "Probe source" = "tenderlink/src/engine/observe.rs"
 "Independent node witness" = "formal/fork_choice/traces/harness_observations.py"
+"Fork recorder completion model" = "zebra-crosslink/network-trace/formal/ForkRecorder.tla"
 
 [[candidate]]
 id = "P-115"
