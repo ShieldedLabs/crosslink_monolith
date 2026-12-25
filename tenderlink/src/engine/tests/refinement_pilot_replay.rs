@@ -21,6 +21,49 @@ struct Backend {
     bytes: Option<Vec<u8>>,
     capture: Capture,
 }
+
+fn value(id: Option<Id>) -> String {
+    id.map_or_else(|| "-".into(), hex::encode)
+}
+
+fn choice(vote: VoteContent) -> String {
+    let phase = match vote.kind {
+        VoteKind::Enter => 'E',
+        VoteKind::Prevote => 'V',
+        VoteKind::Precommit => 'C',
+    };
+    format!(
+        "{}:{}:{phase}:{}:{}",
+        vote.height,
+        vote.round,
+        vote.signer,
+        value(vote.id),
+    )
+}
+
+fn signed(vote: &Vote) -> String {
+    format!(
+        "{}:{}",
+        choice(vote.content),
+        blake3::hash(vote.signature.as_bytes())
+    )
+}
+
+fn proposal_identity(proposal: Proposal<'_>) -> String {
+    let header = proposal.header.content;
+    let prior = header
+        .valid_round
+        .map_or_else(|| "-".into(), |r| r.to_string());
+    format!(
+        "{}:{}:{}:{prior}:{}:{}",
+        header.height,
+        header.round,
+        header.signer,
+        hex::encode(header.id),
+        hex::encode(body_id(proposal.body)),
+    )
+}
+
 impl AtomicBlockStore for Backend {
     fn block_size(&self) -> usize {
         durable::image_size(LIMITS).unwrap()
@@ -36,6 +79,54 @@ impl AtomicBlockStore for Backend {
     fn replace(&mut self, next: &[u8]) -> Result<()> {
         self.capture.record(0x10, next);
         self.bytes = Some(next.to_vec());
+        // Reopen the installed backend bytes. The production signing probe
+        // reads the working store, not this independently decoded image.
+        let installed = DurableStore::open(
+            Backend {
+                bytes: self.bytes.clone(),
+                capture: Capture::default(),
+            },
+            LIMITS,
+        )?;
+        let descriptor = installed.descriptor().expect("installed descriptor");
+        let round = descriptor
+            .locked_round
+            .map_or_else(|| "-".into(), |r| r.to_string());
+        let intents = descriptor
+            .intents
+            .iter()
+            .flatten()
+            .copied()
+            .map(choice)
+            .collect::<Vec<_>>();
+        let own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit]
+            .into_iter()
+            .filter_map(|k| installed.own(k))
+            .filter(|v| {
+                (v.content.height, v.content.round) == (descriptor.height, descriptor.round)
+            })
+            .map(signed)
+            .collect::<Vec<_>>();
+        let tokens = |values: Vec<String>| {
+            if values.is_empty() {
+                "-".into()
+            } else {
+                values.join(",")
+            }
+        };
+        self.capture.record(
+            0x11,
+            format!(
+                "{} {} {} {round}:{} {} {}",
+                hex::encode(descriptor.config),
+                descriptor.height,
+                descriptor.round,
+                value(descriptor.locked_id),
+                tokens(intents),
+                tokens(own),
+            )
+            .as_bytes(),
+        );
         Ok(())
     }
 }
@@ -74,9 +165,7 @@ impl Sink for Output {
     fn send(&mut self, target: Target, frame: Frame<'_>) {
         // Cross-check Publish probes against every outgoing vote, including retransmissions.
         if let Some(vote) = frame.outer.filter(|v| v.content.kind != VoteKind::Enter) {
-            let mut signature = vec![u8::try_from(vote.content.kind.index()).unwrap()];
-            signature.extend_from_slice(blake3::hash(vote.signature.as_bytes()).as_bytes());
-            self.capture.record(0x31, &signature);
+            self.capture.record(0x31, signed(vote).as_bytes());
         }
         let mut bytes = match target {
             Target::All => vec![0],
@@ -128,6 +217,22 @@ impl Sink for Output {
             summary.extend_from_slice(&vote.content.signer.to_le_bytes());
         }
         self.capture.record(0x51, &summary);
+        let ballot_choices = certificate
+            .votes
+            .iter()
+            .map(|v| choice(v.content))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.capture.record(
+            0x52,
+            format!(
+                "{}/C:{round}:{}/{ballot_choices}",
+                proposal_identity(proposal),
+                hex::encode(proposal.header.content.id),
+                round = proposal.header.content.round,
+            )
+            .as_bytes(),
+        );
         self.decisions += 1;
     }
     fn acquire(&mut self, tag: ProposalTag) {
@@ -145,6 +250,7 @@ impl Sink for Output {
     fn votes_for(&mut self, p: Proposal<'_>) -> bool {
         self.capture
             .record(0x42, &encoded(ordinary(None, Some(p), &[])));
+        self.capture.record(0x43, proposal_identity(p).as_bytes());
         self.queries += 1;
         true
     }
@@ -295,7 +401,7 @@ fn replay(emission: Emission, capture: Capture) {
 #[test]
 fn canonical_replay_capture_is_independent_of_tracing() {
     let capture = Capture::default();
-    capture.record(0, b"P108 component replay v5: three emission modes");
+    capture.record(0, b"P108 component replay v6: three emission modes");
     for emission in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
         replay(emission, capture.clone());
     }

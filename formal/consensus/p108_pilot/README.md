@@ -24,6 +24,12 @@ python3 -B formal/consensus/p108_pilot/check_replay.py
 python3 -B -m unittest discover -s formal/consensus/p108_pilot -p 'test_*.py'
 ```
 
+The fixed trace replay compares signing observations in order against the backend's
+decoded replacements, signer calls and results, and complete vote identities at the
+engine sink. It matches choice records to approval, signing and decision callback
+effects. Capture bytes agree with tracing on, off, repeated and unable to open.
+The fixture stops at the engine effect boundary.
+
 To replay the controlled signer test, capture its production signing probes, read the
 independent completed-signature count printed by the test, then supply that count:
 
