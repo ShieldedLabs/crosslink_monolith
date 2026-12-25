@@ -765,3 +765,244 @@ fn configured_capacity_after_confirmed_release() {
     assert_eq!(checks, 3_120);
     assert!(outcomes.iter().all(|&n| n > 0), "{outcomes:?}");
 }
+
+#[test]
+fn recovery_uses_only_unsent_ordinary_dials_and_holds_the_place_across_failure() {
+    use shielded_transport_pigeon::pump::ConnectFailure;
+    let mut rng = ChaCha20Rng::seed_from_u64(350);
+    let peers = [0, 1, 2, 3, 4].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    let now = Instant::now();
+    for handed_off in [false, true] {
+        for enabled in [false, true] {
+            let (mut h, _pump) = node(3, 3);
+            h.limits.max_pending_connects = 3;
+            h.configured = [keys[3], keys[4]].into_iter().collect();
+            if enabled {
+                h.recovery.configure(std::num::NonZeroUsize::new(1));
+            }
+            for a in &peers[..3] {
+                h.initiate(a.clone(), now);
+            }
+            assert_eq!(h.pending_connects.len(), 3);
+            if handed_off {
+                h.flush_controls();
+                assert!(h.pending_connects.is_empty());
+            }
+            h.initiate(peers[3].clone(), now);
+            let recalled = enabled && !handed_off;
+            assert_eq!(h.stats.seed_queue_recalls, u64::from(recalled));
+            assert_eq!(h.connecting.contains_key(&keys[3]), recalled);
+            assert_eq!(h.connecting.contains_key(&keys[2]), !recalled);
+            assert_eq!(h.connecting.len(), 3);
+            if !recalled {
+                continue;
+            }
+            assert!(
+                h.pending_connects
+                    .iter()
+                    .eq([&peers[0], &peers[1], &peers[3]])
+            );
+            h.flush_controls();
+            h.handle_event(
+                Event::ConnectFailed {
+                    address: peers[3].clone(),
+                    reason: ConnectFailure::TimedOut,
+                },
+                &mut SessionMessages::new(),
+                now,
+            );
+            // Earlier ordinary refill cannot steal the place across a retry.
+            h.initiate(peers[2].clone(), now);
+            assert!(!h.connecting.contains_key(&keys[2]));
+            h.initiate(peers[4].clone(), now);
+            assert!(h.connecting.contains_key(&keys[4]));
+            assert_eq!(h.stats.evicted, 0);
+        }
+    }
+}
+
+#[test]
+fn recovery_recalls_at_most_one_live_peer_until_a_seed_connects() {
+    use shielded_transport_pigeon::pump::ConnectFailure;
+    let mut rng = ChaCha20Rng::seed_from_u64(351);
+    let peers = [0, 1, 2, 3, 4, 5].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    let start = Instant::now();
+    let mature = start + EVICTION_GRACE + Duration::from_secs(2);
+    let mut decisions = [0usize; 2];
+    for floor in 1..=3 {
+        for roles in 0..27 {
+            for flags in 0usize..8 {
+                let (mut h, _pump) = node(3, 3);
+                h.configured = [keys[3], keys[4]].into_iter().collect();
+                h.recovery.configure(std::num::NonZeroUsize::new(floor));
+                let mut ordinary = Vec::new();
+                for i in 0..3 {
+                    let when = start + Duration::from_secs(i as u64);
+                    h.initiate(peers[i].clone(), when);
+                    assert!(connect(&mut h, &peers[i], [1; 64], when));
+                    let role = roles / [1, 3, 9][i] % 3;
+                    let state = h.peers.get_mut(&keys[i]).unwrap();
+                    state.tier = [
+                        PeerTier::Other,
+                        PeerTier::NextRoster,
+                        PeerTier::CurrentRoster,
+                    ][role];
+                    if role == 0 {
+                        if flags & (1 << i) == 0 {
+                            ordinary.push(i);
+                        } else {
+                            h.finalizer_addresses.insert(keys[i], PeerTier::NextRoster);
+                        }
+                    }
+                }
+                h.initiate(
+                    peers[3].clone(),
+                    start + EVICTION_GRACE - Duration::from_millis(1),
+                );
+                assert!(h.connecting.is_empty());
+                assert_eq!(h.stats.evicted, 0);
+                h.initiate(peers[3].clone(), mature);
+                let recall = ordinary.len() > floor;
+                assert_eq!(h.stats.seed_live_recalls, u64::from(recall));
+                assert_eq!(h.connecting.contains_key(&keys[3]), recall);
+                decisions[usize::from(recall)] += 1;
+                for i in 0..3 {
+                    assert_eq!(
+                        h.peers[&keys[i]].closing,
+                        recall && ordinary.last() == Some(&i)
+                    );
+                }
+                if !recall {
+                    continue;
+                }
+                drop_closed(&mut h);
+                h.handle_event(
+                    Event::ConnectFailed {
+                        address: peers[3].clone(),
+                        reason: ConnectFailure::TimedOut,
+                    },
+                    &mut SessionMessages::new(),
+                    mature,
+                );
+                h.initiate(peers[5].clone(), mature);
+                assert!(h.connecting.is_empty());
+                h.initiate(peers[4].clone(), mature);
+                assert!(h.connecting.contains_key(&keys[4]));
+                assert_eq!(h.stats.evicted, 1);
+                assert!(connect(&mut h, &peers[4], [2; 64], mature));
+                h.initiate(peers[3].clone(), mature);
+                assert_eq!(h.stats.evicted, 1);
+                assert!(!h.connecting.contains_key(&keys[3]));
+                h.handle_event(
+                    Event::Disconnected {
+                        peer: keys[4],
+                        reason: DisconnectReason::TimedOut,
+                    },
+                    &mut SessionMessages::new(),
+                    mature,
+                );
+                h.initiate(peers[5].clone(), mature);
+                assert!(h.connecting.contains_key(&keys[5]));
+            }
+        }
+    }
+    assert_eq!(decisions.iter().sum::<usize>(), 648);
+    assert!(decisions.iter().all(|&n| n > 0));
+}
+
+#[test]
+fn recovery_timeout_and_churn_do_not_authorize_a_second_recall() {
+    let (mut h, _pump) = node(4, 3);
+    let mut rng = ChaCha20Rng::seed_from_u64(352);
+    let peers = [0, 1, 2, 3, 4].map(|g| address(in_group(g, &mut rng), &mut rng));
+    let keys = peers.each_ref().map(STPAddress::connection_key);
+    let start = Instant::now();
+    h.configured = [keys[3]].into_iter().collect();
+    h.recovery.configure(std::num::NonZeroUsize::new(1));
+    // No prior eviction is needed. The first local grant still consumes the claim.
+    for i in 0..2 {
+        h.initiate(peers[i].clone(), start);
+        assert!(connect(&mut h, &peers[i], [1; 64], start));
+    }
+    h.initiate(peers[3].clone(), start);
+    h.flush_controls();
+    // A finalizer may enter through its separate dial share. Once it
+    // connects the live table is full again, even after seed expiry.
+    h.finalizer_addresses.insert(keys[2], PeerTier::NextRoster);
+    h.initiate(peers[2].clone(), start);
+    assert!(connect(&mut h, &peers[2], [1; 64], start));
+    let wanted = (0..3).map(|i| (peers[i].clone(), [1; 64])).collect();
+    let now = start + h.limits.connect_timeout;
+    h.service_sessions(
+        NetworkThreadPush {
+            wanted_connections: wanted,
+            initiate_connections: vec![peers[4].clone(), peers[3].clone()],
+            ..Default::default()
+        },
+        &HashMap::new(),
+        now,
+    );
+    assert!(h.connecting.is_empty());
+    assert_eq!(h.stats.seed_live_recalls, 0);
+    assert_eq!(h.stats.seed_queue_recalls, 0);
+    for &key in &keys[..3] {
+        assert!(h.is_connected(key));
+    }
+}
+
+#[test]
+fn recovery_never_reclaims_a_finalizer_or_a_private_borrower() {
+    let mut rng = ChaCha20Rng::seed_from_u64(353);
+    let seed = address(in_group(0, &mut rng), &mut rng);
+    let private = address(Ipv6Addr::LOCALHOST, &mut rng);
+    let advertised = address(in_group(1, &mut rng), &mut rng);
+    let now = Instant::now();
+    let (mut h, _pump) = node(3, 2);
+    h.limits.max_pending_connects = 2;
+    h.configured = [seed.connection_key()].into_iter().collect();
+    h.recovery.configure(std::num::NonZeroUsize::new(1));
+    h.finalizer_addresses
+        .insert(advertised.connection_key(), PeerTier::CurrentRoster);
+    h.initiate(private.clone(), now);
+    h.initiate(advertised.clone(), now);
+    h.initiate(seed, now);
+    assert!(h.pending_connects.iter().eq([&private, &advertised]));
+    assert_eq!(h.stats.seed_queue_recalls, 0);
+}
+
+#[test]
+fn recovery_leaves_the_only_pending_place_shared() {
+    use shielded_transport_pigeon::pump::ConnectFailure;
+    let mut rng = ChaCha20Rng::seed_from_u64(354);
+    let seed = address(in_group(0, &mut rng), &mut rng);
+    let other = address(in_group(1, &mut rng), &mut rng);
+    let now = Instant::now();
+    for advertised in [false, true] {
+        let (mut h, _pump) = node(3, 3);
+        h.limits.max_pending_connects = 1;
+        h.configured = [seed.connection_key()].into_iter().collect();
+        h.recovery.configure(std::num::NonZeroUsize::new(1));
+        if advertised {
+            h.finalizer_addresses
+                .insert(other.connection_key(), PeerTier::CurrentRoster);
+        }
+        h.initiate(seed.clone(), now);
+        assert!(h.connecting.contains_key(&seed.connection_key()));
+        h.flush_controls();
+        h.handle_event(
+            Event::ConnectFailed {
+                address: seed.clone(),
+                reason: ConnectFailure::TimedOut,
+            },
+            &mut SessionMessages::new(),
+            now,
+        );
+        h.initiate(other.clone(), now);
+        assert!(h.connecting.contains_key(&other.connection_key()));
+        h.initiate(seed.clone(), now);
+        assert!(h.pending_connects.iter().eq([&other]));
+        assert_eq!(h.stats.seed_queue_recalls, 0);
+    }
+}

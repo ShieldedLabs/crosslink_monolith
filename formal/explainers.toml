@@ -1037,7 +1037,11 @@ An ordinary pending dial already uses outbound room. If the node needs
 one more place in each budget, releasing one borrowed pending dial can
 satisfy both needs. Closing a live ordinary peer alone would still leave
 the pending budget full. This calculation assumes confirmed release and
-preserved class minimums. Automatic recall remains a policy proposal.
+preserved class minimums. With one-place recovery enabled, the transport
+can take back a queued ordinary request while no seed is connected. It
+leaves handed-off commands alone. If live peers fill the outbound table,
+it can close one ordinary session above the configured floor after grace.
+Retries cannot spend that claim again until a configured seed connects.
 Zebra’s additional selection gives recent addresses first use of two requests.
 A live key can consume a bucket draw without producing a dial. A recent
 selection can mark the responding peer as selected for tip reporting.

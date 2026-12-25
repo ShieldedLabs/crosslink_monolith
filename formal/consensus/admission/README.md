@@ -144,7 +144,7 @@ The transport in `tenderlink/src/transport.rs` limits pending dials to 256 and
 outbound slots (including pending local dials) to 32 by default, with per-key
 coalescing and a full STP control ring that can delay handoff. Unlike the
 model's separate stage quotas, pending dials count against outbound admission
-in Rust; neither cap supplies a seed-reserved or borrowed slot. A locally
+in Rust. Neither cap alone creates a reserve. A locally
 queued dial, outbound capacity, an STP-accepted connect command, a fresh
 handshake packet and an authenticated session are distinct events. Thus this finite capacity experiment cannot
 establish the NET-S001 packet deadline, a session guarantee, inbound diversity
@@ -372,7 +372,7 @@ a refusal or a terminal failure does not move it. Configuration replacement
 or process restart resets the cursor. Ordinary requests keep their positions.
 A separate check compares all 15,624 request lists of length zero to five
 over four configured keys and one ordinary key across all four cursors.
-No extra capacity is reserved and no existing connection is displaced.
+Rotation itself reserves no extra capacity and displaces no existing connection.
 
 [Rotation.lean](Rotation.lean) proves the abstract scan rule. Given a
 stable ring of n distinct keys and actual grants, choosing the nearest
@@ -459,3 +459,42 @@ It does not test a production recall scheduler. A local cancellation request
 or local timeout supplies no evidence about STP's internal resource usage.
 To apply the timing theorem, separately bound recall latency, prevent
 refill from reclaiming the places and establish recurring grants.
+
+### Opt-in recovery of one place
+
+In Zebra's `[state]`, `network_seed_recovery_min_ordinary` enables
+[one-place recovery](../../../tenderlink/src/transport/seed_recovery.rs).
+Omit it for the default, rotation alone. A positive value below the outbound
+limit sets the minimum number of ordinary live outbound peers that this
+policy must retain during live recall. It does not guarantee that many
+peers will connect or stay up. Recovery requires at least two pending places
+so that other peers can still dial during an extended outage.
+
+With no visible configured connection or pending configured attempt, a
+public configured dial outside the advertised finalizer share can start
+recovery. One place in each budget is held against ordinary refill when
+vacant. First withdraw the newest eligible unsent public request, keeping
+at least the specified combined ordinary live and pending count. Never
+withdraw a handed-off command. If the outbound table is entirely live
+and pending capacity is available, close at most one eligible ordinary
+outbound above the live floor, newest first after 20 seconds of grace.
+Configured, advertised finalizer, proved finalizer, reconnecting, inbound
+and group-exempt sessions cannot be donors. Disconnect controls precede
+the queued connect. Local close intent does not confirm remote teardown.
+
+The first local seed reservation spends the claim even if it needed no
+eviction. A failed or expired attempt leaves the claim spent. A visible
+configured session ends the episode. Configuration replacement and restart
+reset it. An unavailable seed can keep a place reserved indefinitely. This
+policy can delay ordinary work, does not reserve multiple seed places and
+does not supply a fresh-packet deadline. Transport counters
+`seed_queue_recalls` and `seed_live_recalls` count withdrawals and live closes.
+
+[SeedLoan.lean](SeedLoan.lean) checks the abstract claim and floor safety
+rules for arbitrary event lists under fixed configuration. It excludes
+external churn from floor preservation and assumes correct eligibility.
+Run `lean +leanprover/lean4:v4.35.0 formal/consensus/admission/SeedLoan.lean`.
+Tenderlink library tests matching `transport::eclipse_tests::recovery_`
+compare 648 live-table cases and exercise queued versus handed-off work,
+failure, timeout, refill, roster protection and reset. These use constructed
+events. The loopback rotation test runs with recall disabled.

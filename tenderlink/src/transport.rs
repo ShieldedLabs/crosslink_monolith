@@ -65,6 +65,7 @@ use shielded_transport_pigeon::stp::{
 
 #[cfg(feature = "bench")]
 pub(crate) mod protocol;
+mod seed_recovery;
 mod seed_rotation;
 
 /// Advisory send capacity for one connected peer and channel.
@@ -372,6 +373,10 @@ pub struct TransportStats {
     pub dials_not_allowed: u64,
     /// Connections a peer opened that no slot could be found for, closed at once.
     pub inbound_refused: u64,
+    /// Unsent ordinary requests withdrawn for the recovery place.
+    pub seed_queue_recalls: u64,
+    /// Live outbound sessions recalled for seed recovery, included in evicted.
+    pub seed_live_recalls: u64,
     /// Connections closed to make room for another.
     pub evicted: u64,
     /// Dials not made because their address group already holds its share of outbound slots.
@@ -467,6 +472,7 @@ pub struct NetworkThreadHandle {
     connecting: HashMap<ConnectionKey, Instant>,
     /// Peers the operator configured: outside the group shares, and never evicted.
     configured: seed_rotation::ConfiguredPeers,
+    recovery: seed_recovery::Recovery,
     /// Where finalizers last proved their keys. Dials to them have their own share of the
     /// outbound slots.
     finalizer_addresses: HashMap<ConnectionKey, PeerTier>,
@@ -719,7 +725,15 @@ impl SharedTransport {
     /// share one cursor. Replacing the configuration restarts the rotation.
     pub fn set_configured_seed_order(&self, keys: impl IntoIterator<Item = ConnectionKey>) {
         let configured = keys.into_iter().collect();
-        lock(&self.0).handle.configured = configured;
+        let mut hub = lock(&self.0);
+        hub.handle.configured = configured;
+        hub.handle.recovery.connected();
+    }
+
+    /// Opt in to one seed recovery place while retaining at least this
+    /// many ordinary outbound peers during live recall. None disables it.
+    pub fn set_seed_recovery_floor(&self, floor: Option<std::num::NonZeroUsize>) {
+        lock(&self.0).handle.recovery.configure(floor);
     }
 
     /// Attach `consumer`. Attaching it again replaces the earlier handle, which from then on
@@ -1086,6 +1100,7 @@ impl NetworkThreadHandle {
             peers: HashMap::new(),
             connecting: HashMap::new(),
             configured: Default::default(),
+            recovery: Default::default(),
             finalizer_addresses: HashMap::new(),
             pending_connects: VecDeque::new(),
             stats: TransportStats::default(),
@@ -1328,6 +1343,9 @@ impl NetworkThreadHandle {
                     state.outboxes.iter_mut().for_each(Outbox::clear);
                     state.reconnecting = false;
                 }
+                if state.is_connected() && self.configured.contains(&peer) {
+                    self.recovery.connected();
+                }
             }
             Event::ConnectFailed { address, .. } => {
                 let peer = address.connection_key();
@@ -1511,7 +1529,8 @@ impl NetworkThreadHandle {
         if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) {
             return;
         }
-        if self.connecting.len() >= self.limits.max_pending_connects {
+        let holdback = self.seed_holdback(peer, now);
+        if self.connecting.len() >= self.limits.max_pending_connects.saturating_sub(holdback) {
             self.stats.connects_skipped += 1;
             return;
         }
@@ -1523,7 +1542,7 @@ impl NetworkThreadHandle {
         let (held, allowed) = if to_finalizer {
             (live().filter(|(_, s)| s.tier > PeerTier::Other).count(), finalizer_share(slots))
         } else {
-            (live().count(), slots)
+            (live().count(), slots.saturating_sub(holdback))
         };
         let pending = self.connecting.keys().filter(|key| self.finalizer_addresses.contains_key(key) == to_finalizer);
         if held.saturating_add(pending.count()) >= allowed {
@@ -1547,6 +1566,9 @@ impl NetworkThreadHandle {
         // One turn per reservation, even if the control ring is full.
         // Coalesced or refused requests above never move the cursor.
         self.configured.granted(&peer);
+        if self.configured.contains(&peer) {
+            self.recovery.granted();
+        }
         self.pending_connects.push_back(address);
         if let Some(trace) = &self.seed_trace {
             trace.queued(self.pending_connects.back().unwrap());

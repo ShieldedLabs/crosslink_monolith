@@ -4594,8 +4594,9 @@ Public-prefix slot decisions have a bounded differential check against Tenderlin
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
 comparison covers two keys with both consumers. Grant timing and fresh packet dispatch
-remain assumptions. Seed capacity reservations, class floors and independent discovery
-recovery remain policy models.
+remain assumptions. Opt-in one-place recovery preserves a configured ordinary floor
+during live recall. General class service, multi-place capacity and independent discovery
+recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 No fixed deadline follows from eventual independent supply alone.
 Analyze deterministic progress under
@@ -4608,6 +4609,8 @@ proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
+"One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
+"Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
 "Joint capacity and recall proof" = "formal/consensus/admission/Capacity.lean"
 "Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"
