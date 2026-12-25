@@ -2385,7 +2385,7 @@ id = "TL-S011-C05"
 kind = "behaviour"
 invariant = "ObservedJump"
 claim = "Compare the round and retained certificate with the votes admitted from this frame."
-inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
+inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally", "Replay#audit_tally"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
@@ -2486,7 +2486,7 @@ claim = """
 P-071. Check the prior table, the receiver’s own signed votes and the resulting table
 separately. Repeating a row in any one of them must fail even when power is unchanged."""
 inspect = ["Engine#attach", "Core#receive_inner", "Probe#table", "Probe#observe_tally",
-           "Probe#finish_tally", "Replay#faults"]
+           "Probe#finish_tally", "Replay#faults", "Replay#audit_tally"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"

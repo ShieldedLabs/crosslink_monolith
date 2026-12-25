@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +26,7 @@ NODE = (
     "bft_node_locked_on_a_value_precommits_a_later_quorum",
     "bft_round_decides_the_nodes_proposal",
 )
+AUDIT = (ENGINE[0], ENGINE[6])
 
 
 def number(s):
@@ -78,6 +80,70 @@ def rows(text):
     if not text.startswith("Tally 1\n") or not text.endswith("\n") or text.count("\n") < 2:
         raise ValueError("incomplete tally capture")
     return [parse(line) for line in text.splitlines()[1:]]
+
+
+def witness_rows(log):
+    seen = [line.split("TALLY_AUDIT ", 1)[1] for line in log.splitlines()
+            if "TALLY_AUDIT " in line]
+    if len(seen) != 5:
+        raise ValueError("expected five complete independent tally witnesses")
+    return seen
+
+
+def match_witness(trace, witness):
+    expected = []
+    for row in witness:
+        fields = row.split()
+        if len(fields) != 18 or fields[0] != "Receive":
+            raise ValueError("malformed tally witness")
+        # Each witness carries the full synthetic value. The recorder intentionally
+        # publishes only its equality class within the frame.
+        aliases = {}
+        for index in (6, 7, 8, 12, 13):
+            if fields[index] == "-":
+                continue
+            entries = []
+            for ballot in fields[index].split(","):
+                prefix, value = ballot.rsplit(":", 1)
+                if value != "-" and re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                    raise ValueError("invalid synthetic tally value")
+                alias = 0 if value == "-" else aliases.setdefault(value, len(aliases) + 1)
+                entries.append(f"{prefix}:{alias}")
+            fields[index] = ",".join(entries)
+        expected.append(" ".join(fields))
+    if trace != "Tally 1\n" + "\n".join(expected) + "\n":
+        raise ValueError("tally capture differs from the ordered independent witness")
+    return rows(trace)
+
+
+def audit_tally(rules):
+    captures = [
+        engine_capture(AUDIT, "TALLY_TRACE", capture_log=True, mode=mode,
+                       extra={"TALLY_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witnesses = [witness_rows(capture["log"]) for capture in captures]
+    if not witnesses[0] == witnesses[1] == witnesses[2]:
+        raise ValueError("tally effects differ across recorder modes")
+    trace = captures[0]["TALLY_TRACE"]
+    data = match_witness(trace, witnesses[0])
+    replay(data, "P110 tally witness", rules)
+    header, *observed = trace.splitlines(keepends=True)
+    controls = (
+        observed[:-1],
+        observed[:2] + observed[1:],
+        observed[1:2] + observed[:1] + observed[2:],
+        [observed[0].replace(":5:E:3:0", ":5:E:2:0", 1)] + observed[1:],
+    )
+    for changed in controls:
+        if changed == observed:
+            raise ValueError("tally fault did not change the capture")
+        try:
+            match_witness(header + "".join(changed), witnesses[0])
+        except ValueError:
+            continue
+        raise ValueError("wrong or incomplete tally capture passed the witness")
+    print("P110 tally audit matched five frames and rejected four capture faults.")
 
 
 CONFIGS = {"TL11": "JumpReplay.cfg", "Votes": "TallyReplay.cfg"}
@@ -184,6 +250,7 @@ def main():
         replay(data, "Tenderlink", rules)
         for rule in rules:
             faults(data, rule)
+        audit_tally(rules)
     if args.node or args.node_only:
         for case in NODE:
             data = rows(scene(case, "TALLY_TRACE")["TALLY_TRACE"])

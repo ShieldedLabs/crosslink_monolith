@@ -6,6 +6,7 @@ mod proposal_view;
 mod retention;
 mod rounds;
 mod signing;
+mod tally_probe;
 mod signer_errors;
 
 mod refinement_decision;
@@ -594,21 +595,21 @@ fn packaged_jump_weighted_max_and_self_exclusion() {
             votes: Votes::Dense(&pc),
         },
     ];
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&outer), None, &g),
-        None,
+        &[&outer, &pv[0], &pc[0]],
         &mut o,
-    )
-    .unwrap();
+    );
     assert_eq!(e.d().round, 3);
     assert_eq!(e.group(e.d().entry.unwrap()).votes.len(), 3);
     let own = vote(&c, 0, 99, VoteKind::Enter, None);
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&own), None, &[]),
-        None,
+        &[&own],
         &mut o,
-    )
-    .unwrap();
+    );
     assert_eq!(e.d().round, 3);
 }
 #[test]
@@ -1594,12 +1595,12 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
             votes: Votes::Dense(&malformed),
         },
     ];
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&outer), None, &groups),
-        None,
+        &[&outer, &repeated[0], &repeated[1]],
         &mut out,
-    )
-    .unwrap();
+    );
     // Only weights 4+2 count, not repeated 4 and not the otherwise-valid vote
     // of signer 2 in the malformed group: six is not a quorum of ten.
     assert_eq!(e.pv[1], Some(old.clone()));
@@ -1612,21 +1613,21 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
             votes: Votes::Rows(&extra),
         },
     ];
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&outer), None, &groups),
-        None,
+        &[&outer, &repeated[0], &repeated[1], extra[2].as_ref().unwrap()],
         &mut out,
-    )
-    .unwrap();
+    );
     assert_eq!(e.pv[1], Some(repeated[1].clone())); // 4+2+1 is a strict quorum.
     // A later frame must not inherit that cached seven-weight tuple.
     e.pv[1] = Some(old.clone());
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&repeated[1]), None, &[]),
-        None,
+        &[&repeated[1]],
         &mut out,
-    )
-    .unwrap();
+    );
     assert_eq!(e.pv[1], Some(old));
 }
 #[test]

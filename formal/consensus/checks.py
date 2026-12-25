@@ -56,7 +56,7 @@ def scene(name, *channels, capture_log=False):
         return traces
 
 
-def engine_capture(cases, *channels):
+def engine_capture(cases, *channels, capture_log=False, mode="on", extra=None):
     """Keep one Tenderlink test process serial so its trace records cannot interleave."""
     cwd = ROOT / "tenderlink"
     with tempfile.TemporaryDirectory() as tmp:
@@ -64,15 +64,32 @@ def engine_capture(cases, *channels):
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_TRACE", "_TRACE_DECISIONS"))}
         if "TENDERLINK_TARGET_DIR" in env:
             env["CARGO_TARGET_DIR"] = env["TENDERLINK_TARGET_DIR"]
-        env.update({key: str(path) for key, path in paths.items()})
+        if mode == "on":
+            env.update({key: str(path) for key, path in paths.items()})
+        elif mode == "open-failure":
+            env.update({key: tmp for key in channels})
+        elif mode != "off":
+            raise ValueError(f"unknown recorder mode {mode!r}")
+        env.update(extra or {})
+        harness_flags = ["--nocapture"] if capture_log else []
         result = subprocess.run(
-            cargo("test", "--lib", "--", "--test-threads=1", *cases, cwd=cwd),
+            cargo("test", "--lib", "--", "--test-threads=1", *harness_flags, *cases, cwd=cwd),
             cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=1200,
         )
-        if result.returncode or not all(f"::{case} ... ok" in result.stdout for case in cases):
+        def ran(case):
+            if capture_log:
+                return re.search(rf"^test \S+::{re.escape(case)} \.\.\. (?!ignored)",
+                                 result.stdout, re.M)
+            return f"::{case} ... ok" in result.stdout
+
+        if result.returncode or not all(map(ran, cases)):
             raise SystemExit(result.stdout)
-        return {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
+        traces = ({key: path.read_text(encoding="utf-8") for key, path in paths.items()}
+                  if mode == "on" else {})
+        if capture_log:
+            traces["log"] = result.stdout
+        return traces
 
 
 def tlc(module, config, *dependencies, records=None, dfid=None, timeout=180):
