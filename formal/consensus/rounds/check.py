@@ -287,6 +287,45 @@ def audit_timeout_advance(rules):
     print("P110 timeout advance matched the armed clock, round entry and retained certificate.")
 
 
+def match_height_installation(text, witness):
+    require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete round capture")
+    expected = [line.split() for line in witness]
+    require([f[0] for f in expected] == ["first", "next", "restored"],
+            "missing independent height or recovery evidence")
+    first, installed, restored = [f[1:] for f in expected]
+    require(first[:3] == ["4", "0", "1,1,1,1"] and installed[:3] == ["5", "-", "1,1,1"]
+            and installed == restored and first[3] != installed[3],
+            "fixture did not remove the local seat and reopen the installed configuration")
+    rows = [row.split() for row in text.splitlines()[1:] if row.startswith("Height ")]
+    require(len(rows) == 2 and all(len(row) == 23 for row in rows),
+            "missing, duplicate or malformed height observation")
+    for row, actual in zip(rows, (first, installed), strict=True):
+        require([row[i] for i in (1, 3, 5, 16, 17)] == actual and row[15] == row[1],
+                "height probe differs from actual roster, seat or configuration")
+
+
+def audit_height_installation():
+    captures = round_modes(("config_rotation_retires_authority_and_preserves_grid",))
+    prefix = "ROUND_HEIGHT_AUDIT "
+    witnesses = [[line.split(prefix, 1)[1] for line in capture["log"].splitlines() if prefix in line]
+                 for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2], "installed height differs across recorder modes")
+    text = captures[0]["ROUND_TRACE"]
+    match_height_installation(text, witnesses[0])
+    lines = text.splitlines(keepends=True)
+    last = max(i for i, row in enumerate(lines) if row.startswith("Height "))
+    fields = lines[last].split()
+    fields[3] = "0"
+    for bad in (lines[:last] + lines[last+1:], lines[:last] + lines[last:last+1] + lines[last:],
+                lines[:last] + [" ".join(fields) + "\n"] + lines[last+1:]):
+        try:
+            match_height_installation("".join(bad), witnesses[0])
+        except ValueError:
+            continue
+        raise ValueError("incomplete or misleading height capture passed")
+    print("P110 height audit matched both installations and the reopened configuration.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -298,6 +337,8 @@ def engines(rules):
         audit_deadlines()
     if rules & {9, 10}:
         audit_timeout_advance(rules & {9, 10})
+    if 1 in rules:
+        audit_height_installation()
 
 
 def main():

@@ -828,8 +828,29 @@ fn sticky_expired_pc_requires_actual_evidence_after_recovery() {
 }
 #[test]
 fn config_rotation_retires_authority_and_preserves_grid() {
+    fn witness(stage: &str, e: &Engine<MemoryStore>) {
+        let Ok(mode) = std::env::var("ROUND_AUDIT") else {
+            return;
+        };
+        assert_eq!(network_trace::rounds::enabled(), mode == "on");
+        let weights = e
+            .c()
+            .members()
+            .iter()
+            .map(|m| m.weight.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let seat = e.local_index().map_or_else(|| "-".into(), |i| i.to_string());
+        println!(
+            "ROUND_HEIGHT_AUDIT {stage} {} {seat} {weights} {} {}",
+            e.d().height,
+            hex::encode(e.c().hash()),
+            hex::encode(e.d().config)
+        );
+    }
     let c = config([1; 4]);
     let (mut e, mut o) = engine(&c, 0, 4, 0);
+    witness("first", &e);
     e.elapse(3, &mut o).unwrap();
     let mut roster = c.members().to_vec();
     roster.remove(0);
@@ -837,6 +858,7 @@ fn config_rotation_retires_authority_and_preserves_grid() {
     assert!(e.init(&next, BftHeight64(5), 0, &mut o).unwrap());
     assert_eq!(e.local_index(), None);
     assert_eq!(e.d().grid_remaining, 7);
+    witness("next", &e);
     let before = o.sent.len();
     e.elapse(30, &mut o).unwrap();
     assert_eq!(o.sent.len(), before);
@@ -844,6 +866,7 @@ fn config_rotation_retires_authority_and_preserves_grid() {
     let e = Engine::recover(e.into_storage(), keys()[0].clone(), &mut o).unwrap();
     assert_eq!(e.local_index(), None);
     assert_eq!(e.c().hash(), next.hash());
+    witness("restored", &e);
 }
 
 #[test]

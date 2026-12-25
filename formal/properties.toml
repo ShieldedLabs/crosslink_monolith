@@ -2805,6 +2805,7 @@ inspect = ["Probe#observe_height",
            "Host#host_tip",
            "Observations#rosters",
            "Checks#imports",
+           "Checks#audit_height_installation",
            "Zebra#crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided",
            "Observations#project"]
 
