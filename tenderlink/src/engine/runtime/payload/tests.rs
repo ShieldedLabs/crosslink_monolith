@@ -1100,3 +1100,77 @@ fn invalid_old_body_token_does_not_cancel_a_newer_same_source_attempt() {
     assert!(node.engine.view().unwrap().pending.is_some());
     assert_ne!(node.engine.view().unwrap().step, Step::Decided);
 }
+
+/// Removing every valid request/poll overlap removes useful service, even with
+/// unboundedly persistent local interest. Restoring one overlap completes the
+/// same body and certificate through normal verification, not ACK credit.
+#[test]
+fn audit_nonoverlapping_responder_polls_do_not_complete_until_overlap_returns() {
+    let mut receiver=Node::new();receiver.network.peers.truncate(1);
+    receiver.config.persistent_payload_repair=true;receiver.config.request_timeout=10;receiver.config.status_ttl=5;
+    let mut sender=Node::new();sender.network.peers.truncate(1);sender.config.status_ttl=5;
+    let payload=body(1);
+    assert!(sender.inject(0,sender.inline(&payload),0));
+    assert!(receiver.inject(0,receiver.outline(&payload),0));
+    let key=receiver.network.payload.pending[0].key;
+    let mut issued=1;
+    for _ in 0..3 {
+        let (push,counts)=receiver.poll(issued,true);assert_eq!(counts.body_requests,1);
+        assert!(sender.inject(0,push.send_unreliable[0].1.clone(),issued));
+        assert_eq!(sender.poll(issued+5,true).1.body_responses,0,"expired request supplied service credit");
+        assert!(receiver.engine.view().unwrap().pending.is_none());
+        assert_eq!(receiver.network.payload.pending[0].key,key);
+        receiver.poll(issued+10,true);
+        issued=receiver.network.payload.pending[0].retry_at;
+    }
+    let (push,counts)=receiver.poll(issued,true);assert_eq!(counts.body_requests,1);
+    assert!(sender.inject(0,push.send_unreliable[0].1.clone(),issued));
+    let (push,counts)=sender.poll(issued+4,true);assert_eq!(counts.body_responses,1);
+    assert!(receiver.inject(0,push.send_bulk[0].1.clone(),issued+4));
+    assert!(receiver.network.payload.pending.is_empty());
+    receiver.finish_validation();
+}
+
+#[test]
+fn audit_withheld_bulk_readiness_allows_no_delivery_and_valid_late_body_repairs_same_interest() {
+    let mut receiver=Node::new();receiver.network.peers.truncate(1);
+    receiver.config.persistent_payload_repair=true;receiver.config.request_timeout=10;
+    let mut sender=Node::new();sender.network.peers.truncate(1);
+    let payload=body(1);
+    assert!(sender.inject(0,sender.inline(&payload),0));
+    assert!(receiver.inject(0,receiver.outline(&payload),0));
+    let (push,_)=receiver.poll(1,true);let requested=receiver.request(0);
+    assert!(sender.inject(0,push.send_unreliable[0].1.clone(),1));
+    for now in 2..22 {assert_eq!(sender.poll(now,false).1.body_responses,0);}
+    receiver.poll(11,true);
+    assert!(receiver.engine.view().unwrap().pending.is_none());
+    let (push,counts)=sender.poll(22,true);assert_eq!(counts.body_responses,1);
+    assert_eq!(wire::decode_body_response(&push.send_bulk[0].1,receiver.config.limits()).unwrap().0,requested);
+    assert!(receiver.inject(0,push.send_bulk[0].1.clone(),22));
+    receiver.finish_validation();
+}
+
+#[test]
+fn audit_pinned_receive_permit_requires_reoffer_after_release_not_ack_credit() {
+    let mut node=Node::new();node.network.peers.truncate(1);
+    assert!(node.inject(0,node.outline(&body(1)),0));node.poll(1,true);
+    let request=node.request(0);
+    let response=wire::encode_body_response(request,&body(1),node.config.limits()).unwrap();
+    let held=node.network.incoming.try_acquire().unwrap();
+    assert!(!node.inject(0,response.clone(),2));
+    assert!(node.engine.view().unwrap().pending.is_none());assert_eq!(node.network.payload.pending.len(),1);
+    drop(held);
+    assert!(node.inject(0,response,3));node.finish_validation();
+}
+
+#[test]
+fn audit_retired_height_needs_external_historical_handoff_not_current_outline_service() {
+    let mut node=Node::new();assert!(node.inject(1,node.inline(&body(1)),0));node.finish_validation();
+    let key=BodyKey {config:node.engine.c().hash(),height:BftHeight64(1),id:node.engine.c().body_id(&body(1))};
+    assert!(retained_body(&node.engine,key).is_some());
+    let next=node.engine.c().clone();node.engine.init(&next,BftHeight64(2),0,&mut node.events).unwrap();
+    node.poll(1,true);
+    assert!(retained_body(&node.engine,key).is_none());assert!(!node.network.payload.in_scope(key));
+    assert!(!node.inject(1,wire::encode_body_request(BodyRequest {token:1,generation:19,key}).unwrap(),2));
+    assert_eq!(node.poll(2,true).1.body_responses,0);
+}

@@ -774,13 +774,16 @@ and runtime reordering operate on different inputs and clocks.
 
 The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
 plan in `initiate`. Zebra enables it only with the public peer table. It overrides one-place
-recovery and withholds trial room. It classifies a seed with a finalizer
-address as a finalizer, even before proof, for accounting only. Excess
+recovery and withholds trial room. A configured seed uses seed capacity once,
+including when its address has a finalizer hint. Actual proved outbound
+finalizer service independently credits the finalizer minimum; an advertised
+address alone supplies no such proof. The nonseed finalizer cap remains intact. Excess
 seeds compete for flexible room. Public ordinary peers can borrow idle
 places. A seed or finalizer below its share may withdraw an unsent loan
 or recall a live borrower after grace. Started ordinary dials delay live
-recall. Observed seed demand stays reserved through failures until policy
-or seed configuration changes. An advertised address is not evidence of
+recall. Observed seed demand survives failures while still unfulfilled. A live
+configured contact in either direction satisfies that demand without consuming
+an additional outbound reservation. An advertised address is not evidence of
 current roster membership.
 
 `slots.rs` searches for a minimum release on 9,504 public snapshots with
@@ -809,15 +812,17 @@ occupied places from visible sessions and queued from started commands.
 The ignored [WAN fixture](../../../tenderlink/src/transport/wan_tests.rs) runs actual
 STP endpoints on explicitly supplied public addresses. Set exact source IPs with
 `WAN_ALLOWED_IPS` on the server and pass its public `WAN_PEER` lines to the
-client through `WAN_PEER_FILE`. Use `WAN_MODE=fresh`, `strict` or `excess`.
+client through `WAN_PEER_FILE`. Use `WAN_MODE=fresh`, `strict`, `excess` or `rotate`.
 Authentication preflight has enough capacity for the manifest under the real group
 rule. The policy measurement uses 32 outbound places with the default class floors.
 A complete result requires every responsive endpoint, negative controls and the
 full measurement interval. A missing tail control fails preflight.
 
 A response echoes a one-use request nonce and carries a HELLO signed by a pinned
-fixture key for the exact current STP handshake. Credit expires after three seconds.
-This is an experimental observation threshold. Test roster keys supply finalizer
+fixture key for the exact current STP handshake. Each reply must arrive within
+three seconds. Rolling freshness defaults to three seconds and can be set explicitly
+with `WAN_FRESHNESS_MS`; it must also cover request pacing and service gaps.
+These are experimental observation thresholds. Test roster keys supply finalizer
 classification. They do not establish a chain roster or useful verified consensus
 repair. Application-silent and heartbeat-only peers can complete handshakes without
 getting response credit. A pressure phase need not admit these extra unprotected
@@ -847,8 +852,28 @@ With seven seeds, 1,853 samples kept the class floors but the responsive excess
 seed never received admission. Four established application-silent seeds retained
 the protected places. Existing unprotected requests cannot recall ordinary surplus
 at full occupancy. Ordered seed selection supplies no recurring shared opportunity,
-even when an earlier ordinary request refills freed capacity. The user approved bounded shared rotation for opt-in implementation.
-Numeric limits remain parameters. The measurements above precede that implementation.
+even when an earlier ordinary request refills freed capacity. The user approved
+parameterized opt-in shared rotation. Numeric limits remain parameters.
+
+A second three-region comparison used the same frozen client build with leases
+disabled and enabled. The disabled case kept 1,926 floor samples but never
+admitted the useful seventh seed. With explicit test inputs of 30-second leases,
+3-second service windows, 20-second minimum establishment, 1-second recall pacing
+and one outstanding release, all seven seeds handshook. The useful seed first
+answered 41.566 seconds after demand and answered in three distinct verified
+sessions. Across 3,236 samples, class capacity and five-second rolling freshness
+had zero violations. Maximum same-session verified reply gap was 1.139 seconds.
+The individual reply deadline stayed three seconds. An exploratory three-second
+rolling-window run failed freshness and is retained as a negative timing control.
+
+`rotate` requires all five explicit `WAN_LEASE_MS`, `WAN_SERVICE_WINDOW_MS`,
+`WAN_MIN_ESTABLISHED_MS`, `WAN_RECALL_INTERVAL_MS` and `WAN_MAX_RELEASING` inputs.
+`WAN_EXPECT_RECURRING=1` requires useful replies in at least two verified sessions.
+No production timing defaults follow from these inputs. Servers restarted between
+cases, so pinned keys changed; each case retains its own complete manifest.
+Raw logs, build hashes and manifests were archived locally. Both batches of three
+nodes were deleted and every exact ID returned HTTP 404. Estimated total compute
+is $0.18 before tax and transfer. The test remains transport fixture evidence.
 
 The five-blackhole receiver check maintained 11 ordinary and 16 test-finalizer
 connections with response freshness below ten seconds. Across 125 seconds and
@@ -873,7 +898,14 @@ ordinary owners, sixteen finalizer owners and the trial place retain protection
 in the disjoint default instance. Only the three shared places rotate. The model
 alternates ordinary and excess-seed preference and keeps a FIFO within each class.
 Its service completion bound D must fit inside lease L. Actual release and timely
-scheduler turns remain premises. There is no production wall-clock bound here.
+scheduler turns remain premises. There is no production wall-clock bound here. Rust preserves the grant horizon
+and, on first connection, extends it through the maximum of service window,
+minimum establishment and existing eviction grace. This differs from the model’s
+L-only abstract horizon. Native terminal release, bounded control service and
+scheduler opportunities remain separate premises. The model fixes protected
+counts and pre-admits stable identities. Ordinary demand is one aggregate identity,
+so its recurrence does not prove a turn for each ordinary key. It does not model
+finite intent admission, role churn or pending/live/releasing accounting.
 
 Run `python3 -B formal/consensus/admission/check_seed_shared_lease.py` from the
 repository root. Three positive finite cases check recurring grants and useful
@@ -884,3 +916,10 @@ a counterexample. The separate Rust fixture copied the actual Hub source, refuse
 the same excess seed 121 times over 7,200 synthetic seconds, then granted it when
 a place was released. That constructed-state check complements the actual WAN
 observations. Its times are simulated. It supplies no additional network evidence.
+
+The overlap regression separately exercises a configured address with a finalizer
+hint beside sixteen proved finalizers. It must recall one ordinary borrower, wait
+for terminal release, then use one seed reservation. Production tests also check
+proved dual-role service credit, demotion, configuration churn and inbound seed
+satisfaction. These are source-level controlled-state checks; the preceding WAN
+comparison used its recorded frozen build before this later overlap correction.

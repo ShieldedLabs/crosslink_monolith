@@ -286,9 +286,10 @@ impl Recovery {
                     group: u128::from(v.session.public_group?),
                     replaceable_ordinary: v.session.replaceable_ordinary,
                     contributions: v.contributions,
-                    // After equal verified contributions, prefer fewer
-                    // expired requests. Transient, never identity misconduct.
-                    reliability: u64::MAX - v.session.requested_timeouts,
+                    // Local expiries do not witness an actual wire send or
+                    // remote failure. Reliability remains neutral until such
+                    // evidence exists; verified contributions and age still rank.
+                    reliability: 0,
                     admitted: v.session.admitted,
                 })
             })
@@ -379,6 +380,36 @@ mod tests {
         );
     }
     #[test]
+    fn diverse_connected_timeout_demand_is_currently_only_one_warning() {
+        let at = Instant::now();
+        let mut recovery = Recovery::new(at, isolation::Config::default()).unwrap();
+        for (round, seconds) in [0, 30, 90, 390].into_iter().enumerate() {
+            let now = at + Duration::from_secs(seconds);
+            let sessions = (1..=3)
+                .map(|id| {
+                    let mut value = session(id, at);
+                    value.requested_timeouts = round as u64 + 1;
+                    value
+                })
+                .collect();
+            recovery.sync_sessions(now, sessions);
+            let diagnostic = recovery.tick(now, false);
+            assert_eq!(diagnostic.groups, 3);
+            assert_eq!(diagnostic.sources, 2);
+            assert!(!diagnostic.isolation.chain_progress);
+            assert_eq!(diagnostic.isolation.useful_verified_links, 0);
+            assert!(recovery
+                .live
+                .values()
+                .all(|live| live.session.requested_timeouts > 0));
+            // Negative opportunity control: repeated real-request timeout input
+            // currently contributes no second warning. This records the policy
+            // gap; it does not approve staying healthy under outstanding demand.
+            assert_eq!(diagnostic.isolation.mode, isolation::Mode::Healthy);
+        }
+    }
+
+    #[test]
     fn idle_diverse_topology_stays_healthy_and_inbound_cannot_donate() {
         let at = Instant::now();
         let mut r = Recovery::new(at, isolation::Config::default()).unwrap();
@@ -403,6 +434,42 @@ mod tests {
             replacement::Action::ReleaseTrial([3; 64])
         );
     }
+    #[test]
+    fn unwitnessed_local_timeouts_cannot_choose_replacement_victim() {
+        let at = Instant::now();
+        let now = at + Duration::from_secs(2);
+        for (a_timeouts, b_timeouts, b_contributes, expected) in [
+            (0, 0, false, 2),
+            (100, 0, false, 2),
+            (0, 100, false, 2),
+            (0, 100, true, 1),
+        ] {
+            let mut recovery = Recovery::new(at, isolation::Config::default()).unwrap();
+            recovery.tick(at, false);
+            let mut a = session(1, at);
+            a.public_group = Some(1);
+            a.requested_timeouts = a_timeouts;
+            let mut b = session(2, at + Duration::from_secs(1));
+            b.public_group = Some(1);
+            b.requested_timeouts = b_timeouts;
+            let mut trial = session(3, now);
+            trial.public_group = Some(2);
+            recovery.sync_sessions(now, vec![a, b, trial]);
+            if b_contributes {
+                assert!(recovery.committed(now, [2; 64], now));
+            }
+            assert!(recovery.begin_trial(now, [3; 64]));
+            assert!(recovery.committed(now, [3; 64], now));
+            assert_eq!(
+                recovery.poll_trial(now, [3; 64]),
+                replacement::Action::Promote {
+                    trial: [3; 64],
+                    retire: [expected; 64],
+                }
+            );
+        }
+    }
+
     #[test]
     fn trial_requires_response_since_exact_connection_and_current_donor() {
         let at = Instant::now();

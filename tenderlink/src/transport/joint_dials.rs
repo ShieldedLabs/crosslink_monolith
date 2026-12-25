@@ -1,13 +1,13 @@
 //! Experimental public outbound accounting at the local queue boundary.
-//! All pending commands also consume outbound room. A terminal event or
-//! local expiry ends that accounting, without attesting to STP internals.
+//! All pending commands consume outbound room. Started native work and
+//! accepted closes retain ownership until actual terminal events.
 use super::{
     ConnectionKey, EVICTION_GRACE, Instant, NetworkThreadHandle, PeerTier, address_group,
     capacity_plan::{CapacityError, CapacityPlan, CapacityPolicy},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Class {
     Ordinary,
     Finalizer,
     Seed,
@@ -47,8 +47,10 @@ impl NetworkThreadHandle {
     }
 
     // Advertised eligibility suffices for dial accounting only. It cannot
-    // attest roster membership. Count an overlap once, as a finalizer.
-    fn dial_class(&self, key: &ConnectionKey) -> Class {
+    // attest roster membership. Configured overlap owns seed capacity once;
+    // actual proved finalizer service is credited independently.
+    pub(super) fn dial_class(&self, key: &ConnectionKey) -> Class {
+        if self.configured.contains(key) { return Class::Seed; }
         if self.finalizer_addresses.contains_key(key)
             || self
                 .peers
@@ -56,10 +58,17 @@ impl NetworkThreadHandle {
                 .is_some_and(|p| p.tier > PeerTier::Other)
         {
             Class::Finalizer
-        } else if self.configured.contains(key) {
-            Class::Seed
         } else {
             Class::Ordinary
+        }
+    }
+
+    pub(super) fn joint_minimum(&self, plan: CapacityPlan, class: Class) -> usize {
+        match class {
+            Class::Ordinary => plan.outbound.ordinary,
+            Class::Seed => plan.outbound.seeds,
+            Class::Finalizer => plan.outbound.finalizers.saturating_sub(self.peers.iter()
+                .filter(|(key,p)| !p.inbound && p.is_connected() && self.configured.contains(key) && p.tier > PeerTier::Other).count()),
         }
     }
 
@@ -76,6 +85,8 @@ impl NetworkThreadHandle {
         if self.trial == Some((peer, now)) {
             return true;
         }
+        if self.shared_leases.policy.is_some() && !self.shared_leases.gates(self, plan, peer) { return false; }
+        self.capture_shared_closing();
         let b = plan.outbound;
         let class = self.dial_class(&peer);
         let mut used = Counts::default();
@@ -97,9 +108,12 @@ impl NetworkThreadHandle {
             pending.add(role);
             used.add(role);
         }
+        for (_, class) in self.shared_leases.release_counts() { used.add(class); }
         let limit = b.total - b.replacement_trials;
         let dial_limit = plan.pending.total - b.replacement_trials;
         let flex = b.flexible - b.replacement_trials;
+        let finalizer_min = self.joint_minimum(plan, Class::Finalizer);
+        let inbound_seeds = self.peers.iter().filter(|(key,p)|p.inbound && p.is_connected() && self.configured.contains(key)).count();
         // Excess seeds and finalizers may compete for shared room, without
         // consuming one another's minima or ordinary service.
         let seed_extra = used.seeds.saturating_sub(b.seeds);
@@ -107,7 +121,7 @@ impl NetworkThreadHandle {
         let protected = match class {
             Class::Ordinary => false,
             Class::Seed => used.seeds < b.seeds,
-            Class::Finalizer => used.finalizers < b.finalizers,
+            Class::Finalizer => used.finalizers < finalizer_min,
         };
         if class == Class::Finalizer && used.finalizers >= super::finalizer_share(b.total) {
             return false;
@@ -117,7 +131,7 @@ impl NetworkThreadHandle {
         let pending_protected = match class {
             Class::Ordinary => false,
             Class::Seed => pending.seeds < b.seeds,
-            Class::Finalizer => pending.finalizers < b.finalizers,
+            Class::Finalizer => pending.finalizers < finalizer_min,
         };
         if class != Class::Ordinary
             && !pending_protected
@@ -132,10 +146,10 @@ impl NetworkThreadHandle {
         // borrower can refill a failed place before every retry, causing
         // another established recall. Reset only on policy/configuration change.
         if class == Class::Seed && protected && address_group(peer.ip).is_some() {
-            self.joint_seed_demand = self.joint_seed_demand.max(used.seeds + 1);
+            self.joint_seed_demand = self.joint_seed_demand.max((used.seeds + inbound_seeds + 1).min(b.seeds));
         }
         if class == Class::Ordinary && used.ordinary >= b.ordinary {
-            let missing = self.joint_seed_demand.saturating_sub(used.seeds);
+            let missing = self.joint_seed_demand.saturating_sub(used.seeds + inbound_seeds);
             if used.total >= limit.saturating_sub(missing)
                 || pending.total >= dial_limit.saturating_sub(missing)
             {
@@ -166,6 +180,7 @@ impl NetworkThreadHandle {
         }) {
             let old = self.pending_connects.remove(i).expect("queued dial");
             self.connecting.remove(&old.connection_key());
+            self.shared_leases.terminal(old.connection_key());
             self.stats.borrowed_queue_recalls += 1;
             return true;
         }
@@ -182,6 +197,7 @@ impl NetworkThreadHandle {
         {
             return false;
         }
+        if self.shared_leases.protected_recall_pending(peer, now) { return false; }
         let victim = self
             .peers
             .iter()
@@ -191,6 +207,7 @@ impl NetworkThreadHandle {
                     && state.is_connected()
                     && address_group(key.ip).is_some()
                     && self.dial_class(key) == Class::Ordinary
+                    && self.shared_leases.protected_recall_allowed(key, now)
                     && now.saturating_duration_since(state.admitted_at) >= EVICTION_GRACE
             })
             .max_by_key(|(key, state)| (state.admitted_at, **key))
@@ -199,7 +216,9 @@ impl NetworkThreadHandle {
         self.close_at(victim, now);
         self.stats.evicted += 1;
         self.stats.borrowed_live_recalls += 1;
-        true
+        self.capture_shared_closing();
+        self.shared_leases.record_protected_recall(victim, peer, now);
+        false
     }
 }
 

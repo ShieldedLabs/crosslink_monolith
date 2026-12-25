@@ -507,3 +507,17 @@ fn controller_restart_restores_penalty_but_no_session_or_recovery_credit() {
     );
     restored.shutdown(&mut manager);
 }
+
+#[test]
+fn timeout_diagnostic_never_crosses_the_observed_handshake() {
+    let mut peer = Peer::default();
+    peer.requested_timeouts = 100;
+    assert_eq!(current_requested_timeouts(&peer, [2; 64]), 0);
+    peer.requested_timeout_session = Some([1; 64]);
+    assert_eq!(current_requested_timeouts(&peer, [2; 64]), 0);
+    assert_eq!(current_requested_timeouts(&peer, [1; 64]), 100);
+    peer.requested_timeout_session = Some([2; 64]);
+    peer.requested_timeouts = 1;
+    assert_eq!(current_requested_timeouts(&peer, [1; 64]), 0);
+    assert_eq!(current_requested_timeouts(&peer, [2; 64]), 1);
+}

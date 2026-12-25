@@ -437,6 +437,8 @@ pub struct RuntimeConfig {
     /// checks) per tick. Sources and control/body classes get round-robin turns.
     pub max_receive_per_tick: usize,
     /// Reorder visible current-session heads after bounded receive refusals.
+    /// Requires positive control/bulk count and byte shares globally and per
+    /// peer. Recurring priority applies to heads fitting their own class shares.
     /// Disabled by default; this establishes no upstream delivery deadline.
     pub fair_receive_admission: bool,
     /// The most finalizer addresses the published address map holds. Zero publishes none.
@@ -1379,6 +1381,18 @@ impl Network {
     fn new(config: &RuntimeConfig) -> io::Result<Self> {
         let handle = config.transport.attach(Consumer::Bft);
         let transport = handle.limits();
+        if config.fair_receive_admission {
+            receive_admission::validate_limits(
+                ReceiveUsage {
+                    messages: transport.consumer_inbox_messages,
+                    bytes: transport.consumer_inbox_bytes,
+                },
+                ReceiveUsage {
+                    messages: transport.consumer_inbox_peer_messages,
+                    bytes: transport.consumer_inbox_peer_bytes,
+                },
+            )?;
+        }
         let mut max_frame = config.limits().max_frame_bytes().map_err(core_error)?
             .max(config.limits().max_outlined_bytes().map_err(core_error)?);
         if let PayloadMode::Merkle { leaf_bytes } = config.payload_mode {
@@ -1614,8 +1628,8 @@ impl Network {
             if config.fair_receive_admission {
                 let peer = &self.peers[index];
                 if peer.address.key.len() == 32 && peer.pending[class].usage.messages == 0
-                    && !bytes.is_empty() && bytes.len() <= self.rx_limit.bytes
-                    && bytes.len() <= self.rx_peer_limit.bytes {
+                    && receive_admission::eligible(self.rx_limit, self.rx_peer_limit, class, bytes.len())
+                {
                     self.rx_admission.refused(peer.generation, class);
                 }
             }
@@ -1751,7 +1765,7 @@ impl Network {
         // time, under the same per-tick budget (including cached completions).
         if config.fair_receive_admission {
             self.pull.received_unreliable_messages = self.rx_admission.reorder(
-                &self.peers, std::mem::take(&mut self.pull.received_unreliable_messages));
+                &self.peers, std::mem::take(&mut self.pull.received_unreliable_messages), self.rx_limit, self.rx_peer_limit);
         }
         // Index the bounded current session table once, rather than scanning it
         // for every packet in a saturated pull.

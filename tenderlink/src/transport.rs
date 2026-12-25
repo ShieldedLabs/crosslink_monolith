@@ -73,6 +73,8 @@ mod wan_tests;
 mod refused_projection;
 pub mod capacity_plan;
 mod joint_dials;
+mod shared_leases;
+pub use shared_leases::{DialAvailabilitySnapshot, SharedRequestToken};
 pub use joint_dials::RecoverySession;
 mod seed_recovery;
 mod seed_rotation;
@@ -505,6 +507,7 @@ pub struct NetworkThreadHandle {
     configured: seed_rotation::ConfiguredPeers,
     recovery: seed_recovery::Recovery,
     joint_policy: Option<capacity_plan::CapacityPolicy>,
+    shared_leases: shared_leases::SharedLeases,
     admission_policy: Option<admission_plan::Policy>,
     pub(super) trial: Option<(ConnectionKey, Instant)>,
     joint_seed_demand: usize,
@@ -604,6 +607,8 @@ struct ConsumerState {
     inbox_bytes: usize,
     admission: Option<live_admission::FairInbox>,
     ingress_claims: Option<live_admission::IngressClaims>,
+    shared_intents: HashMap<ConnectionKey, shared_leases::Intent>,
+    shared_serial: u64,
     /// Each peer's (messages, bytes) in `inbox`; emptied with it.
     inbox_by_peer: HashMap<ConnectionKey, (usize, usize)>,
 }
@@ -787,6 +792,10 @@ impl SharedTransport {
         policy: Option<capacity_plan::CapacityPolicy>,
     ) -> Result<(), capacity_plan::CapacityError> {
         let mut hub = lock(&self.0);
+        if hub.handle.shared_leases.policy.is_some() {
+            if policy == hub.handle.joint_policy { return Ok(()); }
+            return Err(capacity_plan::CapacityError::SharedLeaseBusy);
+        }
         if let Some(policy) = policy {
             hub.handle.joint_plan(policy)?;
         }
@@ -1003,6 +1012,7 @@ impl Hub {
             };
             trace.requested(caller, &initiate_connections);
         }
+        initiate_connections = self.retain_shared_intents(me, initiate_connections);
         let asked = initiate_connections.len();
         let redial = &self.redial;
         initiate_connections.retain(|a| redial.get(&a.connection_key()).is_none_or(|r| now >= r.retry_at));
@@ -1028,6 +1038,7 @@ impl Hub {
             inner, &self.consumers[me as usize].offered, clock(),
         );
         self.route(received);
+        self.consume_shared_intents();
 
         let mine = &mut self.consumers[me as usize];
         mine.offered = current_connections.iter().map(|(a, hash)| (a.connection_key(), *hash)).collect();
@@ -1232,6 +1243,7 @@ impl NetworkThreadHandle {
             configured: Default::default(),
             recovery: Default::default(),
             joint_policy: None,
+            shared_leases: Default::default(),
             admission_policy: None,
             trial: None,
             joint_seed_demand: 0,
@@ -1376,8 +1388,14 @@ impl NetworkThreadHandle {
 
         self.drain_events(&mut received, now);
         self.close_unwanted(&push.wanted_connections, now);
-        self.connecting
-            .retain(|_, started| now.duration_since(*started) < self.limits.connect_timeout);
+        let lease_mode = self.confirmed_capacity();
+        let queued: HashSet<_> = self.pending_connects.iter().map(STPAddress::connection_key).collect();
+        let expired_unsent: Vec<_> = self.connecting.iter()
+            .filter(|(key, started)| queued.contains(key) && now.saturating_duration_since(**started) >= self.limits.connect_timeout)
+            .map(|(key, _)| *key).collect();
+        for key in expired_unsent { self.shared_leases.terminal(key); }
+        self.connecting.retain(|key, started| now.duration_since(*started) < self.limits.connect_timeout
+            || (lease_mode && !queued.contains(key)));
         // Invariant: every queued connect is a live attempt and keys are unique, so the queue
         // never exceeds max_pending_connects even when attempts time out and are re-requested
         // while the control ring stays full.
@@ -1391,7 +1409,8 @@ impl NetworkThreadHandle {
         let connecting = &self.connecting;
         self.pending_connects
             .retain(|a| connecting.contains_key(&a.connection_key()));
-        for address in self.configured.order(push.initiate_connections) {
+        let requests = self.configured.order(push.initiate_connections);
+        for address in self.prepare_shared_requests(requests, now) {
             self.initiate(address, now);
         }
         self.flush_controls();
@@ -1443,6 +1462,16 @@ impl NetworkThreadHandle {
     ) {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
+        if self.confirmed_capacity() {
+            match &event {
+                Event::Disconnected { peer, reason: DisconnectReason::Local } if !self.shared_leases.is_retiring(peer) => return,
+                Event::Disconnected { peer, reason } if !matches!(reason, DisconnectReason::NetworkChanged | DisconnectReason::Replaced) => self.shared_leases.terminal(*peer),
+                Event::ConnectFailed { address, .. } if self.connecting.contains_key(&address.connection_key())
+                    || self.peers.get(&address.connection_key()).is_some_and(|p| p.reconnecting)
+                    || self.shared_leases.is_retiring(&address.connection_key()) => self.shared_leases.terminal(address.connection_key()),
+                _ => {}
+            }
+        }
         if let Some((key, _)) = self.trial {
             let retired = match &event {
                 Event::Disconnected { peer, .. } => *peer == key,
@@ -1462,7 +1491,8 @@ impl NetworkThreadHandle {
             Event::Connected { peer, address, handshake_hash, .. } => {
                 // A peer we did not dial opened it. Retained reconnects keep their original
                 // admission and inbound slot, even though STP now initiates the handshake.
-                let inbound = self.connecting.remove(&peer).is_none();
+                let lease_retiring = self.shared_leases.is_retiring(&peer);
+                let inbound = self.connecting.remove(&peer).is_none() && !lease_retiring;
                 self.pending_connects.retain(|a| a.connection_key() != peer);
                 if !self.peers.contains_key(&peer) && !self.make_room(peer, inbound, now) {
                     self.stats.inbound_refused += u64::from(inbound);
@@ -1499,6 +1529,7 @@ impl NetworkThreadHandle {
                     state.outboxes.iter_mut().for_each(Outbox::clear);
                     state.reconnecting = false;
                 }
+                state.closing |= lease_retiring;
                 if state.is_connected() && self.configured.contains(&peer) {
                     if self.joint_policy.is_none() {
                         self.recovery.connected();
@@ -1593,8 +1624,16 @@ impl NetworkThreadHandle {
     /// peers, and finalizers up to their share, the current roster before the next and the
     /// longest connected first.
     fn protected(&self, inbound: bool) -> HashSet<ConnectionKey> {
+        self.ranked_finalizers(inbound, false).into_iter()
+            .chain(self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing)
+                .map(|(key, _)| *key).filter(|key| self.configured.contains(key))).collect()
+    }
+
+    // Same finalizer ranking for lease recall; include held, unsent closing
+    // owners so a role change cannot exclude the victim from its own recheck.
+    fn ranked_finalizers(&self, inbound: bool, include_closing: bool) -> HashSet<ConnectionKey> {
         let slots = if inbound { self.limits.max_inbound_connections } else { self.limits.max_outbound_connections };
-        let live = || self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing);
+        let live = || self.peers.iter().filter(|(_, s)| s.inbound == inbound && (include_closing || !s.closing));
         let mut finalizers: Vec<_> = live()
             .filter(|(_, s)| s.tier > PeerTier::Other)
             .map(|(key, s)| (std::cmp::Reverse(s.tier), s.admitted_at, *key))
@@ -1604,7 +1643,6 @@ impl NetworkThreadHandle {
         finalizers
             .into_iter()
             .map(|(_, _, key)| key)
-            .chain(live().map(|(key, _)| *key).filter(|key| self.configured.contains(key)))
             .collect()
     }
 
@@ -1724,7 +1762,7 @@ impl NetworkThreadHandle {
         // Coalesce locally while STP owns an automatic reconnect. Queuing a duplicate
         // Connect could cross its timeout event and accidentally start an unrequested retry.
         // Connected and closing peers likewise need no new command.
-        if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) {
+        if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) || self.shared_leases.is_retiring(&peer) {
             return;
         }
         if let Some(policy) = self.joint_policy {
@@ -1747,7 +1785,7 @@ impl NetworkThreadHandle {
             let (held, allowed) = if to_finalizer {
                 (live().filter(|(_, s)| s.tier > PeerTier::Other).count(), finalizer_share(slots))
             } else {
-                (live().count(), slots.saturating_sub(holdback))
+                (live().count() + self.shared_leases.release_counts().len(), slots.saturating_sub(holdback))
             };
             let pending = self.connecting.keys().filter(|key| self.finalizer_addresses.contains_key(key) == to_finalizer);
             if held.saturating_add(pending.count()) >= allowed {
@@ -1771,6 +1809,8 @@ impl NetworkThreadHandle {
                 return;
             }
         }
+        let shared_excess = self.shared_leases.policy.is_some() && self.joint_policy
+            .and_then(|p| self.joint_plan(p).ok()).is_some_and(|plan| self.shared_leases.excess(self, plan, peer));
         self.connecting.insert(peer, now);
         // One turn per reservation, even if the control ring is full.
         // Coalesced or refused requests above never move the cursor.
@@ -1778,6 +1818,7 @@ impl NetworkThreadHandle {
         if self.configured.contains(&peer) {
             self.recovery.granted();
         }
+        if self.shared_leases.policy.is_some() { self.shared_leases.admitted(&address, shared_excess); }
         self.pending_connects.push_back(address);
         if let Some(trace) = &self.seed_trace {
             trace.queued(self.pending_connects.back().unwrap());
@@ -1785,6 +1826,7 @@ impl NetworkThreadHandle {
     }
 
     fn flush_controls(&mut self) {
+        self.capture_shared_closing();
         // Disconnects first, so a teardown always precedes a later connect to the same key.
         let closing: Vec<ConnectionKey> = self
             .peers
@@ -1793,6 +1835,11 @@ impl NetworkThreadHandle {
             .map(|(k, _)| *k)
             .collect();
         for peer in closing {
+            // Native Disconnect of an unfinished reconnect can be silent. Leave
+            // accepted work alone until Connected/ConnectFailed establishes its
+            // terminal boundary, then issue a close for an established session.
+            if self.confirmed_capacity() && self.peers.get(&peer).is_some_and(|p| p.reconnecting) { continue; }
+            if self.shared_leases.control_was_sent(&peer) { continue; }
             // Cancel local request state too. STP cancellation before Connected is silent,
             // so no failure event will clear it for us.
             self.connecting.remove(&peer);
@@ -1800,6 +1847,7 @@ impl NetworkThreadHandle {
             if !self.endpoint.try_disconnect(peer) {
                 return; // ring full: the flags stay set, retried next service
             }
+            self.shared_leases.control_sent(peer);
             self.peers.remove(&peer);
         }
         while let Some(address) = self.pending_connects.front() {

@@ -32,6 +32,8 @@ impl Default for Recovery {
 }
 
 impl Recovery {
+    pub(super) fn enabled(&self) -> bool { self.floor.is_some() }
+
     pub(super) fn configure(&mut self, floor: Option<NonZeroUsize>) {
         self.floor = floor;
         self.connected();
@@ -90,7 +92,7 @@ impl NetworkThreadHandle {
         };
         let live = || self.peers.iter().filter(|(_, s)| !s.inbound && !s.closing);
         let pending = self.connecting.keys().filter(|k| ordinary(k)).count();
-        let used = live().count() + pending;
+        let used = live().count() + pending + self.shared_leases.release_counts().len();
         let requests = self.connecting.len();
         // No release needed, or one release could not suffice.
         if (requests < cap && used < slots) || requests > cap || used > slots {
@@ -107,6 +109,7 @@ impl NetworkThreadHandle {
             }) {
                 let old = self.pending_connects.remove(i).expect("queued dial");
                 self.connecting.remove(&old.connection_key());
+            self.shared_leases.terminal(old.connection_key());
                 self.stats.seed_queue_recalls += 1;
                 return 0;
             }

@@ -1,4 +1,4 @@
-"""Review-only shared-seed leases: bounded TLC cases, not production adoption."""
+"""Abstract shared-seed leases and bounded checks of copied production sources."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -53,7 +53,11 @@ def runtime():
     root = HERE.parents[2]
     crate = root / "tenderlink"
     sources = [crate / "src/transport.rs", crate / "src/transport/joint_dials.rs",
-               crate / "src/transport/seed_rotation.rs"]
+               crate / "src/transport/seed_rotation.rs",
+               crate / "src/transport/capacity_plan.rs",
+               crate / "src/transport/shared_leases.rs",
+               crate / "src/transport/seed_recovery.rs",
+               HERE / "seed_shared_runtime.rs"]
     before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     with TemporaryDirectory(prefix="seed-shared-production-") as tmp:
         temp_root = Path(tmp)
@@ -75,14 +79,22 @@ def runtime():
         result = subprocess.run(["cargo", "test", "--offline", "--locked", "--lib",
             "seed_shared_runtime_review", "--", "--test-threads=1"], cwd=mirror, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
-        if result.returncode or "test result: ok. 1 passed; 0 failed" not in result.stdout:
+        expected = (
+            "established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever",
+            "configured_seed_finalizer_hint_uses_reserved_seed_place_after_confirmed_release",
+        )
+        if (result.returncode
+            or "test result: ok. 2 passed; 0 failed; 0 ignored" not in result.stdout
+            or any(f"seed_shared_runtime_review::{name} ... ok" not in result.stdout
+                   for name in expected)):
             raise SystemExit(result.stdout)
     after = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     if before != after:
         raise ValueError("production sources changed during counterexample capture")
     for path, digest in before.items():
         print(f"actual source {path.relative_to(root)} sha256 {digest}")
-    print("actual Hub/joint_grant:121 refused requests over7200 synthetic seconds; released-place control starts the same key")
+    print("actual Hub/joint_grant:121 legacy refusals over7200 synthetic seconds; released-place control starts the same key")
+    print("actual dual-role seed:hinted and ordinary classifications wait for confirmed release then use one reserved place")
 
 
 def main():

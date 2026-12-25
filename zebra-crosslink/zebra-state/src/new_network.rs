@@ -1645,6 +1645,7 @@ pub struct Peer {
     latest_committed_request: Option<std::time::Instant>,
     recovery_commit: Option<([u8; 64], std::time::Instant)>,
     requested_timeouts: u64,
+    requested_timeout_session: Option<[u8; 64]>,
     their_tree: NearTipBranches,
     their_queue: HashSet<Hash>,
 
@@ -2508,6 +2509,7 @@ pub fn sync(
     if let Some(policy) = &config.network_public_peer_policy {
         config.validate_public_peer_policy().expect("invalid public peer settings");
         shared_transport.set_joint_dial_policy(Some(policy.shares())).expect("validated joint capacity");
+        shared_transport.set_shared_lease_policy(policy.shared_lease_policy()).expect("validated shared lease policy");
         shared_transport.set_authenticated_admission(Some(policy.admission(&network_thread_handle.limits())))
             .expect("validated inbox capacity");
     }
@@ -2718,13 +2720,21 @@ pub fn sync(
 
         if clock() >= next_peer_connect {
             let first_discovery = initiate_connections.len();
-            peer_manager.select_peers(
-                clock(),
-                &current_connections,
-                &mut peer_rng,
-                &mut initiate_connections,
-                &mut packets_to_send,
-            );
+            if public_policy.is_some() {
+                // Only known local duplicate/backoff state is excluded. Global
+                // capacity pressure must still submit a fair waiting dial intent.
+                let available = shared_transport.dial_availability(std::time::Instant::now());
+                peer_manager.select_peers_with_availability(
+                    clock(), &current_connections, &mut peer_rng,
+                    &mut initiate_connections, &mut packets_to_send,
+                    |address| !available.known_dial_unavailable(address),
+                );
+            } else {
+                peer_manager.select_peers(
+                    clock(), &current_connections, &mut peer_rng,
+                    &mut initiate_connections, &mut packets_to_send,
+                );
+            }
             let interval = if let Some(controller) = &mut public_policy {
                 controller.selected(&shared_transport, &initiate_connections[first_discovery..]);
                 controller.interval()
@@ -3103,12 +3113,22 @@ pub fn sync(
                         } else if block_download_expired(&mut peer.block_downloads.slots[dl_i], clock(), block_response_deadline) {
                             if TRACE { tracing::info!("Cancelling download request for block @ {}, {} - timed out", height, hash_or_0); }
                             let expired = peer.block_downloads.remove(dl_i);
-                            if public_policy.is_some() && expired.observation.is_some() {
-                                peer.requested_timeouts = peer.requested_timeouts.saturating_add(1);
-                                if let Some((address, _)) = current_connections.iter().find(|(a, _)| a.connection_key() == *key) {
-                                    // Availability only. Never increment an identity penalty.
-                                    peer_manager.interrupt_record_good_behavior(address);
+                            let observed = current_connections.iter().find(|(a, _)| a.connection_key() == *key);
+                            let current = observed.map(|(_, handshake)| *handshake);
+                            let unproven_checkpoint = !checkpoint_committed_locally && !peer.has_checkpoint_block
+                                && checkpoint.is_some_and(|cp| cp.hash == hash_or_0);
+                            let still_needed = unproven_checkpoint || hash_or_0 == block::Hash([0; 32])
+                                || read_state.known_block(hash_or_0).is_none();
+                            if public_policy.is_some() && expired.observation.is_some_and(|request| request.local_timeout(current, still_needed)) {
+                                let (address, handshake) = observed.expect("matching observed request session");
+                                if peer.requested_timeout_session != Some(*handshake) {
+                                    peer.requested_timeouts = 0;
                                 }
+                                peer.requested_timeout_session = Some(*handshake);
+                                peer.requested_timeouts = peer.requested_timeouts.saturating_add(1);
+                                // Local-expiry availability diagnostic only: no actual-send,
+                                // isolation-warning, persistent-penalty or remote-fault credit.
+                                peer_manager.interrupt_record_good_behavior(address);
                             }
 
                         } else if hash_or_0 != block::Hash([0; 32]) {

@@ -135,12 +135,19 @@ inspect = ["WAN fixture#wan_transport_client", "WAN fixture#fresh",
 id = "NET-S001-C14"
 kind = "manual"
 claim = """
-The current full-capacity Rust fixed point permits excess-seed exclusion. Review the
-opt-in bounded shared-place policy under explicit release, scheduling and useful-service
-window premises. The finite positive cases and five temporal controls establish model
-results only. Numeric limits and Rust correspondence remain separate implementation work."""
+With shared leases disabled, the full-capacity Rust fixed point permits excess-seed
+exclusion. Explicit opt-in shared leases add retained demand, class alternation and
+confirmed release. A same-build public WAN comparison reached all seven seeds and
+verified useful fixture replies in three sessions, preserving 3,236 floor samples.
+The five-second rolling freshness window and all lease numbers are test inputs.
+The abstract model has pre-admitted stable identities, atomic completed release
+opportunities and one aggregate ordinary identity. Its L-only bound differs from Rust
+first-connection service extensions. Positive finite cases and five temporal controls
+are bounded model results, not a refinement or wall-clock proof. Native release,
+control service, scheduler opportunities and useful completion remain premises."""
 inspect = ["Shared lease policy", "Shared lease checks#models", "Shared lease checks#runtime",
-           "Shared lease runtime#established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever"]
+           "Shared lease runtime#established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever",
+           "Shared lease implementation"]
 
 [property.correspondence.policy]
 title = "Reference retry model"
@@ -203,6 +210,7 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 "Shared lease policy" = "formal/consensus/admission/SeedSharedLease.tla"
 "Shared lease checks" = "formal/consensus/admission/check_seed_shared_lease.py"
 "Shared lease runtime" = "formal/consensus/admission/seed_shared_runtime.rs"
+"Shared lease implementation" = "tenderlink/src/transport/shared_leases.rs"
 "WAN fixture" = "tenderlink/src/transport/wan_tests.rs"
 "WAN blackhole" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/wan_blackhole.py"
 "Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
@@ -4205,6 +4213,10 @@ id = "P-076"
 category = "Resources"
 title = "Bounded networking resources"
 origin = "Codex proposal"
+limitation = """
+Evidence classification. Constructed Rust snapshots, bounded traces and model checks cover
+selected count, byte, queue and class budgets. Opaque transport memory and release timing
+remain external. No general bound covers every implementation allocation or workload."""
 requirement = """
 Peer counts, address records, dialing state and queued or buffered bytes stay within
 declared per-peer and global limits under churn and slow consumers."""
@@ -4527,7 +4539,13 @@ The experimental inbox remembers refused identities and rotates claims on releas
 capacity. In the four-peer one-slot projection a continuously visible fitting offer
 wins within five intervals. A one-interval visibility gap can break this bound.
 General bounded fairness under churn, cache completions, intermittent eligibility,
-admission pressure and end-to-end latency remains open."""
+admission pressure and end-to-end latency remains open.
+Evidence classification. The FIFO and busy-receive bounds are general conditional Lean
+proofs. Runtime admission and scheduler checks are bounded Rust evidence. The opt-in
+mixed-class path rejects zero count or byte shares and prioritizes only current fitting
+heads. Continued visible fitting offers and stable sessions remain premises. Upstream
+ring omission, nonfitting work and replacement before admission have negative controls;
+they supply no unconditional delivery guarantee."""
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [candidate.artifacts]
@@ -4610,7 +4628,11 @@ visible fitting opportunities if every miss removes a predecessor and none join 
 The two- and three-peer comparisons do not establish live ring visibility.
 Lean bounds successful busy receive calls until a retained FIFO pop under
 stable peer rotation and one deferred entry at most per pop. Admission,
-continued service and verified completion remain separate premises."""
+continued service and verified completion remain separate premises.
+Evidence classification. Conditional Lean bounds cover retained work and fitting visible
+opportunities. Rust overload tests supply bounded evidence. Current receive owners are
+lexical; a deliberately pinned test permit is an opportunity-removal control, not evidence
+of a production leak. Actual transport-ring visibility and remote completion remain external."""
 source = "tenderlink/src/engine/gossip/receiver.rs"
 review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
@@ -4698,7 +4720,17 @@ evidence. Selection attribution uses addresses and time, without a dial nonce.
 Distinct groups, sources and transport keys do not establish independent operators.
 Realistic network validation and general service guarantees remain open.
 The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend
-proposing or voting are bookmarked."""
+proposing or voting are bookmarked.
+Evidence classification. Recovery and RecoveryRisk provide general conditional composition
+and risk arguments. Discovery, records, capacity and recovery correspondence are bounded
+Rust/model evidence. Honest reachability, independent useful sources and matching stage
+windows remain external. Selection within a bucket and admission before service cannot be
+inferred from table rotation. Configured seeds are explicitly exempt from persistent
+misconduct penalties; invalid data is still rejected and independently verified.
+The public WAN counterexample excludes the useful excess seed for a full observation;
+bounded shared rotation is an approved opt-in implementation with explicit parameters.
+Historical repair continuity and actual-send-dependent isolation warning evidence remain
+unresolved. No STP changes or new acknowledgements are authorized for this warning."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]
@@ -4838,12 +4870,18 @@ aliases = ["P-103"]
 category = "Networking"
 title = "Eventual seed recovery"
 origin = "Seed model"
+limitation = """
+The retry deadline only bounds attempts. The separate lifecycle experiment assumes fair retry and eventual transport success. Authentication and useful delivery need further premises.
+Evidence classification. General conditional stage composition requires the same identity,
+session, attempt, clock and overlapping windows throughout. Rust reconnection and receiver
+captures are bounded observations. Eventual honest reachability and actual release and
+service remain external. Shared-slot availability is not a node theorem; the original
+excess-seed fixed point has a constructed Rust and formal counterexample."""
 requirement = """
 An eligible seed that remains reachable eventually has an authenticated live session, given
 fair dialing, timely transport and eventual successful authentication."""
 source = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
 prerequisites = ["NET-S001", "P-106"]
-limitation = "The retry deadline only bounds attempts. The separate lifecycle experiment assumes fair retry and eventual transport success. Authentication and useful delivery need further premises."
 
 [candidate.artifacts]
 "One loss and retry" = "formal/consensus/admission/SeedLifecycle.tla"
@@ -4854,6 +4892,11 @@ aliases = ["P-104"]
 category = "Networking"
 title = "Session isolation"
 origin = "Existing code"
+limitation = """
+Evidence classification. Stale-session, request-token, late-reply, handshake replacement and
+full-key fixture controls provide bounded Rust evidence. Caller-supplied authentication and
+STP session semantics remain external contracts. No general refinement proof covers all
+concurrent lifecycle interleavings or converts a local enqueue into a socket-send receipt."""
 requirement = """
 All session-specific state belongs to one authenticated session. Stale messages, timers,
 completion events, identities and cleanup from an old session cannot affect its
