@@ -803,3 +803,84 @@ session, including local close, established recall waits ten seconds by
 default. The incumbent's existing grace still applies. Free grants and
 unsent withdrawals need no delay. Aggregate hub snapshots distinguish
 occupied places from visible sessions and queued from started commands.
+
+### Public internet transport experiments
+
+The ignored [WAN fixture](../../../tenderlink/src/transport/wan_tests.rs) runs actual
+STP endpoints on explicitly supplied public addresses. Set exact source IPs with
+`WAN_ALLOWED_IPS` on the server and pass its public `WAN_PEER` lines to the
+client through `WAN_PEER_FILE`. Use `WAN_MODE=fresh`, `strict` or `excess`.
+Authentication preflight has enough capacity for the manifest under the real group
+rule. The policy measurement uses 32 outbound places with the default class floors.
+A complete result requires every responsive endpoint, negative controls and the
+full measurement interval. A missing tail control fails preflight.
+
+A response echoes a one-use request nonce and carries a HELLO signed by a pinned
+fixture key for the exact current STP handshake. Credit expires after three seconds.
+This is an experimental observation threshold. Test roster keys supply finalizer
+classification. They do not establish a chain roster or useful verified consensus
+repair. Application-silent and heartbeat-only peers can complete handshakes without
+getting response credit. A pressure phase need not admit these extra unprotected
+peers. Its required negative controls were exercised during preflight.
+
+The [blackhole recorder](../../../zebra-crosslink/peer-networking/formal/seed_networking/traces/wan_blackhole.py)
+never replies. Its receiver-local start and end markers bound an independent wire
+capture. Count byte-distinct handshake-prefix datagrams against all prior bytes,
+including an old retransmission arriving late. These observations do not decode STP
+or prove a new dial command. The checker rejects missing markers, incomplete client
+samples and insufficient attempts. A strict case uses at most four seeds. Five
+seeds with four reserved places require explicit best effort and can miss 90 seconds.
+
+Distinct regions and address groups under one provider and test account establish
+configured diversity only. Keep raw captures, public test manifests and deployment
+access local. These tests supply no general internet timing bound or automatic
+permission to enable the experimental defaults.
+
+The initial three-region run authenticated all 51 endpoints, including 42
+responsive peers. Six application-silent and three heartbeat-only peers got no
+response credit. With four configured seeds, the 120-second policy interval
+retained its floors through 1,814 samples and observed the responsive seed after
+about 0.6 seconds. Competing packets numbered 14,214, with no inbox refusals.
+This measured connection contention without establishing saturated admission.
+
+With seven seeds, 1,853 samples kept the class floors but the responsive excess
+seed never received admission. Four established application-silent seeds retained
+the protected places. Existing unprotected requests cannot recall ordinary surplus
+at full occupancy. Ordered seed selection supplies no recurring shared opportunity,
+even when an earlier ordinary request refills freed capacity. The user approved bounded shared rotation for opt-in implementation.
+Numeric limits remain parameters. The measurements above precede that implementation.
+
+The five-blackhole receiver check maintained 11 ordinary and 16 test-finalizer
+connections with response freshness below ten seconds. Across 125 seconds and
+9,923 client samples, each receiver saw four distinct handshake-prefix datagrams.
+Identical repeats were excluded. The longest receiver-local observed gap was
+60.155 seconds. All observed first, recurring and tail intervals met 90 seconds.
+This is best effort under the conservative provisioning check. Faster observed
+transport release does not establish its worst-case timing assumptions.
+
+The strict four-blackhole comparison checked 125 seconds and 10,144 client samples.
+Each receiver saw five distinct handshake-prefix datagrams. The largest observed gap
+was 30.096 seconds. All 27 held fixture links remained present with response freshness
+below ten seconds. This finite observation supplies no worst-case transport release
+bound. Both captures and independent verdicts were retained locally, then all three
+owned cloud instances were deleted and their exact IDs returned HTTP 404.
+
+### Conditional shared-place recurrence
+
+[SeedSharedLease.tla](SeedSharedLease.tla) records the approved opt-in policy and
+its explicit timing and service premises. Four protected seed owners, eight
+ordinary owners, sixteen finalizer owners and the trial place retain protection
+in the disjoint default instance. Only the three shared places rotate. The model
+alternates ordinary and excess-seed preference and keeps a FIFO within each class.
+Its service completion bound D must fit inside lease L. Actual release and timely
+scheduler turns remain premises. There is no production wall-clock bound here.
+
+Run `python3 -B formal/consensus/admission/check_seed_shared_lease.py` from the
+repository root. Three positive finite cases check recurring grants and useful
+completion. Their reachable-state counts are 99, 300 and 429. Five temporal
+controls remove actual release, fair class selection, fair seed selection or a
+sufficient service window, or retain the current full-capacity policy. Each has
+a counterexample. The separate Rust fixture copied the actual Hub source, refused
+the same excess seed 121 times over 7,200 synthetic seconds, then granted it when
+a place was released. That constructed-state check complements the actual WAN
+observations. Its times are simulated. It supplies no additional network evidence.

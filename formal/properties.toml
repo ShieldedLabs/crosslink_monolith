@@ -119,6 +119,29 @@ invariant = "SelectionCoverage"
 claim = "At least one selection must appear before End. Individual calls can still be missing."
 inspect = ["Recorder#selection", "Replay tests#test_missing_selection_hook"]
 
+[[property.correspondence.node.claims]]
+id = "NET-S001-C13"
+kind = "manual"
+claim = """
+Check public WAN observations separately from command handoffs. Require current-session,
+full-key-pinned signed fixture replies and complete class-floor measurements. Independent
+receiver markers and all-prior byte comparison identify distinct handshake-prefix datagrams.
+Test roster membership and fixture response credit do not establish consensus repair,
+operator independence or a general internet timing bound."""
+inspect = ["WAN fixture#wan_transport_client", "WAN fixture#fresh",
+           "WAN blackhole#check_data", "Loopback#wan_blackhole_seed_retries_with_live_default_class_floors"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C14"
+kind = "manual"
+claim = """
+The current full-capacity Rust fixed point permits excess-seed exclusion. Review the
+opt-in bounded shared-place policy under explicit release, scheduling and useful-service
+window premises. The finite positive cases and five temporal controls establish model
+results only. Numeric limits and Rust correspondence remain separate implementation work."""
+inspect = ["Shared lease policy", "Shared lease checks#models", "Shared lease checks#runtime",
+           "Shared lease runtime#established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever"]
+
 [property.correspondence.policy]
 title = "Reference retry model"
 origin = "Seed model"
@@ -177,6 +200,11 @@ distinguishes retransmissions and how scheduling delay affects receipt times."""
 inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 
 [property.artifacts]
+"Shared lease policy" = "formal/consensus/admission/SeedSharedLease.tla"
+"Shared lease checks" = "formal/consensus/admission/check_seed_shared_lease.py"
+"Shared lease runtime" = "formal/consensus/admission/seed_shared_runtime.rs"
+"WAN fixture" = "tenderlink/src/transport/wan_tests.rs"
+"WAN blackhole" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/wan_blackhole.py"
 "Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
 "Reference model" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
 "Policy config" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.cfg"
