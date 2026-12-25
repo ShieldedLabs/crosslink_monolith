@@ -217,11 +217,18 @@ class Common(unittest.TestCase):
             return ("EXPECT_BFT_RESTORES",
                     f"BFT restores: expected 1, held any; the node has restored 1 time(s), held {held}")
 
+        def staking(prefix):
+            receipt = dict(snapshot=prefix[-1], prefix=prefix, finalized_db_tip=[1, H], stakes=[[A, 9]], bonds=[
+                dict(key=X, txid=Y, target=A, amount=7, status=0, location=[1, 1]),
+            ])
+            return "EXPECT_STAKING_REPLAY_MATCHES", "best-tip staking reads " + json.dumps(receipt)
+
+        retained_path, recovered_path = [G, H, A, B], [G, H, A, B, X]
         before = [*[pow_ok] * len(edges), *[pos_ok] * len(imported), tip(4, restored)]
         after = [
-            tip(3, B), restores("true"),
+            tip(3, B), restores("true"), staking(retained_path),
             ("LOAD_POW", f"LOAD_POW via STP peer 0 (answered by-hash request for {X}): accepted: PoW ingest ok"),
-            pow_ok, pow_ok, tip(4, restored), restores("false"),
+            staking(recovered_path), pow_ok, pow_ok, tip(4, restored), restores("false"),
             ("EXPECT_BFT_DROPPED", "EXPECT_BFT_DROPPED: BFT dropped in memory: false; database record: None"),
             ("EXPECT_NODE_ALIVE", f"node alive: re-submitting tip {last} at height 24 answered Known"),
         ]
@@ -254,12 +261,14 @@ class Common(unittest.TestCase):
             row("Commit", args=[child, parent])
         for snapshot in (H, A, B, X):
             row("Decision", snapshot=snapshot)
-        row("Boot", snapshot=B, pending=pending, suspended=True)
+        h21 = len(rows)
+        inventory = dict(held=True, aggregate=True, required=["1:1"], bonds=["1:1"])
+        row("Boot", snapshot=B, pending=pending, suspended=True, best=retained_path, **inventory)
         need = len(rows)
         row("Need", args=[X], queued=True, snapshot=B, pending=pending, suspended=True)
         row("Commit", args=[X, B], snapshot=B, pending=pending, suspended=True)
         replay = len(rows)
-        row("Replay", args=[pending], snapshot=X)
+        row("Replay", args=[pending], snapshot=X, best=recovered_path, **inventory)
         for _, child, parent in edges[-2:]:
             row("Commit", args=[child, parent], snapshot=X, best=[child])
         audit_restore(rows, log, timing)
@@ -274,6 +283,22 @@ class Common(unittest.TestCase):
         for index, args in ((need, [Y]), (replay, [B])):
             with self.assertRaises(ValueError):
                 audit_restore(rows[:index] + [dict(rows[index], args=args)] + rows[index + 1:], log, timing)
+        observations = [i for i, r in enumerate(records) if r.get("kind") == "EXPECT_STAKING_REPLAY_MATCHES"]
+        first_read, second_read = (records[i]["message"] for i in observations)
+        for fault in (dict(snapshot=B), dict(prefix=[G, H, B, X]), dict(finalized_db_tip=[4, X]),
+                      dict(finalized_db_tip=[1, B]), dict(stakes=[]), dict(bonds=[]),
+                      dict(stakes=[[A, 6]])):
+            receipt = json.loads(second_read.removeprefix("best-tip staking reads "))
+            changed = "best-tip staking reads " + json.dumps(dict(receipt, **fault))
+            with self.assertRaises(ValueError):
+                audit_restore(rows, log, timing.replace(json.dumps(second_read), json.dumps(changed)))
+        for broken in (timing.replace(json.dumps(second_read), json.dumps(first_read)),
+                       timing.replace('"kind": "EXPECT_STAKING_REPLAY_MATCHES"', '"kind": "SET_PARAMS"', 1)):
+            with self.assertRaises(ValueError):
+                audit_restore(rows, log, broken)
+        for index in h21, replay:
+            with self.assertRaises(ValueError):
+                audit_restore(rows[:index] + [dict(rows[index], bonds=[])] + rows[index + 1:], log, timing)
 
     def test_prefix_audit_requires_independent_off_best_common_marker(self):
         identity = dict(run="run", test=PREFIX_TEST, failed=False)

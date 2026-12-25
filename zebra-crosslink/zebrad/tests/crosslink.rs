@@ -7037,9 +7037,16 @@ fn restart_losing_a_decided_snapshot_scene(test_name: &'static str, lose_snapsho
         tf.push_instr_expect_pos_chain_tip(4, restored, 0);
     }
     tf.push_instr_expect_bft_restores(1, None, 0);
+    if lose_snapshot {
+        let retained = scene.pow.iter()
+            .find(|block| block.coinbase_height() == Some(BlockHeight(SNAPSHOT_OF_3 - 1)))
+            .expect("the retained snapshot is in the fixture");
+        tf.push_instr_expect_best_tip_staking(retained.hash());
+    }
     for block in scene.pow.iter().filter(|block| block.coinbase_height().is_some_and(|height| height.0 >= SNAPSHOT_OF_3)) {
         if lose_snapshot && block.coinbase_height().is_some_and(|height| height.0 == SNAPSHOT_OF_3) {
             tf.push_instr_recv_pow(block, 0, 0);
+            tf.push_instr_expect_best_tip_staking(block.hash());
         } else {
             tf.push_instr_load_pow(block, 0);
         }

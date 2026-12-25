@@ -290,7 +290,7 @@ def harness_effects(timing, log, scene):
         detailed.update(("EXPECT_POW_BLOCK_FINALITY", "EXPECT_STAKING_REPLAY_MATCHES"))
     elif scene == "restore":
         observations, restarts = restore_observations(timing, log)
-        detailed.update(("EXPECT_BFT_RESTORES", "EXPECT_NODE_ALIVE"))
+        detailed.update(("EXPECT_BFT_RESTORES", "EXPECT_NODE_ALIVE", "EXPECT_STAKING_REPLAY_MATCHES"))
     else:
         raise ValueError("unknown BFT audit scene")
     effects = [
@@ -622,9 +622,9 @@ def audit_reorg(rows, log, timing, parents):
             raise ValueError("candidate differs from the independently reconstructed PoW ancestry")
 
 
-def observed_finalized_staking(entry):
-    """Read the accepted, hash-pinned bond inventory and nonempty stake aggregate."""
-    text = matched_read(entry, r"finalized staking inventory (\{.*\})", "finalized staking inventory")[1]
+def observed_staking_reads(entry, label, *, active_only=False):
+    """Read the accepted, hash-pinned bond records and nonempty stake aggregate."""
+    text = matched_read(entry, rf"{re.escape(label)} (\{{.*\}})", label)[1]
     witness = json.loads(text)
     bonds, stakes = witness.get("bonds"), witness.get("stakes")
     if not isinstance(bonds, list) or not bonds or not isinstance(stakes, list) or not stakes:
@@ -635,13 +635,13 @@ def observed_finalized_staking(entry):
                 or any(not isinstance(bond.get(field), str) or not re.fullmatch(HASH, bond[field])
                        for field in ("key", "txid", "target"))
                 or type(bond.get("amount")) is not int or bond["amount"] <= 0
-                or type(bond.get("status")) is not int or bond["status"] not in (0, 1)
+                or type(bond.get("status")) is not int or bond["status"] not in ((0,) if active_only else (0, 1))
                 or not isinstance(bond.get("location"), list) or len(bond["location"]) != 2
                 or any(type(i) is not int or i < 0 for i in bond["location"])):
-            raise ValueError("malformed bond in finalized inventory")
+            raise ValueError(f"malformed bond in {label}")
         location = tuple(bond["location"])
         if bond["key"] in keys or location in locations:
-            raise ValueError("duplicated bond in finalized inventory")
+            raise ValueError(f"duplicated bond in {label}")
         keys.add(bond["key"])
         locations.add(location)
         if bond["status"] == 0:
@@ -651,11 +651,21 @@ def observed_finalized_staking(entry):
         if (not isinstance(stake, list) or len(stake) != 2 or not isinstance(stake[0], str)
                 or not re.fullmatch(HASH, stake[0]) or type(stake[1]) is not int or stake[1] <= 0
                 or stake[0] in aggregate):
-            raise ValueError("malformed or duplicated stake in finalized aggregate")
+            raise ValueError(f"malformed or duplicated stake in {label}")
         aggregate[stake[0]] = stake[1]
     if any(aggregate.get(key, 0) < amount for key, amount in weights.items()):
-        raise ValueError("finalized aggregate omits active bond weight")
-    return witness.get("snapshot"), witness.get("prefix"), locations
+        raise ValueError(f"aggregate in {label} omits active bond weight")
+    return witness.get("snapshot"), witness.get("prefix"), locations, witness.get("finalized_db_tip")
+
+
+def admitted_path(tip, parents):
+    path = {}
+    while tip is not None:
+        if tip in path:
+            raise ValueError("cycle in the independently admitted PoW path")
+        path[tip] = None
+        tip = parents.get(tip)
+    return list(reversed(path))
 
 
 def audit_prefix(rows, log, timing, parents):
@@ -666,16 +676,7 @@ def audit_prefix(rows, log, timing, parents):
     # parent of the first header in its admitted TFC.
     snapshot = rows[final_decision]["snapshot"]
 
-    def path_to(tip):
-        path = {}
-        while tip is not None:
-            if tip in path:
-                raise ValueError("cycle in the independently admitted PoW path")
-            path[tip] = None
-            tip = parents.get(tip)
-        return list(reversed(path))
-
-    decided_path = path_to(snapshot)
+    decided_path = admitted_path(snapshot, parents)
     anchor = 0
     samples, eligibility, deferred, inventory = [], [], [], []
     for entry in instructions:
@@ -724,9 +725,9 @@ def audit_prefix(rows, log, timing, parents):
         if (samples[start + 1][0] != index + 1 or samples[start + 2][0] != index + 2
                 or samples[start + 2][3] != "4"
                 or rows[n]["best"][-1] != best or rows[n]["fin"] != fin
-                or (fin != "-" and (fin not in decided_path or fin not in path_to(best)))):
+                or (fin != "-" and (fin not in decided_path or fin not in admitted_path(best, parents)))):
             raise ValueError("trace, selected chain or fin differs from the independent prefix reads")
-    choices = [path_to(samples[i][3]) for i in (0, 3, 6, 9)]
+    choices = [admitted_path(samples[i][3], parents) for i in (0, 3, 6, 9)]
     fins = [samples[i][3] for i in (1, 4, 7, 10)]
     if ([snapshot in path for path in choices] != [False, False, True, True]
             or fins[0] != "-" or fins[1] in ("-", snapshot) or fins[2:] != [snapshot, snapshot]
@@ -746,7 +747,7 @@ def audit_prefix(rows, log, timing, parents):
             or stale["message"] != f"staking snapshot {fins[1]} is not the finalized DB tip {snapshot}"
             or current["should_fail"] is not False):
         raise ValueError("missing rejection of the stale finalized staking snapshot")
-    observed_snapshot, prefix, observed_bonds = observed_finalized_staking(current)
+    observed_snapshot, prefix, observed_bonds, _ = observed_staking_reads(current, "finalized staking inventory")
     if (observed_snapshot != snapshot or prefix != decided_path
             or any(height >= len(prefix) for height, _ in observed_bonds)
             or not rows[last]["held"] or not rows[last]["aggregate"]
@@ -781,7 +782,7 @@ def audit_restore(rows, log, timing):
     kept_id, kept_header = imported[-2]
     restored_id, restored_header = imported[-1]
     kept = parents[kept_header]
-    if parents[restored_header] != missing:
+    if parents[restored_header] != missing or front.get(21) != kept or front.get(22) != missing:
         raise ValueError("fetched block is not the stored decision's snapshot")
     pending = bytes.fromhex(restored_id)[::-1].hex()
     genesis = front.get(sum(map(int, params[0])))
@@ -855,6 +856,21 @@ def audit_restore(rows, log, timing):
             or matched_read(alive[0], rf"node alive: re-submitting tip ({HASH}) at height \d+ answered Known",
                             "live PoW tip")[1] != later[-1]["best"][-1]):
         raise ValueError("independent restore, release and live node status are missing")
+
+    staking = [r for r in instructions if r["kind"] == "EXPECT_STAKING_REPLAY_MATCHES"]
+    if (len(staking) != 2 or len(received) < 2 or any(r["should_fail"] for r in staking)
+            or not restores[0][0] < staking[0]["index"] < received[0]["index"]
+            or not received[0]["index"] < staking[1]["index"] < received[1]["index"]):
+        raise ValueError("missing or reordered best-tip staking reads at h21 and h22")
+    for entry, expected_snapshot, row in zip(staking, (kept, missing), (boot, replays[0])):
+        snapshot, prefix, locations, floor = observed_staking_reads(entry, "best-tip staking reads", active_only=True)
+        known_bonds = {f"{height}:{index}" for height, index in locations}
+        if (snapshot != expected_snapshot or prefix != admitted_path(snapshot, parents)
+                or prefix != row["best"] or not row["held"] or not row["aggregate"]
+                or not isinstance(floor, list) or len(floor) != 2
+                or type(floor[0]) is not int or not 0 <= floor[0] < len(prefix) - 1 or prefix[floor[0]] != floor[1]
+                or known_bonds != set(row["required"]) or not known_bonds.issubset(row["bonds"])):
+            raise ValueError("best-tip staking reads differ from the admitted snapshot or writer observation")
 
 
 def contract(text, log, scene, timing=None):

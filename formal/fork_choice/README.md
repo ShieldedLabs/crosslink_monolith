@@ -691,8 +691,11 @@ of the admitted prefix and rejects a query for the earlier finalized snapshot.
 The B3 restart audit reads the exact applied TFC before the crash, while its
 snapshot is missing, and after recovery. It matches the queued PoW hash to a
 synthetic peer's by-hash reply and the recovered TFC to the stored decision.
-The harness checks the hold, its release, and that restore ran once. All three
-recorder modes agree. This covers one crash schedule and synthetic peer delivery.
+The harness checks the hold, its release, and that restore ran once. At both best
+tips above the finalized database, it compares known active bonds and all positive
+voting powers with replay of the admitted prefixes. Extra nonfinalized bonds and
+historical hash lookups remain open. All three recorder modes agree in this crash
+schedule with synthetic peer delivery.
 
 ### B4 signing and transport
 

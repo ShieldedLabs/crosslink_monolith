@@ -659,8 +659,9 @@ impl TFInstr {
     /// chain's staking actions and rewards from genesis gives, with the node's own slashfork
     /// schedule and slash window. Catches state the node accumulated that the chain does not
     /// imply, such as a reward paid twice.
-    /// Optional data names the exact finalized snapshot to check using the
-    /// integration harness's full bond inventory read.
+    /// Optional data pins a snapshot hash. With `val[0] = 0`, check the complete
+    /// finalized inventory. With `val[0] = 1`, check the best tip's known
+    /// active bonds and positive voting powers through the state service.
     pub const EXPECT_STAKING_REPLAY_MATCHES: TFInstrKind = 27;
 
     // BFT rounds. The node's own BFT engine runs once BFT starts (a FromChain bootstrap in
@@ -853,11 +854,11 @@ impl TFInstr {
             Some(TestInstr::CheckPoS(block)) => str += &block.blake3_hash().to_string(),
             Some(TestInstr::SetTime(unix_time)) => str += &unix_time.to_string(),
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
-            Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => {
-                if let Some(snapshot) = snapshot {
-                    str += &snapshot.to_string();
-                }
-            }
+            Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => match snapshot {
+                Some(StakingSnapshot::Finalized(hash)) => str += &hash.to_string(),
+                Some(StakingSnapshot::BestTip(hash)) => str += &format!("best tip {hash}"),
+                None => {}
+            },
             Some(TestInstr::BftRecvPacket { packet, finalizer }) => {
                 str += &format!("{} bytes from finalizer {finalizer}", packet.len())
             }
@@ -1408,6 +1409,10 @@ impl TF {
 
     pub fn push_instr_expect_finalized_snapshot_staking(&mut self, snapshot: ZebBlockHash, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_STAKING_REPLAY_MATCHES, flags, &snapshot.0, [0; 2])
+    }
+
+    pub fn push_instr_expect_best_tip_staking(&mut self, snapshot: ZebBlockHash) {
+        self.push_instr_ex(TFInstr::EXPECT_STAKING_REPLAY_MATCHES, 0, &snapshot.0, [1, 0])
     }
 
     pub fn push_instr_set_time(&mut self, unix_time: u64, flags: u32) {
@@ -2028,7 +2033,12 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         }
         TFInstr::EXPECT_STAKING_REPLAY_MATCHES => {
             let data = instr.data_slice(bytes);
-            let snapshot = if data.is_empty() { None } else { Some(ZebBlockHash(data.try_into().ok()?)) };
+            let snapshot = match (instr.val[0], data.is_empty()) {
+                (0, true) => None,
+                (0, false) => Some(StakingSnapshot::Finalized(ZebBlockHash(data.try_into().ok()?))),
+                (1, false) => Some(StakingSnapshot::BestTip(ZebBlockHash(data.try_into().ok()?))),
+                _ => return None,
+            };
             Some(TestInstr::ExpectStakingReplayMatches(snapshot))
         }
         TFInstr::BFT_RECV_PACKET => Some(TestInstr::BftRecvPacket { packet: instr.data_slice(bytes).to_vec(), finalizer: instr.val[0] }),
@@ -2142,6 +2152,12 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StakingSnapshot {
+    Finalized(ZebBlockHash),
+    BestTip(ZebBlockHash),
+}
+
 #[derive(Clone)]
 pub(crate) enum TestInstr {
     LoadPoW(Block),
@@ -2181,7 +2197,7 @@ pub(crate) enum TestInstr {
     CheckPoS(TFC),
     SetTime(u64),
     CallRpc { method: String, params: String },
-    ExpectStakingReplayMatches(Option<ZebBlockHash>),
+    ExpectStakingReplayMatches(Option<StakingSnapshot>),
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
     BftRecvVote { finalizer: u64, bits: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]> },
@@ -2395,15 +2411,14 @@ pub(crate) async fn handle_instr(
         },
 
         TestInstr::ExpectStakingReplayMatches(snapshot) => {
-            if let Some(snapshot) = snapshot {
-                match finalized_snapshot_staking(internal_handle, snapshot).await {
-                    Ok(message) => test_check(flags, true, &message),
-                    Err(message) => test_check(flags, false, &message),
-                }
-            } else {
-                let (holds, message) = staking_replay_matches(internal_handle).await;
-                test_check(flags, holds, &message);
-            }
+            let (holds, message) = match snapshot {
+                Some(snapshot) => match snapshot {
+                    StakingSnapshot::Finalized(hash) => finalized_snapshot_staking(internal_handle, hash).await,
+                    StakingSnapshot::BestTip(hash) => best_tip_staking(internal_handle, hash).await,
+                }.map_or_else(|error| (false, error), |observed| (true, observed)),
+                None => staking_replay_matches(internal_handle).await,
+            };
+            test_check(flags, holds, &message);
         }
 
         TestInstr::SetTime(unix_time) => {
@@ -3247,25 +3262,7 @@ async fn finalized_snapshot_staking(internal_handle: &NodeHandle, snapshot: ZebB
     if hash != snapshot {
         return Err(format!("staking snapshot {snapshot} is not the finalized DB tip {hash}"));
     }
-    let mut blocks: Vec<Arc<Block>> = Vec::with_capacity(height.0 as usize + 1);
-    for height in 0..=height.0 {
-        let request = ReadRequest::Block(zebra_chain::block::Height(height).into());
-        match tokio::time::timeout(NODE_ANSWER_WAIT, node.read_state(request)).await {
-            Ok(Ok(ReadResponse::Block(Some(block))))
-                if block.coinbase_height() == Some(zebra_chain::block::Height(height))
-                    && blocks.last().map_or(
-                        block.hash() == internal_handle.network.genesis_hash(),
-                        |parent| block.header.previous_block_hash == parent.hash(),
-                    ) =>
-            {
-                blocks.push(block);
-            }
-            other => return Err(format!("finalized staking prefix lacks a matching block at {height}: {other:?}")),
-        }
-    }
-    if blocks.last().map(|block| block.hash()) != Some(snapshot) {
-        return Err(format!("the read prefix does not end at staking snapshot {snapshot}"));
-    }
+    let blocks = read_staking_prefix(internal_handle, height, snapshot).await?;
     let replay = replay_staking(internal_handle, &blocks)?;
     let mut actual_bonds = bonds_read(&node.read_state_service);
     let mut actual_stakes = match tokio::time::timeout(
@@ -3287,18 +3284,136 @@ async fn finalized_snapshot_staking(internal_handle: &NodeHandle, snapshot: ZebB
         return Err(format!("bond inventory differs from the replayed prefix at {snapshot}: \
                            expected {expected_bonds:?}, read {actual_bonds:?}"));
     }
-    let mut expected_stakes = std::collections::BTreeMap::<PubKeyID, u64>::new();
-    for (_, bond, _) in expected_bonds.iter().filter(|(_, _, status)| status.is_active()) {
-        *expected_stakes.entry(bond.target_finalizer).or_default() += u64::from(bond.amount);
-    }
-    for (identity, bank) in replay.finalizer_rewards.into_iter().filter(|(_, bank)| *bank != 0) {
-        *expected_stakes.entry(identity).or_default() += bank;
-    }
+    let expected_stakes = replayed_voting_power(&replay);
     actual_stakes.sort_unstable_by_key(|entry| entry.0);
     if expected_stakes.is_empty() || !actual_stakes.iter().copied().eq(expected_stakes) {
         return Err(format!("aggregate differs from the replayed prefix at {snapshot}: read {actual_stakes:?}"));
     }
-    let bonds: Vec<_> = actual_bonds.into_iter().map(|(key, bond, status)| serde_json::json!({
+    let observed = staking_observation(hash, &blocks, actual_bonds, actual_stakes);
+    Ok(format!("finalized staking inventory {observed}"))
+}
+
+/// Independently read the current best tip's known active bonds and positive
+/// voting powers at a quiescent test boundary.
+async fn best_tip_staking(internal_handle: &NodeHandle, snapshot: ZebBlockHash) -> Result<String, String> {
+    use zebra_state::{Bond, BondStatus, BondStatusInChain, ReadRequest, ReadResponse};
+
+    let node = &internal_handle.call;
+    let tip = node.read_state_service.best_tip();
+    let (height, hash) = tip.ok_or("no best PoW tip")?;
+    if hash != snapshot {
+        return Err(format!("staking snapshot {snapshot} is not the best PoW tip {hash}"));
+    }
+    let (finalized_height, finalized_hash) = node.read_state_service.finalized_tip().ok_or("no finalized DB tip")?;
+    let blocks = read_staking_prefix(internal_handle, height, snapshot).await?;
+    if finalized_height >= height
+        || blocks.get(finalized_height.0 as usize).map(|block| block.hash()) != Some(finalized_hash)
+    {
+        return Err(format!("best-tip staking snapshot {snapshot} is not above the finalized DB tip"));
+    }
+    let replay = replay_staking(internal_handle, &blocks)?;
+    if replay.bonds.is_empty() || replay.bonds.values().any(|(_, status)| *status != BondStatusInChain::Active) {
+        return Err(format!("the fixture at {snapshot} needs a nonempty set of active bonds"));
+    }
+    let mut actual_bonds = Vec::with_capacity(replay.bonds.len());
+    for (&key, (bond, _)) in &replay.bonds {
+        let response = tokio::time::timeout(NODE_ANSWER_WAIT, node.read_state(ReadRequest::BondInfo(key))).await;
+        let info = match response {
+            Ok(Ok(ReadResponse::BondInfo(Some(info)))) => info,
+            other => return Err(format!("known bond {key} at {snapshot} is unavailable: {other:?}")),
+        };
+        if info.amount != bond.amount || info.status != BondStatus::Active
+            || info.target_finalizer != bond.target_finalizer || info.bond_txid != bond.bond_txid
+            || info.last_action_height != bond.created_at.height || info.chain_finalized_height.is_some()
+        {
+            return Err(format!("known bond {key} differs from the replayed prefix at {snapshot}: read {info:?}"));
+        }
+        // The read supplies the creation height for an active bond. Its
+        // transaction index comes from the admitted block's body.
+        let observed = Bond {
+            amount: info.amount,
+            target_finalizer: info.target_finalizer,
+            created_at: bond.created_at,
+            bond_txid: info.bond_txid,
+        };
+        actual_bonds.push((key, observed, info.status));
+    }
+    let mut actual_stakes: Vec<_> = match tokio::time::timeout(
+        NODE_ANSWER_WAIT,
+        node.read_state(ReadRequest::CrosslinkBcTipRoster),
+    ).await {
+        Ok(Ok(ReadResponse::CrosslinkBcTipRoster { roster, .. })) => {
+            roster.into_iter().map(|member| (member.pub_key, member.voting_power)).collect()
+        }
+        other => return Err(format!("positive voting power at {snapshot} is unavailable: {other:?}")),
+    };
+    if node.read_state_service.best_tip() != tip
+        || node.read_state_service.finalized_tip() != Some((finalized_height, finalized_hash))
+    {
+        return Err(format!("the PoW chain moved while reading staking snapshot {snapshot}"));
+    }
+    let expected_stakes = replayed_voting_power(&replay);
+    actual_stakes.sort_unstable_by_key(|entry| entry.0);
+    if actual_stakes.is_empty()
+        || !actual_stakes.iter().copied().eq(expected_stakes.into_iter().filter(|(_, power)| *power > 0))
+    {
+        return Err(format!("positive voting power differs from the replayed prefix at {snapshot}: read {actual_stakes:?}"));
+    }
+    actual_bonds.sort_unstable_by_key(|entry| entry.0);
+    let mut observed = staking_observation(hash, &blocks, actual_bonds, actual_stakes);
+    observed["finalized_db_tip"] = serde_json::json!([finalized_height.0, finalized_hash.to_string()]);
+    Ok(format!("best-tip staking reads {observed}"))
+}
+
+async fn read_staking_prefix(
+    internal_handle: &NodeHandle,
+    height: zebra_chain::block::Height,
+    snapshot: ZebBlockHash,
+) -> Result<Vec<Arc<Block>>, String> {
+    use zebra_state::{ReadRequest, ReadResponse};
+
+    let mut blocks: Vec<Arc<Block>> = Vec::with_capacity(height.0 as usize + 1);
+    for height in 0..=height.0 {
+        let request = ReadRequest::Block(zebra_chain::block::Height(height).into());
+        match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.read_state(request)).await {
+            Ok(Ok(ReadResponse::Block(Some(block))))
+                if block.coinbase_height() == Some(zebra_chain::block::Height(height))
+                    && blocks.last().map_or(
+                        block.hash() == internal_handle.network.genesis_hash(),
+                        |parent| block.header.previous_block_hash == parent.hash(),
+                    ) =>
+            {
+                blocks.push(block);
+            }
+            other => return Err(format!("staking prefix lacks a matching block at {height}: {other:?}")),
+        }
+    }
+    if blocks.last().map(|block| block.hash()) != Some(snapshot) {
+        return Err(format!("the read prefix does not end at staking snapshot {snapshot}"));
+    }
+    Ok(blocks)
+}
+
+fn replayed_voting_power(replay: &zebra_state::StakingReplay) -> std::collections::BTreeMap<PubKeyID, u64> {
+    let mut stakes = std::collections::BTreeMap::<PubKeyID, u64>::new();
+    for (bond, status) in replay.bonds.values() {
+        if *status == zebra_state::BondStatusInChain::Active {
+            *stakes.entry(bond.target_finalizer).or_default() += u64::from(bond.amount);
+        }
+    }
+    for (&identity, &bank) in replay.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0) {
+        *stakes.entry(identity).or_default() += bank;
+    }
+    stakes
+}
+
+fn staking_observation(
+    hash: ZebBlockHash,
+    blocks: &[Arc<Block>],
+    bonds: FinalizedBonds,
+    stakes: Vec<(PubKeyID, u64)>,
+) -> serde_json::Value {
+    let bonds: Vec<_> = bonds.into_iter().map(|(key, bond, status)| serde_json::json!({
         "key": key.to_string(),
         "location": [bond.created_at.height.0 as usize, bond.created_at.index.as_usize()],
         "txid": bond.bond_txid.to_string(),
@@ -3306,10 +3421,9 @@ async fn finalized_snapshot_staking(internal_handle: &NodeHandle, snapshot: ZebB
         "amount": u64::from(bond.amount),
         "status": status.code(),
     })).collect();
-    let stakes: Vec<_> = actual_stakes.into_iter().map(|(key, power)| (key.to_string(), power)).collect();
+    let stakes: Vec<_> = stakes.into_iter().map(|(key, power)| (key.to_string(), power)).collect();
     let prefix: Vec<_> = blocks.iter().map(|block| block.hash().to_string()).collect();
-    let observed = serde_json::json!({ "snapshot": hash.to_string(), "prefix": prefix, "bonds": bonds, "stakes": stakes });
-    Ok(format!("finalized staking inventory {observed}"))
+    serde_json::json!({ "snapshot": hash.to_string(), "prefix": prefix, "bonds": bonds, "stakes": stakes })
 }
 
 fn replay_staking(internal_handle: &NodeHandle, blocks: &[Arc<Block>]) -> Result<zebra_state::StakingReplay, String> {

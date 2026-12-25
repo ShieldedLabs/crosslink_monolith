@@ -1074,11 +1074,11 @@ invariant = "ObservedB3"
 claim = """
 Compare deposits on the snapshot path with the writer’s branch or database inventory.
 In the lost-snapshot restart fixture, match the queued block hash to a synthetic peer
-reply and verify the exact retained and recovered TFCs. After the decided branch wins
-in the prefix fixture, compare the finalized bond inventory and stake aggregate with
-replay of that exact prefix."""
+reply and verify the exact retained and recovered TFCs. Compare known bonds and
+positive voting powers at both best tips with replay of the admitted prefixes.
+The decided-prefix fixture checks the full finalized inventory and aggregate."""
 inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#audit_restore",
-           "Replay#audit_prefix", "Harness#finalized_snapshot_staking",
+           "Replay#audit_prefix", "Harness#best_tip_staking", "Harness#finalized_snapshot_staking",
            "BFT runner#store_decision", "BFT runner#missing_pow_blocks", "Chain set#insert_with",
            "Binary scenarios#restart_losing_a_decided_snapshot_scene"]
 
