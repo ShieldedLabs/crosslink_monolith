@@ -4765,7 +4765,8 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
         && matches!(*TEST_NAME.lock().unwrap(),
             "crosslink_pointer_histories_across_reorg_and_restart"
             | "crosslink_pointer_histories_genesis_proposal_and_skip"
-            | "crosslink_pointer_histories_repeat_the_parents_certificate");
+            | "crosslink_pointer_histories_repeat_the_parents_certificate"
+            | "crosslink_bidirectional_ancestry");
     for instr_i in TEST_LIFE_START.load(std::sync::atomic::Ordering::Acquire)..instrs.len() {
         // info!(
         //     "Loading instruction {}: {} ({})",

@@ -4,7 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-from ancestry import ancestry_rows, contract
+from ancestry import ancestry_rows, contract, decided_prefix
 from replay import replay
 
 G0, A0, B0, X0, H0, J0, K0, L0, M0, N0 = (f"{i:064x}" for i in range(10))
@@ -97,6 +97,25 @@ EARLY_REJECTIONS = "\n".join(
 
 
 class ContractTests(unittest.TestCase):
+    def test_retained_certificate_identities(self):
+        target = [
+            dict(hash=block, height=i, predecessor=parent, root=G)
+            for i, (block, parent) in enumerate(zip((H, J, K, L), ("-", H, J, K), strict=True))
+        ]
+        submitted = [(row["hash"], dict(index=i, audit_input=row)) for i, row in enumerate(target)]
+        good = dict(index=4, audit_input=dict(decided=target))
+        self.assertEqual(decided_prefix(submitted, good), target)
+        for read in (
+            dict(good, audit_input=None),
+            dict(good, index=3),
+            dict(good, audit_input=dict(decided=target[:-1])),
+            dict(good, audit_input=dict(decided=target[:2] + target[2:][::-1])),
+            dict(good, audit_input=dict(decided=target[:-1] + [dict(target[-1], hash=M)])),
+            dict(good, audit_input=dict(decided=target[:-1] + [dict(target[-1], root=M)])),
+        ):
+            with self.subTest(read=read), self.assertRaises(ValueError):
+                decided_prefix(submitted, read)
+
     def check(self, trace, log):
         with redirect_stdout(StringIO()) as output:
             contract(trace, log)

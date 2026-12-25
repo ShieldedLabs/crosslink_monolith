@@ -78,6 +78,24 @@ def instruction_summary(log):
         re.sub(r"\x1b\[[0-9;]*m", "", log), re.M)
 
 
+def decided_prefix(submitted, read):
+    """Check exact retained decisions against the pre-admission inputs."""
+    inputs = [row.get("audit_input") for _, row in submitted]
+    if len(inputs) != 4 or any(not isinstance(item, dict) for item in inputs):
+        raise ValueError("missing independent decided inputs")
+    expected = []
+    for index, ((block, _), item) in enumerate(zip(submitted, inputs, strict=True)):
+        if (item.get("hash") != block or item.get("height") != index
+                or any(not isinstance(item.get(key), str) for key in ("predecessor", "root"))):
+            raise ValueError("decided input differs from the instruction")
+        expected.append({key: item[key] for key in ("hash", "height", "predecessor", "root")})
+    evidence = read.get("audit_input")
+    if (not isinstance(evidence, dict) or evidence.get("decided") != expected
+            or read["index"] <= submitted[-1][1]["index"]):
+        raise ValueError("retained decisions differ from the submitted certificates")
+    return expected
+
+
 def harness_effects(log, timing):
     rows, restarts = ordered_observations(timing, log, TEST)
     if restarts:
@@ -86,19 +104,23 @@ def harness_effects(log, timing):
     outcomes = [row for row in rows if row["kind"] in VERDICTS]
     if len(instructions) != len(outcomes):
         raise ValueError("instruction summary and outcome counts differ")
-    for (kind, _, _, flag), row in zip(instructions, outcomes, strict=True):
+    submitted = []
+    for (kind, child, _, flag), row in zip(instructions, outcomes, strict=True):
         if (row["kind"] != kind or row["accepted"] is not (not flag)
                 or row["should_fail"] is not (flag == "SHOULD_FAIL")):
             raise ValueError("ancestry outcome disagrees with the completed harness instruction")
         if flag == "SHOULD_DEFER" and not (row["message"] or "").startswith("pending: "):
             raise ValueError("deferral requires an actual pending outcome")
+        if kind == "LOAD_POS" and row["accepted"]:
+            submitted.append((child, row))
     chain_lengths = [row for row in rows if row["kind"] == "EXPECT_POS_CHAIN_LENGTH"]
     if (len(chain_lengths) != 1 or chain_lengths[0]["accepted"] is not True
             or chain_lengths[0]["message"] != "PoS chain length: expected 4, actually 4"):
         raise ValueError("missing independent check of four retained certificates")
-    return [(row["index"], row["kind"], row["accepted"], row["should_fail"],
-             row["message"] if row["kind"] in VERDICTS | {"EXPECT_POS_CHAIN_LENGTH"} else None)
-            for row in rows]
+    held = decided_prefix(submitted, chain_lengths[0])
+    return held, [(row["index"], row["kind"], row["accepted"], row["should_fail"],
+                   row["message"] if row["kind"] in VERDICTS | {"EXPECT_POS_CHAIN_LENGTH"} else None)
+                  for row in rows]
 
 
 def contract(text, log, timing=None):
@@ -208,7 +230,7 @@ def compare_modes(on, off, failure):
         raise ValueError("ancestry inputs or node outcomes differ across recorder modes")
     if failure[0].count("cannot open ancestry trace") != 1:
         raise ValueError("expected a recorder-open failure")
-    print("Matched ancestry instructions, outcomes and retained certificate count across recorder modes.")
+    print("Matched ancestry instructions, outcomes and exact retained certificates across recorder modes.")
 
 
 if __name__ == "__main__":

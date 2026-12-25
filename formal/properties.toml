@@ -1420,10 +1420,11 @@ invariant = "ObservedC1"
 claim = """
 Follow committed PoW parents and reconstruct each cited TFC path from decision
 hashes. Check accepted gates and commits. Match the skip, repeat, three rejections,
-the sibling's among them, and the deferred citation of an undecided TFC to the harness."""
+and the deferred citation of an undecided TFC to the harness. Read back all four
+retained TFC identities and their predecessor commitments."""
 inspect = ["Sync#sync", "BFT#admit_fat_pointer", "BFT#apply_decision", "Writer#handle_commit",
            "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
-           "Replay#compare_modes",
+           "Replay#compare_modes", "Replay#decided_prefix",
            "Scenario#crosslink_bidirectional_ancestry"]
 
 [property.artifacts]
@@ -1495,10 +1496,11 @@ invariant = "ObservedC4"
 claim = """
 Reconstruct snapshot paths from committed PoW parent hashes. Test both valid
 siblings before one is decided. Match rejection of a repeat, an earlier snapshot
-and a higher snapshot on another branch to the harness."""
+and a higher snapshot on another branch to the harness. Read back all four
+retained TFC identities and their predecessor commitments."""
 inspect = ["BFT#validate_with_hash", "BFT#check_tfc", "BFT#apply_decision", "Writer#handle_commit",
            "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
-           "Replay#compare_modes",
+           "Replay#compare_modes", "Replay#decided_prefix",
            "Scenario#crosslink_bidirectional_ancestry"]
 
 [property.artifacts]

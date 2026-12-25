@@ -1025,6 +1025,7 @@ def run_ancestry_checks(directory, run, out, rows, tier, rule):
     timing = out / "ancestry-on.jsonl"
     if run("Medium", name, scene,
            extra={"ANCESTRY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": str(timing),
+                  "CROSSLINK_POINTER_HISTORY_AUDIT": "1",
                   "CROSSLINK_TEST_RUN_ID": "ancestry-trace-on"},
            require="EXPECT_POS_CHAIN_LENGTH"):
         log = out / rows[-1]["log"]
@@ -1038,6 +1039,7 @@ def run_ancestry_checks(directory, run, out, rows, tier, rule):
             timing = out / f"ancestry-{mode}.jsonl"
             if not run("Medium", f"Check ancestry with recorder {mode}", scene,
                        extra={"CROSSLINK_TEST_TIMINGS": str(timing),
+                              "CROSSLINK_POINTER_HISTORY_AUDIT": "1",
                               "CROSSLINK_TEST_RUN_ID": f"ancestry-trace-{mode}", **recorder},
                        require="EXPECT_POS_CHAIN_LENGTH"):
                 return
