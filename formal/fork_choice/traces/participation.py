@@ -287,7 +287,7 @@ def harness_effects(timing, log, scene):
         detailed.add("EXPECT_PROPOSAL_SNAPSHOT")
     elif scene == "prefix":
         observations, restarts = prefix_observations(timing, log)
-        detailed.update(("EXPECT_POW_BLOCK_FINALITY", "EXPECT_STAKING_REPLAY_MATCHES"))
+        detailed.update(("EXPECT_POW_BLOCK_FINALITY", "EXPECT_STAKING_REPLAY_MATCHES", "FIN_WATCH"))
     elif scene == "restore":
         observations, restarts = restore_observations(timing, log)
         detailed.update(("EXPECT_BFT_RESTORES", "EXPECT_NODE_ALIVE", "EXPECT_STAKING_REPLAY_MATCHES"))

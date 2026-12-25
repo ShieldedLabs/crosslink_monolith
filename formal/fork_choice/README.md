@@ -286,6 +286,12 @@ The [trace contract](traces/storage_contract.py) checks the binary scenario agai
 independent harness log. Three snapshots advance fin. An abort and a normal process exit
 each start a fresh process on the same database. Both must expose the last marker again.
 
+The decided-prefix fixture opens the state-service watch while fin is unset. It
+consumes both advances at settled boundaries and checks their exact heights and
+hashes against the cache and the admitted snapshots. The watch stays quiet after
+the off-best decision and the deferred obsolete block. All three recorder modes
+agree. This exercises a subscriber that consumes each update before the next one.
+
 ## Local finality at activation
 
 Read [L3][local-finality] and [Activation stages][activation] together. On a network that

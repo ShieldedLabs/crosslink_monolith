@@ -1082,6 +1082,32 @@ def run_storage_checks(directory, run, out, rows, tier):
         witnesses.extend((out / rows[-1]["log"], timing))
     run("Medium", "Compare L2 finality reads across recorder modes",
         PYTHON + [traces / "storage_contract.py", "--compare-modes", *witnesses])
+    run_storage_watch_checks(traces, run, out, rows, binary)
+
+
+def run_storage_watch_checks(traces, run, out, rows, binary):
+    scene = binary + ["crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch",
+                      "--", "--exact", "--nocapture"]
+    path = out / "fin-watch.trace"
+    witnesses = []
+    for mode, recorder in (("on", {"FIN_TRACE": str(path)}), ("off", {}),
+                           ("open-failure", {"FIN_TRACE": str(out)})):
+        timing = out / f"fin-watch-{mode}.jsonl"
+        if not run("Medium", f"Observe the live FIN watch with recorder {mode}", scene,
+                   extra={"CROSSLINK_TEST_TIMINGS": str(timing),
+                          "CROSSLINK_TEST_RUN_ID": f"l2-watch-trace-{mode}", **recorder},
+                   require="FIN_WATCH"):
+            return
+        log = out / rows[-1]["log"]
+        witnesses.extend((log, timing))
+        if mode == "on":
+            run("Medium", "Match live FIN notifications and cache reads to the trace",
+                PYTHON + [traces / "storage_contract.py", "--watch", path, log, timing])
+            run("Medium", "Replay two durable live FIN advances",
+                PYTHON + [traces / "replay.py", path, "--rule", "L2"],
+                require="Model checking completed. No error has been found.")
+    run("Medium", "Compare live FIN watch effects across recorder modes",
+        PYTHON + [traces / "storage_contract.py", "--watch", "--compare-modes", *witnesses])
 
 
 def run_activation_checks(directory, run, out, rows, tier):

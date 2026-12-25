@@ -608,9 +608,11 @@ kind = "behaviour"
 invariant = "ObservedL2"
 claim = """
 Keep the expected marker across process boundaries. Check both reports and the restored
-height and hash. Only the diagnostic counts an ordinary write as durable."""
+height and hash. The decided-prefix fixture matches two exact live updates through the
+state-service subscription and cache. Only the diagnostic counts an ordinary write as durable."""
 inspect = ["Replay#storage_rows", "Local finality#load", "Local finality#publish",
-           "Local finality#advance", "Marker row#write_crosslink_fin"]
+           "Local finality#advance", "Marker row#write_crosslink_fin",
+           "Trace contract#storage_watch_contract", "Trace contract#compare_watch_modes"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S004-C03"

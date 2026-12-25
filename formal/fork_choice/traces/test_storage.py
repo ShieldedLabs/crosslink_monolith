@@ -4,7 +4,9 @@ import json
 import unittest
 
 from replay import replay, storage_rows
-from storage_contract import TEST, compare_modes, storage_contract
+from storage_contract import (
+    PREFIX_TEST, TEST, compare_modes, compare_watch_modes, storage_contract, storage_watch_contract,
+)
 
 A, B, C = (f"{n}:" + s * 64 for n, s in zip((1, 2, 2), "abc"))
 START = f"1 Load -\n2 Synced {A}\n3 Cache {A}\n4 Notify {A}\n"
@@ -42,6 +44,88 @@ class StorageTests(unittest.TestCase):
                      START.replace("Cache", "Report"), START.replace("a", '"')):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 storage_rows(text)
+
+    def test_live_watch_requires_both_updates_and_both_quiet_boundaries(self):
+        root, a, b, sibling, next_a, next_b, stale = [c * 64 for c in "0abcdef"]
+        results = []
+
+        def record(summary, message, accepted=True):
+            results.append((summary, message, accepted))
+
+        def pow_block(height, block, parent, accepted=True):
+            description = f"LOAD_POW ({height} - {block}, parent: {parent})"
+            if not accepted:
+                description += " [ SHOULD_DEFER ]"
+            record(description, "accepted: PoW ingest ok" if accepted else "pending: obsolete branch", accepted)
+
+        def decision(id, first, snapshot):
+            record(f"LOAD_POS ({id}, snapshot: {snapshot}, hdrs: [{first} .. {first}])",
+                   "accepted: PoS force feed ok")
+
+        def cache(marker, height=None):
+            expected = f'Some(block::Hash("{marker}"))' if marker else "None"
+            actual = f'Some(({height}, block::Hash("{marker}")))' if marker else "None"
+            record(f"EXPECT_FINALIZED_TIP ({marker})", f"finalized tip: expected {expected}, actually {actual}")
+
+        first, second = f"1:{a}", f"2:{b}"
+        pow_block(1, a, root)
+        pow_block(2, b, a)
+        pow_block(2, sibling, a)
+        pow_block(3, next_b, b)
+        for key in "123":
+            decision(key * 64, b, a)
+        subscribe = len(results)
+        record("FIN_WATCH (subscribe)", "fin watch: subscribed marker -")
+        decision("4" * 64, next_b, b)
+        cache(None)
+        record("FIN_WATCH (unchanged)", "fin watch: changed false, marker -")
+        pow_block(3, next_a, sibling)
+        cache(a, 1)
+        record(f"FIN_WATCH (changed {a})", f"fin watch: changed true, marker {first}")
+        pow_block(4, "5" * 64, next_b)
+        cache(b, 2)
+        record(f"FIN_WATCH (changed {b})", f"fin watch: changed true, marker {second}")
+        pow_block(4, stale, next_a, accepted=False)
+        cache(b, 2)
+        record("FIN_WATCH (unchanged)", f"fin watch: changed false, marker {second}")
+
+        def witness(mode, rows=results, warnings=None):
+            log = "".join(f" P {summary}\n" for summary, _, _ in rows)
+            if warnings is None:
+                warnings = int(mode == "open-failure")
+            log += "cannot open finality trace\n" * warnings
+            identity = dict(run=f"l2-watch-trace-{mode}", test=PREFIX_TEST, failed=False)
+            timing = [dict(identity, type="instr", index=i, kind=summary.partition(" ")[0],
+                           message=message, accepted=accepted, should_fail=False)
+                      for i, (summary, message, accepted) in enumerate(rows)]
+            timing.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(rows)))
+            return log, "".join(json.dumps(row) + "\n" for row in timing)
+
+        trace = START + f"5 Synced {second}\n6 Cache {second}\n7 Notify {second}\n"
+        on = witness("on")
+        storage_watch_contract(trace, *on)
+        compare_watch_modes(on, witness("off"), witness("open-failure"))
+        for bad in (trace.replace(f"4 Notify {first}\n", "").replace("5 Synced", "4 Synced")
+                         .replace("6 Cache", "5 Cache").replace("7 Notify", "6 Notify"),
+                    trace.replace(f"4 Notify {first}", f"4 Notify {second}"),
+                    trace.replace(f"2 Synced {first}", f"2 Written {first}")):
+            with self.assertRaises(ValueError):
+                storage_watch_contract(bad, *on)
+        for fault in (
+            on[1].replace(f"changed true, marker {first}", "changed false, marker -"),
+            on[1].replace(f"changed true, marker {second}", f"changed true, marker 2:{sibling}"),
+            on[1].replace(f"changed true, marker {first}", f"changed true, marker 2:{a}"),
+            on[1].replace(f"changed false, marker {second}", f"changed true, marker {second}"),
+            "\n".join(on[1].splitlines()[:-1]) + "\n",
+        ):
+            with self.assertRaises(ValueError):
+                storage_watch_contract(trace, on[0], fault)
+        late = results[:subscribe] + [results[subscribe + 1], results[subscribe]] + results[subscribe + 2:]
+        with self.assertRaises(ValueError):
+            storage_watch_contract(trace, *witness("on", late))
+        for off, failed in ((on, witness("open-failure")), (witness("off"), witness("open-failure", warnings=0))):
+            with self.assertRaises(ValueError):
+                compare_watch_modes(on, off, failed)
 
     def test_contract_detects_missing_publication(self):
         keys = [c * 64 for c in "abc"]

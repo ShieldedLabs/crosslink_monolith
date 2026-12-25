@@ -2549,6 +2549,9 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
     }
     tf.push_instr_expect_pow_chain_length(19 + BONDED_SHIFT, 0);
 
+    if check_prefix {
+        tf.push_instr_subscribe_fin_watch();
+    }
     // Decide a bft-block whose snapshot is pow[9], branch B's first block: headers pow[10..13] put
     // the snapshot at their parent. Under §4.3 this moves `bft_final_snapshot` and nothing else
     // -- the node stays on branch A, and the decided block is not final on it.
@@ -2561,6 +2564,9 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
         0,
     );
     read_prefix(&mut tf, &gen.tip.hash(), None);
+    if check_prefix {
+        tf.push_instr_check_fin_watch(None);
+    }
 
     // Branch A still extends, because `fin` is below the fork.
     gen.next_block(&miner_addr);
@@ -2575,6 +2581,9 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
         tf.push_instr_expect_pow_block_finality(&pow[9].hash(), Some(TFLBlockFinality::CantBeFinalized), 0);
     }
     read_prefix(&mut tf, &gen.tip.hash(), Some(&pow[1].hash()));
+    if check_prefix {
+        tf.push_instr_check_fin_watch(Some(&pow[1].hash()));
+    }
 
     // Branch B overtakes: eight more blocks, the last of them citing the decided bft-block. Only
     // the tip's pointer matters, since `candidate` reads the best tip.
@@ -2596,6 +2605,7 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
         // no longer the database's current inventory.
         tf.push_instr_expect_finalized_snapshot_staking(pow[1].hash(), SHOULD_FAIL);
         tf.push_instr_expect_finalized_snapshot_staking(pow[9].hash(), 0);
+        tf.push_instr_check_fin_watch(Some(&pow[9].hash()));
     }
 
     // With `fin` on branch B, branch A is gone: a block extending it forks below the finalized
@@ -2603,6 +2613,9 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
     tf.push_instr_load_pow(&gen.next_block(&miner_addr), SHOULD_DEFER);
     tf.push_instr_expect_pow_chain_length(22 + BONDED_SHIFT, 0);
     read_prefix(&mut tf, &genb.tip.hash(), Some(&pow[9].hash()));
+    if check_prefix {
+        tf.push_instr_check_fin_watch(None);
+    }
 
     tf.write_to_bytes()
 }

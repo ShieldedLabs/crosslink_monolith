@@ -523,6 +523,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::RECV_STP_PACKET as usize] = "RECV_STP_PACKET";
     strs[TFInstr::EXPECT_POW_TIP as usize] = "EXPECT_POW_TIP";
     strs[TFInstr::EXPECT_FINALIZED_TIP as usize] = "EXPECT_FINALIZED_TIP";
+    strs[TFInstr::FIN_WATCH as usize] = "FIN_WATCH";
     strs[TFInstr::CHECK_POS as usize] = "CHECK_POS";
     strs[TFInstr::SET_TIME as usize] = "SET_TIME";
     strs[TFInstr::CALL_RPC as usize] = "CALL_RPC";
@@ -552,7 +553,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 47);
+    const_assert!(TFInstr::COUNT == 48);
     strs
 };
 
@@ -758,7 +759,10 @@ impl TFInstr {
     pub const EXPECT_BFT_EVIDENCE: TFInstrKind = 45;
     /// Ask the host to propose. Data is the expected snapshot hash, empty for refusal.
     pub const EXPECT_PROPOSAL_SNAPSHOT: TFInstrKind = 46;
-    pub const COUNT: TFInstrKind = 47;
+    /// Subscribe while fin is unset (0), check that no update is pending (1),
+    /// or consume an update naming the block hash in data (2).
+    pub const FIN_WATCH: TFInstrKind = 47;
+    pub const COUNT: TFInstrKind = 48;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -903,6 +907,11 @@ impl TFInstr {
                     None => "none".to_string(),
                 }
             }
+            Some(TestInstr::FinWatch(action)) => match action {
+                FinWatch::Subscribe => str += "subscribe",
+                FinWatch::Unchanged => str += "unchanged",
+                FinWatch::Changed(hash) => str += &format!("changed {hash}"),
+            },
             Some(TestInstr::RecvStpPacket { packet, peer }) => {
                 str += &format!("type {:?}, {} bytes from peer {peer}", packet.first(), packet.len())
             }
@@ -1384,6 +1393,15 @@ impl TF {
 
     pub fn push_instr_expect_finalized_tip_slot(&mut self, slot: u64, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_FINALIZED_TIP, flags, &[0; 0], [slot, 0])
+    }
+
+    pub fn push_instr_subscribe_fin_watch(&mut self) {
+        self.push_instr_ex(TFInstr::FIN_WATCH, 0, &[], [0, 0])
+    }
+
+    pub fn push_instr_check_fin_watch(&mut self, changed_to: Option<&ZebBlockHash>) {
+        let data = changed_to.map_or(&[][..], |hash| &hash.0[..]);
+        self.push_instr_ex(TFInstr::FIN_WATCH, 0, data, [1 + u64::from(changed_to.is_some()), 0])
     }
 
     /// The header and body checks on `block`, taking the current time to be `now_unix_time`.
@@ -1912,7 +1930,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 47);
+    const_assert!(TFInstr::COUNT == 48);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2106,6 +2124,16 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             packet: instr.data_slice(bytes).to_vec(),
             peer: instr.val[0],
         }),
+        TFInstr::FIN_WATCH => {
+            let data = instr.data_slice(bytes);
+            let action = match (instr.val[0], data.is_empty()) {
+                (0, true) => FinWatch::Subscribe,
+                (1, true) => FinWatch::Unchanged,
+                (2, false) => FinWatch::Changed(ZebBlockHash(data.try_into().ok()?)),
+                _ => return None,
+            };
+            Some(TestInstr::FinWatch(action))
+        }
         TFInstr::EXPECT_PROPOSAL_SNAPSHOT => {
             let data = instr.data_slice(bytes);
             Some(TestInstr::ExpectProposalSnapshot(if data.is_empty() { None } else { Some(ZebBlockHash(data.try_into().ok()?)) }))
@@ -2159,6 +2187,13 @@ pub(crate) enum StakingSnapshot {
 }
 
 #[derive(Clone)]
+pub(crate) enum FinWatch {
+    Subscribe,
+    Unchanged,
+    Changed(ZebBlockHash),
+}
+
+#[derive(Clone)]
 pub(crate) enum TestInstr {
     LoadPoW(Block),
     /// A decided BFT height: its block and its certificate.
@@ -2192,6 +2227,7 @@ pub(crate) enum TestInstr {
     /// The block named by `hash`, or by `slot` when there is no hash.
     ExpectPoWTip { hash: Option<ZebBlockHash>, slot: u64 },
     ExpectFinalizedTip { hash: Option<ZebBlockHash>, slot: u64 },
+    FinWatch(FinWatch),
     /// `now` is the time the checks take as the present, in UNIX seconds.
     CheckPoW { block: Block, now: u64 },
     CheckPoS(TFC),
@@ -2251,6 +2287,7 @@ pub(crate) async fn handle_instr(
             | TestInstr::ExpectPoWChainLength(_)
             | TestInstr::ExpectPoSChainLength(..)
             | TestInstr::ExpectFinalizedTip { .. }
+            | TestInstr::FinWatch(_)
             | TestInstr::ExpectPoWBlockFinality(..)
             | TestInstr::ExpectBond(..)
             | TestInstr::ExpectFinalizerBank(..)
@@ -2842,6 +2879,11 @@ pub(crate) async fn handle_instr(
             test_check(flags, lines == count, &format!("BFT evidence log {log:?}: expected {count} bundles, actually {lines}"));
         }
 
+        TestInstr::FinWatch(action) => {
+            let (holds, message) = observe_fin_watch(internal_handle, action).await;
+            test_check(flags, holds, &message);
+        }
+
         TestInstr::ExpectProposalSnapshot(expected) => {
             sync_settle().await;
             let answer = tokio::time::timeout(NODE_ANSWER_WAIT, zebra_state::new_network::bft::proposal_snapshot()).await;
@@ -3245,6 +3287,47 @@ const NOT_FETCHED_PASSES: u64 = 10;
 /// so there is no verdict to wait for, only a kill to rule out; a STATUS naming a new tip brings
 /// the download pass forward to within DL_INIT_WOKEN_MIN_MS, so a request would come well within.
 const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
+
+type FinMarker = Option<(zebra_chain::block::Height, ZebBlockHash)>;
+static TEST_FIN_WATCH: Mutex<Option<tokio::sync::watch::Receiver<FinMarker>>> = Mutex::new(None);
+
+async fn observe_fin_watch(internal_handle: &NodeHandle, action: FinWatch) -> (bool, String) {
+    use zebra_state::{ReadRequest, ReadResponse};
+
+    let point = |marker: FinMarker| marker.map_or_else(|| "-".to_string(), |(height, hash)| format!("{}:{hash}", height.0));
+    if matches!(action, FinWatch::Subscribe) {
+        let outcome = tokio::time::timeout(
+            NODE_ANSWER_WAIT,
+            internal_handle.call.read_state(ReadRequest::CrosslinkFinalizedTipChange),
+        ).await;
+        let Ok(Ok(ReadResponse::CrosslinkFinalizedTipChange(listener))) = outcome else {
+            return (false, format!("fin watch: subscription answered {outcome:?}"));
+        };
+        let mut receiver = listener.0;
+        let initial = *receiver.borrow_and_update();
+        let previous = TEST_FIN_WATCH.lock().unwrap().replace(receiver);
+        return (initial.is_none() && previous.is_none(), format!("fin watch: subscribed marker {}", point(initial)));
+    }
+    let mut watch = TEST_FIN_WATCH.lock().unwrap();
+    let Some(receiver) = watch.as_mut() else {
+        return (false, "fin watch: subscription is missing".into());
+    };
+    let Ok(changed) = receiver.has_changed() else {
+        return (false, "fin watch: subscription closed".into());
+    };
+    match action {
+        FinWatch::Unchanged => (
+            !changed,
+            format!("fin watch: changed {changed}, marker {}", point(*receiver.borrow())),
+        ),
+        FinWatch::Changed(expected) => {
+            let actual = *receiver.borrow_and_update();
+            (changed && actual.is_some_and(|(_, hash)| hash == expected),
+             format!("fin watch: changed {changed}, marker {}", point(actual)))
+        }
+        FinWatch::Subscribe => unreachable!("handled above"),
+    }
+}
 
 type FinalizedBonds = Vec<(zebra_state::BondKey, zebra_state::Bond, zebra_state::BondStatus)>;
 
