@@ -289,6 +289,12 @@ Windows, which has no such namespace, its two nodes run on the host network.
 Set `FORMAL_CARGO_PROFILE` to build with a Cargo profile other than the default one. A
 workspace that does not define that profile builds with `release`.
 
+Set `FORMAL_CANONICAL_TARGETS=1` to resolve Cargo's selected existing target directory through
+symlinks at execution time, reducing native cache misses from different path spellings.
+Cargo configuration, environment and explicit `--target-dir` still select the same
+physical directory. Missing or invalid directories, unfamiliar commands and failed
+metadata queries pass through unchanged. The adapter does not clean or refresh artifacts.
+
 On Linux, optional `ccache` can reuse C/C++ compilation across Cargo feature graphs.
 Use the same build environment for prebuilds and checks, and your intended C/C++ compilers:
 

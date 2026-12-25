@@ -134,7 +134,10 @@ def cargo(command, *arguments, cwd=ZEBRA):
     if PROFILE:
         named = f"[profile.{PROFILE}]" in (cwd / "Cargo.toml").read_text(encoding="utf-8")
         flags = ["--profile", PROFILE] if named else ["--release"]
-    return ["cargo", command, "--locked", *flags, *arguments]
+    arguments = [command, "--locked", *flags, *arguments]
+    if os.environ.get("FORMAL_CANONICAL_TARGETS") == "1":
+        return [*PYTHON, str(ROOT / "formal/tools/cargo_exec.py"), *arguments]
+    return ["cargo", *arguments]
 
 
 def java_env(directory, source=None):
