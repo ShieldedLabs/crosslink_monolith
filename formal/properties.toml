@@ -3634,10 +3634,11 @@ kind = "behaviour"
 invariant = "AllocationResults"
 claim = """
 Read the three roles and the proposal reservation directly from the descriptor.
-Check the allocator's returned index or exhaustion against these inputs."""
+Match all 637 fixture probes to the ordered inputs and actual allocation returns.
+Check each returned index or exhaustion against the occupied slots."""
 inspect = ["Probes#observe_body_slot", "Probes#observe_certificate_slot",
            "Tests#pool_role_assignments", "Tests#full_body_pool_stops_before_writing",
-           "Checks#allocations"]
+           "Checks#audit_allocations", "Checks#allocations"]
 
 [[property.correspondence.writer.claims]]
 id = "P-072-C06"
@@ -3666,7 +3667,7 @@ inspect = ["Engine#commit_with_header", "Engine#slot_referenced", "Core#recover_
            "Tests#stale_slot_cleanup_preserves_the_reservation_and_delayed_decision",
            "Tests#live_conflicts_are_never_repaired",
            "Tests#reproposal_cannot_replace_the_certified_round_with_an_identical_body",
-           "Checks#image", "Checks#controls"]
+           "Checks#audit_reproposal", "Checks#image", "Checks#controls"]
 
 [property.artifacts]
 "Retention predicates" = "formal/consensus/spec/Retention.tla"

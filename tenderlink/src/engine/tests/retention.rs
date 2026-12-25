@@ -38,6 +38,8 @@ fn assignments<const N: usize>(slots: usize) -> impl Iterator<Item = [Option<usi
 
 #[test]
 fn pool_role_assignments() {
+    let audit = std::env::var_os("RETENTION_AUDIT").is_some();
+    let position = |slot: Option<usize>| slot.map_or_else(|| "-".into(), |i| i.to_string());
     let c = config([1; 4]);
     let (mut e, _) = engine(&c, 0, 4, 1);
     let content = header(&c, 0, None, b"new").content;
@@ -57,10 +59,26 @@ fn pool_role_assignments() {
                 pending,
                 if published { None } else { intent },
             ];
-            match e.slot_free(BodyAllocation::Fixture) {
-                Ok(i) => assert!(i < 3 && !held.contains(&Some(i))),
-                Err(Error::Exhausted) => assert!((0..3).all(|i| held.contains(&Some(i)))),
+            let result = match e.slot_free(BodyAllocation::Fixture) {
+                Ok(i) => {
+                    assert!(i < 3 && !held.contains(&Some(i)));
+                    Some(i)
+                }
+                Err(Error::Exhausted) => {
+                    assert!((0..3).all(|i| held.contains(&Some(i))));
+                    None
+                }
                 Err(error) => panic!("{error:?}"),
+            };
+            if audit {
+                eprintln!(
+                    "RETENTION_ALLOC Body Fixture {} {} {} {} {published} {}",
+                    position(current),
+                    position(valid),
+                    position(pending),
+                    position(intent),
+                    position(result),
+                );
             }
         }
     }
@@ -71,7 +89,41 @@ fn pool_role_assignments() {
         d.pending = pending.map(|i| certified(1, i));
         let i = e.region_free().unwrap();
         assert!(i < 4 && ![entry, valid, pending].contains(&Some(i)));
+        if audit {
+            eprintln!(
+                "RETENTION_ALLOC Certificate {} {} {} {i}",
+                position(entry),
+                position(valid),
+                position(pending),
+            );
+        }
     }
+}
+
+fn retained_proposals_witness<S: Storage>(stage: &str, e: &Engine<S>) {
+    if std::env::var_os("RETENTION_AUDIT").is_none() {
+        return;
+    }
+    let descriptor = e.d();
+    let identity = |slot: SlotRef| {
+        let proposal = e.proposal(slot);
+        let header = proposal.header.identity(e.c());
+        assert_eq!(slot.header, header);
+        format!(
+            "{}:{}:{}:{}",
+            slot.index,
+            hex::encode(header),
+            hex::encode(body_id(proposal.body)),
+            proposal.header.content.round,
+        )
+    };
+    eprintln!(
+        "RETENTION_LIVE {stage} {} {} {} {}",
+        descriptor.round,
+        descriptor.valid_round.unwrap(),
+        identity(descriptor.slot.unwrap()),
+        identity(descriptor.vc.unwrap().proposal),
+    );
 }
 
 #[test]
@@ -372,6 +424,7 @@ fn reproposal_cannot_replace_the_certified_round_with_an_identical_body() {
     }
     let old = e.d().vc.unwrap().proposal;
     assert_eq!(e.d().slot, Some(old));
+    retained_proposals_witness("before", &e);
     assert_eq!(e.store.write_body(old.index, b"new"), Err(Error::Corrupt));
     assert_eq!(e.store.copy_body(1, old.index), Err(Error::Corrupt));
     // Put a valid but unused pair at the next destination. A copy must
@@ -392,8 +445,10 @@ fn reproposal_cannot_replace_the_certified_round_with_an_identical_body() {
     assert_eq!(e.proposal(new).body, e.proposal(old).body);
     assert_eq!(e.proposal(new).header.content.round, 1);
     assert_eq!(e.d().vc.unwrap().proposal, old);
+    retained_proposals_witness("after", &e);
     let mut store = e.into_storage();
-    Engine::recover(store.clone(), keys()[1].clone(), &mut out).unwrap();
+    let recovered = Engine::recover(store.clone(), keys()[1].clone(), &mut out).unwrap();
+    retained_proposals_witness("restored", &recovered);
     // Header, signature and body all match each other. Only the link to
     // the round-zero certificate is wrong.
     store

@@ -78,6 +78,10 @@ python3 -B formal/tools/verify.py --property P-072 --strict
 Set `RETENTION_TRACE` to a fresh absolute path for one serial engine or Zebra scenario.
 Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. Retention 3
 records the allocation site, positions, counts and digests. Earlier captures lack the caller.
+The engine audit matches all 637 fixture allocations to the actual ordered returns.
+It also compares retained headers and body hashes before a same-body reproposal, after
+publication and after recovery. The independent witnesses must agree with recording
+enabled, disabled and failing to open.
 The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
 checks the abstract pool separately. The Rust tests check when a slot can be reused.
 

@@ -29,6 +29,7 @@ ENGINE = (
     "exact_alias_fresh_valid_dec_resolves_retained_bottom",
     "lone_heavy_self_insertion_decides",
 )
+REPROPOSAL = "reproposal_cannot_replace_the_certified_round_with_an_identical_body"
 
 
 def number(s):
@@ -174,6 +175,137 @@ def allocations(rows):
     print(f"{len(bodies)} body and {len(proofs)} certificate assignments")
 
 
+def audited_capture(case, marker, count):
+    captures = [
+        engine_capture([case], "RETENTION_TRACE", capture_log=True, mode=mode,
+                       extra={"RETENTION_AUDIT": "1"})
+        for mode in ("on", "off", "open-failure")
+    ]
+    witnesses = [
+        [line.split(marker, 1)[1] for line in capture["log"].splitlines() if marker in line]
+        for capture in captures
+    ]
+    if len(witnesses[0]) != count or witnesses[0] != witnesses[1] or witnesses[0] != witnesses[2]:
+        raise ValueError("retention witnesses are incomplete or differ across recorder modes")
+    return captures[0]["RETENTION_TRACE"], witnesses[0]
+
+
+def match_allocations(trace, witness):
+    rows = parse(trace)
+    events = trace.splitlines()[1:]
+    observed = [line.split(maxsplit=1)[1] for row, line in zip(rows, events, strict=True)
+                if row["event"] in ("Body", "Certificate")]
+    if len(witness) != 637 or observed != witness:
+        raise ValueError("allocation capture differs from ordered fixture inputs or return values")
+    return rows
+
+
+def resequence(events):
+    return "Retention 3\n" + "".join(f"{i} {line}\n" for i, line in enumerate(events))
+
+
+def require_rejected(check, variants):
+    for trace in variants:
+        try:
+            check(trace)
+        except ValueError:
+            continue
+        raise AssertionError("accepted an incomplete, reordered or misleading retention capture")
+
+
+def audit_allocations():
+    trace, witness = audited_capture("pool_role_assignments", "RETENTION_ALLOC ", 637)
+    matrix = match_allocations(trace, witness)
+    allocations(matrix)
+    events = [row.split(maxsplit=1)[1] for row in trace.splitlines()[1:]]
+    i = next(i for i, row in enumerate(events) if row.startswith("Body Fixture "))
+    free = events[i].split()
+    if free[2:] != ["-", "-", "-", "-", "false", "0"]:
+        raise ValueError("allocator fixture lacks the first all-free case")
+    # Either index is legal on its own, but the real allocator returned zero.
+    replacement = events[:i] + [" ".join([*free[:-1], "1"])] + events[i+1:]
+    swapped = events[:i] + events[i:i+2][::-1] + events[i+2:]
+    require_rejected(lambda text: match_allocations(text, witness), map(resequence, (
+        events[:-1], events[:i] + events[i+1:], events[:i+1] + events[i:], swapped, replacement,
+    )))
+    print("Matched all ordered allocation probes across three recorder modes; rejected five controls.")
+    return matrix
+
+
+def slot_witness(fields, ref):
+    slot, expected = ref.split(":")
+    index = number(slot)
+    if index >= 3:
+        raise ValueError("invalid retained slot")
+    physical, _, body, _, round_, _ = fields[12 + index].split(":")
+    if physical != expected:
+        raise ValueError("reported reference does not match the physical header")
+    return f"{slot}:{physical}:{body}:{round_}"
+
+
+def match_reproposal(trace, witness):
+    rows = parse(trace)
+    if [row.split()[0] for row in witness] != ["before", "after", "restored"]:
+        raise ValueError("expected three independent observations of retained proposals")
+    before, after, restored = [row.split()[1:] for row in witness]
+    if (len(before) != 4 or len(after) != 4 or after != restored
+            or before[:2] != ["0", "0"] or after[:2] != ["1", "0"]
+            or before[2] != before[3] or before[3] != after[3]):
+        raise ValueError("fixture did not retain the original certified proposal")
+    old_slot, old_header, old_body, old_round = before[3].split(":")
+    new_slot, new_header, new_body, new_round = after[2].split(":")
+    if (old_slot == new_slot or old_header == new_header or old_body != new_body
+            or (old_round, new_round) != ("0", "1")):
+        raise ValueError("fixture did not copy the same body under a distinct signed header")
+
+    observed_before, observed_after, copies, restores = [], [], [], []
+    for i, (row, raw) in enumerate(zip(rows, trace.splitlines()[1:], strict=True)):
+        fields = raw.split()[2:]
+        if row["event"] == "Copy":
+            if fields[11] != new_slot:
+                raise ValueError("copy probe names a different destination")
+            header, _, body, _, _, _ = fields[12 + number(new_slot)].split(":")
+            if header != "-" or body != new_body:
+                raise ValueError("copy probe disagrees with the retained body or headerless destination")
+            copies.append(i)
+        if row["event"] == "Restore" and "-" in fields[:2]:
+            raise ValueError("restore probe lost a retained proposal")
+        if row["event"] in ("Commit", "Restore") and "-" not in fields[:2]:
+            state = [fields[9], fields[10], slot_witness(fields, fields[0]), slot_witness(fields, fields[1])]
+            if row["event"] == "Restore":
+                if state != restored:
+                    raise ValueError("restore probe differs from actual recovered proposal references")
+                restores.append(i)
+            elif state == before:
+                observed_before.append(i)
+            elif state == after:
+                observed_after.append(i)
+    if (len(copies) != 1 or len(restores) != 1
+            or not any(i < copies[0] for i in observed_before)
+            or not any(copies[0] < i < restores[0] for i in observed_after)):
+        raise ValueError("missing or reordered commit, copy or restore boundary")
+    return rows
+
+
+def audit_reproposal():
+    trace, witness = audited_capture(REPROPOSAL, "RETENTION_LIVE ", 3)
+    match_reproposal(trace, witness)
+    events = [row.split(maxsplit=1)[1] for row in trace.splitlines()[1:]]
+    copy = next(i for i, row in enumerate(events) if row.startswith("Copy "))
+    restore = next(i for i, row in enumerate(events) if row.startswith("Restore "))
+    wrong_body = events[copy].split()
+    slot = 13 + number(wrong_body[12])
+    parts = wrong_body[slot].split(":")
+    parts[2] = ("0" if parts[2][0] != "0" else "1") + parts[2][1:]
+    wrong_body[slot] = ":".join(parts)
+    require_rejected(lambda text: match_reproposal(text, witness), map(resequence, (
+        events[:copy] + events[copy+1:],
+        events[:copy] + [" ".join(wrong_body)] + events[copy+1:],
+        events[:restore] + events[restore+1:],
+    )))
+    print("Matched real retained proposal identities across three modes; rejected three controls.")
+
+
 def controls(matrix, rows):
     for event in ("Body", "Certificate"):
         held = next(r for r in matrix if r["event"] == event and r["roles"][0] and r["result"])
@@ -255,10 +387,9 @@ def controls(matrix, rows):
 
 
 def engines():
-    text = engine_capture(["pool_role_assignments"], "RETENTION_TRACE")["RETENTION_TRACE"]
-    matrix = parse(text)
-    allocations(matrix)
+    matrix = audit_allocations()
     replay(matrix, "Tenderlink allocation cases")
+    audit_reproposal()
     rows = parse(engine_capture(ENGINE, "RETENTION_TRACE")["RETENTION_TRACE"])
     if not {"Write", "Copy", "Install", "Commit", "Restore"} <= {r["event"] for r in rows}:
         raise ValueError("missing proposal write, publication or recovery observation")
@@ -276,14 +407,6 @@ def engines():
         raise ValueError("missing shared proposal")
     replay(rows, "Tenderlink proposals and recovery")
     controls(matrix, rows)
-    lines = text.splitlines(keepends=True)
-    for broken in (lines[:-1], lines[:2] + lines[3:], lines[:3] + lines[2:]):
-        try:
-            allocations(parse("".join(broken)))
-        except ValueError:
-            continue
-        raise AssertionError("accepted an incomplete or repeated allocation trace")
-    print("Rejected missing final, intermediate or repeated allocations")
 
 
 if __name__ == "__main__":
