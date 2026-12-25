@@ -108,6 +108,10 @@ pub mod scanning;
 pub mod util;
 pub mod wallet;
 
+#[cfg(test)]
+#[path = "../build_output.rs"]
+mod build_output;
+
 #[cfg(any(feature = "sync", feature = "sync-decryptor"))]
 pub mod sync;
 
