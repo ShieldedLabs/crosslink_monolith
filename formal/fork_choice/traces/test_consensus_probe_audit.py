@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from consensus_probe_audit import attempts, capture, check_roster, check_staking, check_withdrawal_deadline
+from hot_key_roster_audit import check_installed
 
 
 G, A, B, R, T, BOND, FIRST, SECOND, THIRD, FOURTH, LATE = (f"{n:064x}" for n in range(11))
@@ -148,3 +149,28 @@ class ProbeAuditTests(unittest.TestCase):
         outcomes[0]["read"] = False
         with self.assertRaisesRegex(ValueError, "parent lookup"):
             check_withdrawal_deadline(ledger, reads, verdicts)
+
+    def test_hot_key_change_requires_two_measured_rosters_and_exact_versions(self):
+        active = [(FIRST, 9), (SECOND, 8)]
+        identities = ",".join(f"{key}:{weight}" for key, weight in active)
+        steps = [
+            read(40 + i * 2, "EXPECT_BFT_STEP",
+                 f"BFT step: expected {height}.0 step 255, the engine is at {height}.0 Prevote; "
+                 f"installed roster {identities}; key versions {i},0")
+            for i, height in enumerate((30, 31))
+        ]
+        accepted = [(n, T, A) for n in range(1, 30)] + [(41, T, B), (43, BOND, R)]
+        rosters = [dict(active=active, installed=[active]) for _ in range(31)]
+        self.assertEqual(check_installed(steps, accepted, [], rosters, FIRST),
+                         ((active, [0, 0]), (active, [1, 0])))
+        with self.assertRaisesRegex(ValueError, "either engine view"):
+            check_installed(steps[:1], accepted, [], rosters, FIRST)
+        with self.assertRaisesRegex(ValueError, "live roster"):
+            check_installed(steps, accepted, [], rosters[:-1] + [dict(active=active, installed=[])], FIRST)
+        with self.assertRaisesRegex(ValueError, "key version"):
+            check_installed(steps[:1] + [dict(steps[1], message=steps[1]["message"].replace("versions 1,0", "versions 0,0"))],
+                            accepted, [], rosters, FIRST)
+        with self.assertRaisesRegex(ValueError, "fixture target"):
+            check_installed(steps, accepted, [], rosters, SECOND)
+        with self.assertRaisesRegex(ValueError, "bracket"):
+            check_installed(steps[:1] + [dict(steps[1], index=41)], accepted, [], rosters, FIRST)

@@ -1853,6 +1853,16 @@ Match staking attempts to independent block verdicts. Check a finalizer bank and
 a reverted bond by identity and compare recorder modes through a branch change."""
 inspect = ["Probe audit#attempts", "Probe audit#check_staking", "Probe audit#audit"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C09"
+kind = "manual"
+claim = """
+Match the live roster's identities and powers to engine views before and after
+the rotation snapshot. The harness checks the installed version of the fixture's
+rotating finalizer and the corresponding certificate verdicts."""
+inspect = ["Hot-key audit#check_installed", "Hot-key audit#certificate_inputs",
+           "Scenario#hot_key_rotation_scene"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
@@ -1861,6 +1871,7 @@ inspect = ["Probe audit#attempts", "Probe audit#check_staking", "Probe audit#aud
 "Model checks" = "formal/fork_choice/check.py"
 "Pairing" = "formal/fork_choice/traces/objective.py"
 "Probe audit" = "formal/fork_choice/traces/consensus_probe_audit.py"
+"Hot-key audit" = "formal/fork_choice/traces/hot_key_roster_audit.py"
 "Roster spec" = "formal/consensus/spec/Roster.tla"
 "Roster checks" = "formal/consensus/s2_roster/check.py"
 "Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"

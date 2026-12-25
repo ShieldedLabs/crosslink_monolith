@@ -642,6 +642,7 @@ def execute(tier, property_id="NET-S001"):
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1", FORMAL_EVIDENCE_DIR=str(out))
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "CROSSLINK_TEST_SNAPSHOT_EVIDENCE", "CROSSLINK_TEST_LEDGER_EVIDENCE",
+                "CROSSLINK_TEST_HOT_KEY_EVIDENCE",
                 "BFT_FEEDBACK_TRACE", "BFT_FEEDBACK_NODE", "BFT_FEEDBACK_EXPORT", "BFT_FEEDBACK_IMPORT",
                 "ANCESTRY_TRACE", "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE",
                 "BLOCK_STATUS_TRACE", "CITATION_TRACE", "FP_HISTORY_TRACE", "STAKING_TRACE",
@@ -883,6 +884,7 @@ def run_objective_checks(directory, run, out, rows, tier, planning):
             PYTHON + [directory / "traces/objective.py", "--capture", out / "pairs"],
             require="S2 paired TFC and PoW inputs:")
         run_s2_probe_audits(directory, run, out, rows, planning)
+        run_s2_hot_key_audit(directory, run, out, rows, planning)
 
 
 def run_s2_probe_audits(directory, run, out, rows, planning):
@@ -916,6 +918,27 @@ def run_s2_probe_audits(directory, run, out, rows, planning):
         if len(witnesses) == 6:
             run("Medium", f"S2 {family} probe and recorder-mode correspondence",
                 PYTHON + [directory / "traces/consensus_probe_audit.py", family, *witnesses])
+
+
+def run_s2_hot_key_audit(directory, run, out, rows, planning):
+    case = "crosslink_hot_key_takes_effect_at_the_next_roster_snapshot"
+    witnesses = []
+    for mode, name in (("rejected", case), ("control", case + "_control")):
+        path = out / f"hot-key-{mode}"
+        if not planning:
+            path.mkdir()
+        env = {key: str(path / key) for key in ("BFT_ROSTER_TRACE", "BFT_FINALITY_TRACE", "BFT_SNAPSHOT_TRACE")}
+        env.update(CROSSLINK_TEST_TIMINGS=str(path / "timings.jsonl"),
+                   CROSSLINK_TEST_RUN_ID=f"s2-hot-key-{mode}", CROSSLINK_TEST_LEDGER_EVIDENCE="1",
+                   CROSSLINK_TEST_HOT_KEY_EVIDENCE="1")
+        command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
+                        "--", "--exact", "--nocapture")
+        if run("Medium", f"S2 installed key rotation · {mode}", command,
+               extra=env, require="EXPECT_BFT_STEP"):
+            witnesses.extend([path, out / rows[-1]["log"]])
+    if len(witnesses) == 4:
+        run("Medium", "S2 match installed roster identities around the hot-key change",
+            PYTHON + [directory / "traces/hot_key_roster_audit.py", *witnesses])
 
 
 def run_status_checks(directory, run, out, rows, tier):

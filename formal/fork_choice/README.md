@@ -62,6 +62,9 @@ history with unavailable balances, it checks only carry-forward. A successful ma
 checks supplied observations. It cannot establish that a missing engine sample was unchanged.
 The frozen-roster probe audit joins the cutoff to two separately sampled engine configurations,
 before and after the higher stake arrives, and compares harness results across recorder modes.
+The hot-key audit samples both installed rosters around the rotating finalizer's snapshot.
+The roster trace supplies identities and power. The test harness separately checks the
+target's installed key version and which certificates the node accepts at those heights.
 
 ## Ledger state (S2 clauses 2–4)
 

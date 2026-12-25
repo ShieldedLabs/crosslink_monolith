@@ -2534,10 +2534,17 @@ pub(crate) async fn handle_instr(
                 };
                 let holds = view.height == height && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 let evidence = if ledger_evidence() {
-                    let roster = view.engine.config.members().iter().map(|member| {
+                    let members = view.engine.config.members();
+                    let roster = members.iter().map(|member| {
                         format!("{}:{}", blake3::hash(&member.identity), member.weight)
                     }).collect::<Vec<_>>().join(",");
-                    format!("; installed roster {}", if roster.is_empty() { "-" } else { &roster })
+                    let mut evidence = format!("; installed roster {}", if roster.is_empty() { "-" } else { &roster });
+                    if std::env::var_os("CROSSLINK_TEST_HOT_KEY_EVIDENCE").is_some() {
+                        let versions = members.iter().map(|member| member.key_version.to_string())
+                            .collect::<Vec<_>>().join(",");
+                        evidence.push_str(&format!("; key versions {versions}"));
+                    }
+                    evidence
                 } else {
                     String::new()
                 };

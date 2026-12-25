@@ -9138,6 +9138,7 @@ fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u
 /// refused with the old key. The control takes height 31 with the new key.
 fn hot_key_rotation_scene(name: &'static str, control: bool) {
     set_test_name(name);
+    let audit = std::env::var_os("CROSSLINK_TEST_HOT_KEY_EVIDENCE").is_some();
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
     let hot = zcash_primitives::bft::scheme::SecretKey::derive(
@@ -9168,6 +9169,10 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
         "the synthetic finalizers decide without the node",
     );
     let rotated = scene.finalizers[0];
+    if audit {
+        let identity = synthetic_finalizer_identity(rotated.into());
+        println!("BFT_HOT_KEY_HARNESS_TARGET {}", blake3::hash(&identity));
+    }
     let decided = bft_rounds_decisions(&scene, 21, 31);
     assert_eq!(decided[29].1.snapshot_block_hash().0, scene.pow_at(HOT_KEY_ROTATION_HEIGHT).hash().0, "height 30 decides the rotation's block");
 
@@ -9178,6 +9183,10 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
         push_scene_decision(&mut tf, decision, 0);
     }
     tf.push_instr_expect_pos_chain_length(30, 0);
+    if audit {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(30, 0, None, 0);
+    }
 
     let (height_30, block_30, old_30) = &decided[29];
     if !control {
@@ -9188,6 +9197,10 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
     }
     push_scene_decision(&mut tf, &(*height_30, block_30.clone(), old_30.clone()), 0);
     tf.push_instr_expect_pos_chain_length(31, 0);
+    if audit {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(31, 0, None, 0);
+    }
 
     let (height_31, block_31, old_31) = &decided[30];
     if control {
