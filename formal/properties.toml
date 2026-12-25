@@ -39,7 +39,10 @@ TLC checks a finite example policy. Packet replay compares NET-S001 with an incr
 clock on observed traces. There is no general proof about the Rust implementation."""
 limitation = """
 STP is opaque. A command accepted by STP is not evidence of a fresh packet.
-The loopback check uses receive times as approximations of send times."""
+The loopback check uses receive times as approximations of send times.
+For simultaneous silent reservations the shared hub can exceed 90 seconds
+between local handoffs even when every command is accepted immediately.
+The conditional provisioning calculation and bounded schedules are under NET-R002."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
@@ -4611,6 +4614,8 @@ review_with = ["P-076", "P-091", "NET-L001"]
 [candidate.artifacts]
 "One-place recovery" = "tenderlink/src/transport/seed_recovery.rs"
 "Recovery episode proof" = "formal/consensus/admission/SeedLoan.lean"
+"Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
+"Guided repair checks" = "tenderlink/src/engine/runtime/catchup.rs"
 "Joint capacity and recall proof" = "formal/consensus/admission/Capacity.lean"
 "Shared seed rotation" = "tenderlink/src/transport/seed_rotation.rs"
 "Shared dial admission" = "zebra-crosslink/peer-networking/formal/seed_networking/models/dials.rs"

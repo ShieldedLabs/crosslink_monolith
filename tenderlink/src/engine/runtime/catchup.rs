@@ -166,6 +166,37 @@ enum Loss {
 }
 
 #[test]
+fn guided_delivery_replays_identical_bare_vote_on_rho_without_a_request() {
+    let mut endpoint = Endpoint::new(0);
+    endpoint.network.sessions(&endpoint.config, 0).unwrap();
+    // Supply established roster identity; this fixture does not test HELLO.
+    endpoint.network.peers[0].member = Some(1);
+    let initial: Vec<_> = endpoint.tick(0).into_iter()
+        .filter(|bytes| bytes[0] == wire::FRAME_TAG).collect();
+    assert_eq!(initial.len(), 1);
+    wire::decode_frame(&initial[0], endpoint.config.limits()).unwrap().with_frame(|frame| {
+        assert_eq!(FrameClass::of(frame), FrameClass::BareVote);
+        assert_eq!(frame.outer.unwrap().content.kind, VoteKind::Enter);
+        assert!(frame.proposal.is_none() && frame.groups.is_empty());
+    });
+    // No inbound status, request or acknowledgement is supplied. Check the
+    // real timer boundary independently of the status interval.
+    for (elapsed, now, expected) in [(TICK - 1, TICK - 1, 0), (1, TICK, 1), (TICK, 2 * TICK, 1)] {
+        endpoint.elapse(elapsed);
+        endpoint.network.exchange(
+            Some(&mut endpoint.engine), &endpoint.config, &HotKeys::from(&endpoint.key),
+            &mut endpoint.events, now,
+        ).unwrap();
+        let frames: Vec<_> = endpoint.sent.try_iter()
+            .filter(|bytes| bytes[0] == wire::FRAME_TAG).collect();
+        assert_eq!(frames.len(), expected, "at {now}");
+        for bytes in frames {
+            assert_eq!(bytes, initial[0]);
+        }
+    }
+}
+
+#[test]
 fn guided_round_catchup_across_request_and_reply_loss() {
     use Loss::{AllReplies, FirstReply, FirstRequest, LateReply};
     for loss in [

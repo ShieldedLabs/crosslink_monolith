@@ -1031,7 +1031,11 @@ Zebra asks for disconnected seeds in configuration order each pass. Both
 consumers share a cursor. If A gets the only place, B has the next turn
 when both are eligible again. A full queue or duplicate request cannot
 spend B's turn. With two 60-second turns the wait can exceed 90 seconds.
-Rotation supplies neither the place nor a fresh packet deadline.
+With simultaneous silent dials, count how many batches fit after allowing
+time to send a fresh packet. Each batch needs room in both the pending
+and outbound limits after protecting other work. If only one batch fits,
+every waiting seed needs a place in that batch. Rotation alone cannot
+supply the places or ensure a fresh packet leaves the node.
 
 An ordinary pending dial already uses outbound room. If the node needs
 one more place in each budget, releasing one borrowed pending dial can

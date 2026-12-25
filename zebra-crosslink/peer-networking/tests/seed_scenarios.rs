@@ -263,3 +263,73 @@ fn configured_requests_through_shared_admission() {
     assert_eq!(alternating, 80);
     assert!(failed > 0 && delayed > 0);
 }
+
+#[test]
+fn silent_cohorts_match_joint_provisioning_bound() {
+    // With no terminal events, all reservations from one pass expire together.
+    // Observe three full rotations, including gaps spanning the end of the list.
+    let peers: Vec<_> = (2..=8)
+        .map(|id| {
+            let mut peer = address(id);
+            peer.ip = std::net::Ipv4Addr::new(45, id, 1, 1).to_ipv6_mapped();
+            peer
+        })
+        .collect();
+    let mut outcomes = [0; 3];
+    for n in 1..=6usize {
+        let seeds = peers[..n].to_vec();
+        let manager = PeerManager::new(address(1), seeds.clone(), 0);
+        for pending in 1..=4usize {
+            for outbound in 1..=4usize {
+                for ordinary in 0..=1usize {
+                    let places = (pending.min(outbound) - ordinary).min(n);
+                    for pass in [7u64, 30, 45, 46] {
+                        let period = 60u64.div_ceil(pass) * pass;
+                        let probe = TraceProbe::new(&peers[0]);
+                        let mut sim = SeedSimulation::new(peers[0].clone(), probe.observer());
+                        sim.configure_dials(seeds.clone(), pending, outbound);
+                        let mut seen = vec![Vec::new(); n];
+                        for now in (0..=3 * n as u64 * period).step_by(pass as usize) {
+                            sim.advance_to(now);
+                            let mut requests = peers[n..n + ordinary].to_vec();
+                            manager.reconnect_seeds(sim.base_snapshot(), &mut requests);
+                            assert_eq!(requests.len(), n + ordinary);
+                            sim.base(requests);
+                            let commands = sim.take_commands();
+                            let wave = now % period == 0;
+                            assert_eq!(commands.len(), if wave { places + ordinary } else { 0 });
+                            assert!(sim.queued().is_empty());
+                            assert_eq!(sim.reservations().len(), places + ordinary);
+                            if !wave {
+                                continue;
+                            }
+                            assert_eq!(&commands[..ordinary], &peers[n..n + ordinary]);
+                            for (j, command) in commands[ordinary..].iter().enumerate() {
+                                let index = (now as usize / period as usize * places + j) % n;
+                                assert_eq!(command, &seeds[index]);
+                                seen[index].push(now);
+                            }
+                        }
+                        if places == 0 {
+                            assert!(seen.iter().all(Vec::is_empty));
+                            outcomes[0] += 1;
+                            continue;
+                        }
+                        assert!(seen.iter().all(|times| times.len() >= 3));
+                        let worst = seen
+                            .iter()
+                            .flat_map(|times| times.windows(2))
+                            .map(|pair| pair[1] - pair[0])
+                            .max()
+                            .unwrap();
+                        assert_eq!(worst, n.div_ceil(places) as u64 * period);
+                        outcomes[if worst <= 90 { 1 } else { 2 }] += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("no seed grants, within 90s, over 90s: {outcomes:?}");
+    assert_eq!(outcomes.iter().sum::<usize>(), 768);
+    assert!(outcomes.iter().all(|&count| count > 0));
+}

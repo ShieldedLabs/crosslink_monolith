@@ -504,3 +504,70 @@ fills a real one-entry STP control ring after constructing two ordinary sessions
 Three blocked passes retain one closing session. The first drain permits only
 its disconnect command. The second permits one seed handoff. The pump stops
 before processing the dial, so this checks command order only.
+
+### Request-driven delivery and ZIP retransmission
+
+The BFT ZIP's [lossy-network rule](../../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md#liveness-over-a-lossy-network)
+requires periodic identical own round votes and proposer proposals, and decision
+resends until peer decision or height change. The runtime selects `Guided`:
+`Engine::emit_replay` retains periodic bare own votes, while proposals, groups
+and decisions require complete frames through `Engine::serve`. This is a
+correspondence gap with the ZIP's unsolicited proposal and decision rules;
+request renewal is a different repair mechanism. No policy change is made here.
+
+Run from `tenderlink`:
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 cargo test --locked --offline --lib -- engine::runtime::catchup`.
+The added `guided_delivery_replays_identical_bare_vote_on_rho_without_a_request`
+checks no early ENTER replay and byte-identical offers at two rho boundaries,
+with established peer membership and no inbound request. Existing schedules
+exercise lost first requests, lost first replies, late replies and all replies
+lost. In the last case repeated requests and offers leave the receiver behind.
+These fixtures replace transport, bypass the host and do not test unsolicited
+proposal/decision repair or establish PV/PC service.
+
+[TL-L001](../../properties.toml) assumes recurring status, request, complete
+reply delivery and processing opportunities eventually succeed, at one fixed
+height and source round. Its weak/strong fairness premises permit arbitrary
+finite delay. The guided [proof contracts](../../../tenderlink/PROOF.md)
+add finite pairwise STATUS(S), REQUEST(A) and BARE(V) bounds, including fresh
+offers, admission, verification and processing. Runtime status intervals,
+request leases/backoff and responder polling supply local opportunities;
+none establishes either end-to-end premise. An STP acknowledgement cannot
+stand for processing complete evidence.
+
+Inbound prefix diversity limits concentrated incoming occupancy. Outbound
+prefix diversity and configured-key rotation concern locally selected paths.
+Neither supplies the other's independence, honest reachability or useful
+pairwise service. Loss, queue pressure, unreachable seeds or stalled replies
+show loss of availability; they alone provide no signed evidence of misconduct.
+
+### Concurrent seed provisioning
+
+[Capacity.lean](Capacity.lean) proves an exact test for the arithmetic
+premises of the [rotation deadline](Rotation.lean). Keep ordinary and
+finalizer floors, count outstanding non-reclaimable work and require the
+floors to fit. Let c be the smaller remaining pending and outbound count
+after confirmed releases. For positive batch period p and dispatch delay d
+within budget D, some allocation meets the arithmetic premises exactly when
+
+    keys ≤ floor((D - d) / p) × c
+
+For D = 90 and p = 60, all keys must fit together if d ≤ 30. Otherwise
+no positive key count fits this bound. This is a sufficient service contract.
+Earlier failures can free capacity sooner. The inequality cannot guarantee
+release, repeated eligibility, a service pass or dispatch.
+
+Run from zebra-crosslink with
+`cargo test --locked --offline -p peer-networking --features seed-simulation --test seed_scenarios silent_cohorts`.
+The test drives PeerManager and the shared hub with 1–6 distinct seeds,
+1–4 pending and outbound slots each, and zero or one recurring ordinary
+request ahead of the seeds. Each pass requests all keys. With no terminal
+events and immediate simulated acceptance, the 60-second local expiry
+rounds up to the next pass (7, 30, 45 or 46 seconds between passes).
+At each expiry c seed grants rotate together. The largest observed interval
+between successive handoffs is ceil(keys / c) periods when c is positive.
+Of 768 schedules, 168 had no seed grants, 132 stayed within 90 seconds
+and 468 exceeded it. These are enumerated cases, not probabilities.
+The check requires at least three handoffs per seed in every positive
+capacity case. No recovery option, live sessions, finalizer addresses,
+STP packet timing or authentication are simulated here.

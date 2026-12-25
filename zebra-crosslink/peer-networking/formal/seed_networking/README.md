@@ -550,3 +550,16 @@ For the general [conditional composition proof](../../../../formal/consensus/adm
 an available source alone supplies no admission, accepted dial or verified
 message. The monitor consumes evidence after verification. It cannot
 establish its own input premise.
+
+### Repeated gossip correspondence
+
+`selection_checks::ongoing_gossip_supply_requires_fresh_recent_input` passes
+real `PeerManager::gossip` packets through `receive_discovery` over four
+rounds. A second recent address reaches a receiver that already has records.
+The receiver keeps the relay key, samples one alleged candidate from its
+sender bucket and grants no selected-origin marker. Expiring the source's
+recent records is a negative control: its next packet is empty, while the
+receiver's alleged records remain. Reconstructing both managers is a second
+control: no advertised records or dials survive. These observations check
+callable supply and in-memory provenance, without establishing scheduling,
+authentication, independent ownership or isolation detection.
