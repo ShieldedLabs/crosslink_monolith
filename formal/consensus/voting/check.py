@@ -26,7 +26,7 @@ NODE = (
     "bft_node_locked_on_a_value_precommits_a_later_quorum",
     "bft_round_decides_the_nodes_proposal",
 )
-AUDIT = (ENGINE[0], ENGINE[3], ENGINE[6])
+AUDIT = (ENGINE[0], ENGINE[3], ENGINE[5], ENGINE[6])
 
 
 def number(s):
@@ -85,8 +85,8 @@ def rows(text):
 def witness_rows(log):
     seen = [line.split("TALLY_AUDIT ", 1)[1] for line in log.splitlines()
             if "TALLY_AUDIT " in line]
-    if len(seen) != 7:
-        raise ValueError("expected seven complete independent tally witnesses")
+    if len(seen) != 8:
+        raise ValueError("expected eight complete independent tally witnesses")
     return seen
 
 
@@ -133,11 +133,19 @@ def audit_tally(rules):
     fields = observed[own_row].split()
     fields[6] = "-"
     wrong_own = " ".join(fields) + "\n"
+    sparse = next(i for i, row in enumerate(data) if row["old"] == 0 and row["new"] == 5)
+    fields = observed[sparse].split()
+    # Keep the position count and chosen proof while dropping the sparse vote.
+    frame = fields[8].split(",")
+    assert len(frame) == 4
+    fields[8] = ",".join(frame[:1] + frame[2:])
+    wrong_sparse = " ".join(fields) + "\n"
     controls = (
         observed[:-1],
         observed[:2] + observed[1:],
         observed[1:2] + observed[:1] + observed[2:],
         observed[:own_row] + [wrong_own] + observed[own_row+1:],
+        observed[:sparse] + [wrong_sparse] + observed[sparse+1:],
     )
     for changed in controls:
         if changed == observed:
@@ -147,7 +155,7 @@ def audit_tally(rules):
         except ValueError:
             continue
         raise ValueError("wrong or incomplete tally capture passed the witness")
-    print("P110 tally audit matched seven frames and rejected four capture faults.")
+    print("P110 tally audit matched eight frames and rejected five capture faults.")
 
 
 CONFIGS = {"TL11": "JumpReplay.cfg", "Votes": "TallyReplay.cfg"}

@@ -2068,12 +2068,12 @@ fn same_frame_jump_preserves_sparse_positions_and_sequential_conflict_choices() 
             votes: Votes::Dense(std::slice::from_ref(&last)),
         },
     ];
-    e.receive(
+    tally_probe::receive(
+        &mut e,
         ordinary(Some(&first), None, &groups),
-        None,
+        &[&first, sparse[2].as_ref().unwrap(), &pc, &last],
         &mut out,
-    )
-    .unwrap();
+    );
     assert_eq!(e.d().round, 5);
     // Jump picks greatest kind, independent of row repair's later frame order.
     assert_eq!(
