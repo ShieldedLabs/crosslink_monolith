@@ -68,6 +68,8 @@ pub(crate) mod protocol;
 pub mod admission_plan;
 mod live_admission;
 #[cfg(test)]
+mod wan_tests;
+#[cfg(test)]
 mod refused_projection;
 pub mod capacity_plan;
 mod joint_dials;

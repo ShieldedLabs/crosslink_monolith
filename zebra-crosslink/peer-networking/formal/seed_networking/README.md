@@ -811,3 +811,11 @@ state. The current misconduct input is an authenticated block fragment
 extending beyond its own declared size. Interrupted progress or a timeout
 breaks continuity for penalty decay. Neither is misconduct. These bounded
 checks and local tests supply no public-network validation.
+
+Public transport experiments and the independent blackhole recorder are described
+in the [admission guide](../../../../formal/consensus/admission/README.md#public-internet-transport-experiments).
+They exercise three public regions, actual STP sessions and signed fixture responses.
+The current excess-seed policy can still exclude a useful seed indefinitely. Test
+rosters and HELLO challenges supply no production roster or consensus repair credit.
+Isolation exit, trial promotion and durable peer handling require separate node-level
+WAN validation before the opt-in defaults can be enabled.
