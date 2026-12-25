@@ -53,7 +53,7 @@ always prefer the first source, or remove the ring premise. Each loses the
 bound. Recurring visibility and a rotating priority can miss one another
 when their timing is independent. This experiment assumes two fixed
 contenders and actual polls. It supplies no STP premise or production policy.
-[RefusedOffers.tla](RefusedOffers.tla) checks the separate opt-in ingress
+[RefusedOffers.tla](RefusedOffers.tla) checks the separate retained-refusal ingress
 rule with four stable identities in two classes, all fitting a single free
 place each interval. A refused identity joins its class FIFO. Each service
 boundary alternates class priority and grants the next interval's place.
@@ -627,13 +627,13 @@ service assumption admits noncompletion. The two-part model rejects
 partial authority and acknowledgement credit. These finite checks assume
 the handoff and service stages that production must independently supply.
 
-Tenderlink's opt-in `persistent_payload_repair` keeps outlined evidence
+Tenderlink's default `persistent_payload_repair` keeps outlined evidence
 within the height, configuration and pending count limits. Body timeouts
 back off to 64 times the request timeout. A late invalid reply cannot
 cancel a newer attempt to the same peer. A full pending set may still
 defer other bodies. Merkle repair retains verified leaves within the scope and cache limits,
 rotates eligible advertisers after initial selection and applies capped
-exponential jitter per admitted leaf request. The opt-in path stops active
+exponential jitter per admitted leaf request. The persistent path stops active
 fetches after interest retires. The tests cover sink refusal and retained complete
 responses, without proving service for every peer or historical continuity.
 
@@ -746,8 +746,8 @@ opportunities if each miss removes at least one predecessor and none join
 ahead. Count only windows where the session offers a visible whole head
 fitting its protected count and bytes. Silent peers need no visibility
 assumption. Earlier receive ring drops can still hide every offer.
-The opt-in `SharedTransport::set_authenticated_admission` uses the planner
-on both consumer inboxes, with a shared FIFO head per full transport key.
+`SharedTransport::set_authenticated_admission` uses the planner on both consumer
+inboxes, with a shared FIFO head per full transport key. Zebra enables it by default.
 The head's current handshake must itself have proved the roster role to
 use consensus priority. Unused budgets fund additional passes. On ingress,
 a first offer may reclaim surplus whole records while protecting first
@@ -761,7 +761,7 @@ The live tests include mixed roles on one key, stale sessions, transactional
 byte recall, later consumer attachment and a real one-message loopback
 window. A delivery to the consumer may still be dropped by the runtime.
 
-In the opt-in runtime, `receive_admission.rs` remembers refused session
+In the default runtime, `receive_admission.rs` remembers refused session
 generations separately for control and bulk. In a later bounded pull it
 moves visible refused heads first, alternating classes and preserving FIFO
 within each peer and class. Missing peers hold no room. Existing admission
@@ -772,8 +772,8 @@ admit all three for status and bulk decode turns. The bulk records are
 invalid and cannot establish successful validation. Transport claims
 and runtime reordering operate on different inputs and clocks.
 
-The experimental `SharedTransport::set_joint_dial_policy` uses the capacity
-plan in `initiate`. Zebra enables it only with the public peer table. It overrides one-place
+`SharedTransport::set_joint_dial_policy` uses the capacity plan in `initiate`.
+Zebra supplies the public peer policy by default, including when the table is omitted. It overrides one-place
 recovery and withholds trial room. A configured seed uses seed capacity once,
 including when its address has a finalizer hint. Actual proved outbound
 finalizer service independently credits the finalizer minimum; an advertised
@@ -839,7 +839,7 @@ seeds with four reserved places require explicit best effort and can miss 90 sec
 Distinct regions and address groups under one provider and test account establish
 configured diversity only. Keep raw captures, public test manifests and deployment
 access local. These tests supply no general internet timing bound or automatic
-permission to enable the experimental defaults.
+a general safety or liveness proof. Default enablement is a separate approved rollout decision.
 
 The initial three-region run authenticated all 51 endpoints, including 42
 responsive peers. Six application-silent and three heartbeat-only peers got no
@@ -853,7 +853,7 @@ seed never received admission. Four established application-silent seeds retaine
 the protected places. Existing unprotected requests cannot recall ordinary surplus
 at full occupancy. Ordered seed selection supplies no recurring shared opportunity,
 even when an earlier ordinary request refills freed capacity. The user approved
-parameterized opt-in shared rotation. Numeric limits remain parameters.
+parameterized shared rotation, and later approved default enablement.
 
 A second three-region comparison used the same frozen client build with leases
 disabled and enabled. The disabled case kept 1,926 floor samples but never
@@ -869,7 +869,8 @@ rolling-window run failed freshness and is retained as a negative timing control
 `rotate` requires all five explicit `WAN_LEASE_MS`, `WAN_SERVICE_WINDOW_MS`,
 `WAN_MIN_ESTABLISHED_MS`, `WAN_RECALL_INTERVAL_MS` and `WAN_MAX_RELEASING` inputs.
 `WAN_EXPECT_RECURRING=1` requires useful replies in at least two verified sessions.
-No production timing defaults follow from these inputs. Servers restarted between
+The user later approved these values as configurable production defaults; the
+measurements remain bounded observations. Servers restarted between
 cases, so pinned keys changed; each case retains its own complete manifest.
 Raw logs, build hashes and manifests were archived locally. Both batches of three
 nodes were deleted and every exact ID returned HTTP 404. Estimated total compute
@@ -892,7 +893,7 @@ owned cloud instances were deleted and their exact IDs returned HTTP 404.
 
 ### Conditional shared-place recurrence
 
-[SeedSharedLease.tla](SeedSharedLease.tla) records the approved opt-in policy and
+[SeedSharedLease.tla](SeedSharedLease.tla) records the approved shared-place policy and
 its explicit timing and service premises. Four protected seed owners, eight
 ordinary owners, sixteen finalizer owners and the trial place retain protection
 in the disjoint default instance. Only the three shared places rotate. The model

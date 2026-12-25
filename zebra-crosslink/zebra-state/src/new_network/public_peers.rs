@@ -1,4 +1,4 @@
-//! Public-only opt-in wiring. The STP contract authenticates a transport
+//! Default public-peer protections and explicitly scoped evidence. The STP contract authenticates a transport
 //! key, never the operator or its independence from other operators.
 use super::{
     recovery::{Recovery, Session},
@@ -49,6 +49,42 @@ fn current_requested_timeouts(peer: &Peer, handshake: [u8; 64]) -> u64 {
     }
 }
 
+/// Derived dial hints must not prevent networking startup. Preserve an invalid
+/// or unavailable checkpoint in place and retain no disk destination on fallback.
+fn initialize_records(
+    manager: &mut PeerManager,
+    path: Option<std::path::PathBuf>,
+    policy: peer_networking::records::Config,
+    wall: u64,
+) -> Result<Option<CheckpointWriter>, String> {
+    let Some(path) = path else {
+        manager.enable_memory_records(policy, wall)?;
+        return Ok(None);
+    };
+    let durable = (|| -> std::io::Result<CheckpointWriter> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("record directory missing"))?;
+        std::fs::create_dir_all(parent)?;
+        // The worker is lazy: spawning it alone does not establish that its
+        // destination is writable. Probe using a separate temporary file.
+        let probe = tempfile::NamedTempFile::new_in(parent)?;
+        probe.as_file().sync_all()?;
+        manager.enable_records(path.clone(), policy.clone(), wall)?;
+        CheckpointWriter::new(path)
+    })();
+    match durable {
+        Ok(writer) => Ok(Some(writer)),
+        Err(error) => {
+            tracing::warn!(%error, "Derived peer cache unavailable; preserving checkpoint and rebuilding peer hints in memory");
+            // Also clears any records successfully loaded before a worker
+            // creation error, and discards the path used by shutdown flush.
+            manager.enable_memory_records(policy, wall)?;
+            Ok(None)
+        }
+    }
+}
+
 impl Controller {
     pub(super) fn start(
         manager: &mut PeerManager,
@@ -61,18 +97,12 @@ impl Controller {
         };
         let now = Instant::now();
         let wall = unix();
-        let writer = if config.ephemeral {
-            manager.enable_memory_records(policy.record_policy(), wall)?;
-            None
-        } else {
-            let path = config.peer_record_path(network);
-            std::fs::create_dir_all(path.parent().expect("record directory"))
-                .map_err(|e| e.to_string())?;
-            manager
-                .enable_records(path.clone(), policy.record_policy(), wall)
-                .map_err(|e| e.to_string())?;
-            Some(CheckpointWriter::new(path).map_err(|e| e.to_string())?)
-        };
+        let writer = initialize_records(
+            manager,
+            (!config.ephemeral).then(|| config.peer_record_path(network)),
+            policy.record_policy(),
+            wall,
+        )?;
         let plan = policy
             .shares()
             .resolve(

@@ -1,4 +1,4 @@
-//! Opt-in local ordering of an already bounded pull. A refused current-session
+//! Default local ordering of an already bounded pull. A refused current-session
 //! head moves before fresh traffic only when visible again. No place is held
 //! against an absent peer. Existing admission bounds and exceptions still decide
 //! whether a reordered packet fits; this module neither evicts nor decodes it.
@@ -161,6 +161,11 @@ mod tests {
         Events,
         Network,
     ) {
+        runtime_fixture_with_policy(Some(fair))
+    }
+    pub(super) fn runtime_fixture_with_policy(
+        fair: Option<bool>,
+    ) -> (RuntimeConfig, Engine<super::super::super::MemoryStore>, Events, Network) {
         let (mut config, key) = super::super::tests::fixture();
         config.initial_roster = (1..=4)
             .map(|id| {
@@ -179,7 +184,7 @@ mod tests {
         config.active_roster_max_n = 4;
         config.max_members = 4;
         config.max_connections = 4;
-        config.fair_receive_admission = fair;
+        if let Some(fair) = fair { config.fair_receive_admission = fair; }
         config.metrics = Some(Arc::new(RuntimeMetrics::default()));
         let c = config
             .chain_config(&config.initial_roster, config.vote_namespace)
@@ -231,7 +236,7 @@ mod tests {
         (config, engine, events, network)
     }
     #[test]
-    fn opt_in_rejects_zero_class_counts_or_bytes_but_legacy_limits_remain_accepted() {
+    fn default_fairness_rejects_zero_class_shares_but_explicit_off_accepts_legacy_limits() {
         for (global_count, peer_count, global_bytes, peer_bytes) in [
             (1, 2, 1024, 1024),
             (2, 1, 1024, 1024),
@@ -277,10 +282,13 @@ mod tests {
         assert!(!eligible(usage, usage, 1, 201) && !eligible(usage, usage, 0, 0));
     }
     #[test]
-    fn actual_runtime_reoffers_progress_under_distinct_busy_peers_with_default_negative_control() {
+    fn actual_default_runtime_reoffers_progress_with_explicit_disabled_negative_control() {
         for bulk in [false, true] {
             for fair in [false, true] {
-                let (config, mut engine, mut events, mut network) = runtime_fixture(fair);
+                let (config, mut engine, mut events, mut network) = if fair {
+                    runtime_fixture_with_policy(None)
+                } else { runtime_fixture(false) };
+                assert_eq!(config.fair_receive_admission, fair);
                 let packet_bytes = if bulk { 200 } else { wire::STATUS_BYTES };
                 network.rx_limit = ReceiveUsage {
                     messages: 2,
@@ -331,7 +339,7 @@ mod tests {
                         assert!(network.peers.iter().all(|p| p.last_sequence.is_some()));
                     }
                 } else {
-                    assert!(!served.contains(&2), "default negative control became fair");
+                    assert!(!served.contains(&2), "explicitly disabled negative control became fair");
                     if !bulk {
                         assert!(network.peers[2].last_sequence.is_none());
                     }
@@ -495,8 +503,8 @@ mod tests {
 mod bound_tests {
     use super::*;
     #[test]
-    fn opt_in_variable_head_pressure_keeps_global_and_peer_count_byte_bounds() {
-        let (config, mut engine, mut events, mut network) = super::tests::runtime_fixture(true);
+    fn default_variable_head_pressure_keeps_global_and_peer_count_byte_bounds() {
+        let (config, mut engine, mut events, mut network) = super::tests::runtime_fixture_with_policy(None);
         let mut tick = 1;
         let mut cases = 0;
         for count in [1, 2, 3, 5] {

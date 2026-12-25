@@ -4,6 +4,65 @@ use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use tenderlink::{stp::new_keypair_from_connect_magic1_with_seed, transport::RecoverySession};
 
+#[test]
+fn corrupt_derived_cache_is_preserved_and_rebuilt_only_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers-v1");
+    let corrupt = b"peer-records-v1 1\nnot a record\n";
+    std::fs::write(&path, corrupt).unwrap();
+    let seed = address(2);
+    let peer = address(3);
+    let mut manager = PeerManager::new(address(1), vec![seed.clone()], 0);
+    manager
+        .enable_memory_records(Default::default(), 1000)
+        .unwrap();
+    manager.authenticated_session_success(&peer, None, 1000);
+    assert!(
+        initialize_records(&mut manager, Some(path.clone()), Default::default(), 1000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(manager
+        .checkpoint_records()
+        .unwrap()
+        .snapshot(1000)
+        .records
+        .is_empty());
+    manager.authenticated_session_success(&seed, None, 1000);
+    assert!(!manager.verified_authenticated_misconduct(&seed, 1000));
+    manager.authenticated_session_success(&peer, None, 1000);
+    assert_eq!(
+        manager
+            .checkpoint_records()
+            .unwrap()
+            .snapshot(1000)
+            .records
+            .len(),
+        1
+    );
+    manager.flush_records(1000).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+}
+
+#[test]
+fn blocked_derived_cache_parent_falls_back_without_touching_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("regular-file");
+    std::fs::write(&blocker, b"preserve me").unwrap();
+    let mut manager = PeerManager::new(address(1), vec![], 0);
+    assert!(initialize_records(
+        &mut manager,
+        Some(blocker.join("peers-v1")),
+        Default::default(),
+        1000
+    )
+    .unwrap()
+    .is_none());
+    manager.authenticated_session_success(&address(3), None, 1000);
+    manager.flush_records(1000).unwrap();
+    assert_eq!(std::fs::read(blocker).unwrap(), b"preserve me");
+}
+
 fn address(id: u8) -> STPAddress {
     let key = new_keypair_from_connect_magic1_with_seed(CRYPTO_MAGIC, [id; 32]).unwrap();
     let mut a = STPAddress::from(Ipv6Addr::LOCALHOST, 40_000 + u16::from(id), &key);
@@ -71,9 +130,11 @@ fn record(
 }
 
 #[test]
-fn public_controller_requires_explicit_activation_and_compatible_minima() {
+fn public_controller_honors_explicit_disable_and_requires_compatible_minima() {
     let mut manager = PeerManager::new(address(1), vec![], 0);
     let mut config = crate::config::Config::default();
+    assert!(config.network_public_peer_policy.is_some());
+    config.network_public_peer_policy = None;
     assert!(config.network_public_peer_policy.is_none());
     assert!(Controller::start(
         &mut manager,

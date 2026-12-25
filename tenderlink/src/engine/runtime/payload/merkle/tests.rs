@@ -467,6 +467,7 @@ fn nonresponsive_advertiser_does_not_pin_body_and_late_shards_remain_useful() {
 #[test]
 fn unrelated_trickle_progress_cannot_postpone_an_existing_leaf_retry() {
     let mut n = Node::new(32768);
+    n.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     let b = body(3000);
     let (tree, auth, have) = n.source(&b, n.header(&b, 0), None);
     assert!(n.inject(0, have.clone(), 0));
@@ -654,6 +655,7 @@ fn full_size_leaf_outgoing_one_and_nonzero_backlog_still_admits() {
 #[test]
 fn partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tags() {
     let mut n = Node::new(32768);
+    n.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     let b = body(1500);
     let (h, outline) = n.outline(&b, 0);
     let (tree, auth, _) = n.source(&b, h, None);
@@ -884,6 +886,7 @@ fn trusted_config_change_retires_owners_even_at_same_synthetic_height() {
 #[test]
 fn newer_local_source_replaces_expired_partial_but_same_round_refresh_does_not_churn() {
     let mut n = Node::proposer(32768);
+    n.config.persistent_payload_repair = false; // Explicit legacy retry/expiry control.
     for count in [400, 500] {
         let b = body(count);
         let (h, outline) = n.outline(&b, 0);
@@ -1097,7 +1100,7 @@ fn checked_cache_hits_still_reject_fresh_bad_headers_certificates_and_scope() {
 #[test]
 fn persistent_missing_leaves_back_off_rotate_and_keep_verified_parts() {
     let mut n = Node::new(102400);
-    n.config.persistent_payload_repair = true;
+    assert!(n.config.persistent_payload_repair);
     n.config.status_ttl = 1000;
     let b = body(3000);
     let (h, outline) = n.outline(&b, 0);
@@ -1144,7 +1147,7 @@ fn persistent_missing_leaves_back_off_rotate_and_keep_verified_parts() {
 #[test]
 fn persistent_leaf_repair_does_not_spend_attempts_without_local_admission() {
     let mut n = Node::new(102400);
-    n.config.persistent_payload_repair = true;
+    assert!(n.config.persistent_payload_repair);
     let b = body(3000);
     let (h, outline) = n.outline(&b, 0);
     let (_, _, have) = n.source(&b, h, None);
@@ -1162,7 +1165,7 @@ fn persistent_leaf_repair_does_not_spend_attempts_without_local_admission() {
 #[test]
 fn persistent_leaf_repair_keeps_cache_without_retrying_retired_interest() {
     let mut n = Node::new(102400);
-    n.config.persistent_payload_repair = true;
+    assert!(n.config.persistent_payload_repair);
     let b = body(3000);
     let (h, outline) = n.outline(&b, 0);
     let (tree, auth, have) = n.source(&b, h, None);
@@ -1180,7 +1183,7 @@ fn persistent_leaf_repair_keeps_cache_without_retrying_retired_interest() {
 #[test]
 fn persistent_leaf_rotation_skips_locally_blocked_advertiser() {
     let mut n = Node::new(102400);
-    n.config.persistent_payload_repair = true;
+    assert!(n.config.persistent_payload_repair);
     let b = body(3000);
     let (h, outline) = n.outline(&b, 0);
     let (_, _, have) = n.source(&b, h, None);

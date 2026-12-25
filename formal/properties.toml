@@ -136,7 +136,7 @@ id = "NET-S001-C14"
 kind = "manual"
 claim = """
 With shared leases disabled, the full-capacity Rust fixed point permits excess-seed
-exclusion. Explicit opt-in shared leases add retained demand, class alternation and
+exclusion. Default node shared leases add retained demand, class alternation and
 confirmed release. A same-build public WAN comparison reached all seven seeds and
 verified useful fixture replies in three sessions, preserving 3,236 floor samples.
 The five-second rolling freshness window and all lease numbers are test inputs.
@@ -148,6 +148,21 @@ control service, scheduler opportunities and useful completion remain premises."
 inspect = ["Shared lease policy", "Shared lease checks#models", "Shared lease checks#runtime",
            "Shared lease runtime#established_reserved_seeds_and_ordinary_loans_can_exclude_an_excess_seed_forever",
            "Shared lease implementation"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C15"
+kind = "manual"
+claim = """
+The optional verified-block runner starts two real Zebra processes in a fresh isolated
+network namespace with explicitly bound public-classified aliases. Require nonzero mined
+backlog, exact receiver ledger height/hash/serialized-block equality and fresh controller
+contribution for the exact source identity/group, initially and after receiver restart.
+Pin the binary, retain boot outcomes and reject stale or incomplete snapshots. This is a
+bounded co-observation of ledger delivery and current-session contribution, not per-hash
+credit attribution, a WAN bound, full class-floor validation or independent ownership.
+Real-STP runtime protocol and impaired mock-chain checks remain separate from ledger tests."""
+inspect = ["Regtest#capture_verified", "Regtest#contribution",
+           "Regtest controls#test_credit_rejects_empty_stale_zero_wrong_identity_and_duplicate"]
 
 [property.correspondence.policy]
 title = "Reference retry model"
@@ -233,6 +248,7 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 "Rust scenarios" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
 "Loopback" = "zebra-crosslink/peer-networking/tests/seed_reconnect.rs"
 "Regtest" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/run_regtest.py"
+"Regtest controls" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/test_regtest.py"
 
 [[property]]
 id = "FC-S001"
@@ -4535,13 +4551,13 @@ message can reclaim one control tail from an unauthenticated session for a statu
 session, malformed status, or next-roster-only peer does not get transport priority. The
 earlier STP receive ring can drop a status before either inbox sees it. The tiny-budget
 counterexample remains. This does not prove general admission fairness.
-The experimental inbox remembers refused identities and rotates claims on released
+The default node inbox remembers refused identities and rotates claims on released
 capacity. In the four-peer one-slot projection a continuously visible fitting offer
 wins within five intervals. A one-interval visibility gap can break this bound.
 General bounded fairness under churn, cache completions, intermittent eligibility,
 admission pressure and end-to-end latency remains open.
 Evidence classification. The FIFO and busy-receive bounds are general conditional Lean
-proofs. Runtime admission and scheduler checks are bounded Rust evidence. The opt-in
+proofs. Runtime admission and scheduler checks are bounded Rust evidence. The default
 mixed-class path rejects zero count or byte shares and prioritizes only current fitting
 heads. Continued visible fitting offers and stable sessions remain premises. Upstream
 ring omission, nonfitting work and replacement before admission have negative controls;
@@ -4623,7 +4639,7 @@ STP receive ring remains a separate best-effort drop point. Existing saturation
 tests cover selected fixed peers and classes. Finite inbox and carry checks compare whole
 record admission, byte and count pressure, and eviction. Identity-wide budgets, end-to-end
 deadlines, overload recovery and general service bounds remain open.
-The opt-in admission order moves successful borrowers behind waiters. Lean bounds
+The default admission order moves successful borrowers behind waiters. Lean bounds
 visible fitting opportunities if every miss removes a predecessor and none join ahead.
 The two- and three-peer comparisons do not establish live ring visibility.
 Lean bounds successful busy receive calls until a retained FIFO pop under
@@ -4714,7 +4730,7 @@ Analyze deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
-The opt-in controller binds records and trial observations to public STP sessions.
+The default node controller binds records and trial observations to public STP sessions.
 Only requested verified block commits on the same handshake supply useful response
 evidence. Selection attribution uses addresses and time, without a dial nonce.
 Distinct groups, sources and transport keys do not establish independent operators.
@@ -4728,7 +4744,7 @@ windows remain external. Selection within a bucket and admission before service 
 inferred from table rotation. Configured seeds are explicitly exempt from persistent
 misconduct penalties; invalid data is still rejected and independently verified.
 The public WAN counterexample excludes the useful excess seed for a full observation;
-bounded shared rotation is an approved opt-in implementation with explicit parameters.
+bounded shared rotation is enabled by default with approved configurable timing.
 A retained-entry regression excludes group-ineligible new ordinary offers and aliases of
 held identities before the finite queue limit. Current fitting or genuinely recallable
 one-shot work survives capacity waits. Both controls fail with that entry gate removed.

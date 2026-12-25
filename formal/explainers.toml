@@ -713,7 +713,7 @@ datagrams, accepted dials, authenticated sessions and useful verified delivery a
 observations. The public WAN fixture does not establish a universal dispatch bound.
 An established silent seed can also consume capacity needed by an excess seed. With
 shared leases disabled, fair selection cannot recover a place held indefinitely. Explicit
-opt-in shared leases rotate ordinary and excess-seed borrowers after confirmed release.
+default shared leases rotate ordinary and excess-seed borrowers after confirmed release.
 A seven-seed WAN fixture reached its useful excess seed while maintaining class floors,
 but its nonce replies do not establish consensus delivery or a general release bound.
 Strict configuration checks include recall pacing and possible loan retention. Remaining
@@ -1013,7 +1013,7 @@ at both transport and runtime inboxes. The runtime regression uses default limit
 transport regression uses a scaled one-slot inbox.
 The earlier STP receive ring remains a best-effort drop point. Variable-size records and
 competition among authenticated peers still need a fuller admission and fairness argument.
-The opt-in inbox planner protects a turn for an authenticated peer and lends unused
+The default node inbox planner protects a turn for an authenticated peer and lends unused
 bytes and message slots after both classes have had a chance to spend their share.
 If A is silent, B and C must take turns borrowing. Always starting at B
 could exclude C. Each admitted borrower moves behind the waiters.
@@ -1070,8 +1070,9 @@ supply the places or ensure a fresh packet leaves the node. With four places,
 five silent seeds can take two 60-second turns under pressure. A faster
 loopback run with five seeds does not establish the deadline. The public
 experiment checks every configured seed. A loan that connects just before
-60 seconds can receive another 20 seconds of grace, leaving 10 seconds
-for extra delays through the fresh packet. Operators can reserve more
+60 seconds can receive another 20 seconds of grace. Default shared recall
+pacing adds four seconds for four seeds, leaving six seconds for aggregate
+external release, observation, service and fresh dispatch. Operators can reserve more
 places, configure fewer seeds or explicitly accept best-effort rotation.
 
 An ordinary pending dial already uses outbound room. If the node needs
@@ -1084,11 +1085,12 @@ leaves handed-off commands alone. If live peers fill the outbound table,
 it can close one ordinary session above the configured floor after grace.
 After losing a configured session, live recall waits ten seconds by default.
 Retries cannot spend that claim again until a configured seed connects.
-The experimental 32-place dial plan protects eight ordinary and sixteen finalizer
+The default 32-place dial plan protects eight ordinary and sixteen finalizer
 places, up to four seeds and a trial within the flexible remainder.
 It counts every pending dial toward both limits. Once requested, a seed
-place stays reserved across failures until configuration changes.
-The opt-in monitor requires three consecutive 20-second windows. Each needs
+place stays reserved across failures while demand is unfulfilled. A live configured
+contact in either direction satisfies the latch.
+The default node monitor requires three consecutive 20-second windows. Each needs
 fresh requested block commits from three selected authenticated sessions
 with distinct keys and groups across at least two sources. The same
 operator could own several keys or sources. A caught-up node may lack
@@ -1097,8 +1099,9 @@ A stored address, heartbeat or change of prefix alone cannot clear isolation.
 Zebra selects up to two extra addresses separately from configured seeds.
 When two recent candidates and a gossip candidate compete, two contested
 passes give three requests to recent peers and one to gossip. Passes
-without competition preserve the turn. A live key can consume a bucket
-draw without producing a dial. A recent selection can mark the responding
+without competition preserve the turn. Live, penalized and known locally
+unavailable keys are filtered before bucket draws. A draw still gives no per-key
+temporal fairness guarantee. A recent selection can mark the responding
 peer as selected for tip reporting. Gossip alone earns no such marker.
 Zebra clears this status and the peer's old BFT answers when a poll sees
 a replacement handshake. The first packet can still claim a pending
