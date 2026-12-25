@@ -443,6 +443,8 @@ engine's actual justification and prevote. A `Proof` row can name an unrelated g
 `Choice 2` records the verified group, roster weights, locally unrefused votes and
 remaining quorum. The refusal audit checks quorum loss, surviving quorum and competing
 groups using rotated hot keys. `Choice 1` captures lack local refusal evidence.
+A separate process reopens a serialized checkpoint in Propose. Its fresh capture
+starts at the verified proof and matches the signed vote actually emitted.
 The late-approval audit compares the recorded lock, valid proposal and nil precommit
 intent with retained descriptor reads. The veto control must emit no such change.
 The replacement audit checks the descriptor at lock adoption and the physical slot

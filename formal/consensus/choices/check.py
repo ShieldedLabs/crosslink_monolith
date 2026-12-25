@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from replay import HERE, check, project, require
 from checks import engine_capture, expect, scene, tlc
@@ -380,6 +381,65 @@ def audit_refused_proofs():
     print("Matched refused and surviving quorums across three modes; reproduced the legacy replay fault.")
 
 
+def reopen_observation(log, marker):
+    rows = [line.split(marker, 1)[1] for line in log.splitlines() if marker in line]
+    require(len(rows) == 1, f"expected one independent {marker.strip()} observation")
+    return rows[0]
+
+
+def match_reopened_proof(trace, witness):
+    restored, proposal, prevote = witness
+    _, context = restored.split(maxsplit=1)
+    subject, roster, votes = proposal.split()
+    value = subject.rsplit(":", 1)[1]
+    lines = trace.splitlines()
+    require(lines[:2] == [
+        "Choice 2", f"Proof {context} {subject} V:0:{value}/{votes} {roster} {votes} true",
+    ] and sum(line.startswith("Proof ") for line in lines) == 1,
+            "fresh recorder must begin with the recovered proposal's single exact proof")
+    require([line.split()[-1] for line in lines if line.startswith("Signed ")] == [prevote],
+            "recovered proposal probe differs from the single emitted signed vote")
+    rows = project(trace)[4]
+    require(len(rows) == 1 and rows[0]["p"]["justified"] and rows[0]["vote"] == rows[0]["p"]["value"],
+            "restored-engine capture lacks a justified proposal vote")
+    return rows
+
+
+def audit_reopened_proof():
+    case = "reopened_propose_starts_choice_capture_with_a_proof"
+    with TemporaryDirectory(prefix="choice-reopen-") as path:
+        image = Path(path) / "checkpoint"
+        prepare = engine_capture([case], capture_log=True, mode="off",
+                                 extra={"CHOICE_REOPEN_MODE": "prepare", "CHOICE_REOPEN_IMAGE": str(image)})
+        require(image.stat().st_size > 0, "missing exported checkpoint")
+        digest = reopen_observation(prepare["log"], "CHOICE_REOPEN_IMAGE ")
+        captures = [
+            engine_capture([case], "CHOICE_TRACE", capture_log=True, mode=mode,
+                           extra={"CHOICE_REOPEN_MODE": mode, "CHOICE_REOPEN_IMAGE": str(image)})
+            for mode in ("on", "off", "open-failure")
+        ]
+    markers = ["CHOICE_REOPEN_RESTORED ", "CHOICE_REOPEN_PROOF ", "CHOICE_REOPEN_PREVOTE "]
+    witnesses = [tuple(reopen_observation(capture["log"], key) for key in markers)
+                 for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2]
+            and witnesses[0][0] == f"{digest} 4 2 0 Propose",
+            "reopened checkpoint or actual outcome differs across recorder modes")
+    trace = captures[0]["CHOICE_TRACE"]
+    replay(4, match_reopened_proof(trace, witnesses[0]), "P110 fresh capture on reopened Propose")
+
+    lines = trace.splitlines(keepends=True)
+    missing = "".join(lines[:1] + lines[2:])
+    expect(check(4, project(missing)[4]), "Omitted first proof after reopening", violation="ObservedTL4")
+    for damaged in (missing, "".join(lines[:2] + lines[1:]),
+                    "".join(line for line in lines if not line.startswith("Signed "))):
+        try:
+            match_reopened_proof(damaged, witnesses[0])
+        except ValueError:
+            continue
+        raise ValueError("accepted missing proof or missing signed vote after reopening")
+    print("Matched the first proof and actual vote after process reopen across three modes.")
+
+
 def change_lifetimes(trace):
     require(trace.startswith(("Choice 1\n", "Choice 2\n")) and trace.endswith("\n"),
             "incomplete choice capture")
@@ -548,6 +608,7 @@ def engine(rules):
     if 4 in rules:
         audit_proofs()
         audit_refused_proofs()
+        audit_reopened_proof()
     if 7 in rules:
         audit_late_changes()
         audit_replacement()

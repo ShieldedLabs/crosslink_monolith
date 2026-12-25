@@ -413,7 +413,7 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
 }
 
 // Use public inputs to enter rounds, including the actual jump evidence needed on recovery.
-fn jump(engine: &mut Engine<DurableStore<Disk>>, round: u64, sink: &mut Interrupt) -> Result<()> {
+fn jump(engine: &mut Engine<DurableStore<Disk>>, round: u64, sink: &mut impl Sink) -> Result<()> {
     let enter = vote(engine.c(), 1, round, VoteKind::Enter, None);
     let votes = [vote(engine.c(), 2, round, VoteKind::Prevote, None)];
     let groups = [Group {
@@ -424,6 +424,116 @@ fn jump(engine: &mut Engine<DurableStore<Disk>>, round: u64, sink: &mut Interrup
         votes: Votes::Dense(&votes),
     }];
     engine.receive(ordinary(Some(&enter), None, &groups), None, sink)
+}
+
+fn assert_propose_checkpoint(e: &Engine<DurableStore<Disk>>) {
+    let d = e.d();
+    assert_eq!(
+        (d.height, d.round, d.step),
+        (BftHeight64(4), 2, Step::Propose)
+    );
+    assert_eq!(e.local_index(), Some(0));
+    assert!(d.slot.is_none() && d.vc.is_none() && d.pending.is_none());
+    assert!(d.intents[0].is_some() && d.intents[1..] == [None, None]);
+    assert!(e.own_current(VoteKind::Enter).unwrap().verify(e.c()));
+}
+
+#[test]
+fn reopened_propose_starts_choice_capture_with_a_proof() {
+    let mode = std::env::var("CHOICE_REOPEN_MODE").ok();
+    let checkpoint = || {
+        let c = config([1, 2, 3, 1]);
+        let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
+        let mut e = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+        let mut out = Out::default();
+        e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
+        jump(&mut e, 2, &mut out).unwrap();
+        assert_propose_checkpoint(&e);
+        e.checkpoint().unwrap();
+        e.into_storage().into_backend().bytes.unwrap()
+    };
+    let path = || std::env::var_os("CHOICE_REOPEN_IMAGE").unwrap();
+    let bytes = match mode.as_deref() {
+        Some("prepare") => {
+            assert!(!network_trace::choice::enabled());
+            let bytes = checkpoint();
+            std::fs::write(path(), &bytes).unwrap();
+            println!("CHOICE_REOPEN_IMAGE {}", blake3::hash(&bytes));
+            return;
+        }
+        Some("on" | "off" | "open-failure") => std::fs::read(path()).unwrap(),
+        None => checkpoint(),
+        Some(other) => panic!("unknown checkpoint audit mode {other}"),
+    };
+    let image = blake3::hash(&bytes);
+    let disk = Disk {
+        bytes: Some(bytes),
+        ..Disk::default()
+    };
+    let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+    let mut out = Out::default();
+    let mut e = Engine::recover(store, keys()[0].clone(), &mut out).unwrap();
+    assert_propose_checkpoint(&e);
+    assert!(
+        out.sent
+            .iter()
+            .any(|(_, vote, _, _)| { vote.as_ref() == e.own_current(VoteKind::Enter) })
+    );
+    if let Some(mode) = &mode {
+        assert_eq!(network_trace::choice::enabled(), mode == "on");
+        println!(
+            "CHOICE_REOPEN_RESTORED {image} {} {} {} {:?}",
+            e.d().height,
+            e.d().round,
+            e.local_index().unwrap(),
+            e.d().step
+        );
+    }
+
+    let body = b"after reopen";
+    let h = header(e.c(), 2, Some(0), body);
+    let id = h.content.id;
+    let votes = [1, 2].map(|i| vote(e.c(), i, 0, VoteKind::Prevote, Some(id)));
+    let groups = [Group {
+        kind: CertKind::Polka { round: 0, id },
+        votes: Votes::Dense(&votes),
+    }];
+    let proposal = Proposal { header: &h, body };
+    assert!(votes.iter().all(|vote| vote.verify(e.c())));
+    e.receive(
+        ordinary(None, Some(proposal), &groups),
+        Some(Status::Valid),
+        &mut out,
+    )
+    .unwrap();
+    assert!(e.d().justified);
+    let retained = e.proposal(e.d().slot.unwrap());
+    assert_eq!((retained.header, retained.body), (&h, body.as_slice()));
+    let own = e.own_current(VoteKind::Prevote).unwrap();
+    assert_eq!(own.content.id, Some(id));
+    assert!(own.verify(e.c()));
+    assert_eq!(
+        out.sent
+            .iter()
+            .filter(|(_, vote, _, _)| vote.as_ref() == Some(own))
+            .count(),
+        1
+    );
+    if mode.is_some() {
+        let confirmed = votes
+            .iter()
+            .map(|v| vote_identity(v.content))
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "CHOICE_REOPEN_PROOF {}:{}:{}:0:{} 1,2,3,1 {confirmed}",
+            retained.header.content.height,
+            retained.header.content.round,
+            retained.header.content.signer,
+            hex::encode(body_id(retained.body)),
+        );
+        println!("CHOICE_REOPEN_PREVOTE {}", vote_identity(own.content));
+    }
 }
 
 fn deliver_prevotes(
