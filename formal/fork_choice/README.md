@@ -148,6 +148,11 @@ saved run, pass `--replay` followed by the wallet, BFT finality and fin storage 
 Add `--workload HARNESS_LOG TIMING_JSONL` to match every call and actual reply.
 The wallet and citation node checks both include this comparison.
 
+`python3 -B formal/consensus/wallet/check.py --loopback /path/to/zebrad` checks
+the ordinary cookie-authenticated HTTP endpoint of a disposable Regtest node. It
+matches block and transaction service rows to serial replies at genesis and compares
+tip, header and status replies across recorder modes.
+
 Routine reads here are quiescent. `BeginTx` marks an additional lookup paused across
 a publication for a controlled concurrency test. Reading a marker separately after
 a transaction lookup can promote a discarded transaction to final. The bounded model

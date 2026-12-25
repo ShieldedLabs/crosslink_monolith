@@ -5102,10 +5102,12 @@ limitation = """
 Agreed design. A unified RPC is preferred for Zebra. Dev obtains depth separately and the
 existing model and probes cover only part of the intended response. The fork fixture compares
 the complete harness workload and actual in-process RPC responses with the probe records.
-Standalone capture replay needs the paired harness log and timings for this comparison."""
+Standalone capture replay needs the paired harness log and timings for this comparison.
+A separate loopback test matches ordinary authenticated HTTP replies to state reads at genesis."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
+"Wallet loopback audit" = "formal/consensus/wallet/loopback.py"
 
 [[candidate]]
 id = "P-118"

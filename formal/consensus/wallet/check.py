@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 SPEC = HERE.parent / "spec"
@@ -187,6 +188,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--node", action="store_true", help="also run and mutate a live node trace")
+    mode.add_argument("--loopback", type=Path, metavar="ZEBRAD",
+                      help="check ordinary authenticated HTTP on an isolated Regtest with this binary")
     mode.add_argument("--replay", type=Path, nargs=3,
                       metavar=("WALLET_TRACE", "BFT_FINALITY_TRACE", "FIN_TRACE"))
     parser.add_argument("--workload", type=Path, nargs=2, metavar=("HARNESS_LOG", "TIMING_JSONL"),
@@ -194,6 +197,11 @@ def main():
     args = parser.parse_args()
     if args.workload and not args.replay:
         parser.error("--workload requires --replay")
+    if args.loopback:
+        from loopback import audit_loopback
+        with TemporaryDirectory(prefix="wallet-loopback-") as directory:
+            audit_loopback(args.loopback, Path(directory))
+        return
     if args.replay:
         workload = tuple(p.read_text(encoding="utf-8") for p in args.workload) if args.workload else None
         check_capture(*(p.read_text(encoding="utf-8") for p in args.replay), workload=workload)
