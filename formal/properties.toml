@@ -3692,7 +3692,7 @@ still runs all four scenarios. No observations are omitted to meet a timeout.
 limitation = """
 The unavailable-pointer cases are model inputs. The certificate is in the block body,
 outside the Zcash header. The FC-S020 tracker's roots are diagnostic and
-are not the #418 consensus Merkle roots. FC-S021 checks those separately.
+are not the fat-pointer history Merkle roots. FC-S021 checks those separately.
 Cryptographic verification and key management are separate checks."""
 
 [property.human_review]
@@ -3760,7 +3760,7 @@ inspect = ["Tracker#commit", "Tracker#decide", "Frontier#root", "Full rebuild#re
 id = "FC-S021"
 title = "Separate fat-pointer histories on PoW and BFT"
 category = "Safety"
-origin = "Crosslink issue #418"
+origin = "Trailing Finality draft ZIP"
 directory = "formal/consensus/citations"
 requirement = """
 Each PoW block must commit to the certificate history of its own branch, with an exact repeat
@@ -3806,7 +3806,7 @@ definitions = ["Null", "SameCertificate", "CitedHeight"]
 
 [property.correspondence.history]
 title = "PoW branches and BFT predecessor citations"
-origin = "Crosslink issue #418"
+origin = "Trailing Finality draft ZIP"
 model = "HistoryModel.tla"
 configs = ["HistoryModel.cfg"]
 
@@ -3821,6 +3821,7 @@ inspect = ["Trace checker#check", "PoW tree#extend",
            "BFT validation#checked_history"]
 
 [property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Pass conditions" = "formal/consensus/spec/PointerHistory.tla"
 "Model" = "formal/consensus/citations/HistoryModel.tla"
 "Trace checker" = "formal/consensus/citations/history_check.py"
