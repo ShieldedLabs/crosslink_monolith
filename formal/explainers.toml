@@ -1412,25 +1412,10 @@ it to Rust; none of these labels substitutes for that correspondence."""
 
 [P-110]
 explanation = """
-If a probe skips the vote that violates a rule, replay may pass. Independently
-observe real effects, check completeness, payloads and ordering, and deliberately
-remove, duplicate or alter events. Include targeted human review. Compare behavior
-for identical inputs with tracing on and off, measuring overhead separately.
-
-Recording failure must not block consensus. Missing events or boundaries make
-the evidence incomplete: report inconclusive rather than a pass or a proven
-violation. Require collective scenario coverage so empty or irrelevant traces
-cannot satisfy every check. Mark evidence stale when relevant specs, assumptions,
-code, probes, tests, checker or dependencies change. Existing checks only partially
-cover these agreed requirements. The fixed replay now matches choice and signing
-probe counts against independently captured callbacks and backend writes; TLC
-checks its lock and decision rows. Published probe signature digests and phases
-match the actual wire sends. Dropping one decision, signed-vote or publication
-probe causes a failure. The same script produces identical outputs when the
-trace files cannot open. Midstream write failure and all production paths
-remain unchecked.
-
-Detect missing events and trace boundaries, and reject incomplete evidence. Measure tracing overhead separately and require collective scenario coverage to avoid vacuous success. Evidence becomes stale after relevant changes to specifications, assumptions, code, probes, tests, the checker or dependencies."""
+Compare each probe with an independent observation of the effect, and reject missing,
+duplicated, reordered or misleading records. The fixed signing fixture observes delivery
+to the engine sink. Separate node fixtures check actual state reads, and selected fault
+runs test a returned recorder error after a partial capture."""
 
 [P-115]
 next = "P-116"
