@@ -580,3 +580,15 @@ and 468 exceeded it. These are enumerated cases, not probabilities.
 The check requires at least three handoffs per seed in every positive
 capacity case. No recovery option, live sessions, finalizer addresses,
 STP packet timing or authentication are simulated here.
+
+### Diagnostic windows
+
+The Diagnostic namespace in [Recovery.lean](Recovery.lean) models the
+[monitor](../../../zebra-crosslink/peer-networking/formal/seed_networking/discovery/policy_model.py).
+For positive parameters, a run of threshold misses raises the diagnostic
+from any initial state. A run of the required number of fresh independently
+verified responses clears it even without tip movement. Across arbitrary
+input streams, extra probe opportunities are separated by at least the
+configured spacing. Bypassing cooldown violates the bound. These counts
+are observation intervals. No interval duration, source independence,
+execution of a probe or production detector follows from the proof.
