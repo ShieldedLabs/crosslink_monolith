@@ -1033,6 +1033,54 @@ fn same_id_different_header_pending_never_aliases() {
     assert_ne!(d.slot.unwrap().index, d.pending.unwrap().proposal.index);
     assert_eq!(e.proposal(d.pending.unwrap().proposal).header, &second);
 }
+fn audit_late_approval(e: &Engine<MemoryStore>, approved: bool, boundary: &str) {
+    let d = e.d();
+    let value = |id: Option<Id>| id.map_or_else(|| "-".into(), hex::encode);
+    let round = |r: Option<u64>| r.map_or_else(|| "-".into(), |r| r.to_string());
+    let proposal = |slot: SlotRef| {
+        let actual = e.proposal(slot);
+        let header = actual.header.content;
+        assert_eq!(slot.header, actual.header.identity(e.c()));
+        format!(
+            "{}:{}:{}:{}:{}:{}:{:?}",
+            header.height,
+            header.round,
+            header.signer,
+            round(header.valid_round),
+            hex::encode(header.id),
+            hex::encode(body_id(actual.body)),
+            d.statuses[slot.index],
+        )
+    };
+    let valid = d.vc.map_or_else(
+        || "-".into(),
+        |vc| {
+            let CertKind::Polka { round, id } = e.group(vc.certificate).kind else {
+                panic!("retained valid proposal must have a polka");
+            };
+            format!("{}/V:{round}:{}", proposal(vc.proposal), hex::encode(id))
+        },
+    );
+    let pc = e.own_current(VoteKind::Precommit).unwrap().content;
+    assert_eq!(d.intents[2], Some(pc));
+    assert_eq!(pc.id, None);
+    let case = if approved { "approval" } else { "veto" };
+    println!(
+        "CHOICE_CHANGE {case} {boundary} {} {} {} {:?} {} {}:{} {} {valid} {}:{}:C:{}:-",
+        d.height,
+        d.round,
+        e.local_index().unwrap(),
+        d.step,
+        proposal(d.slot.unwrap()),
+        round(d.locked_round),
+        value(d.locked_id),
+        round(d.valid_round),
+        pc.height,
+        pc.round,
+        pc.signer,
+    );
+}
+
 /// Host eligibility is rechecked for each block vote. A later yes can
 /// authorize adoption after a nil precommit. A decision never needs a yes.
 #[test]
@@ -1055,6 +1103,10 @@ fn host_veto_and_late_approval_have_distinct_effects() {
     let body = b"proposal";
     let h = header(&c, 0, None, body);
     let id = h.content.id;
+    let audit = std::env::var("CHOICE_CHANGE_AUDIT").ok();
+    if let Some(mode) = &audit {
+        assert_eq!(network_trace::choice::enabled(), mode == "on");
+    }
     for approve_late in [false, true] {
         let (mut e, _) = engine(&c, 1, 4, 0);
         let mut policy = Policy::default();
@@ -1076,10 +1128,19 @@ fn host_veto_and_late_approval_have_distinct_effects() {
         assert_eq!(e.own_current(VoteKind::Precommit).unwrap().content.id, None);
         assert!(e.d().vc.is_none());
 
+        if audit.is_some() {
+            audit_late_approval(&e, approve_late, "before");
+        }
         policy.yes = approve_late;
         e.elapse(1, &mut policy).unwrap();
         assert_eq!(e.d().valid_round, approve_late.then_some(0));
         assert!(e.d().locked_id.is_none());
+        if audit.is_some() {
+            audit_late_approval(&e, approve_late, "after");
+            // Close the audit at this pass. The ordinary test continues
+            // through the subsequent decision or next-round proposal.
+            continue;
+        }
         let pcs = others(VoteKind::Precommit, (!approve_late).then_some(id));
         let row = [Group {
             kind: CertKind::Row { round: 0, kind: VoteKind::Precommit },

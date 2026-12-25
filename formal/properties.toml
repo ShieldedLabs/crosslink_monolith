@@ -2172,8 +2172,9 @@ id = "TL-S007-C02"
 kind = "behaviour"
 invariant = "ObservedTL7"
 claim = """Verify the exact certificate and counted votes. A late quorum may update the valid
-value without relocking or signing a second precommit."""
-inspect = ["Replay#project", "Checks#faults",
+value without relocking or signing a second precommit. Match old and new roles to
+independent reads for late approval and veto."""
+inspect = ["Replay#project", "Checks#audit_late_changes", "Checks#faults",
            "Core#drive",
            "Probe#observe_change",
            "Zebra#bft_after_nil_precommit",

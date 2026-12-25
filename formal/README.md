@@ -440,6 +440,8 @@ fresh and same-body reproposal fixtures. It checks that the same header reaches 
 and that the observations agree with tracing on, off and failing to open.
 The proof audit matches verified groups to the fixture's ordered inputs and observes the
 engine's actual justification and prevote. A `Proof` row can name an unrelated group.
+The late-approval audit compares the recorded lock, valid proposal and nil precommit
+intent with retained descriptor reads. The veto control must emit no such change.
 
 The checks distinguish a proposal's validity from the host's willingness to vote.
 The latter may change. Each positive answer must authorize that exact proposal.

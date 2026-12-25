@@ -292,6 +292,96 @@ def audit_proofs():
     print("Matched ordered proof groups and actual justification across three modes; rejected five controls.")
 
 
+def change_lifetimes(trace):
+    require(trace.startswith("Choice 1\n") and trace.endswith("\n"), "incomplete choice capture")
+    lifetimes = []
+    for raw in trace.splitlines()[1:]:
+        row = raw.split()
+        require(len(row) >= 5, "short choice record")
+        if row[0] == "Change":
+            require(len(row) == 27, "short descriptor change")
+            if row[4] == "PreRound":
+                lifetimes.append([])
+        require(lifetimes, "choice capture starts after round entry")
+        lifetimes[-1].append(row)
+    require(len(lifetimes) == 2, "expected veto and late-approval cases")
+    return lifetimes
+
+
+def match_late_changes(trace, witness):
+    """Join the selected late pass to actual retained lock and valid roles."""
+    observations = [line.split() for line in witness]
+    require(len(observations) == 4 and all(len(row) == 11 for row in observations)
+            and [row[:2] for row in observations]
+            == [["veto", "before"], ["veto", "after"], ["approval", "before"], ["approval", "after"]],
+            "missing or reordered independent role snapshots")
+    veto_before, veto_after, before, after = [row[2:] for row in observations]
+    require(veto_before == veto_after == before and before[:6] == after[:6]
+            and before[5:8] == ["-:-", "-", "-"] and before[8] == after[8] == "4:0:C:1:-"
+            and after[6] == "0" and after[7] != "-",
+            "fixture lacks stable veto and late valid-value adoption")
+
+    def valid(token):
+        return "-" if token == "-" else token.rsplit("/", 1)[0]
+
+    for i, lifetime in enumerate(change_lifetimes(trace)):
+        promotions = [j for j, row in enumerate(lifetime) if row[0] == "Change"
+                      and row[4] == "Prevote" and row[19] == "Precommit"]
+        require(len(promotions) == 1, "missing or duplicate nil precommit phase promotion")
+        late = lifetime[promotions[0]+1:]
+        changes = [row for row in late if row[0] == "Change"]
+        require(len(changes) == i, "veto or late approval has the wrong number of changes")
+        require(not any(row[0] == "Signed" for row in late), "unexpected second signature")
+        if i:
+            row = changes[0]
+            old = row[1:5] + [row[6], row[11], row[12], valid(row[13]), row[16]]
+            new = [row[1], row[18], row[3], row[19], row[6], row[20], row[21], valid(row[22]), row[25]]
+            require(old == before and new == after,
+                    "Change differs from independent lock, valid proposal or precommit intent observations")
+    data = project(trace)
+    require(len(data.get(7, ())) == 1 and data[7][0]["step"] == "Precommit",
+            "missing single late-adoption transition")
+    return data
+
+
+def audit_late_changes():
+    captures = [
+        engine_capture(["host_veto_and_late_approval_have_distinct_effects"], "CHOICE_TRACE",
+                       capture_log=True, mode=mode, extra={"CHOICE_CHANGE_AUDIT": mode})
+        for mode in ("on", "off", "open-failure")
+    ]
+    prefix = "CHOICE_CHANGE "
+    witness = [[line.split(prefix, 1)[1] for line in capture["log"].splitlines() if prefix in line]
+               for capture in captures]
+    require(witness[0] == witness[1] == witness[2], "late role observations differ across recorder modes")
+    trace = captures[0]["CHOICE_TRACE"]
+    data = match_late_changes(trace, witness[0])
+    lines = trace.splitlines(keepends=True)
+    changes = [(i, line.split()) for i, line in enumerate(lines) if line.startswith("Change ")]
+    second = [i for i, row in changes if row[4] == "PreRound"][1]
+    adoption, fields = next((i, row) for i, row in changes if row[4] == row[19] == "Precommit")
+    body = fields[6].rsplit(":", 2)[1]
+    misleading = trace.replace(body, ("0" if body[0] != "0" else "1") + body[1:])
+    require(misleading != trace and project(misleading) == data,
+            "role hash substitution no longer preserves the old projection")
+    wrong_lock = fields.copy()
+    wrong_lock[20] = f"{fields[18]}:{body}"
+    for bad in (
+        "".join(lines[:adoption] + lines[adoption+1:]),
+        "".join(lines[:adoption+1] + lines[adoption:]),
+        "".join(lines[:second] + [lines[adoption]] + lines[second:]),
+        "".join(lines[:adoption] + [" ".join(wrong_lock) + "\n"] + lines[adoption+1:]),
+        misleading,
+    ):
+        try:
+            match_late_changes(bad, witness[0])
+        except ValueError:
+            continue
+        raise ValueError("accepted missing, duplicate or misleading late descriptor change")
+    replay(7, data[7], "P110 late-approval descriptor witness")
+    print("Matched veto and late-adoption descriptor roles across three modes; rejected five controls.")
+
+
 def engine(rules):
     text = engine_capture(ENGINE, "CHOICE_TRACE")["CHOICE_TRACE"]
     records = project(text)
@@ -300,6 +390,8 @@ def engine(rules):
         audit_proposed()
     if 4 in rules:
         audit_proofs()
+    if 7 in rules:
+        audit_late_changes()
     for rule in sorted(rules):
         rows = records[rule]
         replay(rule, rows, "Engine")
