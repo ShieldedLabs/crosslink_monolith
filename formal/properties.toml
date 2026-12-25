@@ -1073,9 +1073,11 @@ kind = "behaviour"
 invariant = "ObservedB3"
 claim = """
 Compare deposits on the snapshot path with the writer’s branch or database inventory.
-Observe the exact block in the fetch set before the conflict is resolved."""
-inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
-           "BFT runner#store_decision", "BFT runner#missing_pow_blocks", "Chain set#insert_with"]
+In the lost-snapshot restart fixture, match the queued block hash to a synthetic peer
+reply and verify the exact retained and recovered TFCs."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#audit_restore",
+           "BFT runner#store_decision", "BFT runner#missing_pow_blocks", "Chain set#insert_with",
+           "Binary scenarios#restart_losing_a_decided_snapshot_scene"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

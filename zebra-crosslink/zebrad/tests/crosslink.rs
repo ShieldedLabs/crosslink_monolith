@@ -7013,24 +7013,31 @@ fn restart_losing_a_decided_snapshot_scene(test_name: &'static str, lose_snapsho
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[false]);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    for decision in &bft_rounds_decisions(&scene, 20, 3) {
+    let decisions = bft_rounds_decisions(&scene, 20, 3);
+    let kept = decisions[1].1.blake3_hash();
+    let restored = decisions[2].1.blake3_hash();
+    for decision in &decisions {
         push_scene_decision(&mut tf, decision, 0);
     }
-    tf.push_instr_expect_pos_chain_length(4, 0);
+    tf.push_instr_expect_pos_chain_tip(4, restored, 0);
 
     if lose_snapshot {
         tf.push_instr_restart_losing(true, SNAPSHOT_OF_3);
-        tf.push_instr_expect_pos_chain_length(3, 0);
+        tf.push_instr_expect_pos_chain_tip(3, kept, 0);
     } else {
         tf.push_instr_restart(true);
-        tf.push_instr_expect_pos_chain_length(4, 0);
+        tf.push_instr_expect_pos_chain_tip(4, restored, 0);
     }
     tf.push_instr_expect_bft_restores(1, None, 0);
     for block in scene.pow.iter().filter(|block| block.coinbase_height().is_some_and(|height| height.0 >= SNAPSHOT_OF_3)) {
-        tf.push_instr_load_pow(block, 0);
+        if lose_snapshot && block.coinbase_height().is_some_and(|height| height.0 == SNAPSHOT_OF_3) {
+            tf.push_instr_recv_pow(block, 0, 0);
+        } else {
+            tf.push_instr_load_pow(block, 0);
+        }
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_pos_chain_length(4, 0);
+    tf.push_instr_expect_pos_chain_tip(4, restored, 0);
     tf.push_instr_expect_bft_restores(1, None, 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_expect_node_alive(0);

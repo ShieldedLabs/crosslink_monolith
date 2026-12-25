@@ -217,6 +217,7 @@ PARKED_TEST = "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_a
 SIGNING_TEST = "crosslink_bft_round_decides_the_nodes_proposal"
 REORG_TEST = "crosslink_reorg_below_decided_snapshot"
 PREFIX_TEST = "crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch"
+RESTORE_TEST = "crosslink_bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back"
 
 
 def drop_observations(timing, log):
@@ -256,6 +257,13 @@ def prefix_observations(timing, log):
     return instructions, restarts
 
 
+def restore_observations(timing, log):
+    instructions, restarts = ordered_observations(timing, log, RESTORE_TEST)
+    if [mode for _, mode in restarts] != ["aborting"]:
+        raise ValueError("expected one crash restart in the lost-snapshot scene")
+    return instructions, restarts
+
+
 def harness_effects(timing, log, scene):
     """Comparable effects of the script with timing-dependent fields removed."""
     detailed = {
@@ -279,6 +287,9 @@ def harness_effects(timing, log, scene):
     elif scene == "prefix":
         observations, restarts = prefix_observations(timing, log)
         detailed.add("EXPECT_POW_BLOCK_FINALITY")
+    elif scene == "restore":
+        observations, restarts = restore_observations(timing, log)
+        detailed.update(("EXPECT_BFT_RESTORES", "EXPECT_NODE_ALIVE"))
     else:
         raise ValueError("unknown BFT audit scene")
     effects = [
@@ -689,9 +700,118 @@ def audit_prefix(rows, log, timing, parents):
         raise ValueError("missing off-best common marker, finalization or unchanged post-deferral state")
 
 
+def audit_restore(rows, log, timing):
+    """Bind the lost snapshot request and replayed TFC to independent harness effects."""
+    instructions, [(restart, _)] = restore_observations(timing, log)
+    lives = re.split(r"^ +P +RESTART \(abort, losing non-finalized blocks from 22\)$", log, flags=re.M)
+    boots = [i for i, row in enumerate(rows) if row["boot"]]
+    if len(lives) != 2 or len(boots) != 2 or boots[0] != 0:
+        raise ValueError("missing crash and reopened history")
+    first, later = rows[:boots[1]], rows[boots[1]:]
+    edges = rf"^ +P +LOAD_POW \((\d+) - ({HASH}), parent: ({HASH})\)$"
+    initial = re.findall(edges, lives[0], re.M)
+    parents = {child: parent for _, child, parent in initial}
+    front = {int(height): child for height, child, _ in initial}
+    reacquired = re.findall(edges, lives[1], re.M)
+    fetch = re.findall(rf"^ +P +LOAD_POW \(({HASH}) via STP peer 0\)$", lives[1], re.M)
+    imported = re.findall(
+        rf"^ +P +LOAD_POS \(({HASH}), snapshot: {HASH}, hdrs: \[({HASH}) \.\. {HASH}\]\)$",
+        lives[0], re.M,
+    )
+    params = re.findall(r"activation_height: (\d+), roster_offset: (\d+)", lives[0])
+    if (not initial or len(imported) != 3 or len(params) != 1 or len(fetch) != 1
+            or any(header not in parents for _, header in imported) or fetch[0] not in parents):
+        raise ValueError("missing bootstrap, admitted inputs or exact delivered snapshot identity")
+
+    missing = fetch[0]
+    kept_id, kept_header = imported[-2]
+    restored_id, restored_header = imported[-1]
+    kept = parents[kept_header]
+    if parents[restored_header] != missing:
+        raise ValueError("fetched block is not the stored decision's snapshot")
+    pending = bytes.fromhex(restored_id)[::-1].hex()
+    genesis = front.get(sum(map(int, params[0])))
+    if ([r["snapshot"] for r in first if r["decided"]] != [genesis] + [parents[h] for _, h in imported]
+            or [tuple(r["args"][:2]) for r in first if r["commit"]] != [(c, p) for _, c, p in initial]
+            or [tuple(r["args"][:2]) for r in later if r["commit"]]
+            != [(missing, parents[missing]), *((c, p) for _, c, p in reacquired)]):
+        raise ValueError("admissions, bootstrap or restored block path differs from the harness")
+
+    boot = later[0]
+    needs = [r for r in later if r["event"] == "Need"]
+    replays = [r for r in later if r["event"] == "Replay"]
+    restored_at = next(i for i, r in enumerate(later) if r["commit"])
+    if (not needs or len(replays) != 1 or not boot["suspended"] or boot["task"]
+            or boot["pending"] != pending or boot["snapshot"] != kept
+            or any(r["event"] != "Need" for r in later[1:restored_at])
+            or len(needs) != restored_at - 1
+            or any(r["args"] != [missing] or not r["queued"] or r["pending"] != pending
+                   or r["snapshot"] != kept or not r["suspended"] or r["task"] for r in needs)
+            or replays[0]["sequence"] <= later[restored_at]["sequence"]
+            or replays[0]["args"] != [pending] or replays[0]["snapshot"] != missing
+            or later[-1]["snapshot"] != missing or later[-1]["pending"] != "-" or later[-1]["suspended"]
+            or any(r["event"] not in ("Boot", "Need", "Commit", "Replay") for r in later)
+            or any(r["stopped"] or r["failed"] != "-" for r in rows)):
+        raise ValueError("missing queued hash, held chain prefix or exact delayed replay")
+    replay_at = later.index(replays[0])
+    if any(r["outputs"] for r in later[:replay_at]):
+        raise ValueError("recorded output while the retained decision still needs its snapshot")
+
+    power = [r for r in instructions if r["kind"] == "LOAD_POW"]
+    before = [r for r in power if r["index"] < restart]
+    received = [r for r in power if r["index"] > restart]
+    loaded = [r for r in instructions if r["kind"] == "LOAD_POS"]
+    if (len(before) != len(initial) or len(loaded) != len(imported)
+            or any(r["accepted"] is not True or r["message"] != "accepted: PoW ingest ok" for r in before)
+            or any(r["accepted"] is not True or r["message"] != "accepted: PoS force feed ok"
+                   or r["index"] >= restart for r in loaded)):
+        raise ValueError("missing independent admissions before the crash")
+
+    applied = []
+    restores = []
+    for r in instructions:
+        if r["kind"] == "EXPECT_POS_CHAIN_LENGTH":
+            length, tfc = matched_read(
+                r, rf"PoS chain length: expected \d+, actually (\d+); tip expected {HASH}, actually ({HASH})",
+                "applied TFC tip",
+            ).groups()
+            applied.append((r["index"], int(length), tfc))
+        elif r["kind"] == "EXPECT_BFT_RESTORES":
+            count, held = matched_read(
+                r, r"BFT restores: expected \d+, held any; the node has restored (\d+) time\(s\), held (true|false)",
+                "restore status",
+            ).groups()
+            restores.append((r["index"], int(count), boolean(held)))
+    if (len(applied) != 3 or not received
+            or [(length, tip) for _, length, tip in applied] != [(4, restored_id), (3, kept_id), (4, restored_id)]
+            or not applied[0][0] < restart < applied[1][0] < received[0]["index"] <= received[-1]["index"] < applied[2][0]
+            or len(received) != len(reacquired) + 1
+            or received[0]["accepted"] is not True
+            or received[0]["message"]
+            != f"LOAD_POW via STP peer 0 (answered by-hash request for {missing}): accepted: PoW ingest ok"
+            or any(r["accepted"] is not True or r["message"] != "accepted: PoW ingest ok" for r in received[1:])):
+        raise ValueError("independent by-hash delivery or exact applied TFC witnesses are missing")
+    dropped = [r for r in instructions if r["kind"] == "EXPECT_BFT_DROPPED"]
+    alive = [r for r in instructions if r["kind"] == "EXPECT_NODE_ALIVE"]
+    if ([(count, held) for _, count, held in restores] != [(1, True), (1, False)]
+            or not applied[1][0] < restores[0][0] < received[0]["index"]
+            or not applied[2][0] < restores[1][0]
+            or len(dropped) != 1 or observed_stop(dropped[0]) is not None
+            or len(alive) != 1 or not restores[1][0] < dropped[0]["index"] < alive[0]["index"]
+            or matched_read(alive[0], rf"node alive: re-submitting tip ({HASH}) at height \d+ answered Known",
+                            "live PoW tip")[1] != later[-1]["best"][-1]):
+        raise ValueError("independent restore, release and live node status are missing")
+
+
 def contract(text, log, scene, timing=None):
     rows = history(text)
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    if scene == "restore":
+        if timing is None or not text.startswith("BftFinality 4 "):
+            raise ValueError("lost-snapshot audit requires v4 capture and independent harness evidence")
+        audit_restore(rows, log, timing)
+        print(f"Matched the retained prefix and exact replay across {len(rows)} restore observations.")
+        return
     edges = re.findall(rf"^ +P +LOAD_POW \(\d+ - ({HASH}), parent: ({HASH})\)$", log, re.M)
     commits = [tuple(r["args"][:2]) for r in rows if r["commit"]]
     mined = len(re.findall(r"^ +P +LOAD_POW \(from the node's template(?:, into slot \d+)?\)$", log, re.M))

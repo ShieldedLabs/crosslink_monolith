@@ -677,6 +677,12 @@ snapshot still lies off the best chain. It reconstructs both ancestry paths from
 admissions and reads fin and snapshot eligibility independently. All three recorder
 modes agree when the decided branch wins and the obsolete branch is deferred.
 
+The B3 restart audit reads the exact applied TFC before the crash, while its
+snapshot is missing, and after recovery. It matches the queued PoW hash to a
+synthetic peer's by-hash reply and the recovered TFC to the stored decision.
+The harness checks the hold, its release, and that restore ran once. All three
+recorder modes agree. This covers one crash schedule and synthetic peer delivery.
+
 ### B4 signing and transport
 
 Aborting an async task can leave a synchronous operation in progress. Tenderlink shares a

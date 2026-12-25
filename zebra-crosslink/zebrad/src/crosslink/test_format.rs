@@ -589,6 +589,7 @@ impl TFInstr {
     pub const LOAD_POS: TFInstrKind = 1;
     pub const SET_PARAMS: TFInstrKind = 2;
     pub const EXPECT_POW_CHAIN_LENGTH: TFInstrKind = 3;
+    /// `val[0]` is the applied TFC count. Optional data names the exact last applied TFC.
     pub const EXPECT_POS_CHAIN_LENGTH: TFInstrKind = 4;
     pub const EXPECT_POW_BLOCK_FINALITY: TFInstrKind = 5;
     pub const ROSTER_FORCE_INCLUDE: TFInstrKind = 6;
@@ -802,7 +803,12 @@ impl TFInstr {
                 )
             }
             Some(TestInstr::ExpectPoWChainLength(h)) => str += &h.to_string(),
-            Some(TestInstr::ExpectPoSChainLength(h)) => str += &h.to_string(),
+            Some(TestInstr::ExpectPoSChainLength(h, tip)) => {
+                str += &h.to_string();
+                if let Some(tip) = tip {
+                    str += &format!(", tip {tip}");
+                }
+            }
             Some(TestInstr::ExpectPoWBlockFinality(hash, f)) => {
                 str += &format!("{} => {:?}", hash, f)
             }
@@ -1243,6 +1249,10 @@ impl TF {
             &[0; 0],
             [length as u64, 0],
         )
+    }
+
+    pub fn push_instr_expect_pos_chain_tip(&mut self, length: usize, tip: TFCHash, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_POS_CHAIN_LENGTH, flags, &tip.0, [length as u64, 0])
     }
 
     pub fn push_instr_expect_pow_block_finality(
@@ -1934,7 +1944,11 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         TFInstr::EXPECT_POW_CHAIN_LENGTH => {
             Some(TestInstr::ExpectPoWChainLength(instr.val[0] as u32))
         }
-        TFInstr::EXPECT_POS_CHAIN_LENGTH => Some(TestInstr::ExpectPoSChainLength(instr.val[0])),
+        TFInstr::EXPECT_POS_CHAIN_LENGTH => {
+            let data = instr.data_slice(bytes);
+            let tip = if data.is_empty() { None } else { Some(TFCHash(data.try_into().ok()?)) };
+            Some(TestInstr::ExpectPoSChainLength(instr.val[0], tip))
+        }
 
         TFInstr::EXPECT_POW_BLOCK_FINALITY => {
             // finality_from_val panics on an unknown code, and the code comes from the file.
@@ -2123,7 +2137,7 @@ pub(crate) enum TestInstr {
     BftFailDecisionWrites { count: u64 },
     SetParams(ZcashCrosslinkParameters),
     ExpectPoWChainLength(u32),
-    ExpectPoSChainLength(u64),
+    ExpectPoSChainLength(u64, Option<TFCHash>),
     ExpectPoWBlockFinality(ZebBlockHash, Option<TFLBlockFinality>),
     ExpectRejectionReason(String),
     ExpectNodeAlive,
@@ -2205,7 +2219,7 @@ pub(crate) async fn handle_instr(
         instr,
         TestInstr::ExpectPoWTip { .. }
             | TestInstr::ExpectPoWChainLength(_)
-            | TestInstr::ExpectPoSChainLength(_)
+            | TestInstr::ExpectPoSChainLength(..)
             | TestInstr::ExpectFinalizedTip { .. }
             | TestInstr::ExpectPoWBlockFinality(..)
             | TestInstr::ExpectBond(..)
@@ -2987,14 +3001,23 @@ pub(crate) async fn handle_instr(
             test_check(flags, holds, &message);
         }
 
-        TestInstr::ExpectPoSChainLength(h) => {
+        TestInstr::ExpectPoSChainLength(h, tip) => {
             let expect = h as usize;
-            let actual = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len();
-            test_check(
-                flags,
-                expect == actual,
-                &format!("PoS chain length: expected {}, actually {}", expect, actual),
-            ); // TODO: maybe assert in test but recoverable error in-GUI
+            use zebra_state::new_network::bft::{bft_chain, decided_block};
+            let chain = bft_chain().read().unwrap();
+            let actual = chain.blocks.len();
+            let actual_tip = tip.and_then(|_| actual.checked_sub(1))
+                .and_then(|height| decided_block(&chain, height))
+                .map(|block| block.blake3_hash());
+            drop(chain);
+            let mut detail = format!("PoS chain length: expected {expect}, actually {actual}");
+            if let Some(tip) = tip {
+                detail += &format!(
+                    "; tip expected {tip}, actually {}",
+                    actual_tip.map_or_else(|| "-".to_string(), |hash| hash.to_string()),
+                );
+            }
+            test_check(flags, expect == actual && tip == actual_tip, &detail);
         }
 
         TestInstr::ExpectPoWBlockFinality(hash, f) => {

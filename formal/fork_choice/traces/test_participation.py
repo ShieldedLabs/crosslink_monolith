@@ -5,8 +5,8 @@ import unittest
 
 from compare_participation_modes import compare
 from participation import (
-    DROP_TEST, PARKED_TEST, PREFIX_TEST, REORG_TEST, SIGNING_TEST,
-    audit_drop, audit_prefix, audit_reorg, contract, harness_effects, history,
+    DROP_TEST, PARKED_TEST, PREFIX_TEST, REORG_TEST, RESTORE_TEST, SIGNING_TEST,
+    audit_drop, audit_prefix, audit_reorg, audit_restore, contract, harness_effects, history,
 )
 from replay import replay
 
@@ -200,6 +200,81 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_restore_audit_requires_exact_request_and_restored_decision(self):
+        last = "6" * 64
+        restored = "01" + "02" * 31
+        pending = "02" * 31 + "01"
+        edges = [(19, H, G), (20, A, H), (21, B, A), (22, X, B), (23, Y, X), (24, last, Y)]
+        imported = [(A, B), (B, X), (restored, Y)]
+        pow_ok = "LOAD_POW", "accepted: PoW ingest ok"
+        pos_ok = "LOAD_POS", "accepted: PoS force feed ok"
+
+        def tip(length, tfc):
+            return ("EXPECT_POS_CHAIN_LENGTH",
+                    f"PoS chain length: expected {length}, actually {length}; tip expected {tfc}, actually {tfc}")
+
+        def restores(held):
+            return ("EXPECT_BFT_RESTORES",
+                    f"BFT restores: expected 1, held any; the node has restored 1 time(s), held {held}")
+
+        before = [*[pow_ok] * len(edges), *[pos_ok] * len(imported), tip(4, restored)]
+        after = [
+            tip(3, B), restores("true"),
+            ("LOAD_POW", f"LOAD_POW via STP peer 0 (answered by-hash request for {X}): accepted: PoW ingest ok"),
+            pow_ok, pow_ok, tip(4, restored), restores("false"),
+            ("EXPECT_BFT_DROPPED", "EXPECT_BFT_DROPPED: BFT dropped in memory: false; database record: None"),
+            ("EXPECT_NODE_ALIVE", f"node alive: re-submitting tip {last} at height 24 answered Known"),
+        ]
+        identity = dict(run="run", test=RESTORE_TEST, failed=False)
+        boundary = len(before)
+        events = list(enumerate(before)) + list(enumerate(after, boundary + 1))
+        records = [dict(identity, type="instr", index=i, kind=kind, accepted=True,
+                        should_fail=False, message=message) for i, (kind, message) in events]
+        records.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(after)))
+        timing = "".join(json.dumps(r) + "\n" for r in records)
+
+        def pow_load(height, child, parent):
+            return f" P LOAD_POW ({height} - {child}, parent: {parent})\n"
+
+        log = "activation_height: 9, roster_offset: 10\n" + "".join(pow_load(*edge) for edge in edges)
+        log += "".join(f" P LOAD_POS ({tfc}, snapshot: {G}, hdrs: [{first} .. {last}])\n"
+                       for tfc, first in imported)
+        log += f"RESTART at instruction {boundary}: aborting\n P RESTART (abort, losing non-finalized blocks from 22)\n"
+        log += f" P LOAD_POW ({X} via STP peer 0)\n" + "".join(pow_load(*edge) for edge in edges[-2:])
+        rows = []
+
+        def row(event, **kwargs):
+            defaults = dict(sequence=len(rows), event=event, boot=event == "Boot", commit=event == "Commit",
+                            decided=event == "Decision", stopped=False, failed="-", snapshot="-",
+                            pending="-", suspended=False, queued=False, task=False, outputs=[])
+            rows.append(dict(defaults, **kwargs))
+
+        row("Boot")
+        for _, child, parent in edges:
+            row("Commit", args=[child, parent])
+        for snapshot in (H, A, B, X):
+            row("Decision", snapshot=snapshot)
+        row("Boot", snapshot=B, pending=pending, suspended=True)
+        need = len(rows)
+        row("Need", args=[X], queued=True, snapshot=B, pending=pending, suspended=True)
+        row("Commit", args=[X, B], snapshot=B, pending=pending, suspended=True)
+        replay = len(rows)
+        row("Replay", args=[pending], snapshot=X)
+        for _, child, parent in edges[-2:]:
+            row("Commit", args=[child, parent], snapshot=X, best=[child])
+        audit_restore(rows, log, timing)
+        for bad in (
+            timing.replace(f"answered by-hash request for {X}", f"answered by-hash request for {Y}"),
+            timing.replace(f"actually {B}", f"actually {X}"),
+            timing.replace("restored 1 time(s), held true", "restored 1 time(s), held false"),
+            timing.rsplit("\n", 2)[0] + "\n",
+        ):
+            with self.assertRaises(ValueError):
+                audit_restore(rows, log, bad)
+        for index, args in ((need, [Y]), (replay, [B])):
+            with self.assertRaises(ValueError):
+                audit_restore(rows[:index] + [dict(rows[index], args=args)] + rows[index + 1:], log, timing)
+
     def test_prefix_audit_requires_independent_off_best_common_marker(self):
         identity = dict(run="run", test=PREFIX_TEST, failed=False)
         rows = [dict(event="Boot", outputs=[], stopped=False, suspended=False)]
