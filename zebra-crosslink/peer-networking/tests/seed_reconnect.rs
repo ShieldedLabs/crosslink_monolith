@@ -2,8 +2,8 @@
 use std::net::{Ipv6Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use peer_networking::{CRYPTO_MAGIC, PeerManager};
-use tenderlink::stp::{STPAddress, new_keypair_from_connect_magic1};
+use peer_networking::{PeerManager, CRYPTO_MAGIC};
+use tenderlink::stp::{new_keypair_from_connect_magic1, STPAddress};
 use tenderlink::transport::{Consumer, NetworkThreadPush, SharedTransport, TransportLimits};
 
 fn node() -> (SharedTransport, STPAddress) {
@@ -196,7 +196,7 @@ fn joint_dials_reach_second_seed_while_first_is_still_pending() {
 }
 
 fn second_seed_hello(joint: bool) {
-    use peer_networking::{PACKET_TYPE_HELLO, PROTOCOL_VERSION, PeerProtocol};
+    use peer_networking::{PeerProtocol, PACKET_TYPE_HELLO, PROTOCOL_VERSION};
     let (client, local) = with_limits(TransportLimits {
         max_pending_connects: if joint { 12 } else { 1 },
         max_outbound_connections: if joint { 12 } else { 1 },
@@ -211,7 +211,9 @@ fn second_seed_hello(joint: bool) {
     let seeds = vec![silent, responsive.clone()];
     client.set_configured_seed_order(seeds.iter().map(STPAddress::connection_key));
     if joint {
-        client.set_joint_dial_policy(Some(Default::default())).unwrap();
+        client
+            .set_joint_dial_policy(Some(Default::default()))
+            .unwrap();
     }
     let mut base = client.attach(Consumer::Base);
     let mut remote = server.attach(Consumer::Base);
@@ -264,11 +266,9 @@ fn second_seed_hello(joint: bool) {
         );
         reply.wanted_connections = server_live;
         server_live = remote.service(reply).unwrap().current_connections;
-        assert!(
-            server_live
-                .iter()
-                .all(|(a, _)| a.connection_key() == local.connection_key())
-        );
+        assert!(server_live
+            .iter()
+            .all(|(a, _)| a.connection_key() == local.connection_key()));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -280,19 +280,78 @@ fn second_seed_hello(joint: bool) {
 #[test]
 #[ignore = "real loopback STP timeouts, up to 110 seconds"]
 fn four_protected_places_rotate_fifth_silent_seed_on_wire() {
-    use std::collections::HashMap;
-    use tenderlink::transport::{capacity_plan::CapacityPolicy, PeerTier};
+    exercise_four_places(7, 7, 1, 1, 1000, 1000);
+}
+
+/// Default outbound limits with 11 ordinary and 16 finalizer-eligible
+/// addresses. Loopback is exempt from public group limits.
+#[test]
+#[ignore = "27 real held sessions, real silent handshake timeouts"]
+fn default_32_places_hold_class_floors_and_rotate_fifth_seed_on_wire() {
+    exercise_four_places(32, 256, 11, 16, 2500, 5000);
+}
+
+fn exercise_four_places(
+    outbound: usize,
+    pending: usize,
+    ordinary_count: usize,
+    finalizer_count: usize,
+    ordinary_basis_points: usize,
+    finalizer_basis_points: usize,
+) {
+    let held_count = ordinary_count + finalizer_count;
+    use std::collections::{HashMap, HashSet};
+    use tenderlink::transport::PeerTier;
     let (client, local) = with_limits(TransportLimits {
-        max_pending_connects: 7,
-        max_outbound_connections: 7,
+        max_pending_connects: pending,
+        max_outbound_connections: outbound,
         ..Default::default()
     });
-    let (_ordinary_node, ordinary) = node();
-    let (_finalizer_node, finalizer) = node();
+    // Separate small-buffer endpoints hold distinct transport sessions.
+    let mut remotes = Vec::new();
+    let mut held = Vec::new();
+    for _ in 0..held_count {
+        let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
+        let port = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        held.push(STPAddress::from(Ipv6Addr::LOCALHOST, port, &key));
+        remotes.push(SharedTransport::with_bind_ip(
+            vec![key],
+            port,
+            None,
+            (1_000_000, 64 * 1024, 1 << 20),
+            TransportLimits {
+                max_inbound_connections: 2,
+                max_outbound_connections: 1,
+                max_pending_connects: 1,
+                ..Default::default()
+            },
+            Ipv6Addr::LOCALHOST.into(),
+        ));
+    }
+    let ordinary: HashSet<_> = held[..ordinary_count]
+        .iter()
+        .map(STPAddress::connection_key)
+        .collect();
+    let finalizers: HashSet<_> = held[ordinary_count..]
+        .iter()
+        .map(STPAddress::connection_key)
+        .collect();
+    let expected: HashSet<_> = held.iter().map(STPAddress::connection_key).collect();
+    assert_eq!(
+        (ordinary.len(), finalizers.len(), expected.len()),
+        (ordinary_count, finalizer_count, held_count)
+    );
     let mut base = client.attach(Consumer::Base);
     base.set_finalizers(
         &[],
-        HashMap::from([(finalizer.connection_key(), PeerTier::CurrentRoster)]),
+        held[ordinary_count..]
+            .iter()
+            .map(|a| (a.connection_key(), PeerTier::CurrentRoster))
+            .collect::<HashMap<_, _>>(),
     );
     let mut sinks = Vec::new();
     let mut seeds = Vec::new();
@@ -308,34 +367,44 @@ fn four_protected_places_rotate_fifth_silent_seed_on_wire() {
         sinks.push(sink);
     }
     client.set_configured_seed_order(seeds.iter().map(STPAddress::connection_key));
-    let policy = CapacityPolicy {
-        ordinary_basis_points: 1_000,
-        finalizer_basis_points: 1_000,
+    let policy = tenderlink::transport::capacity_plan::CapacityPolicy {
+        ordinary_basis_points,
+        finalizer_basis_points,
         ..Default::default()
     };
-    let plan = policy.resolve(7, 7, seeds.len()).unwrap();
+    let plan = policy.resolve(outbound, pending, 5).unwrap();
     assert_eq!(
         (
             plan.outbound.ordinary,
             plan.outbound.finalizers,
             plan.outbound.seeds,
-            plan.outbound.flexible
+            plan.outbound.flexible,
+            plan.outbound.replacement_trials
         ),
-        (1, 1, 4, 1)
+        if outbound == 32 {
+            (8, 16, 4, 4, 1)
+        } else {
+            (1, 1, 4, 1, 1)
+        }
     );
     client.set_joint_dial_policy(Some(policy)).unwrap();
     let mut live = base
         .service(NetworkThreadPush {
-            initiate_connections: vec![ordinary.clone(), finalizer.clone()],
+            initiate_connections: held,
             ..Default::default()
         })
         .unwrap()
         .current_connections;
     let setup = Instant::now();
-    while live.len() != 2 {
+    loop {
+        let observed: HashSet<_> = live.iter().map(|(a, _)| a.connection_key()).collect();
+        if observed == expected {
+            break;
+        }
         assert!(
-            setup.elapsed() < Duration::from_secs(10),
-            "held class sessions failed to authenticate"
+            setup.elapsed() < Duration::from_secs(15),
+            "{held_count} held handshakes missing: got {}",
+            observed.len()
         );
         live = base
             .service(NetworkThreadPush {
@@ -346,52 +415,65 @@ fn four_protected_places_rotate_fifth_silent_seed_on_wire() {
             .current_connections;
         std::thread::sleep(Duration::from_millis(10));
     }
+    let established: HashSet<_> = live.iter().map(|(a, h)| (a.connection_key(), *h)).collect();
     let manager = PeerManager::new(local, seeds, 0);
     let start = Instant::now();
     let mut fresh: Vec<Vec<Duration>> = vec![vec![]; 5];
-    let mut previous: Vec<Option<Vec<u8>>> = vec![None; 5];
+    // All-prior comparison excludes delayed retransmissions of an older attempt.
+    let mut seen: Vec<HashSet<Vec<u8>>> = (0..5).map(|_| HashSet::new()).collect();
     let mut repeated = 0;
     let mut observed_four = false;
     let mut packet = [0; 2048];
     loop {
+        let elapsed = start.elapsed();
         assert!(
-            start.elapsed() < Duration::from_secs(110),
+            elapsed < Duration::from_secs(110),
             "two fresh batches missing: {fresh:?}"
         );
+        for (i, times) in fresh.iter().enumerate() {
+            assert!(
+                elapsed - times.last().copied().unwrap_or_default() <= Duration::from_secs(90),
+                "fresh silent tail seed={i}: {fresh:?}"
+            );
+        }
         let mut push = NetworkThreadPush {
             wanted_connections: live,
             ..Default::default()
         };
         manager.reconnect_seeds(&push.wanted_connections, &mut push.initiate_connections);
         live = base.service(push).unwrap().current_connections;
+        let actual: HashSet<_> = live.iter().map(|(a, _)| a.connection_key()).collect();
         assert_eq!(
-            live.len(),
-            2,
-            "held ordinary/finalizer sessions were displaced"
+            live.iter()
+                .map(|(a, h)| (a.connection_key(), *h))
+                .collect::<HashSet<_>>(),
+            established,
+            "held handshake replaced"
         );
-        assert!(live
-            .iter()
-            .all(|(a, _)| a.connection_key() == ordinary.connection_key()
-                || a.connection_key() == finalizer.connection_key()));
+        assert_eq!(actual, expected, "held ordinary/finalizer keys changed");
+        assert_eq!(actual.intersection(&ordinary).count(), ordinary_count);
+        assert_eq!(actual.intersection(&finalizers).count(), finalizer_count);
         let counts = client.connectivity();
+        assert_eq!(counts.outbound_occupied, held_count);
         assert!(
             counts.pending_seeds <= 4,
-            "fifth seed bypassed protected capacity: {counts:?}"
+            "seed capacity bypass: {counts:?}"
+        );
+        assert!(
+            counts.outbound_occupied + counts.pending < outbound,
+            "trial place borrowed: {counts:?}"
         );
         observed_four |= counts.pending_seeds == 4;
         for (index, sink) in sinks.iter().enumerate() {
             loop {
                 let size = match sink.recv(&mut packet) {
-                    Ok(size) => size,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(error) => panic!("loopback receive: {error}"),
+                    Ok(s) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("loopback receive: {e}"),
                 };
                 let hello = &packet[..size];
-                assert!(
-                    hello.starts_with(&CRYPTO_MAGIC.to_le_bytes()[..6]),
-                    "unexpected wire packet"
-                );
-                if previous[index].as_deref() == Some(hello) {
+                assert!(hello.starts_with(&CRYPTO_MAGIC.to_le_bytes()[..6]));
+                if !seen[index].insert(hello.to_vec()) {
                     repeated += 1;
                     continue;
                 }
@@ -399,26 +481,20 @@ fn four_protected_places_rotate_fifth_silent_seed_on_wire() {
                 let before = fresh[index].last().copied().unwrap_or_default();
                 assert!(
                     at - before <= Duration::from_secs(90),
-                    "fresh wire deadline seed {index}: {fresh:?}"
+                    "fresh deadline seed={index}: {fresh:?}"
                 );
                 fresh[index].push(at);
-                previous[index] = Some(hello.to_vec());
                 eprintln!(
-                    "loopback seed {index} fresh hello at {:.3}s",
+                    "{outbound} seed={index} distinct-all-prior hello={:.3}s",
                     at.as_secs_f64()
                 );
             }
         }
-        if fresh.iter().all(|batch| batch.len() >= 2) {
-            assert!(
-                observed_four,
-                "never exercised four simultaneous seed places"
+        if fresh.iter().all(|times| times.len() >= 2) {
+            assert!(observed_four && repeated > 0);
+            eprintln!(
+                "{outbound} ordinary={ordinary_count} finalizer-address-eligible={finalizer_count} fresh={fresh:?} repeats={repeated}"
             );
-            assert!(
-                repeated > 0,
-                "never distinguished retransmission from fresh hello"
-            );
-            eprintln!("loopback four-place batches {fresh:?}; repeated={repeated}");
             return;
         }
         std::thread::sleep(Duration::from_millis(10));

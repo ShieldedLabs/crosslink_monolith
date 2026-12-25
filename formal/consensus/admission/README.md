@@ -391,13 +391,14 @@ eligibility countermodels. Eligibility includes being requested and passing
 the local filters and capacity checks at the grant. No time bound follows
 from rotation alone.
 
-The separate `deadline` theorem uses b batches of c grants covering n keys
-(b × c ≥ n). The first c grants must arrive within one period of loss or a
-fresh packet. Each subsequent grant must arrive within one period of the
-grant c places earlier. The target must remain eligible until selected.
-With an independent bound on fresh packet dispatch after selection, the
-sufficient deadline is b × period + dispatch. Include any old reservation
-and wait for a pass in the first period. Count only grants where the scan
+The separate `deadline` theorem uses b waves of c grants covering n keys
+(b × c ≥ n). The first c grants must arrive within B of loss or a fresh
+packet. B includes existing loans, release and service. Each later grant
+must arrive within W of the grant c places earlier. The target must remain
+eligible until selected. With independent fresh dispatch bound D, the
+sufficient deadline is B + (b − 1) × W + D. For recurring attempts with
+B ≤ W this gives b × W + D. With two waves the joint initial and recurring
+test is max(B, W) + W + D ≤ 90 in seconds. Count only grants where the scan
 premises apply. With one place and two 60-second turns, 120 seconds already
 exceeds 90 seconds. A local timeout is neither a grant guarantee nor a wire
 observation. The Rust checks are bounded comparisons, not a refinement proof.

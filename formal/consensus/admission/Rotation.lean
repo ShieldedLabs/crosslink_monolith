@@ -115,16 +115,16 @@ theorem scan {n : Nat} (eligible : Eligible (Fin n))
     split <;> omega
   · exact continuous
 
--- Each batch of c actual grants completes within one additional period.
--- The first period includes any previous reservation, expiry, queueing and
--- the wait for a service pass. Availability of these grants is a premise.
-theorem batchTime (time : Nat → Nat) (origin period c : Nat)
-    (first : ∀ g, g < c → time g ≤ origin + period)
+-- The first wave may include started loans, grace, confirmed release,
+-- queueing and a service pass. Later waves have a separate stride bound.
+-- Both are premises about actual grants, not just requested dials.
+theorem batchTime (time : Nat → Nat) (origin initial period c : Nat)
+    (first : ∀ g, g < c → time g ≤ origin + initial)
     (stride : ∀ g, time (g + c) ≤ time g + period) :
-    ∀ b g, g < b * c → time g ≤ origin + b * period := by
+    ∀ b g, g < (b + 1) * c → time g ≤ origin + initial + b * period := by
   intro b
   induction b with
-  | zero => simp
+  | zero => simpa using first
   | succ b ih =>
     intro g within
     rw [Nat.succ_mul] at within ⊢
@@ -145,14 +145,14 @@ theorem deadline {n : Nat} (target : Fin n)
     (advance : ∀ g, cursor (g + 1) = successor (chosen g))
     (waiting : ∀ g, g < n → (∀ j, j < g → chosen j ≠ target) → eligible target g)
     (time : Nat → Nat) (fresh : Nat → Prop)
-    (origin period capacity batches dispatch budget : Nat)
+    (origin initial period capacity extraWaves dispatch budget : Nat)
     (after : ∀ g, origin ≤ time g)
-    (first : ∀ g, g < capacity → time g ≤ origin + period)
+    (first : ∀ g, g < capacity → time g ≤ origin + initial)
     (stride : ∀ g, time (g + capacity) ≤ time g + period)
-    (enough : n ≤ batches * capacity)
+    (enough : n ≤ (extraWaves + 1) * capacity)
     (transport : ∀ g, g < n → chosen g = target →
         ∃ t, time g ≤ t ∧ t ≤ time g + dispatch ∧ fresh t)
-    (fits : batches * period + dispatch ≤ budget) :
+    (fits : initial + extraWaves * period + dispatch ≤ budget) :
     ∃ t, origin ≤ t ∧ t ≤ origin + budget ∧ fresh t := by
   have hit : ∃ g, g < n ∧ chosen g = target := by
     by_cases existsGrant : ∃ g, g < n ∧ chosen g = target
@@ -171,10 +171,26 @@ theorem deadline {n : Nat} (target : Fin n)
         simpa only [advance] using closer (cursor g) (chosen g) target missed best)
     exact existsGrant ⟨g, by omega, chosenTarget⟩
   obtain ⟨g, hg, chosenTarget⟩ := hit
-  have bound := batchTime time origin period capacity first stride batches g (by omega)
+  have bound := batchTime time origin initial period capacity first stride extraWaves g (by omega)
   obtain ⟨t, ht, hu, packet⟩ := transport g hg chosenTarget
   have := after g
   exact ⟨t, by omega, by omega, packet⟩
+
+-- For the recurring case the first wave takes at most one stride.
+theorem recurringBudget (b period dispatch budget : Nat) :
+    period + b * period + dispatch ≤ budget ↔
+      (b + 1) * period + dispatch ≤ budget := by
+  rw [Nat.succ_mul]
+  omega
+
+-- Five through eight eligible keys fit two waves of four. Both the
+-- initial wait B and dispatch D reduce the time available to the stride W.
+theorem twoWaves (B W D : Nat) :
+    (B + W + D ≤ 90 ∧ W + W + D ≤ 90) ↔ max B W + W + D ≤ 90 := by
+  omega
+
+example : 0 + 60 + 30 ≤ 90 ∧ ¬ (60 + 60 + 30 ≤ 90) := by decide
+example : 60 + 30 + 1 > 90 ∧ 30 + 30 + 1 ≤ 90 := by decide
 
 -- Two successive 60-unit reservations in a single place are already too
 -- slow for a 90-unit deadline, even with zero dispatch delay.
