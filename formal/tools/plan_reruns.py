@@ -1,9 +1,10 @@
-"""Plan serial, strict reruns for incomplete reports at an explicitly selected source identity.
+"""Plan serial reruns for incomplete evidence at an explicitly selected source identity.
 
 Planning reads reports and the registry; it never starts a verification suite. A
 changed input fingerprint cannot safely be scoped to individual properties, so
 all mismatched reports are selected. ZIP rule dependencies add downstream suites;
-design-review links are deliberately not executable dependencies.
+design-review links are deliberately not executable dependencies. Matching checked
+inputs permit reuse across commits; exact-revision validation remains opt-in here.
 """
 
 import argparse
@@ -63,12 +64,13 @@ def dependency_graph(properties):
     return graph
 
 
-def plan(properties, reports_dir, head, digest, tier="all"):
+def plan(properties, reports_dir, head, digest, tier="all", *, exact_revision=False):
     """Return direct report problems, transitive downstream causes and ordered commands."""
     if set(properties) - RUNNABLE:
         raise ValueError(f"unrunnable registered properties: {sorted(set(properties) - RUNNABLE)}")
     safe_report_files(properties, reports_dir)
-    problems = check_reports.check_reports(properties, reports_dir, head, digest, tier)
+    problems, provenance = check_reports.inspect_reports(
+        properties, reports_dir, head, digest, tier, exact_revision=exact_revision)
     graph = dependency_graph(properties)
     # Registry/review order keeps prerequisite suites ahead of their dependents.
     order = [entry["id"] for entry in verify.rule_order(properties)]
@@ -107,7 +109,10 @@ def plan(properties, reports_dir, head, digest, tier="all"):
         categories[key] = category
     counts = Counter(categories.values())
     summary = {name: counts[name] for name in ("valid", "missing", "failed", "stale", "invalid")}
+    reused = {key: origin for key, origin in provenance.items() if origin["tested_head"] != head}
     return dict(source_head=head, source_digest=digest, tier=tier, total=len(properties),
+                evidence_policy="exact-revision" if exact_revision else "checked-inputs",
+                report_provenance=provenance, reused_reports=reused,
                 summary=summary, categories=categories,
                 problems={key: problems[key] for key in order if problems[key]},
                 downstream_of={key: sorted(set(reasons[key])) for key in selected if reasons[key]},
@@ -128,6 +133,8 @@ def main(argv=None):
     parser.add_argument("--source-digest", help="64-character checkout input fingerprint")
     parser.add_argument("--reports-dir", type=Path, default=verify.REPORTS)
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
+    parser.add_argument("--exact-revision", action="store_true",
+                        help="require reports tested at this exact commit, as for an attestation")
     parser.add_argument("--json", action="store_true", help="emit a machine-readable plan")
     parser.add_argument("--summary-only", action="store_true",
                         help="show counts and source identity without individual rerun commands")
@@ -150,7 +157,8 @@ def main(argv=None):
             raise ValueError("requested source identity differs from the clean checkout")
         properties = verify.registry()
         directory = safe_reports_dir(args.reports_dir)
-        result = plan(properties, directory, head, digest, args.tier)
+        result = plan(properties, directory, head, digest, args.tier,
+                      exact_revision=args.exact_revision)
         if source_identity() != (head, digest):
             raise ValueError("checkout changed while planning; retry with a fresh source identity")
     except (OSError, ValueError, KeyError) as error:
@@ -159,6 +167,10 @@ def main(argv=None):
         print(json.dumps(result, indent=2))
     else:
         print(f"Source HEAD: {head}\nSource digest: {digest}\nTier: {args.tier}")
+        print(f"Evidence policy: {result['evidence_policy']}")
+        reused = Counter(origin["tested_head"] for origin in result["reused_reports"].values())
+        for tested_head, count in sorted(reused.items()):
+            print(f"Reused: {count} report(s) tested at {tested_head}; checked inputs match")
         print(f"Baseline: {result['summary']['valid']}/{result['total']} valid; "
               + ", ".join(f"{name} {result['summary'][name]}" for name in
                           ("missing", "failed", "stale", "invalid")))

@@ -4,14 +4,15 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import sys
 
 import verify
 
 
-def check_reports(properties, reports_dir, head, digest, tier="all"):
-    """Return per-property problems; an empty list means the baseline is complete."""
-    results = {}
+def inspect_reports(properties, reports_dir, head, digest, tier="all", *, exact_revision=True):
+    """Validate one snapshot per report and retain valid evidence's tested revision."""
+    results, provenance = {}, {}
     for key, entry in properties.items():
         path = reports_dir / f"{key}.json"
         if not path.is_file():
@@ -57,14 +58,25 @@ def check_reports(properties, reports_dir, head, digest, tier="all"):
             problems.append("failed or missing pass flag")
         if report.get("stable") is not True:
             problems.append("unstable run")
-        if report.get("head") != head:
+        tested_head = report.get("head")
+        if exact_revision and tested_head != head:
             problems.append("wrong revision")
+        elif not exact_revision and (not isinstance(tested_head, str)
+                                     or not re.fullmatch(r"[0-9a-f]{40}", tested_head)):
+            problems.append("invalid tested revision")
         if report.get("dirty") is not False:
             problems.append("dirty run")
         if report.get("digest") != digest:
             problems.append("mismatched input digest")
         results[key] = problems
-    return results
+        if not problems:
+            provenance[key] = dict(tested_head=tested_head, digest=report.get("digest"))
+    return results, provenance
+
+
+def check_reports(properties, reports_dir, head, digest, tier="all"):
+    """Return strict per-property problems for the selected revision and inputs."""
+    return inspect_reports(properties, reports_dir, head, digest, tier)[0]
 
 
 def main(argv=None):
