@@ -1062,6 +1062,9 @@ passes give three requests to recent peers and one to gossip. Passes
 without competition preserve the turn. A live key can consume a bucket
 draw without producing a dial. A recent selection can mark the responding
 peer as selected for tip reporting. Gossip alone earns no such marker.
+Zebra clears this status and the peer's old BFT answers when a poll sees
+a replacement handshake. The first packet can still claim a pending
+marker before decoding, so selection alone gives no verification credit.
 This rotation cannot ensure a particular address is sampled or admitted.
 
 Transaction relay uses the lower median of selected peers’ nonzero tip reports when available.

@@ -3668,6 +3668,7 @@ pub fn sync(
             });
         }
 
+        let mut previous_sessions = None;
         let mut packets_received = match service_connections(&mut network_thread_handle, NetworkThreadPush {
             initiate_connections,
             wanted_connections: current_connections.iter().filter(|(addr, _)| !synthetic_peers.iter().any(|p| p.address == *addr)).cloned().collect(),
@@ -3676,7 +3677,7 @@ pub fn sync(
             ..Default::default()
         }) {
             Some(resp) => {
-                current_connections = resp.current_connections;
+                previous_sessions = Some(std::mem::replace(&mut current_connections, resp.current_connections));
                 resp.received_unreliable_messages
             }
             None => Default::default(),
@@ -3685,6 +3686,15 @@ pub fn sync(
             let key = synthetic.address.connection_key();
             current_connections.push((synthetic.address.clone(), [0; 64]));
             packets_received.extend(synthetic.inbound.try_iter().map(|packet| (key, packet)));
+        }
+        // A replacement can arrive in the same poll that retired its
+        // predecessor. Clear selection, download and proof state before the
+        // first packet can reuse a previous session's capabilities or answers.
+        if let Some(previous) = previous_sessions {
+            peer_manager.retire_changed_sessions(&previous, &current_connections, |key| {
+                peers.remove(&key);
+                fly_peers.remove(&key);
+            });
         }
         POW_PEERS.send_replace(
             current_connections

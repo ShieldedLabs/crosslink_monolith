@@ -483,3 +483,76 @@ mod tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../formal/seed_networking/discovery/durable.rs"]
+mod durable;
+
+#[test]
+fn durable_history_matches_independent_view() {
+    use durable::Event::*;
+    let alphabet = [
+        Success(0),
+        Success(1),
+        Hearsay(2),
+        VerifiedFault,
+        Restart,
+        Timeout,
+    ];
+    let config = Config {
+        retention: 4,
+        preferred_age: 1,
+        max_sources: 2,
+        penalty_base: 2,
+        penalty_cap: 5,
+        ..Config::default()
+    };
+    let peer = [7; 32];
+    let endpoint = "45.1.2.3:1234".parse().unwrap();
+    let mut coverage = [0; 6];
+    for mut code in 0..alphabet.len().pow(6) {
+        let mut records = Records::new(config.clone()).unwrap();
+        let mut events = Vec::new();
+        for now in 0..6 {
+            let event = alphabet[code % alphabet.len()];
+            code /= alphabet.len();
+            events.push(event);
+            records.prune(now);
+            match event {
+                Success(s) => records.authenticated_success(peer, [s; 32], endpoint, Some(1), now),
+                Hearsay(s) => records.gossip_source(&peer, [s; 32]),
+                VerifiedFault => {
+                    records.verified_authenticated_misconduct(&peer, now);
+                }
+                Restart => {
+                    records = Records::restore(config.clone(), records.snapshot(now), now).unwrap();
+                }
+                Timeout => records.interrupt_good_behavior(&peer),
+            }
+        }
+        let normal = records.candidates(5, false);
+        let recovery = records.candidates(5, true);
+        let actual = records.get(&peer).map(|r| durable::View {
+            last: r.last_success as usize,
+            first_source: r.original_source[0],
+            recent: r.recent_sources.iter().map(|s| s[0]).collect(),
+            faults: r.penalty_level as usize,
+            eligible_at: r.penalty_until as usize,
+            normal: normal == [peer],
+            recovery: recovery == [peer],
+        });
+        let expected = durable::view(&events);
+        assert_eq!(actual, expected, "{events:?}");
+        if let Some(v) = expected {
+            coverage[0] += usize::from(v.normal);
+            coverage[1] += usize::from(v.recovery && !v.normal);
+            coverage[2] += usize::from(!v.recovery);
+            coverage[3] += usize::from(v.faults >= 3);
+            coverage[4] += usize::from(!v.recent.contains(&v.first_source));
+        } else {
+            assert!(normal.is_empty() && recovery.is_empty());
+            coverage[5] += 1;
+        }
+    }
+    assert!(coverage.iter().all(|&n| n > 0), "{coverage:?}");
+}

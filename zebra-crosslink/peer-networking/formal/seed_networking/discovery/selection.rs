@@ -89,3 +89,10 @@ pub fn requests(configured: &[usize], live_mask: usize) -> Vec<usize> {
         .filter(|i| live_mask & (1 << i) == 0)
         .collect()
 }
+
+/// A key's observation is absent (0) or one of two handshake labels.
+/// A response may inherit earlier state only for the same observed session.
+/// A first connection may still have an unconsumed local dial selection.
+pub fn retire(previous: u8, current: u8) -> bool {
+    matches!((previous, current), (1, 0 | 2) | (2, 0 | 1))
+}

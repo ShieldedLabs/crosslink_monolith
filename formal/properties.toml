@@ -4602,6 +4602,9 @@ limitation = """
 After sampling, Zebra gives recent and alleged candidates three and one extra requests
 respectively over two contested passes. This is table-level request sharing. It cannot
 guarantee selection within a bucket or transport admission.
+Zebra retires peer state across observed handshake changes. The first packet can
+still consume a key-based dial marker before validation. A one-identity history
+comparison checks staged record expiry, provenance and penalty escalation.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
@@ -4630,6 +4633,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
 "Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
 "Recovery monitor" = "zebra-crosslink/peer-networking/src/isolation.rs"
+"Durable history projection" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/durable.rs"
 "Peer identity records" = "zebra-crosslink/peer-networking/src/records.rs"
 "Peer record storage" = "zebra-crosslink/peer-networking/src/record_file.rs"
 "Verified replacement trial" = "zebra-crosslink/peer-networking/src/replacement.rs"

@@ -576,9 +576,18 @@ call 6 seconds and 2.5 seconds later respectively. These are minimum
 intervals between calls. A stalled loop provides no upper bound. The first
 packet processed for a currently connected key can consume a recent selection
 marker before packet decoding. The marker expires at a 30-second sweep age
-and can be renewed by another selection. Once marked, the peer's origin lasts
-while its key remains in the peer map. No handshake identifier enters the
-[relay gate](../../../zebra-state/src/new_network/relay_tip.rs).
+and can be renewed by another selection. A key alone used to retain origin,
+download state and BFT response history across a replacement handshake.
+Zebra now retires these and FlyClient peer state on observing a changed
+session, before consuming packets from that poll. A first connection can
+still use a pending selection. This does not bind the initial marker to
+a particular dial attempt. The [relay gate](../../../zebra-state/src/new_network/relay_tip.rs)
+itself receives only origin and reported height.
+
+The session comparison in `selection.rs` covers 6,561 pairs of four-key
+snapshots with absence and two handshake labels. The previous key-only
+rule differs on 5,832 individual key observations. Unobserved transitions
+and asynchronous work outside these peer maps remain separate obligations.
 
 The gate uses the lower median of nonzero reported heights from selected
 peers, falling back to all nonzero reports if no selected peer reports.
@@ -684,6 +693,13 @@ independent selection and verified utility are caller obligations.
 At most 64 identities contribute per window. Overflow can delay recovery.
 Discovery targets are 6 seconds healthy, 3 in repair or degraded mode and
 2 at maximum. Chain progress is separate. No vote or proposal gate follows.
+
+The independent history projection in `discovery/durable.rs` compares
+46,656 six-event histories against `records.rs` for one identity. It checks
+expiry, first and recent provenance, recovery eligibility and escalating
+penalties through restart. Timeouts have no punitive effect. Authentication
+and attributable fault verification are inputs. This projection excludes
+decay, multi-identity eviction and the file codec.
 
 The library tests exercise `records.rs` with `record_file.rs` on a trusted
 local filesystem. The bounded file stores authenticated successes and

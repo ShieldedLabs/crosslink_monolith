@@ -458,10 +458,32 @@ impl PeerManager {
     /// Remove a killed peer from the live snapshot and recent address table.
     pub fn forget(&mut self, current_connections: &mut Vec<Connection>, address: &STPAddress) {
         let key = address.connection_key();
+        self.pending_selected.remove(&key);
         current_connections.retain(|(live, _)| live.connection_key() != key);
         let bucket = address_bucket(self.address_secret, address) & (MAX_RECENT_BUCKETS - 1);
         if let Some(map) = self.recent.get_mut(&(bucket as u16)) {
             map.remove(address);
+        }
+    }
+
+    /// Retire state before processing the new snapshot's packets. A transport
+    /// key may survive a disconnect and a fresh handshake between two polls.
+    /// A new connection with no previous session keeps its pending dial marker.
+    pub fn retire_changed_sessions(
+        &mut self,
+        previous: &[Connection],
+        current: &[Connection],
+        mut retire: impl FnMut(ConnectionKey),
+    ) {
+        let live: HashMap<_, _> = current.iter()
+            .map(|(address, session)| (address.connection_key(), (address, session)))
+            .collect();
+        for (address, session) in previous {
+            let key = address.connection_key();
+            if live.get(&key) != Some(&(address, session)) {
+                self.pending_selected.remove(&key);
+                retire(key);
+            }
         }
     }
 
@@ -613,6 +635,33 @@ mod tests {
         assert!(
             matches!(action, Some(Ok(Some(PeerAction::Dial(address)))) if address == requester)
         );
+    }
+
+    #[test]
+    fn poll_replacement_cannot_inherit_selected_origin() {
+        let mut manager = PeerManager::new(test_address(0), vec![], 17);
+        let [kept, replaced, gone, first] = [1, 2, 3, 4].map(test_address);
+        let old = [(kept.clone(), [1; 64]), (replaced.clone(), [2; 64]), (gone.clone(), [3; 64])];
+        let new = [(first.clone(), [4; 64]), (replaced.clone(), [5; 64]), (kept.clone(), [1; 64])];
+        let mut selected: HashSet<_> = old.iter().map(|(a, _)| a.connection_key()).collect();
+        // The former key-only retention rule leaves the replacement selected.
+        selected.retain(|k| new.iter().any(|(a, _)| a.connection_key() == *k));
+        assert!(selected.contains(&replaced.connection_key()));
+        for a in [&kept, &replaced, &gone, &first] {
+            manager.pending_selected.insert(a.connection_key(), Instant::now());
+        }
+        let mut retired = Vec::new();
+        manager.retire_changed_sessions(&old, &new, |k| {
+            selected.remove(&k);
+            retired.push(k);
+        });
+        assert_eq!(selected, HashSet::from([kept.connection_key()]));
+        assert_eq!(retired, [replaced.connection_key(), gone.connection_key()]);
+        assert!(!manager.take_selected(replaced.connection_key()));
+        assert!(!manager.take_selected(gone.connection_key()));
+        assert!(manager.take_selected(kept.connection_key()));
+        assert!(manager.take_selected(first.connection_key()));
+        manager.retire_changed_sessions(&new, &new, |_| panic!("unchanged session"));
     }
 
     #[test]
@@ -891,6 +940,43 @@ mod selection_checks {
             magic1: CRYPTO_MAGIC,
             key: vec![id; 32],
         }
+    }
+
+    #[test]
+    fn session_changes_match_observed_handshake_relation() {
+        let addresses = [1, 2, 3, 4].map(|i| public(i, i));
+        let mut legacy_mismatches = 0;
+        for mut labels in 0..3usize.pow(8) {
+            let mut manager = PeerManager::new(public(0, 0), vec![], 17);
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            let mut expected = HashSet::new();
+            for address in &addresses {
+                let old = (labels % 3) as u8;
+                let new = (labels / 3 % 3) as u8;
+                labels /= 9;
+                let key = address.connection_key();
+                manager.pending_selected.insert(key, Instant::now());
+                if old != 0 {
+                    before.push((address.clone(), [old; 64]));
+                }
+                if new != 0 {
+                    after.push((address.clone(), [new; 64]));
+                }
+                if selection::retire(old, new) {
+                    expected.insert(key);
+                    legacy_mismatches += usize::from(new != 0);
+                }
+            }
+            after.reverse();
+            let mut actual = HashSet::new();
+            manager.retire_changed_sessions(&before, &after, |k| assert!(actual.insert(k)));
+            assert_eq!(expected, actual);
+            for key in addresses.iter().map(STPAddress::connection_key) {
+                assert_eq!(manager.take_selected(key), !expected.contains(&key));
+            }
+        }
+        assert_eq!(legacy_mismatches, 4 * 2 * 9usize.pow(3));
     }
 
     #[test]
