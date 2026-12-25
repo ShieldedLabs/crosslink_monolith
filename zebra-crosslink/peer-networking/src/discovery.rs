@@ -1140,4 +1140,51 @@ mod selection_checks {
             }
         }
     }
+
+    #[test]
+    fn two_recent_buckets_can_exclude_a_continuously_advertised_peer() {
+        let mut rng = StdRng::seed_from_u64(345);
+        let now = Instant::now();
+        let relay = public(2, 2);
+        let fresh = public(3, 3);
+        let first = public(4, 4);
+        let bucket = |a: &STPAddress| address_bucket(19, a) & (MAX_RECENT_BUCKETS - 1);
+        let second = (5..=255).map(|i| public(i, i))
+            .find(|a| bucket(a) != bucket(&first)).unwrap();
+        let mut source = PeerManager::new(relay.clone(), vec![], 20);
+        source.mark_recent(fresh.clone(), 0);
+        let live = [(relay.clone(), [1; 64])];
+        for filled in 0..=2 {
+            let local = public(1, 1);
+            let mut manager = PeerManager::new(local.clone(), vec![], 19);
+            for address in [&first, &second].into_iter().take(filled) {
+                manager.mark_recent(address.clone(), 0);
+            }
+            for pass in 0..32 {
+                let mut packets = Vec::new();
+                source.gossip(&[(local.clone(), [2; 64])], &mut rng, &mut packets);
+                assert_eq!(packets.len(), 1);
+                let packet = &packets[0].1;
+                assert!(matches!(
+                    manager.receive_discovery(packet[0], &packet[1..], &relay, &live, &mut rng),
+                    Some(Ok(None))
+                ));
+                let at = now + Duration::from_secs(pass * 6);
+                manager.expire_addresses(pass * 6_000_000_000);
+                manager.expire_selections(at);
+                assert_eq!(manager.address_counts(), (filled, 1));
+                let mut dials = Vec::new();
+                manager.select_peers(at, &live, &mut rng, &mut dials, &mut Vec::new());
+                assert_eq!(dials.len(), (filled + 1).min(2));
+                assert_eq!(dials.contains(&fresh), filled < 2);
+            }
+            manager.expire_addresses(RECENT_ADDRESS_TTL_NS);
+            assert_eq!(manager.address_counts(), (filled, 1));
+            manager.expire_addresses(RECENT_ADDRESS_TTL_NS + 1);
+            let mut after = Vec::new();
+            manager.select_peers(now + Duration::from_nanos(RECENT_ADDRESS_TTL_NS + 1), &live, &mut rng,
+                                 &mut after, &mut Vec::new());
+            assert_eq!(after, vec![fresh.clone()]);
+        }
+    }
 }

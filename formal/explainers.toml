@@ -1049,7 +1049,9 @@ Retries cannot spend that claim again until a configured seed connects.
 Zebra’s additional selection gives recent addresses first use of two requests.
 A live key can consume a bucket draw without producing a dial. A recent
 selection can mark the responding peer as selected for tip reporting.
-Unconfirmed gossip alone earns no such marker. Transaction relay uses
+Unconfirmed gossip alone earns no such marker. Two recent buckets can
+take both requests every pass while a fresh gossip candidate waits.
+The proposed first-request rotation gives each available source a turn. Transaction relay uses
 the lower median of selected peers’ nonzero tip reports when available.
 Even a single such report can decide that comparison. No reports give
 zero, so relay activity alone supplies no evidence of fresh connectivity.

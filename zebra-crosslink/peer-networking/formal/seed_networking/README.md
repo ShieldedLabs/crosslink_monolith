@@ -592,3 +592,40 @@ The rank predicate compares 32,768 inputs with the production function.
 Ignoring selection and using the upper median each change outcomes.
 Inputs supply origin and height directly. The test excludes packet parsing,
 the peer map lifecycle and transaction delivery.
+
+### Repeated selection and reputation
+
+`two_recent_buckets_can_exclude_a_continuously_advertised_peer` sends the
+same valid gossip in 32 consecutive selection passes. Two distinct recent
+buckets fill both requests every time. With zero or one recent bucket the
+advertised peer gets a request every pass. Entries timestamped at zero
+remain recent at 600 seconds and expire one nanosecond later. This checks
+request selection only. In particular a recent request need not produce a
+new connection or even a new reservation.
+
+The proposed `explore` rule in [policy_model.py](discovery/policy_model.py)
+rotates the first request among available sources. Spare requests prefer
+unrepresented groups and then lower transient costs. In 384 histories a
+continuously represented source gets a first request within three selections
+despite two intermittent alternatives and high prior cost. Resetting the
+cursor can exclude it indefinitely. Independent control, opportunities
+inside a source bucket and admission after selection are separate premises.
+The policy is not enabled in Zebra.
+
+Run `python3 -B discovery/check_reputation.py` here. It compiles the
+[transaction relay](../../../zebra-state/src/new_network/tx_relay_state.rs)
+counter methods and compares 705,894 observations against elapsed-time
+histories. Misses affect request order and halve every 300 seconds.
+Strikes pause transaction requests for 1 to 64 seconds, doubling on
+repetition. The next strike after 600 quiet seconds starts again at one
+second. Relay code distinguishes oversize deliveries and state-independent
+invalid verdicts from unanswered requests. The projection supplies counter
+events directly and reconstructs the counters to simulate losing peer
+state. It does not check attribution, bridge verdicts or persistence.
+
+Discovery's recent failure field remains separate. The proposed durable
+record model retains an address label, group, source, last authenticated
+success and expiry. Moving an identity changes only the authenticated
+source observation. Restart and unverified updates cannot refresh it.
+Neither transaction relay penalties nor the volatile discovery tables
+implement that durable policy.

@@ -7,7 +7,7 @@ bounded progress claim is conditional on explicit bounded service assumptions.
 from dataclasses import replace
 from itertools import combinations, permutations, product
 
-from policy_model import Observation, delivered, Monitor, observe, Peer, Records, State, record_step, select, step
+from policy_model import Observation, delivered, explore, Monitor, observe, Peer, Records, State, record_step, select, step
 
 
 def check_composition():
@@ -78,11 +78,11 @@ def check_records():
                 peer = peers[event] if event < 3 else None
                 tick, restart = event == 3, event == 4
                 now += int(tick)
-                expected = {key: end for key, end in expected.items() if end > now}
+                expected = {key: item for key, item in expected.items() if now - item[3] < ttl}
                 if peer is not None:
                     key = (peer.identity, peer.source)
                     if key in expected or len(expected) < capacity:
-                        expected[key] = now + ttl
+                        expected[key] = (now + ttl, peer.address, peer.group, now)
                 # Unauthenticated and nonpublic observations must not refresh.
                 if event == 5:
                     peer = peers[0]
@@ -92,7 +92,7 @@ def check_records():
                                     advance=tick, restart=restart,
                                     authenticated=event != 5)
                 assert state.now == now
-                assert state.observations == frozenset((*key, end) for key, end in expected.items())
+                assert state.observations == frozenset((*key, *item) for key, item in expected.items())
                 assert len(state.observations) <= capacity
             cases += 1
     # Paired negative controls demonstrate that each obligation is observable.
@@ -116,6 +116,45 @@ def check_records():
     reset = record_step(aged, restart=True, retain_clock=False)
     assert not record_step(restored, advance=True).observations
     assert record_step(reset, advance=True).observations
+    # Only authenticated success replaces the address and refreshes that
+    # source. The old source expires independently, even across restart.
+    old = record_step(sourced, advance=True)
+    moved = replace(first, address=5, group=7)
+    assert record_step(old, moved, authenticated=False) == old
+    saved = record_step(old, moved)
+    saved = record_step(saved, restart=True, advance=True)
+    assert saved.observations == {(0, 0, 3, 5, 7, 1)}
+    assert not record_step(saved, advance=True).observations
+    return cases
+
+
+def check_exploration():
+    # The target is available at every selection. All other sources can
+    # appear intermittently. This tests source turns, not per-record fairness.
+    target = Peer(2, 0, 2)
+    others = [Peer(i, i, i) for i in range(2)]
+    cases = 0
+    for turn, limit, masks in product(range(3), (1, 2), product(range(4), repeat=3)):
+        cursor = turn
+        grants = []
+        for mask in masks:
+            tables = [[p] if mask & (1 << i) else [] for i, p in enumerate(others)]
+            tables.append([target])
+            chosen, cursor = explore(tables, {9: 0}, {2: 99}, cursor, limit)
+            assert 1 <= len(chosen) <= limit
+            assert len({p.identity for p in chosen}) == len(chosen)
+            grants.append(chosen[0])
+        assert target in grants
+        cases += 1
+    assert cases == 384
+    # Fixed priority can suppress exploration. Spare capacity should
+    # distinguish an unheld group and still prefer reliable representatives.
+    tables = [[Peer(0, 0, 0)], [Peer(1, 0, 1)], [Peer(2, 2, 2)], [Peer(3, 3, 3)]]
+    assert all(explore(tables, {}, {}, 0, 1)[0][0].source != 2 for _ in range(4))
+    selected, cursor = explore(tables, {}, {2: 8, 3: 1}, 0, 2)
+    assert [p.identity for p in selected] == [0, 3] and cursor == 1
+    assert explore(tables, {}, {}, 0, 0) == ([], 0)
+    assert explore([[], []], {}, {}, 1, 2) == ([], 1)
     return cases
 
 
@@ -154,6 +193,7 @@ def check_monitor():
 def check():
     if not __debug__:
         raise RuntimeError("Policy checks require Python assertions")
+    exploration = check_exploration()
     histories = check_monitor()
     check_composition()
     check_reputation()
@@ -219,7 +259,7 @@ def check():
     # Sources remaining unavailable permit diagnosis, never unconditional recovery.
     assert not base.independent
     assert (checks, recovered) == (632, 99)
-    print(f"PASS: {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
+    print(f"PASS: {exploration} exploration histories; {checks} selection cases; {recovered} bounded service compositions; 4 discovery negative controls; "
           f"{record_cases} record histories; 4 record negative controls; {histories} monitor histories")
 
 

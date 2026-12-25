@@ -12,6 +12,7 @@ class Peer:
     group: int
     source: int
     public: bool = True
+    address: int = 0
 
 
 def select(sample, held, limit=2):
@@ -65,7 +66,7 @@ def step(state, peer, *, available, controlled_sources, controlled_groups,
 @dataclass(frozen=True)
 class Records:
     now: int = 0
-    # Each authenticated observation retains its own source and deadline.
+    # (identity, source, expiry, public address label, group, last success)
     observations: frozenset = frozenset()
 
 
@@ -86,7 +87,7 @@ def record_step(state, peer=None, *, ttl=2, capacity=2, advance=False,
         key = (peer.identity, source)
         previous = frozenset(o for o in observations if o[:2] != key)
         if not bound or len(previous) < capacity:
-            observations = previous | {(peer.identity, source, now + ttl)}
+            observations = previous | {(peer.identity, source, now + ttl, peer.address, peer.group, now)}
     return Records(now, frozenset(observations))
 
 
@@ -148,3 +149,32 @@ def delivered(events, gaps):
         if i and not 0 <= e.at - events[i-1].at <= gaps[i-1]:
             return False
     return True
+
+
+def explore(tables, held, costs, turn, limit):
+    """Prospective selection over distinct available source representatives.
+
+    Each nonempty source has a stable position. One request follows the
+    cursor. Spare requests prefer a new group, then lower transient cost.
+    Neither ordering nor coverage is a statement about source ownership.
+    """
+    eligible = {i: [p for p in table if p.identity not in held and p.public]
+                for i, table in enumerate(tables)}
+    chosen = []
+    groups = set(held.values())
+    for slot in range(limit):
+        options = [(i, p) for i, table in eligible.items() for p in table
+                   if all(p.identity != q.identity for q in chosen)]
+        if not options:
+            break
+        def order(item):
+            i, p = item
+            distance = (i - turn) % len(tables)
+            return (distance if slot == 0 else 0, p.group in groups,
+                    costs.get(p.identity, 0), distance, p.identity)
+        source, peer = min(options, key=order)
+        if slot == 0:
+            turn = (source + 1) % len(tables)
+        chosen.append(peer)
+        groups.add(peer.group)
+    return chosen, turn
