@@ -624,7 +624,12 @@ TLC checks 12 opportunities and rejects 11 for the combined contract.
 Separate controls reach the last stage for every case and check unbounded
 loss at each stage, stale or expired requests, incomplete evidence and
 mixed exchanges. This finite bound assumes recurring opportunities and
-stable evidence. It supplies no duration, moving-round proof or ZIP change.
+stable evidence. Acknowledgement alone, a partial reply and unverified or
+unprocessed data fail. [RepairClock.tla](../catchup/RepairClock.tla) adds a
+separate clock. At most two units per opportunity suffice for 24 units.
+TLC rejects 23 and finds a violation at 24 with unbounded delay. These
+abstract units have no measured duration. Clock progress remains a premise.
+This check establishes neither moving-round service nor ZIP adoption.
 
 From Tenderlink run `cargo test --locked --lib guided_repair_`. The core
 tests compare Guided with Reference periodic offers, lose the first reply,

@@ -28,5 +28,7 @@ Satisfied == IF need = "NoGap"
 
 \* The window belongs to the pair. Renewals and changes of token cannot
 \* restart it. Apply separately to every window inside the retention scope.
+\* elapsed counts service opportunities, not wire or wall-clock time. A time
+\* deadline additionally requires a bound on gaps between those opportunities.
 ByWindow == elapsed = Window => Satisfied
 =============================================================================

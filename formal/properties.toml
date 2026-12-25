@@ -4645,6 +4645,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Concurrent handoff schedules" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
 "Proposed Guided ZIP contract" = "formal/consensus/spec/Repair.tla"
 "Repair window model" = "formal/consensus/catchup/RepairWindow.tla"
+"Conditional repair clock" = "formal/consensus/catchup/RepairClock.tla"
 "Repair window checks" = "formal/consensus/catchup/check_repair.py"
 "Guided core comparison" = "tenderlink/src/engine/tests/guided_repair.rs"
 "Guided repair checks" = "tenderlink/src/engine/runtime/catchup.rs"

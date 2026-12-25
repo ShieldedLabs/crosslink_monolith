@@ -25,10 +25,10 @@ Success ==
                    [] stage = "Verify" -> "Process"
                    [] OTHER -> "Done"
     /\ evaluated' = IF stage = "Evaluate" /\ Fault # "Stale" /\ Fault # "Expired" THEN exchange ELSE evaluated
-    /\ offered' = IF stage = "Offer" /\ Fault # "Header" THEN exchange ELSE offered
+    /\ offered' = IF stage = "Offer" /\ Fault \notin {"Header", "Acknowledgement", "Partial"} THEN exchange ELSE offered
     /\ admitted' = IF stage = "Admit" THEN exchange ELSE admitted
-    /\ verified' = IF stage = "Verify" THEN exchange ELSE verified
-    /\ processed' = IF stage = "Process"
+    /\ verified' = IF stage = "Verify" /\ Fault # "Unverified" THEN exchange ELSE verified
+    /\ processed' = IF stage = "Process" /\ Fault # "Unprocessed"
                      THEN IF Fault = "Mixed" THEN exchange + 1 ELSE exchange
                      ELSE processed
     /\ UNCHANGED <<lost, exchange>>
@@ -50,6 +50,8 @@ Spec == Init /\ [][Next]_vars
 \* Reachability control. The first exchange can still be at its last
 \* stage, with all the loss budget available. A loss now forces a full retry.
 Last == IF need = "NoGap" THEN "Evaluate" ELSE "Process"
+\* A truthful NoGap evaluation is not a useful-evidence delivery witness.
+NoGapDoesNotDeliver == need = "NoGap" => ~Complete
 NoWitness == ~(route = CheckRoute /\ need = CheckNeed /\ stage = Last
                /\ lost = 0 /\ ~Satisfied /\ lost < Losses)
 =============================================================================
