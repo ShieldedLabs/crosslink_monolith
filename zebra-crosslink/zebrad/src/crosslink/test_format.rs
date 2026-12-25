@@ -2818,9 +2818,14 @@ pub(crate) async fn handle_instr(
         TestInstr::RecvPoW { block, peer, claim } => match take_stp_peer(peer) {
             Err(err) => check_ingest(flags, "LOAD_POW via STP: ", Err(err)),
             Ok(mut stp) => {
-                let outcome = serve_block(internal_handle, &mut stp, &block, claim).await;
+                let mut requested_hash = None;
+                let outcome =
+                    serve_block(internal_handle, &mut stp, &block, claim, &mut requested_hash).await;
                 put_stp_peer(stp);
-                check_ingest(flags, &format!("LOAD_POW via STP peer {peer}: "), outcome);
+                let request = requested_hash.map_or_else(String::new, |hash| {
+                    format!(" (answered by-hash request for {hash})")
+                });
+                check_ingest(flags, &format!("LOAD_POW via STP peer {peer}{request}: "), outcome);
             }
         },
 
@@ -3999,6 +4004,7 @@ async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>) -> (bool,
 }
 
 /// Plays a peer that has `wire_block`: advertises it, then answers the node's requests for it.
+/// `requested_hash` records a matching by-hash request that this peer answered with chunks.
 /// A kill is a rejection: the node refused the peer, and the block with it. `Err` is a delivery
 /// that never reached a verdict.
 async fn serve_block(
@@ -4006,6 +4012,7 @@ async fn serve_block(
     stp: &mut HarnessStpPeer,
     wire_block: &[u8],
     claim: Option<StpClaim>,
+    requested_hash: &mut Option<ZebBlockHash>,
 ) -> Result<zebra_state::new_network::IngestOutcome, String> {
     use zebra_state::new_network::{
         block_chunk_packets, parse_block_request, status_packet, IngestOutcome, NearTipChains, ShadowBlock,
@@ -4071,6 +4078,9 @@ async fn serve_block(
                 }
                 // A peer holding fewer bytes than the offset asked from has nothing to send.
                 if asks_for_this && (offset as usize) < wire_block.len() {
+                    if req_hash == hash {
+                        *requested_hash = Some(hash);
+                    }
                     for chunk in block_chunk_packets(wire_block, height, hash, offset as usize) {
                         chunks += 1;
                         stp.link.send(chunk);

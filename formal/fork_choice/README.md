@@ -673,8 +673,10 @@ offer, without claiming acceptance or delivery.
 
 The depth-stop audit matches the ordered admissions, decisions and restarts to actual
 harness observations. It checks the finalized marker, PoW tip, durable stop reason and
-the mined block's parent in all three recorder modes. The separate signing scene still
-supplies the active finalizer observations.
+the mined block's parent in all three recorder modes. The parked-decision audit joins
+the observed prevote and the by-hash request answered by a synthetic peer to the parked
+TFC and confirmed conflict. It compares the stop record, applied BFT chain, fin and continued
+PoW across the same recorder modes. The signing scene exercises both vote phases.
 
 On a database error, `StopWriteFailed <hash>` follows the stop. A visible write can still
 be absent after a crash. Replay remembers the conflict across restarts in either case and

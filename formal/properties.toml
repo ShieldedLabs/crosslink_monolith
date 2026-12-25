@@ -1151,10 +1151,11 @@ kind = "behaviour"
 invariant = "ObservedB4"
 claim = """
 Check the depth commit and the conflicting block fetched for a parked decision. Follow
-the stop record and marker through two restarts and a later citation. A live signing round
+the stop record and marker through two restarts and a later citation. Compare independent
+harness reads across recorder modes in both stop scenarios. A live signing round
 exercises both vote phases. Replay includes output between writer updates and at EOF.
 Synthetic histories check both write error outcomes and restart with an older BFT tip."""
-inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract", "Replay#audit_parked",
            "Writer#crosslink_drop_bft_if_commit_conflicts", "Writer#crosslink_update_fin",
            "BFT runner#stop_bft", "BFT runner#restore", "BFT runner#resume_if_reconstructed",
            "Writer#crosslink_at_commit_boundary", "Decision database#write_bft_pending",

@@ -1149,40 +1149,41 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
             # The first marker appears on the last admission. No L1 step follows.
             continue
         path = out / (scene + ".trace")
-        audit_drop = rule == "B4" and scene == "drop"
-        timings = out / "drop-trace-on.jsonl"
+        audit = {"drop": "depth stop", "parked": "parked decision"}.get(scene) if rule == "B4" else None
+        timings = out / f"{scene}-trace-on.jsonl"
         command = binary + [name, "--", "--exact", "--nocapture"]
-        harness_env = ({"CROSSLINK_TEST_TIMINGS": str(timings), "CROSSLINK_TEST_RUN_ID": "b4-depth-stop-trace-on"}
-                       if audit_drop else {"CROSSLINK_TEST_TIMINGS": "off"})
+        harness_env = ({"CROSSLINK_TEST_TIMINGS": str(timings),
+                        "CROSSLINK_TEST_RUN_ID": f"b4-{audit.replace(' ', '-')}-trace-on"}
+                       if audit else {"CROSSLINK_TEST_TIMINGS": "off"})
         if run("Medium", name, command,
                extra={"BFT_FINALITY_TRACE": str(path), **harness_env},
                require="SET_PARAMS"):
             log = out / rows[-1]["log"]
-            harness = ["--harness", timings] if audit_drop else []
+            harness = ["--harness", timings] if audit else []
             run("Medium", f"Match admissions, decisions and restarts · {scene}",
                 PYTHON + [traces / "participation.py", path, log, scene, *harness])
             run("Medium", f"TLC {rule} replay · {scene}",
                 PYTHON + [traces / "replay.py", path, "--rule", rule],
                 require="Model checking completed. No error has been found.")
-            if audit_drop:
-                run_b4_recorder_modes(run, out, rows, traces, command, timings, log)
+            if audit:
+                run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, audit)
 
 
-def run_b4_recorder_modes(run, out, rows, traces, command, timings, log):
-    bad_trace = out / "absent-trace-directory" / "drop.trace"
+def run_b4_recorder_modes(run, out, rows, traces, command, timings, log, scene, label):
+    bad_trace = out / "absent-trace-directory" / f"{scene}.trace"
     witnesses = [timings, log]
     all_passed = True
     for mode, trace_env in (("off", {}), ("open-failure", {"BFT_FINALITY_TRACE": str(bad_trace)})):
-        witness = out / f"drop-trace-{mode}.jsonl"
-        passed = run("Medium", f"B4 depth stop with trace {mode}", command,
+        witness = out / f"{scene}-trace-{mode}.jsonl"
+        passed = run("Medium", f"B4 {label} with trace {mode}", command,
                      extra={"CROSSLINK_TEST_TIMINGS": str(witness),
-                            "CROSSLINK_TEST_RUN_ID": f"b4-depth-stop-trace-{mode}", **trace_env},
+                            "CROSSLINK_TEST_RUN_ID": f"b4-{label.replace(' ', '-')}-trace-{mode}", **trace_env},
                      require="SET_PARAMS")
         witnesses.extend((witness, out / rows[-1]["log"]))
         all_passed &= passed
     if all_passed:
-        run("Medium", "B4 depth stop recorder-mode equivalence",
-            PYTHON + [traces / "compare_b4_modes.py", *witnesses])
+        run("Medium", f"B4 {label} recorder-mode equivalence",
+            PYTHON + [traces / "compare_b4_modes.py", "--scene", scene, *witnesses])
 
 
 def run_snapshot_checks(directory, run, out, rows, tier):

@@ -1,6 +1,7 @@
 """Rebuild PoW paths from a single database's BFT_FINALITY_TRACE, including restarts."""
 
 import argparse
+from bisect import bisect_left
 from pathlib import Path
 import re
 
@@ -211,6 +212,7 @@ def participation_rows(text, rule):
 
 
 DROP_TEST = "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"
+PARKED_TEST = "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"
 
 
 def drop_observations(timing, log):
@@ -221,16 +223,28 @@ def drop_observations(timing, log):
     return instructions, restarts
 
 
+def parked_observations(timing, log):
+    instructions, restarts = ordered_observations(timing, log, PARKED_TEST)
+    if restarts:
+        raise ValueError("parked-decision test must stay in one process")
+    return instructions, restarts
+
+
 def harness_effects(timing, log, scene):
     """Comparable effects of the script with timing-dependent fields removed."""
-    if scene != "drop":
-        raise ValueError("independent harness audit currently covers the depth-stop scene")
-    observations, restarts = drop_observations(timing, log)
     detailed = {
         "LOAD_POW", "LOAD_POS", "EXPECT_POW_TIP", "EXPECT_FINALIZED_TIP",
         "EXPECT_BFT_DROPPED", "EXPECT_POW_CHAIN_LENGTH", "EXPECT_POS_CHAIN_LENGTH",
         "EXPECT_REJECTION_REASON",
     }
+    if scene == "drop":
+        observations, restarts = drop_observations(timing, log)
+    elif scene == "parked":
+        observations, restarts = parked_observations(timing, log)
+        detailed.update(("BFT_RECV_PROPOSAL", "BFT_RECV_VOTE", "ADVANCE_TIME", "EXPECT_BFT_SENT",
+                         "EXPECT_NODE_ALIVE"))
+    else:
+        raise ValueError("independent harness audit requires the depth-stop or parked-decision scene")
     return restarts, [
         (r["index"], r["kind"], r.get("should_fail"), r.get("accepted"),
          r.get("message") if r["kind"] in detailed else None)
@@ -243,6 +257,30 @@ def matched_read(instruction, pattern, label):
     if instruction.get("accepted") is not True or match is None:
         raise ValueError(f"missing successful harness {label} read")
     return match
+
+
+def observed_best(instruction):
+    return matched_read(instruction, rf"PoW tip: expected .+, actually ({HASH}) @ \d+", "best tip")[1]
+
+
+def observed_fin(instruction):
+    return matched_read(
+        instruction, rf'finalized tip: expected .+, actually Some\(\(\d+, block::Hash\("({HASH})"\)\)\)',
+        "finalized tip",
+    )[1]
+
+
+def observed_stop(instruction):
+    state, record = matched_read(
+        instruction, r"EXPECT_BFT_DROPPED: BFT dropped in memory: (true|false); database record: (.+)",
+        "stop record",
+    ).groups()
+    if state == "false" and record == "None":
+        return None
+    parsed = re.fullmatch(rf'Some\(\(Height\((\d+)\), block::Hash\("({HASH})"\)\)\)', record)
+    if state != "true" or not parsed:
+        raise ValueError("BFT stop state and durable record disagree")
+    return int(parsed[1]), parsed[2]
 
 
 def audit_drop(rows, log, timing):
@@ -287,28 +325,17 @@ def audit_drop(rows, log, timing):
                 raise ValueError("missing successful harness decision admission")
             advance("Decision")
         elif kind == "EXPECT_POW_TIP":
-            parsed = matched_read(instruction, rf"PoW tip: expected .+, actually ({HASH}) @ \d+", "best tip")
-            if parsed[1] != rows[anchor]["best"][-1]:
+            if observed_best(instruction) != rows[anchor]["best"][-1]:
                 raise ValueError("best tip differs from the harness read")
             read_tips.append(anchor)
         elif kind == "EXPECT_FINALIZED_TIP":
-            parsed = matched_read(
-                instruction, rf'finalized tip: expected .+, actually Some\(\(\d+, block::Hash\("({HASH})"\)\)\)',
-                "finalized tip",
-            )
-            if parsed[1] != rows[anchor]["fin"]:
+            if observed_fin(instruction) != rows[anchor]["fin"]:
                 raise ValueError("finalized tip differs from the harness read")
             read_fins.append(anchor)
         elif kind == "EXPECT_BFT_DROPPED":
-            parsed = matched_read(
-                instruction, r"EXPECT_BFT_DROPPED: BFT dropped in memory: (true|false); database record: (.+)",
-                "stop record",
-            )
-            stopped = parsed[1] == "true"
-            record = re.fullmatch(rf'Some\(\(Height\(\d+\), block::Hash\("({HASH})"\)\)\)', parsed[2])
-            if (stopped != rows[anchor]["stopped"]
-                    or (record[1] if record else "-") != rows[anchor]["record"]
-                    or (record is not None) != stopped or (not stopped and parsed[2] != "None")):
+            record = observed_stop(instruction)
+            stopped = record is not None
+            if stopped != rows[anchor]["stopped"] or (record[1] if record else "-") != rows[anchor]["record"]:
                 raise ValueError("stop record differs from the harness read")
             read_stops.append((anchor, stopped))
 
@@ -338,6 +365,106 @@ def audit_drop(rows, log, timing):
             or any(r["outputs"] for r in rows if r["sequence"] > stop_sequences[0]
                    and r["sequence"] not in stop_sequences)):
         raise ValueError("missing, duplicate, reordered or late output at depth stop")
+
+
+def audit_parked(rows, log, timing):
+    """Join the park and conflict to the real vote, block request and state reads."""
+    instructions, _ = parked_observations(timing, log)
+    needs = [index for index, row in enumerate(rows) if row["event"] == "Need"]
+    if (len(needs) < 2 or needs[0] == 0 or needs != list(range(needs[0], len(rows) - 2))
+            or [row["event"] for row in rows[-2:]] != ["Conflict", "Commit"]
+            or any(row["event"] not in ("Boot", "Commit", "Decision") for row in rows[:needs[0]])
+            or rows[needs[0] - 1]["event"] != "Commit"
+            or any(row["failed"] != "-" for row in rows)):
+        raise ValueError("missing or misplaced park, conflict or later PoW commit")
+    before = rows[needs[0] - 1]
+    conflict, after = rows[-2:]
+    snapshot = conflict["args"][0]
+
+    prevotes = [r for r in instructions if r["kind"] == "EXPECT_BFT_SENT"]
+    if len(prevotes) != 1:
+        raise ValueError("expected one independent prevote observation")
+    voted = matched_read(
+        prevotes[0], rf"BFT sent: the node sent kind 0 at 1\.0 for ({HASH})", "prevote",
+    )[1]
+    votes = re.findall(
+        rf"^ +P +BFT_RECV_VOTE \(precommit by finalizer (\d+) at 1\.0 for ({HASH})\)"
+        r"(?: \[ SHOULD_FAIL \])?$", log, re.M,
+    )
+    parking = re.findall(
+        rf'parking decided TFC ({HASH}) at height 1: NeedsBlock \{{ hash: BlockHash\(\\?"({HASH})\\?"\) \}}',
+        log,
+    )
+    if (len(votes) != 3 or len({seat for seat, _ in votes}) != 3
+            or any(subject != voted for _, subject in votes) or parking != [(voted, snapshot)]):
+        raise ValueError("prevote, synthetic quorum and parked decision disagree")
+    # The v4 writer renders a pending TFC through the reversed-display PoW
+    # hash wrapper. The vote observation uses the stored-order TFC bytes.
+    pending = bytes.fromhex(voted)[::-1].hex()
+    for index in needs:
+        row = rows[index]
+        if (row["args"] != [snapshot] or not row["queued"] or not row["task"]
+                or row["stopped"] or row["record"] != "-"
+                or row["pending"] != ("-" if index == needs[0] else pending)):
+            raise ValueError("missing or substituted pending decision or snapshot request")
+    if (before["stopped"] or before["pending"] != "-"
+            or conflict["queued"] or not conflict["stopped"] or conflict["task"]
+            or not after["stopped"] or after["task"] or after["args"][1] != before["best"][-1]
+            or any(row["record"] != snapshot or row["pending"] != pending for row in (conflict, after))
+            or any(row[key] != before[key] for row in rows[needs[0]:-1]
+                   for key in ("best", "fin", "snapshot"))
+            or any(after[key] != before[key] for key in ("fin", "snapshot"))):
+        raise ValueError("park or stop changed the selected ledger or lost its cause")
+
+    outputs = [output for row in rows[:needs[0]] for output in row["outputs"]]
+    if (outputs.count("Prevote") != 1 or "Handoff" not in outputs[outputs.index("Prevote") + 1:]
+            or "Stop" in outputs
+            or any(output != "Handoff" for index in needs for output in rows[index]["outputs"])
+            or conflict["outputs"] != ["Stop"] or after["outputs"]):
+        raise ValueError("missing prevote handoff or missing, reordered or late B4 stop output")
+
+    admissions = [r for r in instructions if r["kind"] == "LOAD_POW"]
+    quorum = [r for r in instructions if r["kind"] == "BFT_RECV_VOTE"]
+    if ([r["accepted"] for r in quorum] != [True, True, False]
+            or "holds back its decision at height 1" not in (quorum[-1]["message"] or "")
+            or len(admissions) < 3
+            or any(r["accepted"] is not True or r["message"] != "accepted: PoW ingest ok"
+                   for r in admissions[:-2] + admissions[-1:])):
+        raise ValueError("harness did not park on quorum after the depth commit")
+    fetch = admissions[-2]
+    denied = re.fullmatch(
+        rf"LOAD_POW via STP peer \d+ \(answered by-hash request for ({HASH})\): "
+        r"rejected: Block at height (\d+) is already finalized", fetch["message"] or "",
+    )
+    if fetch["accepted"] is not False or not denied or denied[1] != snapshot:
+        raise ValueError("missing observed request and rejection for the conflicting snapshot")
+
+    boundaries = [admissions[-3]["index"], quorum[-1]["index"], fetch["index"], admissions[-1]["index"]]
+    if not prevotes[0]["index"] < boundaries[0] or boundaries != sorted(set(boundaries)):
+        raise ValueError("parked-decision harness boundaries are out of order")
+    stalls = [r for r in instructions if r["kind"] == "ADVANCE_TIME" and r["accepted"] is False]
+    if (len(stalls) != 1 or not boundaries[1] < stalls[0]["index"] < boundaries[2]
+            or "holds back its decision at height 1" not in (stalls[0]["message"] or "")):
+        raise ValueError("harness did not observe the parked decision still waiting")
+
+    def observed(kind, read):
+        return [(bisect_left(boundaries, r["index"]) - 1, read(r))
+                for r in instructions if r["kind"] == kind]
+
+    states = [before, rows[needs[-1]], conflict, after]
+    applied = observed("EXPECT_POS_CHAIN_LENGTH", lambda r: int(matched_read(
+        r, r"PoS chain length: expected 1, actually (\d+)", "applied TFC count",
+    )[1]))
+    responding = observed("EXPECT_NODE_ALIVE", lambda r: matched_read(
+        r, rf"node alive: re-submitting tip ({HASH}) at height \d+ answered Known", "live node",
+    )[1])
+    if (observed("EXPECT_POW_TIP", observed_best) != [(i, row["best"][-1]) for i, row in enumerate(states)]
+            or observed("EXPECT_FINALIZED_TIP", observed_fin) != [(i, row["fin"]) for i, row in enumerate(states)]
+            or observed("EXPECT_BFT_DROPPED", observed_stop)
+            != [(1, None), (2, (int(denied[2]), snapshot))]
+            or responding != [(1, before["best"][-1]), (2, conflict["best"][-1])]
+            or applied != [(0, 1), (1, 1), (3, 1)]):
+        raise ValueError("incomplete or differing parked-decision harness reads")
 
 
 def contract(text, log, scene, timing=None):
@@ -405,9 +532,10 @@ def contract(text, log, scene, timing=None):
     if not any(r["required"] for r in rows):
         raise ValueError("no bond created on the snapshot path")
     if timing is not None:
-        if scene != "drop" or not text.startswith("BftFinality 4 "):
-            raise ValueError("independent harness audit requires a version 4 depth-stop trace")
-        audit_drop(rows, log, timing)
+        audits = {"drop": audit_drop, "parked": audit_parked}
+        if scene not in audits or not text.startswith("BftFinality 4 "):
+            raise ValueError("independent harness audit requires a version 4 stop trace")
+        audits[scene](rows, log, timing)
     print(f"Matched admissions={len(commits)}, decisions={len(decisions)}, starts={len(boots)}.")
 
 

@@ -4,7 +4,7 @@ import json
 import unittest
 
 from compare_b4_modes import compare
-from participation import DROP_TEST, audit_drop, contract, harness_effects, history
+from participation import DROP_TEST, PARKED_TEST, audit_drop, contract, harness_effects, history
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
@@ -75,6 +75,62 @@ def drop_audit_fixture():
     return "\n".join(v4) + "\n", "\n".join(restarts) + "\n", timing, mined
 
 
+def parked_audit_fixture():
+    voted = "0123456789abcdef" * 4
+    pending = bytes.fromhex(voted)[::-1].hex()
+    trace = f"""BftFinality 4 1 1
+Boot | {G} - - false false - false false false false - -
+Commit {H} {G} - 1:1 | {H} - - false false - false false false false - -
+Decision | {H} {H} {H} true true 1:1 false false false true - -
+Commit {B} {H} - - | {B} {H} {H} true true 1:1 false false false true - -
+Output Enter
+Output Handoff
+Output Prevote
+Output Handoff
+Commit {A} {H} - - | {A} {H} {H} true true 1:1 false false false true - -
+Commit {X} {A} - - | {X} {H} {H} true true 1:1 false false false true - -
+Need {B} | {X} {H} {H} true true 1:1 true false false true - -
+Need {B} | {X} {H} {H} true true 1:1 true false false true - {pending}
+Output Stop
+Conflict {B} | {X} {H} {H} true true 1:1 false true false false {B} {pending}
+Commit {Y} {X} - - | {Y} {H} {H} true true 1:1 false true false false {B} {pending}
+"""
+    log = "activation_height: 0, roster_offset: 1\n"
+    log += "".join(f" P LOAD_POW ({height} - {child}, parent: {parent})\n"
+                   for height, child, parent in ((1, H, G), (2, B, H), (2, A, H), (3, X, A), (4, Y, X)))
+    log += "".join(f" P BFT_RECV_VOTE (precommit by finalizer {i} at 1.0 for {voted})\n" for i in range(1, 4))
+    log += f'parking decided TFC {voted} at height 1: NeedsBlock {{ hash: BlockHash("{B}") }}\n'
+    log += f" P EXPECT_BFT_DROPPED (true over {B})\n"
+
+    def tip(block):
+        return "EXPECT_POW_TIP", True, f"PoW tip: expected {block}, actually {block} @ 3"
+
+    commit = "LOAD_POW", True, "accepted: PoW ingest ok"
+    fin = "EXPECT_FINALIZED_TIP", True, f'finalized tip: expected {H}, actually Some((1, block::Hash("{H}")))'
+    length = "EXPECT_POS_CHAIN_LENGTH", True, "PoS chain length: expected 1, actually 1"
+    active = "EXPECT_BFT_DROPPED", True, "EXPECT_BFT_DROPPED: BFT dropped in memory: false; database record: None"
+    stopped = ("EXPECT_BFT_DROPPED", True, "EXPECT_BFT_DROPPED: BFT dropped in memory: true; "
+               f'database record: Some((Height(2), block::Hash("{B}")))')
+    rejected = ("LOAD_POW", False, f"LOAD_POW via STP peer 0 (answered by-hash request for {B}): "
+                "rejected: Block at height 2 is already finalized")
+    alive = "EXPECT_NODE_ALIVE", True, f"node alive: re-submitting tip {X} at height 3 answered Known"
+    instructions = [
+        commit, commit, ("EXPECT_BFT_SENT", True, f"BFT sent: the node sent kind 0 at 1.0 for {voted}"),
+        commit, commit, tip(X), fin, length,
+        ("BFT_RECV_VOTE", True, "taken in"), ("BFT_RECV_VOTE", True, "taken in"),
+        ("BFT_RECV_VOTE", False, "holds back its decision at height 1"),
+        ("ADVANCE_TIME", False, "holds back its decision at height 1"),
+        alive, active, tip(X), fin, length, rejected, stopped, alive, tip(X), fin,
+        commit, tip(Y), fin, length,
+    ]
+    identity = dict(run="run", test=PARKED_TEST, failed=False)
+    records = [dict(identity, type="instr", index=i, kind=kind, accepted=accepted,
+                    should_fail=not accepted, message=message)
+               for i, (kind, accepted, message) in enumerate(instructions)]
+    records.append(dict(identity, type="test", passed=True, failed_count=0, instr_count=len(records)))
+    return trace, log, "".join(json.dumps(row) + "\n" for row in records), pending
+
+
 def with_pending(text):
     """A v3 capture that pauses output after the uncertain stop and restart."""
     warned = False
@@ -102,6 +158,21 @@ def with_pending(text):
 
 
 class Common(unittest.TestCase):
+    def test_parked_audit_checks_real_effect_witnesses(self):
+        trace, log, timing, pending = parked_audit_fixture()
+        contract(trace, log, "parked", timing)
+        for bad_trace, bad_log, bad_timing in (
+            (trace.replace(pending, A, 1), log, timing),
+            (trace.replace("Output Stop\n", ""), log, timing),
+            (trace.replace("Output Stop\n", "Output Stop\nOutput Stop\n"), log, timing),
+            (trace, log.replace("parking decided TFC", "not parked"), timing),
+            (trace, log, timing.replace(f"answered by-hash request for {B}", f"answered by-hash request for {A}")),
+            (trace, log, timing.replace(f"actually {X} @ 3", f"actually {A} @ 3", 1)),
+            (trace, log, timing.replace("actually 1", "actually 2", 1)),
+        ):
+            with self.assertRaises(ValueError):
+                contract(bad_trace, bad_log, "parked", bad_timing)
+
     def test_depth_stop_recorder_modes_require_matching_effects(self):
         _, log, timing, _ = drop_audit_fixture()
         witnesses = {

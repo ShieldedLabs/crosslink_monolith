@@ -7411,7 +7411,9 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     for block in &side {
         tf.push_instr_load_pow(block, 0);
     }
-    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
+    let genesis = scene.genesis();
+    let fin = BlockHash(genesis.snapshot_block_hash().0);
+    let parent = FatPointerToTFC::from_parts(genesis.blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
     let value = bft_proposal_value(&bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, parent, 0, &side[1..4]));
     let id = bft_value_id(&value);
 
@@ -7427,7 +7429,11 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     for _ in 0..REORG_LIMIT + 2 {
         tf.push_instr_load_pow(&scene.gen.next_block(&miner), 0);
     }
+    let before_conflict = scene.gen.tip.hash();
     tf.push_instr_expect_pow_chain_length((BFT_ROUNDS_ACTIVATION + REORG_LIMIT + 3) as usize, 0);
+    tf.push_instr_expect_pow_tip(&before_conflict, 0);
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
 
     // The rest of the roster precommits it, which decides it as the precommit that makes the
     // quorum arrives. The node parks the decision, and its status says so, and the engine waits on
@@ -7443,6 +7449,9 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     tf.push_instr_expect_rejection_reason("holds back its decision at height 1", 0);
     tf.push_instr_expect_node_alive(0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_pow_tip(&before_conflict, 0);
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
 
     // The parked decision put its snapshot on the decided chain, so the node asks for it by hash.
     // It sits below the finalized tip on a chain the node did not commit.
@@ -7450,8 +7459,13 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     tf.push_instr_expect_rejection_reason("already finalized", 0);
     tf.push_instr_expect_bft_dropped(true, Some(&side[0].hash()), 0);
     tf.push_instr_expect_node_alive(0);
+    tf.push_instr_expect_pow_tip(&before_conflict, 0);
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
     tf.push_instr_load_pow(&scene.gen.next_block(&miner), 0);
     tf.push_instr_expect_pow_chain_length((BFT_ROUNDS_ACTIVATION + REORG_LIMIT + 4) as usize, 0);
+    tf.push_instr_expect_pow_tip(&scene.gen.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&fin), 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
 
     test_bytes(tf.write_to_bytes());
 }
