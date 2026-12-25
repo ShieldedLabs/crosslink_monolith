@@ -7,35 +7,40 @@ bounded progress claim is conditional on explicit bounded service assumptions.
 from dataclasses import replace
 from itertools import combinations, permutations, product
 
-from policy_model import Monitor, observe, Peer, Records, State, record_step, select, step
+from policy_model import Observation, delivered, Monitor, observe, Peer, Records, State, record_step, select, step
 
 
 def check_composition():
-    # Each event must refer to the same candidate and attempt. The model
-    # observes STP acceptance and authentication only at its boundary.
-    stages = ("request", "admit", "accept", "authenticate", "verified")
-    def delivered(events):
-        if not events:
-            return False
-        key = events[0][0]
-        return tuple(events) == tuple((key, stage) for stage in stages)
-
-    complete = [(1, stage) for stage in stages]
-    assert delivered(complete)
-    for i, stage in enumerate(stages):
-        assert not delivered(complete[:i])
-        assert not delivered(complete[:i] + complete[i + 1:])
-        assert not delivered(complete[:i] + [(2, stage)] + complete[i + 1:])
-
-    # Service windows are conditional. Each stage has a finite gap bound,
-    # including the source opportunity and local admission. A failed attempt
-    # consumes its own budget before the next source opportunity.
-    for gaps in product((1, 2), repeat=len(stages)):
-        for failed_at in range(len(stages)):
-            attempts = [complete[:failed_at], [(2, stage) for stage in stages]]
-            assert [delivered(a) for a in attempts] == [False, True]
-            elapsed = sum(sum(gaps[:len(a)]) for a in attempts)
-            assert elapsed <= 2 * sum(gaps)
+    stages = ("offer", "request", "admit", "accept", "authenticate",
+              "queue", "select", "complete", "verify")
+    checks = 0
+    for gaps in product((1, 2), repeat=8):
+        complete = [Observation(stage, 1, 2, sum(gaps[:i]),
+                                3 if i >= 4 else None, 4 if i >= 5 else None)
+                    for i, stage in enumerate(stages)]
+        assert delivered(complete, gaps)
+        assert not delivered(complete + complete[-1:], gaps)
+        assert not delivered(complete, gaps[:-1])
+        for i, event in enumerate(complete):
+            assert not delivered(complete[:i], gaps)
+            assert not delivered(complete[:i] + complete[i+1:], gaps)
+            for field in ("peer", "attempt", "session", "record"):
+                wrong = replace(event, **{field: 99})
+                assert not delivered(complete[:i] + [wrong] + complete[i+1:], gaps)
+            if i:
+                for at in (event.at + 1, complete[i-1].at - 1):
+                    wrong = replace(event, at=at)
+                    assert not delivered(complete[:i] + [wrong] + complete[i+1:], gaps)
+            # A failed prefix cannot contribute a stage to the next attempt.
+            failed = [replace(e, attempt=1) for e in complete[:i]]
+            if failed:
+                assert not delivered(failed + complete[i:], gaps)
+            restart = sum(gaps[:i])  # includes failure detection and retry wait
+            retried = [replace(e, at=e.at + restart) for e in complete]
+            assert delivered(retried, gaps)
+            assert retried[-1].at <= 2 * sum(gaps)
+            checks += 1
+    assert checks == 2304
 
 
 def check_reputation():

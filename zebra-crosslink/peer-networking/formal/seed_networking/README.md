@@ -513,9 +513,13 @@ asserts that the corresponding desired conclusions are absent. Private candidate
 also fail the independent public evidence condition. None is a vulnerability
 reproduction or a trace against an implementation.
 
-The separate composition check accepts only an ordered request, admission,
-transport acceptance, authentication and verified delivery for one attempt.
-It rejects every truncated prefix, missing event and mixed attempt. With
+The separate composition check follows [Recovery.lean](../../../../formal/consensus/admission/Recovery.lean)
+from offer through request, local admission, transport acceptance,
+authentication, queue admission, selection, completion and verification.
+It binds peer and attempt throughout, session from authentication and
+record from queue entry. It rejects truncation, omission, duplicate endings,
+mixed identities, reversing time and missed stage bounds. The 2,304 synthetic
+cases vary eight stage gaps and the failed prefix length. With
 one failed prefix and a successful retry, each stage taking at most its
 given gap including retry waits, twice the sum of gaps suffices. This
 arithmetic assumes bounded success and says nothing about STP internals.
@@ -563,3 +567,28 @@ receiver's alleged records remain. Reconstructing both managers is a second
 control: no advertised records or dials survive. These observations check
 callable supply and in-memory provenance, without establishing scheduling,
 authentication, independent ownership or isolation detection.
+
+### Relay tip reports and independent evidence
+
+Zebra's sync loop calls selection and gossip when due, scheduling the next
+call 6 seconds and 2.5 seconds later respectively. These are minimum
+intervals between calls. A stalled loop provides no upper bound. The first
+packet processed for a currently connected key can consume a recent selection
+marker before packet decoding. The marker expires at a 30-second sweep age
+and can be renewed by another selection. Once marked, the peer's origin lasts
+while its key remains in the peer map. No handshake identifier enters the
+[relay gate](../../../zebra-state/src/new_network/relay_tip.rs).
+
+The gate uses the lower median of nonzero reported heights from selected
+peers, falling back to all nonzero reports if no selected peer reports.
+Without reports the median is zero. Relay can therefore be enabled with no
+peers when BFT catch-up is inactive. A single selected report can also
+outweigh many unsolicited reports. Neither outcome measures independent
+connectivity, verified chain freshness or suitability to vote.
+
+From this directory, run
+`rustc --edition=2021 --test discovery/relay_tip.rs -o /tmp/relay-tip && /tmp/relay-tip`.
+The rank predicate compares 32,768 inputs with the production function.
+Ignoring selection and using the upper median each change outcomes.
+Inputs supply origin and height directly. The test excludes packet parsing,
+the peer map lifecycle and transaction delivery.

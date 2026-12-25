@@ -112,3 +112,39 @@ def observe(state, *, verified, threshold, spacing, required, bypass=False):
     probe = elevated and not verified and (bypass or state.cooldown == 0)
     cooldown = spacing - 1 if probe else max(0, state.cooldown - 1)
     return Monitor(quiet, cooldown, confirmations, elevated), probe
+
+
+@dataclass(frozen=True)
+class Observation:
+    stage: str
+    peer: int
+    attempt: int
+    at: int
+    session: int | None = None
+    record: int | None = None
+
+
+def delivered(events, gaps):
+    """One projected recovery witness. Every stage uses the same clock.
+
+    Authentication binds a session. Ingress binds a particular record.
+    Only the final verification is useful evidence. A caller is responsible
+    for observing truthfully, including rejecting superseded sessions.
+    """
+    stages = ("offer", "request", "admit", "accept", "authenticate",
+              "queue", "select", "complete", "verify")
+    if tuple(e.stage for e in events) != stages or len(gaps) != len(stages) - 1:
+        return False
+    first, auth, queued = events[0], events[4], events[5]
+    if first.at < 0 or auth.session is None or queued.record is None:
+        return False
+    for i, e in enumerate(events):
+        if (e.peer, e.attempt) != (first.peer, first.attempt):
+            return False
+        if e.session != (auth.session if i >= 4 else None):
+            return False
+        if e.record != (queued.record if i >= 5 else None):
+            return False
+        if i and not 0 <= e.at - events[i-1].at <= gaps[i-1]:
+            return False
+    return True
