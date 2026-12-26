@@ -2646,7 +2646,7 @@
       "name": "zcash.net.peers",
       "kind": "gauge",
       "unit": "count",
-      "description": "Peers connected to the peer set, ready or busy.",
+      "description": "Connected STP peers, as listed by getpeerinfo.",
       "labels": [
         "network"
       ],

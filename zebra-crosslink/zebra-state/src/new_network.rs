@@ -2108,7 +2108,7 @@ pub struct PowPeerHeights {
     pub finalized: u32,
 }
 
-/// Connected STP peers, shared by the GUI, RPCs and health checks. The sync loop
+/// Connected STP peers, shared by the GUI, RPCs, health checks and metrics. The sync loop
 /// replaces this snapshot whenever it refreshes the connection set. Keep one entry per
 /// connection, even if different STP identities use the same socket.
 pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<PowPeer>>> =
@@ -2126,6 +2126,18 @@ fn pow_peers(connections: &[(STPAddress, [u8; 64])], peers: &HashMap<ConnectionK
                 .map(|tree| PowPeerHeights { tip: tree.tip_height, finalized: tree.finalized_height }),
         })
         .collect()
+}
+
+/// Replaces the [`POW_PEERS`] snapshot, and the `zcash.net.peers` metric that counts it.
+fn publish_pow_peers(network: &zebra_chain::parameters::Network, peers: Vec<PowPeer>) {
+    use zebra_chain::parameters::NetworkKind;
+    let network = match network.kind() {
+        NetworkKind::Mainnet => "mainnet",
+        NetworkKind::Testnet => "testnet",
+        NetworkKind::Regtest => "regtest",
+    };
+    metrics::gauge!("zcash.net.peers", "network" => network).set(peers.len() as f64);
+    POW_PEERS.send_replace(peers);
 }
 
 /// Where block downloads are headed, and whether a proof backs it, for the GUI and for zebrad's
@@ -3851,7 +3863,7 @@ pub fn sync(
                 fly_peers.remove(&key);
             });
         }
-        POW_PEERS.send_replace(pow_peers(&current_connections, &peers));
+        publish_pow_peers(read_state.network(), pow_peers(&current_connections, &peers));
         initiate_connections = Vec::new();
         packets_to_send = Vec::new();
 

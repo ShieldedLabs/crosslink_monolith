@@ -281,6 +281,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   so an operator can tell a node on a side chain from a network-wide BFT stall. They are the
   peer's own claims, and are omitted until it sends one
   ([#551](https://github.com/ShieldedLabs/crosslink_monolith/issues/551)).
+- The `zcash.net.peers` metric (`zcash_net_peers` in Prometheus) counts the connected STP peers, as
+  `getpeerinfo` does. The legacy peer set no longer records it. It kept the metric at 0
+  ([#529](https://github.com/ShieldedLabs/crosslink_monolith/issues/529)).
 - `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
   its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
   -1 before, and `import-chain` refused the decision and every PoW block after it
