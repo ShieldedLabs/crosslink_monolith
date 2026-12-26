@@ -1868,10 +1868,11 @@ inspect = ["Probe audit#attempts", "Probe audit#check_staking", "Probe audit#aud
 id = "FC-S019-C09"
 kind = "manual"
 claim = """
-Match the live roster's identities and powers to engine views before and after
-the rotation snapshot. The harness checks the installed version of the fixture's
-rotating finalizer and the corresponding certificate verdicts."""
-inspect = ["Hot-key audit#check_installed", "Hot-key audit#certificate_inputs",
+Match the round-zero live roster's identities and powers to measured engine views
+on each side of the rotation decision. The harness checks the rotating finalizer's
+installed version and the corresponding certificate verdicts."""
+inspect = ["Hot-key audit#check_installed", "Hot-key audit#check_live_boundary",
+           "Hot-key audit#certificate_inputs",
            "Scenario#hot_key_rotation_scene"]
 
 [property.artifacts]

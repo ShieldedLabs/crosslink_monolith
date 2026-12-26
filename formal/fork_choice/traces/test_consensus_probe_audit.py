@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from consensus_probe_audit import attempts, capture, check_roster, check_staking, check_withdrawal_deadline
-from hot_key_roster_audit import check_installed
+from hot_key_roster_audit import check_installed, check_live_boundary
 
 
 G, A, B, R, T, BOND, FIRST, SECOND, THIRD, FOURTH, LATE = (f"{n:064x}" for n in range(11))
@@ -174,3 +174,16 @@ class ProbeAuditTests(unittest.TestCase):
             check_installed(steps, accepted, [], rosters, SECOND)
         with self.assertRaisesRegex(ValueError, "bracket"):
             check_installed(steps[:1] + [dict(steps[1], index=41)], accepted, [], rosters, FIRST)
+
+    def test_hot_key_live_samples_bracket_the_rotation_decision(self):
+        old, new = f"Live 30 0 {FIRST}:9\n", f"Live 31 0 {FIRST}:9\n"
+        before = "Decision 29\n" + old * 2
+        after = "Decision 30\n" + old + new * 2 + "Decision 31\n" + new
+        measured = (([(FIRST, 9)], [0]), ([(FIRST, 9)], [1]))
+        self.assertEqual(check_live_boundary(before + after, measured), [[1, 2], [5, 6]])
+        with self.assertRaisesRegex(ValueError, r"Live 30\.0 roster"):
+            check_live_boundary("Decision 29\n" + after, measured)
+        with self.assertRaisesRegex(ValueError, r"Live 31\.0 roster"):
+            check_live_boundary(before + after.replace("Live 31 0", "Live 31 1", 1), measured)
+        with self.assertRaisesRegex(ValueError, r"Live 31\.0 roster"):
+            check_live_boundary(before + "Decision 30\nDecision 31\n" + new, measured)

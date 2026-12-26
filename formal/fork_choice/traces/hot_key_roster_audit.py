@@ -103,6 +103,46 @@ def check_installed(observations, accepted, rejected, rosters, target):
     return old[2:], new[2:]
 
 
+def check_live_boundary(raw, samples):
+    """Match the two measured round-zero views within their decision intervals."""
+    rows = [line.split() for line in raw.splitlines()]
+    decisions = {row[1]: index for index, row in enumerate(rows) if row[0] == "Decision"}
+    if not {"29", "30"} <= decisions.keys():
+        raise ValueError("missing decision before or at the hot-key boundary")
+    intervals = (
+        ("30", decisions["29"], decisions["30"]),
+        ("31", decisions["30"], decisions.get("31", len(rows))),
+    )
+    witnessed = []
+    for (height, before, after), (actual, _) in zip(intervals, samples, strict=True):
+        indices = [i for i in range(before + 1, after) if rows[i][:2] == ["Live", height]]
+        if not indices or any(rows[i][2] != "0" or members(rows[i][3], ordered=True) != actual
+                              for i in indices):
+            raise ValueError(f"Live {height}.0 roster does not match the engine in its decision interval")
+        witnessed.append(indices)
+    return witnessed
+
+
+def reject_live_boundary_faults(raw, samples, witnessed):
+    lines = raw.splitlines(keepends=True)
+    earlier, later = witnessed
+    first_new = later[0]
+    wrong_round = lines.copy()
+    wrong_round[first_new] = wrong_round[first_new].replace("Live 31 0 ", "Live 31 1 ", 1)
+    for changed, height in (
+        ([line for i, line in enumerate(lines) if i not in earlier], "30"),
+        (wrong_round, "31"),
+    ):
+        try:
+            check_live_boundary("".join(changed), samples)
+        except ValueError as error:
+            if f"Live {height}.0 roster" not in str(error):
+                raise
+        else:
+            raise ValueError("accepted missing pre-decision or wrong-round live roster evidence")
+    print("Rejected missing pre-decision and wrong-round live roster evidence.")
+
+
 def reject_installation_faults(observations, accepted, rejected, rosters, target):
     """Keep the real certificate verdicts fixed while corrupting roster evidence."""
     before = rosters[30]
@@ -137,11 +177,14 @@ def check(directory, log, mode):
     writer = history((directory / "BFT_FINALITY_TRACE").read_text())
     if [event["snapshot"] for event in writer if event["decided"]] != [parent for _, parent in expected]:
         raise ValueError("writer and snapshot trace disagree on the installed history")
-    roster = roster_rows((directory / "BFT_ROSTER_TRACE").read_text(), snapshot)
+    raw_roster = (directory / "BFT_ROSTER_TRACE").read_text()
+    roster = roster_rows(raw_roster, snapshot)
     targets = re.findall(rf"^BFT_HOT_KEY_HARNESS_TARGET ({HASH})$", log, re.M)
     if len(targets) != 1:
         raise ValueError("missing or ambiguous fixture rotation target")
     samples = check_installed(observed, accepted, rejected, roster, targets[0])
+    live = check_live_boundary(raw_roster, samples)
+    reject_live_boundary_faults(raw_roster, samples, live)
     if mode == "rejected":
         reject_installation_faults(observed, accepted, rejected, roster, targets[0])
     print(f"{mode}: matched both installed rosters to the engine and the certificate verdicts.")
