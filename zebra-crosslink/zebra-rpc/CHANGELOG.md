@@ -201,6 +201,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Requires `zebra-chain` 12.0.0, whose `Height` type is used by this crate's public API,
   including `RpcImpl::with_end_of_support_height`. The `Rpc` trait also has a new required
   `get_deprecation_info` method ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
+- `RpcImpl::with_pow_peers` takes `zebra_state::new_network::PowPeer`s instead of socket
+  addresses. `getpeerinfo` entries gain optional `tip_height` and `finalized_height` fields
+  ([#551](https://github.com/ShieldedLabs/crosslink_monolith/issues/551)).
 
 ### Added
 

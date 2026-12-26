@@ -277,6 +277,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   STP peer entries expose socket addresses and connected state; unavailable legacy metadata
   stays at its default values and ping fields are omitted
   ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- `getpeerinfo` reports the `tip_height` and `finalized_height` in each STP peer's last STATUS,
+  so an operator can tell a node on a side chain from a network-wide BFT stall. They are the
+  peer's own claims, and are omitted until it sends one
+  ([#551](https://github.com/ShieldedLabs/crosslink_monolith/issues/551)).
 - `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
   its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
   -1 before, and `import-chain` refused the decision and every PoW block after it

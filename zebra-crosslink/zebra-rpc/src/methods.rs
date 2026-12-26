@@ -1345,7 +1345,7 @@ where
     address_book: AddressBook,
 
     /// Crosslink's live STP connections, when running with the new network.
-    pow_peers: Option<watch::Receiver<Vec<std::net::SocketAddr>>>,
+    pow_peers: Option<watch::Receiver<Vec<zebra_state::new_network::PowPeer>>>,
 
     /// The last warning or error event logged by the server.
     last_warn_error_log_rx: LoggedLastEvent,
@@ -1696,7 +1696,10 @@ where
     }
 
     /// Uses Crosslink's live STP connections for peer reporting instead of the legacy book.
-    pub fn with_pow_peers(mut self, peers: watch::Receiver<Vec<std::net::SocketAddr>>) -> Self {
+    pub fn with_pow_peers(
+        mut self,
+        peers: watch::Receiver<Vec<zebra_state::new_network::PowPeer>>,
+    ) -> Self {
         self.pow_peers = Some(peers);
         self
     }
@@ -4267,9 +4270,11 @@ where
             return Ok(peers
                 .borrow()
                 .iter()
-                .map(|addr| PeerInfo {
-                    addr: (*addr).into(),
+                .map(|peer| PeerInfo {
+                    addr: peer.addr.into(),
                     connection_state: "connected".to_string(),
+                    tip_height: peer.heights.map(|heights| heights.tip),
+                    finalized_height: peer.heights.map(|heights| heights.finalized),
                     ..Default::default()
                 })
                 .collect());

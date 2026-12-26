@@ -56,6 +56,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use zebra_chain::{chain_sync_status::ChainSyncStatus, parameters::Network};
+use zebra_state::new_network::PowPeer;
 
 const METHOD_NOT_ALLOWED_MSG: &str = "method not allowed";
 const NOT_FOUND_MSG: &str = "not found";
@@ -81,7 +82,7 @@ where
     network: Network,
     chain_tip_metrics_receiver: watch::Receiver<ChainTipMetrics>,
     sync_status: SyncStatus,
-    pow_peers: watch::Receiver<Vec<SocketAddr>>,
+    pow_peers: watch::Receiver<Vec<PowPeer>>,
 }
 
 /// Chain tip measurements that `/ready` checks.
@@ -119,7 +120,7 @@ pub async fn init<SyncStatus>(
     network: Network,
     chain_tip_metrics_receiver: watch::Receiver<ChainTipMetrics>,
     sync_status: SyncStatus,
-    pow_peers: watch::Receiver<Vec<SocketAddr>>,
+    pow_peers: watch::Receiver<Vec<PowPeer>>,
 ) -> (JoinHandle<()>, Option<SocketAddr>)
 where
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,

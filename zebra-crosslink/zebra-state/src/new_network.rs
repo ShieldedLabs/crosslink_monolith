@@ -2093,11 +2093,40 @@ pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
 /// the state if that matters.
 pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync::Mutex::new(Vec::new());
 
-/// Connected STP peer sockets, shared by the GUI, RPCs and health checks. The sync loop
+/// A connected STP peer, as the GUI, RPCs and health checks see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowPeer {
+    pub addr: std::net::SocketAddr,
+    /// The chain heights in the peer's last STATUS, or `None` until it sends one. They are the
+    /// peer's word, not checked against any block or proof.
+    pub heights: Option<PowPeerHeights>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowPeerHeights {
+    pub tip: u32,
+    pub finalized: u32,
+}
+
+/// Connected STP peers, shared by the GUI, RPCs and health checks. The sync loop
 /// replaces this snapshot whenever it refreshes the connection set. Keep one entry per
 /// connection, even if different STP identities use the same socket.
-pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
+pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<PowPeer>>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
+
+fn pow_peers(connections: &[(STPAddress, [u8; 64])], peers: &HashMap<ConnectionKey, Peer>) -> Vec<PowPeer> {
+    connections
+        .iter()
+        .map(|(address, _)| PowPeer {
+            addr: std::net::SocketAddr::new(address.ip.into(), address.port),
+            heights: peers
+                .get(&address.connection_key())
+                .map(|peer| &peer.their_tree)
+                .filter(|tree| **tree != NearTipBranches::default())
+                .map(|tree| PowPeerHeights { tip: tree.tip_height, finalized: tree.finalized_height }),
+        })
+        .collect()
+}
 
 /// Where block downloads are headed, and whether a proof backs it, for the GUI and for zebrad's
 /// sync status. The sync loop replaces it on each download pass.
@@ -3822,12 +3851,7 @@ pub fn sync(
                 fly_peers.remove(&key);
             });
         }
-        POW_PEERS.send_replace(
-            current_connections
-                .iter()
-                .map(|(address, _)| std::net::SocketAddr::new(address.ip.into(), address.port))
-                .collect(),
-        );
+        POW_PEERS.send_replace(pow_peers(&current_connections, &peers));
         initiate_connections = Vec::new();
         packets_to_send = Vec::new();
 
@@ -4987,6 +5011,31 @@ mod tests {
         for peer_tip in [0, last + 1, last + window] {
             assert!(should_announce_tip(last + 1, peer_tip, Some(last)));
         }
+    }
+
+    #[test]
+    fn pow_peers_carry_the_heights_of_each_peers_last_status() {
+        let address = |port| STPAddress { ip: std::net::Ipv6Addr::LOCALHOST, port, magic1: CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, key: vec![port as u8; 32] };
+        let connections = [1, 2, 3].map(|port| (address(port), [0; 64]));
+        let status = |tip_height, finalized_height| Peer {
+            their_tree: NearTipBranches { tip_height, finalized_height, branches: Vec::new() },
+            ..Default::default()
+        };
+        let mut peers = HashMap::from([
+            (address(1).connection_key(), status(120, 90)),
+            // Connected, but no STATUS yet: heights of zero would read as a peer at genesis.
+            (address(2).connection_key(), Peer::default()),
+            // No longer connected, so not reported.
+            (address(4).connection_key(), status(500, 400)),
+        ]);
+        let heights = |peers: &HashMap<ConnectionKey, Peer>| pow_peers(&connections, peers)
+            .into_iter()
+            .map(|peer| (peer.addr.port(), peer.heights.map(|h| (h.tip, h.finalized))))
+            .collect::<Vec<_>>();
+        assert_eq!(heights(&peers), [(1, Some((120, 90))), (2, None), (3, None)]);
+        // A reorg can lower a peer's tip.
+        peers.insert(address(1).connection_key(), status(118, 91));
+        assert_eq!(heights(&peers), [(1, Some((118, 91))), (2, None), (3, None)]);
     }
 
     #[cfg(test)]

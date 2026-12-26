@@ -40,6 +40,16 @@ pub struct PeerInfo {
     /// The wait time on a ping response in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pingwait: Option<f64>,
+
+    /// The height of the peer's chain tip, as the peer last reported it.
+    /// Omitted until the peer reports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tip_height: Option<u32>,
+
+    /// The height of the last block the peer has finalized, as the peer last reported it.
+    /// Omitted until the peer reports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finalized_height: Option<u32>,
 }
 
 /// Response type for the `getpeerinfo` RPC method.
@@ -77,6 +87,8 @@ impl PeerInfo {
             connection_state,
             pingtime: meta_addr.rtt().map(|d| d.as_secs_f64()),
             pingwait: meta_addr.ping_sent_at().map(|t| t.elapsed().as_secs_f64()),
+            tip_height: None,
+            finalized_height: None,
         }
     }
 }
@@ -94,6 +106,8 @@ impl Default for PeerInfo {
             connection_state: String::new(),
             pingtime: None,
             pingwait: None,
+            tip_height: None,
+            finalized_height: None,
         }
     }
 }
