@@ -1280,6 +1280,16 @@ impl WalletTx {
 // Defined in crosslink-visualizer-link: the node sends it to the visualizer.
 pub use crosslink_visualizer_link::WalletRosterMember;
 
+/// The sum of `member`'s bond amounts, when it lists bonds and they do not add up to its
+/// voting power. A node may send totals without bonds, which leaves nothing to check.
+fn roster_voting_power_mismatch(member: &RosterMember) -> Option<u64> {
+    if member.txids.is_empty() {
+        return None;
+    }
+    let sum: u64 = member.txids.iter().map(|txid| txid.zats).sum();
+    (sum != member.voting_power).then_some(sum)
+}
+
 /// The roster the node sent, keeping a member's finalizer address only where it names that
 /// member's identity on the chain `chain_id` and its stamp passes there.
 fn decode_roster_bytes(bytes: &[u8], chain_id: &[u8; 32]) -> std::io::Result<Vec<RosterMember>> {
@@ -4778,8 +4788,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     match decode_roster_bytes(&roster_bytes, &genesis_hash) {
                         Ok(new_roster) => {
                             for member in &new_roster {
-                                let voting_power_check: u64 = member.txids.iter().map(|txid| txid.zats).sum();
-                                if member.voting_power != voting_power_check {
+                                if let Some(voting_power_check) = roster_voting_power_mismatch(member) {
                                     tracing::warn!(name: "wallet.voting_power_mismatch", reported = member.voting_power, computed = voting_power_check);
                                 }
                             }
@@ -6484,6 +6493,18 @@ mod tests {
         let anchor = tip.sat_sub(SPENDABLE_CONFIRMATIONS - 1);
         assert_eq!(anchor.confirmations(tip), SPENDABLE_CONFIRMATIONS);
         assert_eq!(BlockHeight(anchor.0 + 1).confirmations(tip), SPENDABLE_CONFIRMATIONS - 1);
+    }
+
+    /// #552: the node sends voting power without bond amounts, which is not a mismatch.
+    #[test]
+    fn roster_voting_power_is_only_checked_against_listed_bonds() {
+        let bond = |zats| StakeTxId { txid: TxId::from_bytes([7; 32]), zats };
+        let mut member = RosterMember { pub_key: bft::finalizer_key_from_node_secret(&[1; 32]).1, voting_power: 42, txids: vec![], finalizer_address: None, hot_key: None };
+        assert_eq!(roster_voting_power_mismatch(&member), None);
+        member.txids = vec![bond(40), bond(2)];
+        assert_eq!(roster_voting_power_mismatch(&member), None);
+        member.txids.pop();
+        assert_eq!(roster_voting_power_mismatch(&member), Some(40));
     }
 
     #[test]
