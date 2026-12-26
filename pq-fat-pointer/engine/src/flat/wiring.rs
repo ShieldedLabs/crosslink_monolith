@@ -277,10 +277,7 @@ impl<W: Wiring> Builder<W> {
     fn signature(&mut self, p: &Path) {
         // End the name slice borrow before the signature traversal.
         let msg = {
-            let name = match &p.finalizer {
-                Some(finalizer) => &finalizer[..],
-                None => &p.pk[..],
-            };
+            let name = &p.finalizer;
             let msg = self.call(0, 8 * name.len());
             let mut j = 0;
             while j < name.len() {
@@ -327,7 +324,7 @@ impl<W: Wiring> Builder<W> {
             let [a, b] = p.messages[level];
             self.sink.fix(node, 14, a);
             self.sink.fix(node, 15, b);
-            let digits = crosslink_lean::wots_digits(u128::from(a) | (u128::from(b) << 64));
+            let digits = crate::signature_trace::wots_digits(u128::from(a) | (u128::from(b) << 64));
             let leaf = rem & ((1 << height) - 1);
             rem >>= height;
             let l = level as u64;
@@ -617,9 +614,9 @@ mod tests {
         };
         let key = std::array::from_fn(|_| word());
         let mut paths: Vec<_> = (0..16)
-            .map(|i| Path {
+            .map(|_| Path {
                 pk: std::array::from_fn(|_| word()),
-                finalizer: (i % 2 == 0).then(|| std::array::from_fn(|_| word())),
+                finalizer: std::array::from_fn(|_| word()),
                 digest: std::array::from_fn(|_| word()),
                 messages: std::array::from_fn(|_| [word(), word()]),
             })

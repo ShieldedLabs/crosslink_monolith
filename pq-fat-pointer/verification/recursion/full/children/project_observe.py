@@ -96,7 +96,7 @@ def extract(root: Path, work: Path) -> None:
     source = root / "engine/src/flat/full/transcript.rs"
     Path("src.rs").write_text(project(source.read_text()))
     constant = "pub const QUERY_GRINDING_BITS: u32 = 17;"
-    verifier = (root / "native-blake3/vendor/verifier/src/whir.rs").read_text()
+    verifier = (root / "engine/upstream/crates/verifier/src/whir.rs").read_text()
     if verifier.count(constant) != 1:
         raise ValueError("The native query-grinding width no longer matches the checked circuit")
     Path("ops.rs").write_bytes((HERE / "observe_ops.rs").read_bytes())

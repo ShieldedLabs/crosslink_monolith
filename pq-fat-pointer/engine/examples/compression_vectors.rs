@@ -4,7 +4,7 @@ mod support;
 
 use anyhow::{Result, ensure};
 use native_blake3::engine::{FOLDED, TRIPLES, Triple, try_strips, wires};
-use pq_statement::Batch;
+use pq_statement::compact::fixture_pair;
 use primitives::field::F192 as F;
 use std::io::{BufWriter, Write};
 
@@ -29,14 +29,14 @@ fn emit(row: &[u32], out: &mut impl Write) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    crosslink_lean::use_batch()?;
-    let batch: Batch = bincode::deserialize(include_bytes!("../../lean/tests/vectors/pair.batch"))?;
+    let batch = fixture_pair();
     let mut calls = Vec::new();
     for seat in &batch.rows {
         if let Some(sig) = &seat.signature {
-            calls.extend(crosslink_lean::signature_calls(
+            calls.extend(crosslink_engine::signature_trace::finalizer_calls(
                 &seat.key,
                 batch.context.vote.identity(),
+                &seat.finalizer,
                 sig,
             )?);
         }

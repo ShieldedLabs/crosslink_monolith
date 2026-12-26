@@ -20,12 +20,6 @@ const KEY_BITS: usize = 4 * 64 + 8;
 
 /// The share of planes the GPU takes in the first rounds, given the threads the
 /// CPU has for the rest. `CROSSLINK_GPU_PLANES`, a fraction, overrides it.
-///
-/// At the machine's full thread count the GPU kernel is slower than the CPU's
-/// matrix unit (GPU.md), but it is a second engine, and with few threads its
-/// planes are nearly free. Measured on an M4 Max at 1,024 signatures (ARM64.md,
-/// "Fewer threads"), every proof checked against the reference: 0.7 is best up
-/// to two threads, 0.5 at four, and from eight threads no share gains.
 pub fn plane_share(threads: usize) -> f64 {
     if let Some(share) = std::env::var("CROSSLINK_GPU_PLANES")
         .ok()

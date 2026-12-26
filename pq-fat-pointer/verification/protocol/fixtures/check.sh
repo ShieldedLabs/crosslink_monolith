@@ -11,7 +11,7 @@ cargo build --locked --offline --release
 cargo test --locked --offline --release --lib
 engine=$PWD/target/release/crosslink-engine
 examples=$PWD/../statement/target/release/examples
-head -n 6 measurements/blake3/full.sha256 > "$work/full.sha256"
+head -n 6 tests/vectors/full.sha256 > "$work/full.sha256"
 cd "$work"
 files=(s1 s2 s8 s32 s256 h10 h11 sparse)
 for file in "${files[@]}"; do

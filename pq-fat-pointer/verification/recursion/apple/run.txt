@@ -1,6 +1,0 @@
-one child	refused
-nine children	refused
-mixed dimensions	refused
-child under another statement	refused
-exactly two thirds of the stake	refused
-22 children and 17 parents accepted by separate processes, 169 altered inputs rejected with exit 1, 5 prover refusals

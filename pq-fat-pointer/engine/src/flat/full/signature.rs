@@ -637,7 +637,6 @@ pub(super) fn preview(
         pk: p.pk.map(|v| b.word(v)),
         finalizer: p
             .finalizer
-            .expect("a v5 row names its finalizer")
             .map(|v| b.word(v)),
         digest: p.digest.map(|v| b.word(v)),
         messages: p.messages.map(|pair| pair.map(|v| b.word(v))),

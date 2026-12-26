@@ -58,6 +58,4 @@ A design decision records the intended meaning and scope. An audit decision reco
 
 ## Performance constraint for future protocol work
 
-The [recorded Intel baseline](baseline.toml) for one flat proof with 1,024 actual signatures is 1.50025 seconds proving, 1.53398 seconds wall time, 7.0955 ms independent verification and 4.349 GiB peak RSS. These are previous measurements of the existing engine. The separate [compatibility checks](observations/README.md) reproduced both full proofs under load. The verification branch has no new performance claim.
-
-Compare each future production candidate with this laptop profile, alternating builds under an 8 GiB limit and verifying separately. Prefer 1.5 seconds, accept up to 2 seconds, investigate above 2 seconds, require explicit review at 4 seconds and flag every proving run over 5 seconds as a failure. Report wall-time overruns separately. Lean reference implementations have no speed requirement.
+Compare production candidates on the same machine, alternating builds under an 8 GiB limit and verifying separately. Prefer 1.5 seconds, accept up to 2 seconds, investigate above 2 seconds, require explicit review at 4 seconds and flag every proving run over 5 seconds as a failure. Report wall-time overruns separately. Lean reference implementations have no speed requirement.

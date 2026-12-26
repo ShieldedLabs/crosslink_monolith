@@ -609,7 +609,7 @@ mod tests {
             // Exercise the entire padded reduction, including the final WHIR check.
             let mut forest = super::super::forest(vec![public])?;
             let seed = Digest([42; 32]);
-            let iv = super::super::domain(1);
+            let iv = crate::flat::v5::iv();
             let stride = forest.groups() << forest.block_log();
             let stack = super::super::witness_with(calls.len(), stride, |i| &calls[i])?;
             let mut proof = Vec::new();

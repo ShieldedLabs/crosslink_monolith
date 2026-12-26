@@ -1,0 +1,37 @@
+[workspace]
+members = [
+    "crates/verifier",
+    "crates/allocator",
+    "crates/prover/*",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.rust]
+# `scripts/tier-rustc` sets it on the CPU tiers' copies.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(leanvm_tier)"] }
+
+# Numeric kernels legitimately index by loop variable and take many arguments.
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+
+[workspace.dependencies]
+allocator = { path = "crates/allocator" }
+verifier = { path = "crates/verifier" }
+fiat_shamir_prover = { path = "crates/prover/fiat_shamir_prover" }
+parallel = { path = "crates/prover/parallel" }
+primitives = { path = "crates/prover/primitives" }
+pcs = { path = "crates/prover/pcs" }
+libc = "0.2"
+rand = "0.9"
+tikv-jemalloc-sys = "0.7"
+tikv-jemallocator = "0.7"
+tracing = "0.1.26"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

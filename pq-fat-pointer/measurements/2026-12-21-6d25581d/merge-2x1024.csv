@@ -1,2 +1,0 @@
-statistic,runs,children,signatures,bytes,setup_ms,prep_ms,auth_ms,prove_ms,self_check_ms,merge_with_check_ms,wall_s,peak_rss_kib,independent_verify_ms,verify_process_ms
-median,24,2,2048,462498,0.024,12.7645,65.409,78.1025,10.1795,88.3695,0.0941935,216476,12.584,15.2175

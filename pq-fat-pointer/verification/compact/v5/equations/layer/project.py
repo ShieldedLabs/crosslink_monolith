@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 
 root = Path(sys.argv[1]) / "engine"
-cpu = (root / "upstream/crates/prover/lean_vm_core/src/cpu/mod.rs").read_text()
+cpu = (root / "src/pcs.rs").read_text()
 gkr = (root / "src/gkr.rs").read_text()
 
 

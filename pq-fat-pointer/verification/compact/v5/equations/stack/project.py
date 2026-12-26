@@ -12,7 +12,7 @@ def item(path, beginning):
     return source[start : source.index("\n}", start) + 2]
 
 
-conv = item(top / "upstream/crates/prover/lean_vm_core/src/cpu/mod.rs", "pub fn from_scalar(")
+conv = item(top / "src/pcs.rs", "pub fn from_scalar(")
 loop = item(top / "src/flat/mod.rs", "fn read_sumcheck(")
 assert loop.count("-> Result<Reduction>") == 1
 loop = "pub " + loop.replace("-> Result<Reduction>", "-> Result<Reduction, SumcheckError>")

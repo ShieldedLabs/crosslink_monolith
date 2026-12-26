@@ -16,7 +16,7 @@ ulimit -c 0
 ulimit -v 8388608
 pinned() {
     (cd "$fixtures"
-     head -6 "$v/../engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -
+     head -6 "$v/../verification/fixtures/full.sha256" | sha256sum --quiet -c -
      sha256sum --quiet -c "$v/protocol/small.sha256" "$v/protocol/v4.sha256")
 }
 pinned

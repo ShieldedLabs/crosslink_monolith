@@ -20,7 +20,7 @@ def extract(pq: Path, out: Path, config: dict, tools: dict) -> None:
     tools["run"](
         "charon", "rustc", *flags["charon"], "--start-from", "crate::root",
         "--opaque", "crate::_::quad", "--opaque", "crate::_::chains",
-        "--opaque", "crate::crosslink_lean::digits", "--dest-file", "rust_signature.llbc",
+        "--opaque", "crate::crate::signature_trace::digits", "--dest-file", "rust_signature.llbc",
         "--", "--crate-type", "lib", "--crate-name", "rust_signature",
         "--edition", "2024", "--target", config["target"]["triple"], *flags["rustc"], "src.rs",
     )

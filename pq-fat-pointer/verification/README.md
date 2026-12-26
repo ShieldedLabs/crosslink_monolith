@@ -39,7 +39,7 @@ The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.s
 
 The [dependency check](dashboard/separation.py) distinguishes the algorithms from their correctness proofs. The Lean roster reader uses only its module and Lean's prelude. The Rust model uses only its generated module, the prelude and Aeneas. The proofs share the roster specification. The two BLAKE3 calculations share no local definitions. The gate theorem uses both the original wire result and the new compressor agreement theorem. The raw application checker intentionally uses the specification's signature and hash definitions.
 
-The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. Development of the custom prover and its formal specification continues on `zkpsigs`. The [signature suite checks](profiles/SUITES.md#checks) run on that branch.
+The [pinned baseline](baseline.toml) preserves the source, proof fixture and the declaration digest of all 39 original Lean modules. Development of the custom prover and its formal specification continues on `zkpsigs`. The [signature suite checks](profiles/SUITES.md#checks) run on that branch.
 
 The [M3-08 study of uncredited copies](protocol/issued-only/README.md#copies-of-unknown-origin) proves a conditional result. If the same program can receive each input without a credited history within budget, and the full joint output distribution is unchanged for every extractor, the overall guarantee is equivalent to strict extraction. The [Lean statement](protocol/issued-only/FlatIssuedInbox.lean#L21-L48) does not establish these assumptions for production.
 
@@ -54,7 +54,7 @@ cd ../crosslink-m2/pq-fat-pointer
 
 ## Reproduce the published release in one command
 
-Use the release commit containing the [record](RESULTS.md) and complete the x86-64 Linux prerequisites below, including `./engine/setup.sh` and `./rust/extract.sh --install` in their indicated directories. From `pq-fat-pointer/verification` in a trusted checkout, run the following.
+Use the release commit containing the [record](RESULTS.md) and complete the x86-64 Linux prerequisites below, including `./rust/extract.sh --install`. From `pq-fat-pointer/verification` in a trusted checkout, run the following.
 
 ```bash
 run=$(mktemp -d)
@@ -67,7 +67,7 @@ The [reproduction tool](dashboard/reproduce.py) generates both full signed fixtu
 
 Look for `matched.json` in the new directory after success. It identifies the source, review material and file digests. The directory also contains `replay/` with the original logs and inventory, `declarations.txt` with Lean’s answers and `verification/` with the regenerated static files. A failed run leaves the partial evidence in place. Use a different empty destination for the next attempt. The Git history, dependencies, platform and external review process still require independent trust.
 
-To browse only the regenerated review files locally, serve that directory on loopback and open `http://127.0.0.1:8765/` in Firefox or Chromium. The link back to the benchmark page works on the published site.
+To browse only the regenerated review files locally, serve that directory on loopback and open `http://127.0.0.1:8765/` in Firefox or Chromium.
 
 ```bash
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$run/full/verification"
@@ -77,13 +77,12 @@ To see when a Lean edit requires a new human review, [compare a proof-only chang
 
 ## Reproduce the combined check
 
-Use x86-64 Linux. The original comparison environment used Rust 1.99.1, Lean 4.35.0 and Python 3.11 or later. Follow the [Rust prerequisites](rust/README.md#reproduce-on-x86-64-linux) for the portable extraction. The installer uses a separate pinned compiler and prebuilt translators. The release check inspects the selected target, compiler configuration, locked Lean dependencies, exact leanVM patch stack and generated Rust model. Use a trusted checkout and trusted dependency sources.
+Use x86-64 Linux. The original comparison environment used Rust 1.99.1, Lean 4.35.0 and Python 3.11 or later. Follow the [Rust prerequisites](rust/README.md#reproduce-on-x86-64-linux) for the portable extraction. The installer uses a separate pinned compiler and prebuilt translators. The release check inspects the selected target, compiler configuration, locked Lean dependencies, vendored leanVM sources and generated Rust model. Use a trusted checkout and trusted dependency sources.
 
 Start in `pq-fat-pointer` on the verification branch. Use a checkout with the pinned Git history. For a sparse checkout include `pq-fat-pointer`. The [Rust reference manifest](../blincs/reference/Cargo.toml) compiles [the shared source file](../blincs/reference/src/lib.rs) directly. The frozen baseline pins the SHA-256 digest of the same bytes at their historical path. The first run downloads dependencies and needs substantial build space. Lean tooling is unnecessary for a validator running the production verifier.
 
 ```bash
 set -euo pipefail
-./engine/setup.sh
 cd verification
 ./rust/extract.sh --install
 run=$(mktemp -d)
@@ -102,7 +101,7 @@ A short run omits the two large signed votes. It still replays the kernel, regen
 python3 -B -m register "$run/small" --preview
 ```
 
-To reuse existing full fixtures, replace `--full` with `--full-fixtures /absolute/path`. The path must contain `h10.public`, `h10.batch`, `h11.public` and `h11.batch` from the public test fixture generator. Both paths check the [pinned SHA-256 digests](../engine/measurements/blake3/full.sha256) and actually verify all signatures in both votes.
+To reuse existing full fixtures, replace `--full` with `--full-fixtures /absolute/path`. The path must contain `h10.public`, `h10.batch`, `h11.public` and `h11.batch` from the public test fixture generator. Both paths check the [pinned SHA-256 digests](../verification/fixtures/full.sha256) and actually verify all signatures in both votes.
 
 ## Development loop and final kernel
 
@@ -121,7 +120,7 @@ Leap and stock Lean differed on reducing literal UTF-8 domain strings and the si
 
 ## Reading the test evidence
 
-[Compare two results on the same statement](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full) or [check the strict stake threshold](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/quorum). The paired examples use the recorded outputs and link each case to its source, measurements and review questions.
+[Compare two results on the same statement](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full) or [check the strict stake threshold](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/quorum). The paired examples link each case to its source and review questions.
 
 [Browse the cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) or open [the checked TSV](register/examples.tsv). It contains each input’s SHA-256 and length, expected answer, public screen, Lean and native Rust results, any direct Aeneas execution and whether the disclosed plan was also run. No private keys or signature bytes are exported in that file.
 
@@ -134,6 +133,5 @@ Leap and stock Lean differed on reducing literal UTF-8 domain strings and the si
 * [BLAKE3 vectors](../formal/ApplicationHashVectors.lean) compare both calculations with all 17 published keyed and derivation examples through 1,024 bytes and 11 keyed output windows at offset 64. Additional checks cover short and long keys, overlong inputs and boundary offsets. See [the standard](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) for the bounded operations.
 * [Compression checks](../formal/CheckCompression.lean) independently reconstruct both signed message plans from the public fixture. They compare every request and answer against the Rust engine and check wires and carry words. The [Rust agreement script](../formal/check-agreement.sh) additionally checks the full wire matrix and requires named tests to actually run. Its historical regression tests confer no recursive coverage.
 * [Signature vectors](../formal/SignatureVectors.lean) exercise the pinned signature profile. Routine [signing vectors](../formal/SigningVectors.lean) check domains, leaves and sampled paths. Both full modes additionally compile the official Lean signer in a separate directory, reconstruct the entire public signature and verify all 6,656 bytes. Run `lake exe checkSigningVectors --full ../blincs/tests/vote.sig` in `formal` for this one test. The complete test is substantially slower than sampled paths.
-* [Baseline checks](register/performance.py) recompute the Intel results from 24 measured flat runs, following the measured executable’s digest when labels switch. They compare the original log files to the pinned Git revision. This check uses historical records. It never runs the prover.
 
 No successful test grants a human approval. Each independent reviewer should compare the intended property with the statement and its dependencies, including any external assumptions.

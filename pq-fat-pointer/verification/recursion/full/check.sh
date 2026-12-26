@@ -15,13 +15,8 @@ mkdir -- "$1"
 work=$(realpath "$1")
 mkdir -p "$work/source/pq-fat-pointer" "$work/recipient"
 cd "$top"
-git ls-files -z -- engine blincs lean native-blake3 statement formal |
-    tar -cf - --null -T - | tar -xf - -C "$work/source/pq-fat-pointer"
+bash "$top/verification/copy-engine.sh" "$work/source/pq-fat-pointer"
 cd "$work/source/pq-fat-pointer/engine"
-if [[ -d "$top/engine/upstream/.git" ]]; then
-    export LEANVM_SOURCE="file://$top/engine/upstream"
-fi
-bash setup.sh
 (cd upstream && sha256sum --quiet -c "$here/../upstream-active.sha256")
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$work/target" CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5
@@ -41,8 +36,6 @@ cargo test --locked --release --offline --lib gkr::tests -- --test-threads=1
 CROSSLINK_FULL_FIXTURES="$cases" cargo test --locked --release --offline --lib flat::full:: \
     -- --include-ignored --test-threads=1 --nocapture
 # The parent patch also has an independent scalar transform oracle.
-# This checkout is disposable. Cargo may update the upstream workspace
-# lockfile to include local path dependencies applied by setup.sh.
 (
     cd upstream
     cargo test --release --offline -p pcs --lib -- ntt::tests:: --test-threads=1 | tee "$work/ntt.log"

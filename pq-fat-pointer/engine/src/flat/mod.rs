@@ -16,7 +16,7 @@ pub use native_blake3::engine::Workspace;
 /// - 2: the gate pairs are recomputed for each round that reads them and
 ///   the dense rows are built at 512 calls each.
 ///
-/// Every tier produces the same proof. ARM64.md has the measurements.
+/// Every tier produces the same proof.
 static LOW_MEMORY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_low_memory(tier: u8) {
@@ -35,15 +35,12 @@ mod wiring;
 
 use anyhow::{Result, ensure};
 use fiat_shamir_prover::ProverState;
-use lean_vm_core::{
-    cpu::{StackShape, from_scalar, to_scalar},
-    pcs,
-};
+use crate::pcs::{self, StackShape, from_scalar, to_scalar};
 use native_blake3::{
     Call,
     engine::{self, Reduction},
 };
-use pq_statement::{Batch, Seat, Statement};
+use pq_statement::Statement;
 use primitives::{
     field::{F64, F192 as F},
     multilinear::eq_table_serial,
@@ -53,21 +50,7 @@ use std::time::Instant;
 use verifier::{Digest, E, Transcript};
 use wiring::{CALLS, Path};
 
-const LABEL: &[u8] = b"Crosslink BLINCS128 flat WHIR BLAKE3 v3";
-// The verifier selects the rate and binds it before the first commitment.
-fn check_rate(rate: usize) -> Result<()> {
-    ensure!(
-        (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
-        "unsupported log inverse rate"
-    );
-    Ok(())
-}
-
-fn domain(rate: usize) -> Digest {
-    Digest(proof_hash::label(&[LABEL, &[rate as u8]].concat()))
-}
 const MAX_BYTES: usize = 1 << 20;
-const ROSTER: usize = 52;
 const HINT: usize = 80;
 
 fn samples(t: &mut Transcript<'_>, n: usize) -> Vec<F> {
@@ -139,105 +122,8 @@ impl Circuit for Instance {
     }
 }
 
-impl Instance {
-    fn parse<'a>(s: &Statement, proof: &'a [u8]) -> Result<(Self, &'a [u8])> {
-        ensure!(proof.len() <= MAX_BYTES, "oversized flat certificate");
-        s.context.check().map_err(anyhow::Error::msg)?;
-        let n = usize::from(s.context.seats);
-        let count = s
-            .context
-            .bitmap
-            .iter()
-            .map(|w| w.count_ones() as usize)
-            .sum::<usize>();
-        let size = n * ROSTER + count * HINT;
-        ensure!(
-            count != 0 && proof.len() >= size,
-            "invalid roster or short proof"
-        );
-        let (prefix, tail) = proof.split_at(size);
-        let (roster, mut hints) = prefix.split_at(n * ROSTER);
-        let mut rows = Vec::with_capacity(n);
-        let mut paths = Vec::with_capacity(count);
-        let (mut signed, mut total) = (0u64, 0u64);
-        for (i, r) in roster.as_chunks::<ROSTER>().0.iter().enumerate() {
-            let stake = u32::from_le_bytes(r[48..].try_into().unwrap());
-            total += u64::from(stake);
-            rows.push(Seat {
-                key: r[..48].to_vec(),
-                stake,
-                signature: None,
-            });
-            if s.context.selected(i as u16) {
-                signed += u64::from(stake);
-                paths.push(Path {
-                    pk: words(r),
-                    finalizer: None,
-                    digest: words(hints),
-                    messages: std::array::from_fn(|j| words(&hints[32 + j * 16..])),
-                });
-                hints = &hints[HINT..];
-            }
-        }
-        let b = Batch {
-            context: s.context.clone(),
-            rows,
-        };
-        ensure!(
-            b.statement().map_err(anyhow::Error::msg)? == *s,
-            "unexpected roster"
-        );
-        ensure!(pq_statement::quorum(signed, total), "insufficient stake");
-        let mut bytes = bincode::serialize(s)?;
-        bytes.extend_from_slice(prefix);
-        let seed = Digest(proof_hash::hash(&proof_hash::STATEMENT, &bytes));
-        Ok((
-            Self {
-                key: words(&s.context.vote.identity()),
-                paths,
-                seed,
-            },
-            tail,
-        ))
-    }
-}
-
 // Keep each signer's calls in the allocation filled by its worker.
 type SignatureCalls = Vec<Vec<Call>>;
-
-fn prepare(batch: &Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
-    let s = batch.statement().map_err(anyhow::Error::msg)?;
-    let identity = s.context.vote.identity();
-    let mut prefix = Vec::new();
-    for (i, row) in batch.rows.iter().enumerate() {
-        ensure!(
-            row.signature.is_some() == s.context.selected(i as u16),
-            "wrong signer bitmap"
-        );
-        prefix.extend_from_slice(&row.key);
-        prefix.extend(row.stake.to_le_bytes());
-    }
-    let signatures: Vec<_> = batch
-        .rows
-        .par_iter()
-        .filter_map(|row| {
-            row.signature
-                .as_ref()
-                .map(|sig| crosslink_lean::signature_calls(&row.key, identity, sig))
-        })
-        .collect::<Result<_>>()?;
-    // The digest fixes FORS and hypertree indices. The FORS root and
-    // the roots of the first two layers fix all three WOTS schedules.
-    // The link equations pin each one to its actual compression output.
-    for sig in &signatures {
-        for (index, n) in [(3, 8), (200, 4), (318, 4), (436, 4)] {
-            for &word in &sig[index][28..28 + n] {
-                prefix.extend(word.to_le_bytes());
-            }
-        }
-    }
-    Ok((s, prefix, signatures))
-}
 
 // MLE of the indicator of the first n calls. The remaining rows
 // of the witness are zero, including their BLAKE3 IV selector.
@@ -257,28 +143,6 @@ fn active_weight(point: &[F], n: usize) -> F {
         i += 1;
     }
     v
-}
-
-#[cfg(test)]
-fn prove(batch: &Batch) -> Result<Vec<u8>> {
-    prove_at(batch, 1)
-}
-
-pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
-    prove_with(batch, rate, None)
-}
-
-/// Prove and verify one independent batch. Supply the same workspace to
-/// reuse BLAKE3 storage across sequential jobs, or None for one-shot use.
-pub fn prove_with(
-    batch: &Batch,
-    rate: usize,
-    workspace: Option<&mut Workspace>,
-) -> Result<Vec<u8>> {
-    check_rate(rate)?;
-    let start = Instant::now();
-    let (s, proof, calls) = prepare(batch)?;
-    prove_calls(s, proof, calls, start, rate, workspace)
 }
 
 const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
@@ -381,69 +245,6 @@ fn witness_with<'a>(
                 .try_for_each(|(i, ((a, b), c))| fill_tile(i, active, &call, [a, b, c]))
         })
     }
-}
-
-fn prove_calls(
-    s: Statement,
-    mut proof: Vec<u8>,
-    calls: SignatureCalls,
-    start: Instant,
-    rate: usize,
-    mut workspace: Option<&mut Workspace>,
-) -> Result<Vec<u8>> {
-    let (ctx, _) = Instance::parse(&s, &proof)?;
-    ensure!(
-        calls.len() == ctx.paths.len() && calls.iter().all(|sig| sig.len() == CALLS),
-        "incorrect signature count"
-    );
-    if let Some(buffer) = &mut workspace {
-        buffer.release_unless_fits(ctx.active());
-    }
-    let shape = ctx.shape();
-    let stride = ctx.groups() << ctx.block_log();
-    let before = (cpu_split(), start.elapsed());
-    let stack = witness_stack(&calls, ctx.active(), stride)?;
-    assert_eq!(stack.len(), shape.committed_len());
-    drop(calls);
-    let prepared = start.elapsed();
-    if std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some() {
-        let (c, w) = (cpu_split(), prepared);
-        eprintln!(
-            "stage=witness wall_s={:.4} user_s={:.4} sys_s={:.4} setup_wall_s={:.4}",
-            (w - before.1).as_secs_f64(),
-            c.0 - before.0.0,
-            c.1 - before.0.1,
-            before.1.as_secs_f64()
-        );
-    }
-    let (committed, hashed, wired, time) = prove_stack(
-        &ctx,
-        domain(rate),
-        ctx.seed,
-        rate,
-        stack,
-        &mut proof,
-        workspace,
-        start,
-    )?;
-    let now = Instant::now();
-    verify_at(&s, &proof, rate)?;
-    eprintln!(
-        "signatures={} calls={} words={} bytes={} blake3_lanes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
-        ctx.paths.len(),
-        ctx.active(),
-        shape.committed_len(),
-        proof.len(),
-        proof_hash::lanes(),
-        prepared.as_secs_f64(),
-        (committed - prepared).as_secs_f64(),
-        (hashed - committed).as_secs_f64(),
-        (wired - hashed).as_secs_f64(),
-        (time - wired).as_secs_f64(),
-        time.as_secs_f64(),
-        now.elapsed().as_secs_f64() * 1e3
-    );
-    Ok(proof)
 }
 
 // Diagnostic: the process's resident memory now, in bytes (macOS only; 0 elsewhere).
@@ -627,15 +428,6 @@ fn batch_claims(
     ring + values.rev().fold(verifier::E::ZERO, |s, x| a * (s + x))
 }
 
-fn reduce<'a>(
-    s: &Statement,
-    proof: &'a [u8],
-    rate: usize,
-) -> Result<Opening<'a, impl Fn(&[verifier::E]) -> verifier::E + use<>>> {
-    let (ctx, tail) = Instance::parse(s, proof)?;
-    reduce_stack(&ctx, tail, domain(rate), ctx.seed)
-}
-
 fn batch_slice<T>(a: E, ring: E, values: &[T], read: impl Fn(&T) -> E) -> E {
     let mut remaining = values.len();
     let mut sum = E::ZERO;
@@ -709,16 +501,6 @@ fn reduce_stack<'a, C: Circuit>(
     })
 }
 
-#[cfg(test)]
-fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
-    verify_at(s, proof, 1)
-}
-
-pub fn verify_at(s: &Statement, proof: &[u8], rate: usize) -> Result<()> {
-    check_rate(rate)?;
-    verify_opening(reduce(s, proof, rate)?, rate)
-}
-
 fn verify_opening(
     opening: Opening<'_, impl Fn(&[verifier::E]) -> verifier::E>,
     rate: usize,
@@ -747,11 +529,6 @@ fn verify_opening(
 mod tests {
     use super::*;
 
-    fn pair() -> Batch {
-        crate::select_test_guest();
-        bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch")).unwrap()
-    }
-
     #[test]
     fn wiring_buffers_start_zeroed() {
         for n in [1, 32, 48] {
@@ -771,7 +548,7 @@ mod tests {
 
     #[test]
     fn witness_stack_matches_scalar_rows_for_every_padding_length() -> Result<()> {
-        let (_, _, calls) = prepare(&pair())?;
+        let (_, _, calls) = v5::witness(&pq_statement::compact::fixture_pair())?;
         let calls: Vec<_> = calls.into_iter().cycle().take(8).collect();
         // Each signer adds 561 rows, so the eight sizes cover every tail
         // length, including groups that cross from one signer to another.
@@ -796,7 +573,7 @@ mod tests {
 
     #[test]
     fn invalid_compression_aborts_stack_construction() -> Result<()> {
-        let (_, _, mut calls) = prepare(&pair())?;
+        let (_, _, mut calls) = v5::witness(&pq_statement::compact::fixture_pair())?;
         let active = calls.len() * CALLS;
         let stride = stack_shape(active).committed_len() / 192;
         for i in [0, 7, CALLS - 1, active - 1] {
@@ -809,114 +586,27 @@ mod tests {
     }
 
     #[test]
-    fn binds_statement_paths_and_opening() -> Result<()> {
-        let mut b = pair();
-        let s = b.statement().unwrap();
-        let proof = prove(&b)?;
-        verify(&s, &proof)?;
-        let changes: &[fn(&mut Statement)] = &[
-            |s| s.context.vote.height += 1,
-            |s| s.context.vote.round ^= 1,
-            |s| s.roster[0] ^= 1,
-            |s| s.context.seats = 3,
-            |s| s.context.bitmap[0] ^= 1,
-        ];
-        for change in changes {
-            let mut altered = s.clone();
-            change(&mut altered);
-            assert!(verify(&altered, &proof).is_err());
-        }
-        let hints = 2 * ROSTER;
-        let body = hints + 2 * HINT;
-        for i in [
-            0,
-            48,
-            hints,
-            hints + 32,
-            hints + 48,
-            hints + 64,
-            body,
-            body + 56,
-            body + 2000,
-            proof.len() / 2,
-            proof.len() - 1,
-        ] {
-            let mut altered = proof.clone();
-            altered[i] ^= 1;
-            assert!(verify(&s, &altered).is_err());
-        }
-        let mut altered = proof.clone();
-        altered.push(0);
-        assert!(verify(&s, &altered).is_err());
-        for n in [0, hints, body, proof.len() - 1] {
-            assert!(verify(&s, &proof[..n]).is_err());
-        }
-        b.rows[1].signature.as_mut().unwrap()[47] ^= 1;
-        assert!(prove(&b).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn selected_votes_and_strict_quorum() -> Result<()> {
-        let mut b = pair();
-        b.rows[0].stake = 5;
-        b.rows[1].stake = 1;
-        b.rows[1].signature = None;
-        let mut extra = b.rows[1].clone();
-        extra.key[0] ^= 1;
-        b.rows.push(extra);
-        b.context.seats = 3;
-        b.context.bitmap[0] = 1;
-        let s = b.statement().unwrap();
-        let proof = prove(&b)?;
-        verify(&s, &proof)?;
-        let mut other = s.clone();
-        other.context.bitmap[0] = 2;
-        assert!(verify(&other, &proof).is_err());
-        b.rows[0].stake = 4;
-        let (st, header, _) = prepare(&b)?;
-        assert!(
-            Instance::parse(&st, &header)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("insufficient stake")
-        );
-        assert!(prove(&b).is_err());
-        b.rows[0].stake = 6;
-        b.rows[2].key = b.rows[1].key.clone();
-        assert!(prove(&b).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn valid_hashes_must_match_signature_wiring() -> Result<()> {
-        let b = pair();
-        let (s, prefix, calls) = prepare(&b)?;
-        // Change only the committed trace after valid witness generation.
-        // Each compression is still correct, but the ordered calls are not.
-        for (i, j) in [(0, CALLS), (6, 7), (201, 202), (CALLS - 1, 2 * CALLS - 1)] {
-            let mut altered = calls.clone();
-            let tmp = altered[i / CALLS][i % CALLS];
-            altered[i / CALLS][i % CALLS] = altered[j / CALLS][j % CALLS];
-            altered[j / CALLS][j % CALLS] = tmp;
-            let err = prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1, None)
-                .unwrap_err();
-            assert!(err.to_string().contains("packed wiring failed"), "{err}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn full_certificate_uses_original_statement() -> Result<()> {
-        let mut s: Statement = bincode::deserialize(include_bytes!(
-            "../../../lean/tests/vectors/packed-1024.public"
-        ))?;
-        let proof = include_bytes!("../../tests/vectors/flat-1024.proof");
-        assert_eq!(s.context.bitmap, [u32::MAX; 32]);
-        verify(&s, proof)?;
-        s.context.bitmap[31] ^= 1 << 31;
-        assert!(verify(&s, proof).is_err());
+    fn valid_compressions_in_the_wrong_order_fail_wiring() -> Result<()> {
+        let (statement, mut body, mut calls) = v5::witness(&pq_statement::compact::fixture_pair())?;
+        let (ctx, _) = v5::parse(&statement, &body)?;
+        calls.swap(0, 1);
+        let stride = ctx.groups() << ctx.block_log();
+        let stack = witness_stack(&calls, ctx.active(), stride)?;
+        prove_stack(
+            &ctx,
+            v5::iv(),
+            ctx.seed,
+            v5::RATE,
+            stack,
+            &mut body,
+            None,
+            Instant::now(),
+        )?;
+        let (_, tail) = v5::parse(&statement, &body)?;
+        let Err(error) = reduce_stack(&ctx, tail, v5::iv(), ctx.seed) else {
+            anyhow::bail!("accepted a reordered signature trace");
+        };
+        assert_eq!(error.to_string(), "packed wiring failed");
         Ok(())
     }
 
@@ -941,116 +631,5 @@ mod tests {
                 assert_eq!(active_weight(&point, 1 << log), sum);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod roster_agreement {
-    use super::*;
-    use pq_statement::{Context, PRECOMMIT, Vote};
-
-    /// The Lean predicate starts from decoded inputs. Exercise the production
-    /// byte parser with those inputs, including malformed headers and rows.
-    /// The hints are synthetic, so this checks admission, not signatures.
-    #[test]
-    fn flat_roster_agrees_with_lean() -> Result<()> {
-        let mut covered = [false; 2];
-        for line in include_str!("../../../formal/flat.tsv").lines() {
-            let fields: Vec<_> = line.split('\t').collect();
-            let [
-                name,
-                n,
-                height,
-                precommit,
-                duplicate,
-                base,
-                special,
-                weight,
-                words,
-                count,
-                signed,
-                total,
-                expected,
-            ] = fields.as_slice()
-            else {
-                panic!("bad Lean vector {line}");
-            };
-            let words = words
-                .split(',')
-                .map(str::parse)
-                .collect::<Result<Vec<u32>, _>>()?;
-            let context = Context {
-                seats: n.parse()?,
-                vote: Vote {
-                    namespace: [9; 32],
-                    tfc_hash: [42; 32],
-                    height: height.parse()?,
-                    round: if precommit.parse()? { PRECOMMIT | 2 } else { 2 },
-                },
-                bitmap: words.try_into().expect("32 words"),
-            };
-            let duplicate = duplicate.parse::<u16>()?;
-            let special = special.parse::<u16>()?;
-            let expected = expected.parse::<bool>()?;
-            let count = count.parse::<usize>()?;
-            let mut rows = Vec::new();
-            let mut prefix = Vec::new();
-            let mut selected = Vec::new();
-            let mut sums = (0u64, 0u64);
-            for i in 0..context.seats {
-                let mut key = vec![0; 48];
-                let id = if i == duplicate { 0 } else { i };
-                key[..2].copy_from_slice(&id.to_le_bytes());
-                let stake: u32 = if i == special { weight } else { base }.parse()?;
-                prefix.extend_from_slice(&key);
-                prefix.extend(stake.to_le_bytes());
-                sums.1 += u64::from(stake);
-                if context.selected(i) {
-                    sums.0 += u64::from(stake);
-                    selected.push(u64::from(id));
-                }
-                rows.push(Seat {
-                    key,
-                    stake,
-                    signature: None,
-                });
-            }
-            assert_eq!(sums, (signed.parse()?, total.parse()?), "{line}");
-            let ones: u32 = context.bitmap.iter().map(|w| w.count_ones()).sum();
-            assert_eq!(count, ones as usize, "{line}");
-            for i in 0..count {
-                prefix.extend((i as u64).to_le_bytes());
-                prefix.resize(prefix.len() + HINT - 8, 0);
-            }
-
-            let batch = Batch { context, rows };
-            // Invalid rosters have no legitimate root. Demand rejection on
-            // their specific admission error, never a dummy root mismatch.
-            let admission = batch.statement();
-            let statement = admission.clone().unwrap_or_else(|_| Statement {
-                context: batch.context.clone(),
-                roster: [0; 32],
-            });
-            let parsed = Instance::parse(&statement, &prefix);
-            assert_eq!(parsed.is_ok(), expected, "{line}");
-            covered[usize::from(expected)] = true;
-            if let Err(reason) = admission {
-                assert_eq!(parsed.err().unwrap().to_string(), reason, "{name}");
-            } else if let Ok((instance, tail)) = parsed {
-                assert!(tail.is_empty());
-                assert_eq!(instance.paths.len(), count, "{line}");
-                assert_eq!(selected.len(), count, "{line}");
-                for (j, (path, key)) in instance.paths.iter().zip(selected).enumerate() {
-                    assert_eq!(path.pk[0], key, "{line}");
-                    assert_eq!(path.digest[0], j as u64, "{line}");
-                }
-                assert!(Instance::parse(&statement, &prefix[..prefix.len() - 1]).is_err());
-                let mut changed = statement;
-                changed.roster[0] ^= 1;
-                assert!(Instance::parse(&changed, &prefix).is_err());
-            }
-        }
-        assert_eq!(covered, [true, true]);
-        Ok(())
     }
 }

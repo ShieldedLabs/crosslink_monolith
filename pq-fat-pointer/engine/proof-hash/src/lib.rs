@@ -17,6 +17,7 @@ const fn domain(name: &[u8]) -> Hash {
     dst
 }
 
+// These domain bytes are part of the deployed proof transcript.
 pub const LEAF: Hash = domain(b"Crosslink/v3/WHIR/leaf");
 pub const NODE: Hash = domain(b"Crosslink/v3/WHIR/node");
 pub const STATEMENT: Hash = domain(b"Crosslink/v3/flat/input");

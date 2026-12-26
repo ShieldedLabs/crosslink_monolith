@@ -1,7 +1,7 @@
 # Native WOTS message decoding and the link callback
 
 Run `bash check.sh PQ_ROOT NEW_OUTPUT` after building NativeWire.Checked.
-Use the candidate indexed decoder in lean/src/wots.rs and the matching
+Use the candidate indexed decoder in engine/src/signature_trace/wots.rs and the matching
 flat builder in engine/src/flat/wiring.rs. The projection retains the
 decoder, its constant binomial table and the builder's two-word message
 expression. Charon and Aeneas regenerate Types and Funs before compilation.

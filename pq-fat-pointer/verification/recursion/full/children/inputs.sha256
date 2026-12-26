@@ -7,4 +7,4 @@ f7ede835fb5fb8024fa8cd3f0a629989963cbccf96f16255241f19b64864ac38  engine/src/fla
 91bdd3286232126f09e425ed77a8ffbc110f5de824aa52cda543020f20bfa2dc  engine/src/flat/full/hash.rs
 28f2628ae757d7a7fee4006aac6d9cc0049cc51e3da46dfa3ab32bdb2dbdd7ae  engine/src/flat/full/proof.rs
 f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  engine/proof-hash/src/lib.rs
-33010006b1aec8522d8c75af74b0f0a992cfc4bf0f186bff8025ef2621db31a0  native-blake3/vendor/verifier/src/whir.rs
+9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e  engine/upstream/crates/verifier/src/whir.rs

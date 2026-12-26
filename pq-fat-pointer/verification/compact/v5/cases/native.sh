@@ -12,13 +12,8 @@ mkdir -- "$1"
 work=$(realpath "$1")
 mkdir -p "$work/source/pq-fat-pointer" "$work/output"
 cd "$top"
-git ls-files -z -- engine blincs lean native-blake3 statement formal |
-    tar -cf - --null -T - | tar -xf - -C "$work/source/pq-fat-pointer"
+bash "$top/verification/copy-engine.sh" "$work/source/pq-fat-pointer"
 cd "$work/source/pq-fat-pointer/engine"
-if [[ -d "$top/engine/upstream/.git" ]]; then
-    export LEANVM_SOURCE="file://$top/engine/upstream"
-fi
-bash setup.sh
 (cd upstream && sha256sum --quiet -c "$top/verification/recursion/upstream-active.sha256")
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$work/target" CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5

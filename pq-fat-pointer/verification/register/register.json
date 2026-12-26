@@ -24,43 +24,6 @@
       "Quot.sound",
       "propext"
     ],
-    "baseline": {
-      "files": {
-        "engine/check-blake3.py": "e7e69444b7fee10453847c0ac7c8e7f103dc4692593a1b2cc9e953b44bcfe56d",
-        "engine/measurements/blake3/full.sha256": "350860b16fb68ad7b5b7197ff9501158bba64514f8587f9b31e7595f8e1a0bfd",
-        "engine/measurements/whir-tiles/x64-flat.csv": "311934d405bd1e1902ee8d3b87f6e3d34c90381a984134efa6153e70553e630c",
-        "engine/measurements/whir-tiles/x64-host.txt": "e436aa91ecd7d31a177e0d3a3bc114144a409926c9f5db23ed8aaddf9ef64631",
-        "engine/measurements/whir-tiles/x64-swapped-flat.csv": "a9b55f74f36227d5fff573bb8fc45e367dc5550b2d29c3792bc8170568aa7bfc",
-        "engine/measurements/whir-tiles/x64-swapped-host.txt": "38ff221a4b406d19578c1a3b3fc2aae9f02131f020109ff208b8f5f81d134bb6"
-      },
-      "measured": "0c65eb3afa68e4a5d988b298d304e2aee5dbb1cd",
-      "profile": {
-        "address_space_gib": 8,
-        "binary_sha256": "8ea62dfe36062304f1962cab9a55ebc4f428da4d48f84d273fef3f4242b81fe3",
-        "build": "cargo build --locked --profile release-lto with target-cpu=native",
-        "features": "default, host-products",
-        "label": "Flat v3, profile 1",
-        "max_prove_seconds": 1.5745,
-        "max_verify_ms": 8.836,
-        "max_wall_seconds": 1.607146,
-        "misses_proving": 0,
-        "misses_wall": 0,
-        "peak_rss_kib": 4559952,
-        "processor": "Intel Core i7-13700HX (Linux KVM, 16 vCPUs)",
-        "proof_sizes": [
-          445264,
-          445680
-        ],
-        "prove_seconds": 1.50025,
-        "rows_per_build": 24,
-        "rustc": "1.99.1",
-        "signatures": 1024,
-        "source": "engine/measurements/whir-tiles",
-        "verify_ms": 7.0955,
-        "wall_seconds": 1.5339815
-      },
-      "source": "7cde509bb38f1cc50071a13c9f2fc0ce81f82259"
-    },
     "compressions": 1122,
     "corrupted": 16,
     "direct": [

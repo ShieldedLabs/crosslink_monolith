@@ -90,7 +90,7 @@ impl Pair<'_> {
                         && a.ctx.paths.iter().zip(&input.paths).all(|(expected, got)| {
                             expected.pk == got.pk.map(|w| w.value().c0)
                                 && expected.finalizer
-                                    == Some(got.finalizer.map(|w| w.value().c0))
+                                    == got.finalizer.map(|w| w.value().c0)
                                 && expected.digest == got.digest.map(|w| w.value().c0)
                                 && expected.messages
                                     == got.messages.map(|p| p.map(|w| w.value().c0))
@@ -475,7 +475,7 @@ mod tests {
                     11 => a.ctx.paths[0].messages[2][1] ^= 1,
                     12 => a.ctx.paths.clear(),
                     13 => a.ctx.paths.push(a.ctx.paths[0]),
-                    14 => a.ctx.paths[0].finalizer.as_mut().unwrap()[3] ^= 1,
+                    14 => a.ctx.paths[0].finalizer[3] ^= 1,
                     _ => {
                         tape.scalars.pop();
                     }

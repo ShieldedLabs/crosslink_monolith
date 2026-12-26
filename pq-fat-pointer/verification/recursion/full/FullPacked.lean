@@ -2,7 +2,7 @@ module
 public import Std
 
 /-!
-Word addressing for the CPU-only packed lane-major pass in apple-whir.patch.
+Word addressing for the CPU-only packed lane-major pass in the vendored NTT encoder.
 This file models the gather and the single-piece drain on either side of
 the arithmetic transform. Drain data are arbitrary transformed words.
 No equivalence of the butterfly implementations is asserted.

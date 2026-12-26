@@ -4,12 +4,6 @@ repository = "ShieldedLabs/crosslink_monolith"
 revision = "7cde509bb38f1cc50071a13c9f2fc0ce81f82259"
 binary_revision = "0c65eb3afa68e4a5d988b298d304e2aee5dbb1cd"
 leanvm = "029b584a0d74aa62dd1868b7aabda2a5ed406f16"
-leanvm_patched_tree = "918cdb2834e25923c0fe09fca7b017ab25697e56"
-leanvm_patches = [
-  "leanvm", "flat", "recursion", "whir", "arm-whir", "x86-whir",
-  "whir-prefault", "whir-lanes", "vm-pages", "arm-bitfold", "arm-keccak",
-  "blake3-whir", "host-clmul"
-]
 lean = "leanprover/lean4:v4.35.0"
 clean = "f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f"
 mathlib = "56a005855ea17e0b0958f73ec801ae140b0a1679"
@@ -26,28 +20,6 @@ theorems = 1422
 definitions = 1022
 additional_type_declarations = 145
 lean_inventory = "8f385a43826e64bed6839e553f1e570cffc9fdeefda309261c696c51f910c18b"
-
-[measurement]
-label = "Flat v3, profile 1"
-processor = "Intel Core i7-13700HX (Linux KVM, 16 vCPUs)"
-rustc = "1.99.1"
-features = "default, host-products"
-build = "cargo build --locked --profile release-lto with target-cpu=native"
-binary_sha256 = "8ea62dfe36062304f1962cab9a55ebc4f428da4d48f84d273fef3f4242b81fe3"
-rows_per_build = 24
-signatures = 1024
-prove_seconds = 1.50025
-wall_seconds = 1.5339815
-verify_ms = 7.0955
-peak_rss_kib = 4559952
-proof_sizes = [445264, 445680]
-max_prove_seconds = 1.5745
-max_wall_seconds = 1.607146
-max_verify_ms = 8.836
-misses_proving = 0
-misses_wall = 0
-address_space_gib = 8
-source = "engine/measurements/whir-tiles"
 
 # Classification of all original modules. Each declaration inherits its
 # module's disposition. Reuse means a candidate lemma, never a security claim.

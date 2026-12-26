@@ -24,11 +24,7 @@ const TG_THREADS: usize = 256;
 /// Pool sizes up to which the GPU encode is on by default.
 const DEFAULT_THREADS: usize = 4;
 
-/// Whether an encode goes to the GPU: `CROSSLINK_GPU_NTT=1` or `=0` decides; otherwise
-/// pools of up to [`DEFAULT_THREADS`] threads do. Measured on an M4 Max at 1,024
-/// signatures (ARM64.md, "Fewer threads"): the GPU's 160 ms for the base encode is a
-/// tenth of one thread's, a tenth off the proof at four threads, a tie at eight and a
-/// tenth more at sixteen, where the CPU's encode streams into the hasher as it goes.
+/// Override the thread-count policy with `CROSSLINK_GPU_NTT=1` or `=0`.
 pub fn wanted(threads: usize) -> bool {
     match std::env::var("CROSSLINK_GPU_NTT").as_deref() {
         Ok("0") => false,

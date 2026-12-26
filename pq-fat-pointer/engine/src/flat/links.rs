@@ -342,11 +342,9 @@ mod tests {
 
     #[test]
     fn grouped_rounds_match_every_dense_message() -> Result<()> {
-        crate::select_test_guest();
-        let batch: Batch =
-            bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
-        let (statement, prefix, _) = prepare(&batch)?;
-        let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+            let batch = pq_statement::compact::fixture_pair();
+        let (statement, prefix, _) = v5::witness(&batch)?;
+        let (mut ctx, _) = v5::parse(&statement, &prefix)?;
         let paths = ctx.paths.clone();
         // Repeating two schedules exercises arbitrary partial halves and
         // both allocation paths without proving any additional signatures.
@@ -359,7 +357,7 @@ mod tests {
                     })
                 })
                 .collect();
-            let init = || ProverState::new(domain(1).words(), ctx.seed.words());
+            let init = || ProverState::new(v5::iv().words(), ctx.seed.words());
             let mut expected = init();
             let point = dense(&mut expected, &ctx, &rows);
             let transcript = expected.into_proof();

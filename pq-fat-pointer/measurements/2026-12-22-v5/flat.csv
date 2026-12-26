@@ -1,3 +1,0 @@
-hardware,runs,median_prove_s,median_prove_wall_s,median_verify_s,median_verify_wall_s,median_prove_peak_kib,median_verify_peak_kib,proof_bytes,public_bytes,other_s,commit_s,hash_s,links_s,open_s
-Intel Core i7-13700HX,32,1.57943,1.6606356465,0.008386,0.0098850685,3796876,28732,448380,238,0.107767,0.44105,0.71155,0.0813,0.23805
-M4 Pro (Virtual),20,1.251373,1.3334686455,0.0059165,0.0096380415,4442760,13216,448380,238,0.0547015,0.3894,0.53555,0.01785,0.2476

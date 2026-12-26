@@ -4,7 +4,7 @@
 //! factor out the current equality coordinate, so each message is quadratic.
 
 use crate::circuit::{TRIPLES, Triple, for_each_wire, for_each_wire_at, wires};
-use crate::{CARRY_BITS, USED_BITS, WORDS};
+use crate::{CARRY_BITS, USED_BITS};
 use anyhow::{Result, ensure};
 use primitives::field::{F192 as F, F192Unreduced};
 #[cfg(test)]
@@ -947,26 +947,6 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
         .collect()
 }
 
-/// All transcript formats bind the three coefficients before the next challenge.
-pub fn prove(
-    challenge: impl FnMut(&[F]) -> F,
-    trace: &[[u64; WORDS]],
-    active: usize,
-) -> Result<(Reduction, Vec<F>)> {
-    let call_log = trace.len().ilog2() as usize;
-    Ok(prove_inner(
-        challenge,
-        |i, j| trace[i][j],
-        None,
-        active,
-        call_log,
-        None,
-        &mut [],
-        LowMemory::default(),
-    )?
-    .0)
-}
-
 // On ARM64, build the field rows before the 128-call lookup. Save
 // openings at exactly the same transcript boundaries on every target.
 const DENSE_LOG: usize = if cfg!(target_arch = "aarch64") { 7 } else { 8 };
@@ -1005,7 +985,7 @@ const _: () = assert!(PLANE_BYTES.is_multiple_of(size_of::<F>()));
 const _: () = assert!(DENSE_LOG >= 7 && 9 * PLANE_BYTES >= 5 * ROW_BYTES);
 
 // Each column byte holds one witness bit from eight consecutive calls.
-// leanVM folds all 64 bits of a word against the same equality weights.
+// The packed witness folds all 64 bits of a word against the same equality weights.
 fn dense_row_builder<'a>(
     read: impl Fn(usize, usize) -> u64 + Sync + 'a,
     active: usize,

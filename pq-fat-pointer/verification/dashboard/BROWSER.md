@@ -34,7 +34,7 @@ The overview draws 91 arrows after removing shortcuts that have another path. Se
 ## Rebuild and check the browser
 
 1. In the [original M2 release checkout](https://github.com/ShieldedLabs/crosslink_monolith/tree/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification), follow the [full reproduction instructions](../README.md#reproduce-the-published-release-in-one-command). Keep the absolute path to `$run/full/verification` in the `m2` variable. A saved output with the same recorded checksum also works.
-2. Return to `pq-fat-pointer/verification` at the revision containing this document. Use a new output directory.
+2. To reproduce the published browser checksum, return to `pq-fat-pointer/verification` at [the browser release revision](https://github.com/ShieldedLabs/crosslink_monolith/tree/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/verification). Use a new output directory.
 
 ```bash
 output=$(mktemp -d)
@@ -44,7 +44,7 @@ python3 -B -m dashboard.checksums "$output/verification" \
     --expect 4fbd94717ee3194d70904252459f57ff70a39b1c3bb028875e13eb9ccddcf9d7
 ```
 
-The generator checks the input against the original [M2 release digests](../RESULTS.md#reproduction-record) before copying any files. It verifies that the register matches this checkout, the pinned design records match the summaries and the source references resolve. It changes the page, stylesheet and navigation script and adds the graph, its data file and the original checksums. All other artifacts, including 5,844 Lean terms, the signed examples table, all worksheets, their ZIP and the manual, must be identical. The refreshed checksum covers both the old evidence and the new interface. This is a presentation check. The [protocol replay](../protocol/README.md), [feasibility replay](../protocol/feasibility/README.md), [relay study](../protocol/relay/README.md), [public verifier comparison](../protocol/public-access/README.md), [proving request checks](../protocol/issuance/README.md) and [issuedOnly replay](../protocol/issued-only/README.md#reproduction) have their own instructions.
+The generator checks the input against the original [M2 release digests](../RESULTS.md#reproduction-record) before copying any files. It compares the audit fields with this checkout, checks the pinned design records against the summaries and resolves the source references. The published register keeps its original bytes. It changes the page, stylesheet and navigation script and adds the graph, its data file and the original checksums. All other artifacts, including 5,844 Lean terms, the signed examples table, all worksheets, their ZIP and the manual, must be identical. The refreshed checksum covers both the old evidence and the new interface. This is a presentation check. The [protocol replay](../protocol/README.md), [feasibility replay](../protocol/feasibility/README.md), [relay study](../protocol/relay/README.md), [public verifier comparison](../protocol/public-access/README.md), [proving request checks](../protocol/issuance/README.md) and [issuedOnly replay](../protocol/issued-only/README.md#reproduction) have their own instructions.
 
 | File | SHA-256 |
 | --- | --- |

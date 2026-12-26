@@ -126,10 +126,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crosslink-compact"
+version = "0.1.0"
+
+[[package]]
 name = "crosslink-metal"
 version = "0.1.0"
 dependencies = [
  "metal",
+]
+
+[[package]]
+name = "crosslink-proof-hash"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crosslink-compact",
+ "crosslink-sme",
 ]
 
 [[package]]
@@ -145,9 +158,8 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "fiat_shamir_prover"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
- "keccak256",
+ "crosslink-proof-hash",
  "parallel",
  "primitives",
  "verifier",
@@ -185,11 +197,6 @@ name = "foreign-types-shared"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
-
-[[package]]
-name = "keccak256"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 
 [[package]]
 name = "libc"
@@ -236,12 +243,8 @@ dependencies = [
  "crosslink-metal",
  "crosslink-sme",
  "fiat_shamir_prover",
- "keccak256",
- "packed-verifier",
- "pcs",
  "primitives",
  "rayon",
- "verifier",
 ]
 
 [[package]]
@@ -254,13 +257,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "packed-verifier"
-version = "0.1.0"
-
-[[package]]
 name = "parallel"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
  "libc",
 ]
@@ -272,29 +270,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
-name = "pcs"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
-dependencies = [
- "fiat_shamir_prover",
- "parallel",
- "primitives",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "pin-project-lite"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
-
-[[package]]
 name = "primitives"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
- "keccak256",
  "parallel",
  "verifier",
 ]
@@ -361,34 +339,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing"
-version = "0.1.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
-dependencies = [
- "pin-project-lite",
- "tracing-attributes",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-attributes"
-version = "0.1.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
-name = "tracing-core"
-version = "0.1.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -397,4 +347,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "verifier"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
+dependencies = [
+ "crosslink-compact",
+ "crosslink-proof-hash",
+]

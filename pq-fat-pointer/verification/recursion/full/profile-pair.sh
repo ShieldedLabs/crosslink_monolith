@@ -22,7 +22,6 @@ for stem in h11 h10 s8 sparse; do
 done > "$out/training.sha256"
 (cd "$cases" && shasum -a 256 -c "$out/training.sha256" > "$out/fixture.log")
 cd "$root/engine"
-bash setup.sh
 (cd upstream && shasum -a 256 -c "$here/../upstream-active.sha256" > "$out/engine.log")
 rustc -Vv | tee "$out/compiler.txt"
 target=$(awk '/^host:/{print $2}' "$out/compiler.txt")

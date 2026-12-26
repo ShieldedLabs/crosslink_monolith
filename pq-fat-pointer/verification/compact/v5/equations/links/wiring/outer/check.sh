@@ -8,7 +8,7 @@ cd "$2"
 cp -R "$src/RustSignature" .
 python3 "$src/project.py" "$root"
 sha256sum -c <<'END'
-500c9907897c9d8bbbbc17eccbbdba460b7bcdf7b27d56888e0ac2d3dd555a4e  src.rs
+6e609f47c9b3b6d0d24b2feb7cdd1433a7348ac52088aa6c1ea574fabcd0e998  src.rs
 END
 charon rustc --sysroot default --preset=aeneas --start-from crate::root --opaque "crate::_::quad" --opaque "crate::_::chains" --opaque crate::crosslink_lean::digits --dest-file rust_signature.llbc -- --crate-type lib --crate-name rust_signature --edition 2024 --target x86_64-unknown-linux-gnu -C opt-level=3 -C overflow-checks=yes src.rs
 aeneas -backend lean -namespace RustSignature -loops-to-rec -warnings-as-errors -abort-on-error -no-progress-bar -split-files -dest . rust_signature.llbc

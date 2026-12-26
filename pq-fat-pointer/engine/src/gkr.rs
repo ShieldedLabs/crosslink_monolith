@@ -3,7 +3,7 @@
 //! then the linear wiring back to a single 64-slice ring opening.
 use crate::checked_eq::eq_table_checked;
 use fiat_shamir_prover::ProverState;
-use lean_vm_core::cpu::{from_scalar, to_scalar};
+use crate::pcs::{from_scalar, to_scalar};
 use native_blake3::engine::{Reduction, TRIPLES, Triple, transpose, wires};
 use primitives::{
     field::{F192 as F, F192Unreduced, mul2},

@@ -59,9 +59,7 @@ separate proof obligations.
 
 ## Replay
 
-Set up the [pinned Rust and Lean dependencies](../../../rust/README.md)
-and run `bash pq-fat-pointer/engine/setup.sh` from the release checkout
-to prepare its pinned leanVM sources. Run `bash check.sh NEW_ABSOLUTE_DIRECTORY`
+Set up the [pinned Rust and Lean dependencies](../../../rust/README.md). Run `bash check.sh NEW_ABSOLUTE_DIRECTORY`
 from this directory for the front-end audit. Run
 `bash first-pass/check.sh HISTORICAL_CHECKOUT NEW_ABSOLUTE_DIRECTORY`
 for the composed native audit. It uses a clean checkout of historical commit

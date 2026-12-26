@@ -105,7 +105,7 @@ pub(super) fn parse<'a>(st: &Statement, data: &'a [u8]) -> Result<(Instance, &'a
     Ok((instance(st, rows, hints)?, tail))
 }
 
-fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
+pub(super) fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
     let st = batch.statement().map_err(anyhow::Error::msg)?;
     let identity = st.context.vote.identity();
     let mut data = Vec::with_capacity((ROW + HINT) * batch.rows.len());
@@ -118,7 +118,7 @@ fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> 
         .filter_map(|row| {
             row.signature
                 .as_ref()
-                .map(|sig| crosslink_lean::finalizer_calls(&row.key, identity, &row.finalizer, sig))
+                .map(|sig| crate::signature_trace::finalizer_calls(&row.key, identity, &row.finalizer, sig))
         })
         .collect::<Result<_>>()?;
     for calls in &signatures {
@@ -134,7 +134,7 @@ fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> 
 }
 
 /// Generate the flat proof. Always verify the returned bytes independently.
-/// The optional workspace is reusable across jobs, just like the v3 API.
+/// The optional workspace is reusable across jobs.
 pub fn prove(
     batch: &wire::Batch,
     mut workspace: Option<&mut Workspace>,
@@ -229,7 +229,7 @@ impl binding::Replay for Solver {
     }
 }
 
-/// This adapter uses the optimized leanVM fork. Its two traversals check
+/// This adapter uses the local WHIR verifier. Its two traversals check
 /// the schedule and the equations against identical submitted bytes.
 pub struct Native;
 

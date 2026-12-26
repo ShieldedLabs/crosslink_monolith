@@ -1,8 +1,0 @@
-reference,candidate,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
-184dd9df,24879f17,16,prove,seconds,0.938852,0.888834,-5.1656,14,0
-184dd9df,24879f17,16,prove,wall_s,1.0362778605,0.957496923,-7.3312,15,0
-184dd9df,24879f17,16,prove,peak_kib,2725252.0,2403502.0,-11.8795,16,0
-184dd9df,24879f17,16,prove,faults,253774.0,178057.0,-29.4743,16,0
-184dd9df,24879f17,16,verify,seconds,0.265174,0.261303,-1.863,11,0
-184dd9df,24879f17,16,verify,wall_s,0.270068595,0.2659080435,-1.9134,12,0
-184dd9df,24879f17,16,verify,peak_kib,178228.0,178882.0,0.6013,7,1

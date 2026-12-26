@@ -2,6 +2,9 @@ from pathlib import Path
 import sys
 text = (Path(sys.argv[1]) / 'engine/src/flat/wiring.rs').read_text()
 
+# Keep the extracted module name used by the checked Lean translation.
+text = text.replace('crate::signature_trace::wots_digits', 'crosslink_lean::wots_digits')
+
 def part(begin, end):
     i = text.index(begin)
     return text[i:text.index(end, i)]
@@ -19,6 +22,6 @@ Path('src.rs').write_text(
     + part('struct Builder', '#[cfg(test)]\npub fn build')
     + 'pub fn root<W: Wiring>(b:&mut Builder<W>,p:&Path) { b.signature(p) }\n'
     + 'pub mod crosslink_lean {\n'
-    + (lambda s: s[s.index('const BINOMIAL:'):s.index('pub fn wots(')])((Path(sys.argv[1])/'lean/src/wots.rs').read_text())
+    + (lambda s: s[s.index('const BINOMIAL:'):s.index('pub fn wots(')])((Path(sys.argv[1])/'engine/src/signature_trace/wots.rs').read_text())
     + 'pub use digits as wots_digits;\n}\n'
 )

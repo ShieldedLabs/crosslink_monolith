@@ -1,6 +1,6 @@
 # Formal verification of recursive BLINCS proofs
 
-[Human review queue](REVIEW.md) · [Lean declarations by question](declarations.txt) · [Production merge](../../engine/MERGE.md) · [Replay record](replay.txt) · [Agreement cases](agreement.txt)
+[Human review queue](REVIEW.md) · [Lean declarations by question](declarations.txt) · [Archived merge](https://github.com/ShieldedLabs/crosslink_monolith/blob/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/engine/MERGE.md) · [Replay record](replay.txt) · [Agreement cases](agreement.txt)
 
 **Current target.** [Full verification of two flat proofs](../compact/v5/FULL.md) requires all child checks in the parent circuit. Only the ordered public statements, expected configuration and parent certificate reach the recipient. The new [arithmetic and BLAKE3 backend](../../engine/src/flat/full/) has its own tests. The earlier partial merge below is kept for comparison and regression tests.
 
@@ -63,60 +63,12 @@ For a fixed incorrect instance, with independent uniform field challenges and a 
 
 This local calculation leaves open commitment binding, query derivation, the rest of the packed proof, Fiat–Shamir, grinding, extraction and classical and quantum security under adaptive reuse. The [flat security goals](../profiles/SUITES.md) require separate arguments for both adversary models.
 
-## Running the full checks
+## Archived native replay
 
-[Current verifier hashes](upstream-active.sha256) cover the patched verifier crate and its local compact reader. Check them from `engine/upstream` after setup. The [original six hashes](upstream.sha256) belong to the [archived v4 replay](../compact/cases/native.sh).
-
-From this directory, use x86-64 Linux with Python 3.11 or later, the [pinned extraction tools](../rust/README.md#reproduce-on-x86-64-linux), the Lean dependencies of both projects and the locked Rust dependencies in Cargo's local cache. [Engine setup](../../engine/setup.sh) uses the local upstream checkout when present. With no local copy it fetches the pinned upstream commit. The script uses a new absolute directory and leaves its logs there.
-
-```sh
-bash check.sh /tmp/recursive-v3-check
-```
-
-1. [Check the source manifests, review links and the names printed for each question](evidence.py). Regenerate the [Rust arithmetic projection and Aeneas translation](host/README.md).
-2. Start the two independent official Lean builds and the [Rust suite](cases.sh) in separate directories. The test driver is compiled in a [disposable copy](prepare.sh). Only that copy observes the pre-hash seed bytes and exports the openings and physical calls.
-3. Verify 10 standalone children and 11 parents with fresh [CLI processes](verify.py). Use only statements and proof files. Check the ordinary rejection code on eight invalid inputs. Compare the digest of the sorted observation manifest against [the pinned digest](cases.sha256).
-4. [Change one counter](compare.sh) in a scratch copy to ensure the checker rejects the wrong wire. Then [recompute the openings in Lean](RecCases.lean) and match [the recorded results](agreement.txt). This test uses root digests, challenges expressed as coefficients and expected terminal values supplied by the Rust driver. It does not derive them from the sponge. The serializer uses the observed query geometry and opening data. Its test inputs use placeholders for field values that serialization never reads. The field equations are checked separately. The test field operations and adapter are outside the logical proof.
-
-The source manifests pin the proof and test code independently of review decisions. Recompute them with `python3 -B evidence.py --write` only after inspecting changes to the relevant declarations and implementation. A new manifest never changes review status.
-
-## Checking both roster encodings
-
-For [REC-06](REVIEW.md#decisions-for-the-owner), we proved the same ordered triple A, B, A twice. A has four signers and B has six. The unmodified verifier accepted both certificates. Lean parsed both into identical child prefixes and scalar slots, while the bytes passed into the seed hash differed. The total change was 432 bytes. The last record gained 208 bytes and the new packed proof body gained 224 bytes. This is one measured case.
-
-| Third record | Reuse flags | Body bytes | Certificate bytes |
-| --- | --- | ---: | ---: |
-| Reference to the first roster | 0, 0, 1 | 214,432 | 240,623 |
-| Explicit repetition | 0, 0, 0 | 214,656 | 241,055 |
-
-The following optional experiment starts from the output of `check.sh`. It changes the writer in a new copy and leaves the verifier and checkout alone. The verifier receives the public statements and one certificate per run.
-
-```sh
-set -eu
-run=/tmp/recursive-v3-check/rust
-tmp=$(mktemp -d)
-cp -a "$run/driver" "$tmp/driver"
-(
-  cd "$tmp/driver/src/engine"
-  sed -i '/^            let record = if reuse {/i\            let reuse = reuse && false;' src/flat/recursion.rs
-  export CARGO_TARGET_DIR="$tmp/target" CARGO_PROFILE_RELEASE_LTO=off
-  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
-  cargo build --offline --locked --release --bin crosslink-engine
-)
-cd "$tmp"
-export CROSSLINK_NO_GPU=1 RAYON_NUM_THREADS=4
-cp "$run/cases/m1x3/certificate" reference
-for child in a1 b1; do
-  cp "$run/cases/$child.flat" "$run/cases/$child.statement" .
-done
-"$tmp/target/release/crosslink-engine" --log-inv-rate 1 merge prove explicit \
-  a1.statement a1.flat b1.statement b1.flat a1.statement a1.flat
-for file in reference explicit; do
-  "$run/target/release/crosslink-engine" --log-inv-rate 1 merge verify \
-    "$file" a1.statement b1.statement a1.statement
-done
-sha256sum reference explicit
-```
+The archived merge replay uses the engine and fixtures from
+[revision 80c0f8ca](https://github.com/ShieldedLabs/crosslink_monolith/tree/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/verification/recursion).
+Run that revision's instructions in its own checkout. See the
+[full parent checks](full/README.md) for the current engine.
 
 ## Rechecking the model
 

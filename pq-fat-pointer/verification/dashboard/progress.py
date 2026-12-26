@@ -20,54 +20,44 @@ STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
+# Pin decision records and replay artifacts. Overview prose can be edited independently.
 PINS = {
     "compact/v5/cases/storage.sha256": "18047021cbe3c710ec40ee92efd65f794496be483446645c26da83e793f7b29d",
-    "compact/v5/NONCE.md": "6cb1bf6f0588d1cd842214b0d76d0fa7b13cfcdfab8f928cab1a5f2c7c81ee08",
-    "compact/storage/README.md": "febe50a8d8e4952256c5bfa82ab3d24ddc2fcf2baf725623a0693fe459d409d8",
     "compact/storage/declarations.txt": "b5a3d5e6fe96d71906f843366b5472f32098c0f12aacfbb599cc468ea9914856",
     "recursion/full/replay.txt": "3b379386a8def340babf3fd4267b499a2b37665cde35b005801d3aa4c70ec787",
-    "recursion/full/declarations.txt": "56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f",
-    "recursion/full/REVIEW.md": "714e08b6677378e60e802978f7820c55f40c412c07808e8d8eb6c26429baf140",
+    "recursion/full/declarations.txt": "b4eed506f0c2f1e80f1e91a65b471ec8226d2008db9ed3ca727439eff344e227",
     "recursion/full/parents.sha256": "170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a",
     "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
-    "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
+    "recursion/REVIEW.md": "5907d7edc0a69acf4c9018673b84660528660a50dc0a6ef4281a91da319109f5",
     "compact/v5/cases/mixed.tsv": "093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690",
-    "compact/v5/replay.txt": "e6495f02cb9d75ade4d822007cd5368fa8cfcaaa36a7e50add9fa2d2fe164416",
-    "compact/v5/FULL.md": "0c9ffd9e2594fe2d8e5949a570fc3f74f0c2089a1d32312752ea62bc0126e069",
-    "compact/v5/declarations.txt": "13af38fc52ac2ba3fed1b2fcc6ede9fb2cb9927280b0bfd6c324ca2a2148957c",
+    "compact/v5/replay.txt": "478cab3215007424b0a4991be5715d7190fd3fec5eabc47aa470249f8ee0ad69",
+    "compact/v5/declarations.txt": "2463d5b154e5a1ac4e8bd8eb6bb833619571bbdd0f91a625111fa96246ab4cca",
     "compact/REVIEW.md": "1da10fa02227cd9cad5a8111b072b605f6ed0e8a78fdac40ae56da4712bfa698",
-    "protocol/issued-only/README.md": "51eaf5d584915c189e0fc48ef098ea17e099ae4236f64154a5f8d6c2495a3102",
-    "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",
+    "protocol/issued-only/source.sha256": "af24f1102a44906862ffbbd6ef9cffac615f95e1c2699d0000261f3f52a6c447",
     "protocol/issued-only/replay.txt": "4d75496cb529016fed00c7dfda71835d7ec65b30289fc5269d5ff0329e03460c",
     "protocol/issued-only/cases.tsv": "9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207",
     "protocol/issued-only/inbox.tsv": "00307cadb5fb719e3cd8e0a085828f695b0ef8c995675836848a142b8b0392b8",
     "protocol/issued-only/declarations.txt": "d3c171a47c6dd9802990e1d25e0d92c7075bd3191811d2db8334f926997c8688",
-    "METAL.md": "47efd14c6a8a35628d828eb4b280f5bf12750051d61471a1af2937ddc6e5923b",
-    "metal/README.md": "2821ed3f6ecb6d4e10309cc259e7642846f75edc539c23d5f5872c697e5dfbcd",
-    "metal/replay.txt": "a8159104978c0ffb4b87c2bd0e5f8077707a6c58d7cc18fdb63aa51e22c54f9d",
+    "metal/replay.txt": "9397df52c2dd71154b6785ec3c76b74f28ec81b12ef89e183a07bbabac280653",
     "metal/declarations.txt": "fc6f89a9a52b82c48d12a201dc93286d45e7874af02a817b39a6c2778b484503",
-    "metal/source.sha256": "dc7323dfa81905916850dac686fbb30dff14779d2f4fce63e060bb18c3d96117",
-    "metal/inputs.sha256": "ddb7a8754947635da4f9606d68a2ecff1519c5d030fb18fe2b57b3d2db7c7fc4",
-    "protocol/issuance/README.md": "342e40e989c3c0e9d431e0f8637217eb1948962742c085a37f4083cdaa9d1fd0",
-    "protocol/issuance/source.sha256": "e46e21d1c09188571c72d73c7242213a91450a3429c98f49c66d3be6b558cde2",
+    "metal/source.sha256": "990c4e23d35f8a2de6f769b39a77a1b8c6a6df65ecd9085f29cc83dd670f1744",
+    "metal/inputs.sha256": "264b7047daa8e57791b8f866414254eb743beef927103871e07c69c210dc2851",
+    "protocol/issuance/source.sha256": "26c99bfb17cba791f06cb4d6e1964186e3539d00289222cd6585f97e99de903e",
     "protocol/issuance/replay.txt": "0a4da738879679df4c1219190d09b22873a8d81ae8f5c8a4feb5fff7f4248618",
     "protocol/issuance/pairs.tsv": "e28d3ca56d2e6d8ba44aae940bd5524ba3f056788ecd45f359368c0677216b42",
     "protocol/issuance/joins.tsv": "6c5f9c98572d30a4994a2ce2d92585296fde5d3684b5c8982b8efa0fed3b1436",
     "protocol/issuance/splits.sha256": "a3bc6b250bb6b4a0409b8c033ff9cd71f1a171aceb65cf8d90d2d9d1ebbcdba8",
     "protocol/issuance/declarations.txt": "ac9c315cfad9e87cf65b5aefdac24f2d91218d323bdf8c6c0b5fa9b4d5d76cab",
-    "protocol/public-access/README.md": "19a5586966619b5ba42e62668173c9cf8bc1869919aaee95328d7939352980d0",
-    "protocol/public-access/source.sha256": "a82b856babc338b9a1b717676c27f100c64d40811dd97594306b3054fb8a2491",
+    "protocol/public-access/source.sha256": "b9599f759239b8fa5810594cffa25deb0b1bf6767504898f52cccaf3f0d0b754",
     "protocol/public-access/replay.txt": "2cc92802831a93bb37340f09b44c4435b280df4af5a48545c6875cbf45ea95d6",
     "protocol/public-access/events.tsv": "7f0ccf5794e8f979371c5217689530cb425421490255f020dcee17d3c618792a",
     "protocol/public-access/declarations.txt": "c55e27de3712c3bc467366fd56aa060dee0f7b15fb425cc42a8f83976b856ebd",
-    "protocol/relay/README.md": "8986e4bdcbdc7dbc438d086d7b7f7428215b9f2e177b8caa1127cee971edf5ac",
-    "protocol/relay/source.sha256": "37a80de09269c5efa5d13144d11bf3a27c02cc9f16d0fa3fd44e474ceb66da05",
+    "protocol/relay/source.sha256": "dddb12ee3e34679813ba9bb19019a30a33304dd95e99fa1b1cc45e9bdd2a5792",
     "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
     "protocol/relay/cases.txt": "e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a",
     "protocol/FlatProtocol.lean": "28ac68fb3b0a7f4f3bc1de00050f0e2b61f933f44217c20bf30398289492e344",
     "protocol/REVIEW.md": "c3a889b419626de40fe08c075dfcacd80ce1e7b4f7ec926ea8c3a8fab68d0ca5",
     "profiles/SUITES.md": "b81d781da55b199d17e5d5628681824d6487885aadb3d30ac05cd5f2504b5374",
-    "protocol/feasibility/README.md": "ad4f9bc28f72886507b93713db80b7a40d81c67cacd46a82fdb5e1a15ebf9fc9",
     "protocol/feasibility/source.sha256": "0a2de735ad90ec280f44a2f61c32bc37e26002742d187828d00584aa01fd4880",
 }
 # These are *review* prerequisites. The second graph comes directly from Lean.
@@ -506,8 +496,11 @@ def refresh(base: Path, out: Path) -> None:
     from .validate import check_page
     record = reproduce.parse_record((V / "RESULTS.md").read_text())
     reproduce.verify_files(base, record)
-    if (V / "register/register.json").read_bytes() != (base / "register.json").read_bytes():
-        raise ValueError("The local register has changed since the M2 release")
+    local = json.loads((V / "register/register.json").read_bytes())
+    published = json.loads((base / "register.json").read_bytes())
+    published["checked"].pop("baseline", None)
+    if local != published:
+        raise ValueError("The local verification record has changed since the M2 release")
     if out.resolve().is_relative_to(base.resolve()):
         raise ValueError("Write into a new directory outside the release")
     shutil.copytree(base, out)

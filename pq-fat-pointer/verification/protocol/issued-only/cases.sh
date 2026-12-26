@@ -13,7 +13,7 @@ bin=$(dirname "$(elan which lean)")
 export PATH="$bin:$PATH" LEAN_NUM_THREADS=1 RUST_MIN_STACK=8388608
 LEAN_PATH="$work/formal:$(cat "$work/formal/lean.path")"
 (cd "$fixtures"
- head -6 "$v/../engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -
+ head -6 "$v/../verification/fixtures/full.sha256" | sha256sum --quiet -c -
  sha256sum --quiet -c "$v/protocol/small.sha256" "$v/protocol/v4.sha256")
 rustc --edition=2024 -D warnings -O "$here/cases.rs" -o "$work/compare"
 rustc --edition=2024 -D warnings -O "$here/inbox.rs" -o "$work/inbox"

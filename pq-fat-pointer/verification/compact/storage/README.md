@@ -23,7 +23,7 @@ Each question below concerns implementation evidence supporting HASH-02 and HASH
 | Is every register bit accounted for, including the post-wiring byte layout? | [Coverage](declarations.txt#L260), [linear wiring](declarations.txt#L277) and [key order](declarations.txt#L298) |
 | Do repeated three-word or four-word bucket updates expose the same three limbs? | [Readback](declarations.txt#L328) |
 
-The proof of [late_eq](declarations.txt#L230) allows arbitrary field weights in characteristic two and requires complete groups. It does not prove the production transpose, lookup tables, SIMD instructions, memory discipline, field implementation, Fiat–Shamir schedule or cryptographic soundness. The guarded reader in the model checks malformed group inputs. The Rust implementation relies on its own entry conditions. [Executable checks](ProjectedChecks.lean), Rust comparisons and [measured outputs](../../../measurements/2026-12-22-full-pair/MEMORY.md) provide separate evidence.
+The proof of [late_eq](declarations.txt#L230) allows arbitrary field weights in characteristic two and requires complete groups. It does not prove the production transpose, lookup tables, SIMD instructions, memory discipline, field implementation, Fiat–Shamir schedule or cryptographic soundness. The guarded reader in the model checks malformed group inputs. The Rust implementation relies on its own entry conditions. [Executable checks](ProjectedChecks.lean) and Rust comparisons provide separate evidence.
 
 ## Replay
 

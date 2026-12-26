@@ -96,11 +96,11 @@ def check_index() -> None:
 
 def inputs() -> set[str]:
     names = {
-        "blincs/reference/src/lib.rs", "engine/setup.sh",
-        "engine/tests/vectors/flat-1024.proof", "lean/tests/vectors/packed-1024.public",
-        "lean/tests/vectors/pair.batch", "formal/merge.tsv", "formal/unrank.tsv",
+        "blincs/reference/src/lib.rs", "verification/fixtures/full.sha256",
+        "verification/fixtures/flat-1024.proof", "verification/fixtures/flat-1024.public",
+        "formal/merge.tsv", "formal/unrank.tsv",
         "formal/lean-toolchain", "formal/lakefile.toml", "formal/lake-manifest.json",
-        "verification/rust/extract.py", "verification/rust/extraction.toml",
+        "verification/copy-engine.sh", "verification/rust/extract.py", "verification/rust/extraction.toml",
         "verification/rust/proofs/lean-toolchain", "verification/rust/proofs/lakefile.toml",
         "verification/rust/proofs/lake-manifest.json",
     }
@@ -117,11 +117,12 @@ def inputs() -> set[str]:
                 names.add(local)
                 work.append(dep)
     sources = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "engine", "blincs", "lean", "native-blake3", "statement"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "engine", "blincs", "native-blake3", "statement"],
         cwd=ROOT, text=True,
     )
     for path in sources.split("\0"):
-        if path.endswith((".rs", ".patch", ".toml", "Cargo.lock")):
+        if path.endswith((".rs", ".toml", "Cargo.lock", ".lean", "LICENSE-APACHE", "LICENSE-MIT")) \
+                and (ROOT / path).is_file():
             names.add(path)
     return names
 

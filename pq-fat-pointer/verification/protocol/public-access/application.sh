@@ -12,7 +12,7 @@ bin=$(dirname "$(elan which lean)")
 export PATH="$bin:$PATH" LEAN_NUM_THREADS=6 RUST_MIN_STACK=8388608
 LEAN_PATH="$work/formal:$(cat "$work/formal/lean.path")"
 export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=6
-(cd "$fixtures" && head -6 "$v/../engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -)
+(cd "$fixtures" && head -6 "$v/../verification/fixtures/full.sha256" | sha256sum --quiet -c -)
 cargo test --locked --offline --manifest-path "$v/rust/Cargo.toml"
 cargo build --locked --offline --release --manifest-path "$v/rust/Cargo.toml" --example roster
 python3 -B "$v/check_application.py" --full-fixtures "$fixtures" --formal "$work/formal" \

@@ -279,7 +279,7 @@ mod tests {
             1 << 116,
             0x1710babe_9181add8_6783a5e2_fdb0195d,
         ] {
-            let ds = crosslink_lean::wots_digits(m);
+            let ds = crate::signature_trace::wots_digits(m);
             let build = |fast, message: u128, digits_in, ordered, flags: &[bool]| -> Result<_> {
                 let mask = rows::Mask::new(flags, flags.len())?;
                 let b = Builder::new(arith::Mode::Row);

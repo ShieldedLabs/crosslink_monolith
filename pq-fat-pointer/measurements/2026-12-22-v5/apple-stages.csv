@@ -1,3 +1,0 @@
-build,pairs,witness_median_ms,commit_median_ms,hash_median_ms,arithmetic_median_ms,linear_median_ms,opening_median_ms
-base,20,72.05,179.6,36.75,88.1,7.55,136.25
-learned,20,63.7,182.5,41.1,78.3,7.85,133.95

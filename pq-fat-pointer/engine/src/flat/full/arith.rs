@@ -1,4 +1,4 @@
-//! A circuit over leanVM's binary extension field. All nonlinear results
+//! A circuit over the binary extension field. All nonlinear results
 //! live in the same base-field stack as the BLAKE3 calls. Linear expressions
 //! only need a local tape, which is transposed and discarded at each segment.
 //!
@@ -1323,7 +1323,7 @@ impl Builder {
 }
 
 impl Builder {
-    /// Basis values in the low-coordinate-first order used by leanVM.
+    /// Basis values in the low-coordinate-first order used by WHIR.
     pub fn eq_table<'a>(&'a self, point: &[W<'a>]) -> Vec<W<'a>> {
         let n = 1usize << point.len();
         let mut table = Vec::with_capacity(n);

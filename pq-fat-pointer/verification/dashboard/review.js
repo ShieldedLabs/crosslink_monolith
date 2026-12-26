@@ -1157,7 +1157,7 @@ function evidence() {
       ["Source and tool record",h`<a href="${host}/blob/${report.source}/pq-fat-pointer/verification/rust/extraction.toml">Pinned profile</a>`]])}
     <h2>Reproduce the checks</h2>
     <p>Use a checkout of the <a href="${reviewFolder}">review material</a> with Git history and the <a href="${reviewFolder}/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. The checked source identifies the proof inputs. The review revision adds the resulting register and documentation. Run these commands from <code>pq-fat-pointer</code>.</p>
-    ${codeBlock("Official replay and register check","./engine/setup.sh\ncd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
+    ${codeBlock("Official replay and register check","cd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
     <p>Leap accelerates iteration. The final check uses a clean official Lean build, regenerates the Rust model and runs <code>leanchecker --fresh</code> on the combined imports.</p>
     ${reviewRef && h`<h3>Rebuild the original M2 release</h3>
     <p>Use the commit containing the <a href="${host}/blob/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification/RESULTS.md">release record</a>
@@ -1184,28 +1184,11 @@ function evidence() {
     </details>
     <details><summary>Source and evidence digests</summary>
       ${tagValues([["Build inputs",mono(c.inputs)],["Preserved declarations",mono(base.digest)],
-        ["Current inventory",mono(c.inventory)],["Patched leanVM tree",mono(c.pins.patchedTree)],
+        ["Current inventory",mono(c.inventory)],["Upstream leanVM revision",mono(c.pins.leanvm)],
         ["Public signing vector",mono(c.signing.fixture)]])}
       ${reviewRef && h`<p><a href="${host}/blob/${reviewRef}/pq-fat-pointer/verification/register/register.json">Compare with the Git record</a></p>`}
       <p><a href="register.json" download>Download the full register</a></p>
     </details>
-    <h2>Production baseline</h2>
-    <p>The earlier Intel benchmark covers the existing v3 flat engine. Register generation checks
-    the original files, executable labels, proof digests and medians. The figures below come
-    from that benchmark series.</p>
-    <p>In a separate <a href="${reviewFolder}/observations">compatibility check</a>,
-      the preserved engine reproduced two complete flat proofs byte for byte. Both passed
-      verification in separate Rust processes. The check used public test keys and ran
-      alongside Lean. It adds no samples to the benchmark series.</p>
-    <p><a href="${reviewFolder}/ENGINE.md">Follow the Rust entry points</a> from the CLI to the final
-    opening or <a href="engine-dependencies.tsv" download>download the Cargo graph</a>. It lists normal
-    and build dependencies. The guide distinguishes those packages from the flat verification path.</p>
-    ${tagValues([["Source",h`<a href="${host}/tree/${c.baseline.source}/pq-fat-pointer/${c.baseline.profile.source}">Original Intel measurements</a>`],
-      ["Measured revision",mono(c.baseline.measured)],
-      ["Verified flat runs",String(c.baseline.profile.rows_per_build)],
-      ["Median proving",c.baseline.profile.prove_seconds+" s"],
-      ["Slowest proving",c.baseline.profile.max_prove_seconds+" s"],
-      ["Over five seconds",c.baseline.profile.misses_proving+" proving · "+c.baseline.profile.misses_wall+" wall time"]])}
     <h2>Assumptions and responsibilities</h2>${boundaries(Object.keys(report.trust))}
   </section>`;
 }

@@ -1,6 +1,6 @@
 //! The host orchestration, transcribed step by step. Each function names the real
 //! function it follows; line numbers are at dev e4003a047 under `pq-fat-pointer/`.
-//! `gpu-merkle.patch` adds `encode_whole_on_gpu` to leanVM's pcs/src/ntt/encode.rs and
+//! The vendored leanVM implementation defines `encode_whole_on_gpu` in pcs/src/ntt/encode.rs and
 //! `GpuBuilder` to pcs/src/merkle.rs; those are cited by name.
 use crate::sim::*;
 
@@ -199,7 +199,7 @@ fn encode_in_place(s: &mut Sim, c: usize, start: usize, log_d: usize) -> Ret {
     Ret::Some
 }
 
-/// `encode_whole_on_gpu` (encode.rs, added by gpu-merkle.patch) with its two callers:
+/// `encode_whole_on_gpu` (encode.rs) with its two callers:
 /// `lane_major` transposes a registered message, the other copies a row-major one.
 /// Returns the codeword and what happened; the tree is absorbed and finished here as
 /// `commit_keeping` in pcs/src/whir.rs does, before the codeword is dropped by the caller.

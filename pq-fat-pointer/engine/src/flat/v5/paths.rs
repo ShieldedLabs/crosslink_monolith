@@ -118,7 +118,7 @@ pub struct Path {
     pub pk: [u64; 6],
     /// What the vote's own message names. The historical u32 batches name
     /// no finalizer and hash the 48-byte key there.
-    pub finalizer: Option<[u64; 4]>,
+    pub finalizer: [u64; 4],
     pub digest: [u64; 4],
     pub messages: [[u64; 2]; 3],
 }
@@ -134,7 +134,7 @@ impl Sink for Vec<Path> {
     ) {
         self.push(Path {
             pk,
-            finalizer: Some(finalizer),
+            finalizer,
             digest,
             messages,
         });
@@ -215,7 +215,7 @@ mod tests {
             let paths = read_vec(seats, &bitmap, rows, hints).ok().unwrap();
             assert_eq!(paths.len(), expected.len());
             for (path, entry) in paths.iter().zip(expected) {
-                let finalizer = path.finalizer.unwrap();
+                let finalizer = path.finalizer;
                 assert_eq!((path.pk, finalizer, path.digest, path.messages), entry);
             }
         }

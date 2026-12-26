@@ -1,6 +1,6 @@
 //! The fixture pair holds real signatures over each finalizer's own message.
 use crosslink_engine::flat::{
-    recursion::{MergePlan, v5 as merge},
+    recursion::v5 as merge,
     v5,
 };
 use pq_statement::compact::{self as wire, Batch, Seat};
@@ -207,12 +207,6 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
     );
     assert!(
         plan.verify(&[b.clone(), a.clone(), a.clone()], &parent)
-            .is_err()
-    );
-    assert!(
-        MergePlan::new(&statements, 1)
-            .unwrap()
-            .verify(&statements, &parent)
             .is_err()
     );
     assert!(merge::Plan::new(&[a.clone()]).is_err());

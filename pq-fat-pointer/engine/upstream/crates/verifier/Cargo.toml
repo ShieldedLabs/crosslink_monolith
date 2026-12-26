@@ -1,0 +1,21 @@
+[package]
+name = "verifier"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Crosslink WHIR verifier with BLAKE3 transcript and Merkle commitments"
+
+[dependencies.compact]
+package = "crosslink-compact"
+path = "../../../compact"
+
+[lints]
+workspace = true
+
+[dependencies]
+proof-hash = { package = "crosslink-proof-hash", path = "../../../proof-hash" }
+
+[dependencies.host-clmul]
+package = "crosslink-host-clmul"
+path = "../../../host-clmul"
+optional = true

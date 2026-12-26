@@ -3,8 +3,11 @@ from pathlib import Path
 import sys
 src = Path(sys.argv[1])
 w = (src / "engine/src/flat/wiring.rs").read_text()
-d = (src / "lean/src/wots.rs").read_text()
+d = (src / "engine/src/signature_trace/wots.rs").read_text()
 p = (src / "engine/src/flat/v5/paths.rs").read_text()
+
+# Keep the extracted module name used by the checked Lean translation.
+w = w.replace('crate::signature_trace::wots_digits', 'crosslink_lean::wots_digits')
 
 def part(text, start, end):
     a = text.index(start)

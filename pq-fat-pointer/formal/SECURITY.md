@@ -47,7 +47,7 @@ The fraction is at most `55 / 2^192` for up to 18 rounds. The commitment,
 Fiat–Shamir transcript and classical and quantum composition arguments
 remain open.
 
-The [current parent](../engine/MERGE.md) proves a set of opening equations
+The [archived parent](https://github.com/ShieldedLabs/crosslink_monolith/blob/80c0f8cadb454818e7116d3bee6ab8ce32f998e0/pq-fat-pointer/engine/MERGE.md) proves a set of opening equations
 and replays public reductions. [MergeAuth.lean](MergeAuth.lean) establishes
 the following deterministic properties.
 
@@ -288,9 +288,7 @@ give an end-to-end error probability.
   position. `pack_pair` checks the little-endian packing of two words.
   `eight_calls_match_scalar_strips_and_check_every_digest_word` compares
   the parallel and scalar witnesses against the same BLAKE3 examples
-  and flips each claimed output word in each lane. The separate
-  `flat_calls_match_guest_lookups` test compares all 561 calls with the
-  guest's schedule.
+  and flips each claimed output word in each lane.
 * [Compression](Compression.lean) proves that the bitwise equations of
   the seven-round compression model determine a unique tape of 336
   carry words and the word-level digest for each padded input. The proof
@@ -395,7 +393,7 @@ give an end-to-end error probability.
   192-bit value packing, hint constraints, odd-length padding and ordered
   child digests. [Binding](Binding.lean) proves injectivity before hashing
   at a fixed dimension and identifies the actual byte inputs in a binding
-  failure for the earlier guest boundary. Its Keccak function is abstract.
+  failure in the historical guest model.
 * [WhirRows.grouped_iff_paired](WhirRows.lean) proves the grouped opening
   scheduler preserves slot coverage, uniqueness and predecessor checks,
   including tails and repeated sampled positions. It assumes the generator

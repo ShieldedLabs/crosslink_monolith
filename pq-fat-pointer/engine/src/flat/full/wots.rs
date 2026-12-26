@@ -314,7 +314,7 @@ fn sequence(ds: [u8; 64]) -> [u8; STEPS] {
 
 pub(super) fn schedule<'a>(b: &'a Builder, msg: [W<'a>; 2]) -> Schedule<'a> {
     let advice =
-        crosslink_lean::wots_digits(msg[0].base() as u128 | ((msg[1].base() as u128) << 64));
+        crate::signature_trace::wots_digits(msg[0].base() as u128 | ((msg[1].base() as u128) << 64));
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     if b.mode() == arith::Mode::Row {
         return assignment::assign(b, msg, advice, sequence(advice));
@@ -424,7 +424,7 @@ mod tests {
             1 << 116,
             0x1710babe_9181add8_6783a5e2_fdb0195d,
         ] {
-            let ds = crosslink_lean::wots_digits(m);
+            let ds = crate::signature_trace::wots_digits(m);
             let build = |numeric, message: u128, ordered| -> Result<_> {
                 let b = Builder::new(arith::Mode::Row);
                 let msg = [b.word(message as u64), b.word((message >> 64) as u64)];
@@ -496,7 +496,7 @@ mod tests {
         ] {
             let b = Builder::new(arith::Mode::Witness);
             let s = schedule(&b, [b.word(m as u64), b.word((m >> 64) as u64)]);
-            let ds = crosslink_lean::wots_digits(m);
+            let ds = crate::signature_trace::wots_digits(m);
             let expected = sequence(ds);
             assert_eq!(s.counters.map(W::base), expected.map(u64::from));
             assert_eq!(s.last.map(W::base), expected.map(|x| (x & 3 == 3) as u64));
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn wrong_rank_and_wrong_label_rejected() {
-        let ds = crosslink_lean::wots_digits(0);
+        let ds = crate::signature_trace::wots_digits(0);
         for bit in [0, 56, 57, 91, 92, 115, 116, 127] {
             let b = Builder::new(arith::Mode::Witness);
             let m = 1u128 << bit;

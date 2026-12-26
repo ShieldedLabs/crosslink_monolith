@@ -74,9 +74,6 @@ official_lean --run FlatVectors.lean | diff -u "$root/flat.tsv" -
 official_lean --run Vectors.lean | diff -u "$root/vectors.tsv" -
 official_lean --run WotsVectors.lean | diff -u "$root/wots.tsv" -
 official_lean --run Blake3Vectors.lean | diff -u "$root/blake3.tsv" -
-# Compare the live witness and linear forms without storing the full stream.
-(cd "$root/../engine" && cargo run --release --locked --example compression_vectors) |
-  official_lean --run CheckCompression.lean "$root/../lean/tests/vectors/pair.public" "$root/../lean/tests/vectors/pair.batch"
 (cd "$root/../engine" && cargo run --release --locked --example wire_matrix) |
   official_lean --run CheckWireMatrix.lean
 cd "$root"
@@ -93,13 +90,10 @@ rust_check() {
 }
 RUSTFLAGS='-C target-cpu=native' rust_check circuit::tests::clean_adder_agreement \
   --release --manifest-path ../native-blake3/Cargo.toml --lib
-rust_check batch::tests::flat_calls_match_guest_lookups --release --manifest-path ../lean/Cargo.toml --lib
 rust_check tests::wots_schedule_agrees_with_lean --manifest-path ../blincs/Cargo.toml --lib
 rust_check agrees_with_lean --manifest-path ../statement/Cargo.toml --test agreement
 cd ../engine
-rust_check flat::recursion::tests::unranking_agrees_with_lean --release --lib
 rust_check flat::recursion::tree::tests::authentication_agrees_with_lean --release --lib
-rust_check flat::roster_agreement::flat_roster_agrees_with_lean --release --lib
 rust_check flat::tests::active_selector_matches_dense_evaluation --release --lib
 rust_check gkr::tests::both_layers_match_direct_wires_and_slices --release --lib
 rust_check flat::packing::packing_matches_virtual_and_physical_bit_slices --release --lib

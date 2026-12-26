@@ -4,7 +4,7 @@ import sys
 
 root = Path(sys.argv[1]) / 'engine'
 gkr = (root / 'src/gkr.rs').read_text()
-cpu = (root / 'upstream/crates/prover/lean_vm_core/src/cpu/mod.rs').read_text()
+cpu = (root / 'src/pcs.rs').read_text()
 native = (root.parent / 'native-blake3/src/sumcheck.rs').read_text()
 verifier = (root / 'upstream/crates/verifier/src/lib.rs').read_text()
 
