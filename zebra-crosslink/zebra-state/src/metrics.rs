@@ -18,6 +18,8 @@ use metrics::{describe_counter, describe_gauge, describe_histogram, Unit};
 ///   - `cf`: a RocksDB column family name.
 /// - `zebra.state.rocksdb.num_files_at_level`:
 ///   - `level`: a RocksDB level, `0` to `6`.
+/// - `zcash.net.peers`:
+///   - `network`: `mainnet`, `testnet`, or `regtest`.
 /// - `state.block_writer.phase.duration_seconds`:
 ///   - `phase`: `checkpoint_history_tree_load`, `checkpoint_trees_and_commitment`,
 ///     `checkpoint_history_tree_push`, `checkpoint_value_pool`, `checkpoint_tip_checks`,
@@ -30,6 +32,7 @@ pub const LABELS: &[(&str, &[&str])] = &[
     ("zebra.state.rocksdb.cf_disk_size_bytes", &["cf"]),
     ("zebra.state.rocksdb.cf_memory_size_bytes", &["cf"]),
     ("zebra.state.rocksdb.num_files_at_level", &["level"]),
+    ("zcash.net.peers", &["network"]),
     ("state.block_writer.phase.duration_seconds", &["phase"]),
 ];
 
@@ -356,6 +359,13 @@ pub fn describe() {
         "zebra.state.rocksdb.num_files_at_level",
         Unit::Count,
         "RocksDB files at each level."
+    );
+
+    // Crosslink network
+    describe_gauge!(
+        "zcash.net.peers",
+        Unit::Count,
+        "Connected STP peers, as listed by getpeerinfo."
     );
 
     // Crosslink BFT
