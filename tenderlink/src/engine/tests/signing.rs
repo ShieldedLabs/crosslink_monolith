@@ -112,6 +112,7 @@ enum FailAt {
     Intent(VoteKind),
     Signed(VoteKind),
     Position(u64, u64),
+    SignedAt(VoteKind, u64, u64),
 }
 
 #[derive(Default)]
@@ -147,6 +148,12 @@ impl AtomicBlockStore for Disk {
                 FailAt::Intent(kind) => d.intents[kind.index()].is_some(),
                 FailAt::Signed(kind) => image.own(kind).is_some(),
                 FailAt::Position(h, r) => (d.height.0, d.round) == (h, r),
+                FailAt::SignedAt(kind, h, r) => {
+                    (d.height.0, d.round) == (h, r)
+                        && image.own(kind).is_some_and(|vote| {
+                            (vote.content.height.0, vote.content.round) == (h, r)
+                        })
+                }
             };
             if fail {
                 // Only the backend knows whether the replacement landed.
@@ -923,6 +930,161 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
     assert_eq!((v.content.height.0, v.content.round), expected);
     assert!(v.verify(&c));
     witness(|| "End".into());
+}
+
+/// A round jump durably authorizes ENTER before signing it. A reported failure
+/// of the signed-image replacement can leave either that intent or the signature.
+#[test]
+fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
+    struct EntrySink {
+        failed: Rc<Cell<bool>>,
+        calls: Cell<usize>,
+        sent: Vec<Vote>,
+        proofs: Vec<Vec<(CertKind, Vec<Vote>)>>,
+    }
+    impl Sink for EntrySink {
+        fn with_signing_permit<T>(
+            &self,
+            kind: Option<VoteKind>,
+            sign: impl FnOnce() -> Result<T>,
+        ) -> Result<T> {
+            assert!(!self.failed.get(), "signing after a checkpoint failure");
+            assert_eq!(kind, Some(VoteKind::Enter));
+            let signed = sign()?;
+            self.calls.set(self.calls.get() + 1);
+            Ok(signed)
+        }
+        fn send(&mut self, target: Target, frame: Frame<'_>) {
+            assert!(!self.failed.get(), "publication after a checkpoint failure");
+            assert_eq!(target, Target::All);
+            assert_eq!(frame.message, Message::Ordinary);
+            assert!(frame.proposal.is_none());
+            self.sent.push(frame.outer.expect("ENTER output").clone());
+            self.proofs.push(
+                frame
+                    .groups
+                    .iter()
+                    .map(|group| (group.kind, group.votes.iter().cloned().collect()))
+                    .collect(),
+            );
+        }
+        fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
+            panic!("unexpected decision");
+        }
+    }
+
+    for mode in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
+        for applied in [false, true] {
+            let c = config([1; 4]);
+            let disk = Disk {
+                fail_write: Some(FailAt::SignedAt(VoteKind::Enter, 4, 1)),
+                apply_on_error: applied,
+                ..Disk::default()
+            };
+            let mut sink = EntrySink {
+                failed: disk.failed.clone(),
+                calls: Cell::new(0),
+                sent: Vec::new(),
+                proofs: Vec::new(),
+            };
+            let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+            let mut engine = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+            engine.set_emission(mode);
+            engine.init(&c, BftHeight64(4), 0, &mut sink).unwrap();
+            let retired = engine.own_current(VoteKind::Enter).unwrap().clone();
+            sink.calls.set(0);
+            sink.sent.clear();
+            sink.proofs.clear();
+
+            assert_eq!(jump(&mut engine, 1, &mut sink), Err(Error::Storage));
+            assert!(sink.failed.get());
+            assert!(!engine.is_active());
+            assert_eq!(sink.calls.get(), 1);
+            assert!(sink.sent.is_empty());
+            assert_eq!(engine.elapse(1, &mut sink), Err(Error::Inactive));
+            assert_eq!(engine.checkpoint(), Err(Error::Inactive));
+            assert_eq!(sink.calls.get(), 1);
+            assert!(sink.sent.is_empty());
+
+            let bytes = engine.into_storage().into_backend().bytes.unwrap();
+            let reopened = Disk {
+                bytes: Some(bytes),
+                ..Disk::default()
+            };
+            sink.failed = reopened.failed.clone();
+            sink.calls.set(0);
+            let store = DurableStore::open_buffered(reopened, LIMITS).unwrap();
+            let descriptor = store.descriptor().unwrap();
+            assert_eq!((descriptor.height, descriptor.round), (BftHeight64(4), 1));
+            let intent = descriptor.intents[VoteKind::Enter.index()].unwrap();
+            assert_eq!(
+                intent,
+                VoteContent {
+                    height: BftHeight64(4),
+                    round: 1,
+                    kind: VoteKind::Enter,
+                    id: None,
+                    signer: 0,
+                }
+            );
+            let stored = store
+                .own(VoteKind::Enter)
+                .filter(|vote| vote.content == intent)
+                .cloned();
+            assert_eq!(stored.is_some(), applied);
+            if !applied {
+                assert_eq!(store.own(VoteKind::Enter), Some(&retired));
+            }
+            if let Some(vote) = &stored {
+                assert_eq!(vote.content, intent);
+                assert!(vote.verify(&c));
+            }
+            let mut recovered =
+                Engine::recover_with_emission(store, keys()[0].clone(), mode, &mut sink).unwrap();
+            let enter = recovered.own_current(VoteKind::Enter).unwrap().clone();
+            assert_eq!(enter.content, intent);
+            assert!(enter.verify(&c));
+            assert_ne!(enter.content, retired.content);
+            if let Some(stored) = stored {
+                assert_eq!(enter, stored);
+            }
+            assert_eq!(sink.calls.get(), usize::from(!applied));
+            assert_eq!(sink.sent, [enter.clone()]);
+            // Guided replay is bare. Reference and CompactLive recovery retain
+            // the witness that justified entering the round.
+            let expected_proof = if mode == Emission::Guided {
+                Vec::new()
+            } else {
+                vec![(
+                    CertKind::Jump { round: 1 },
+                    vec![
+                        vote(&c, 1, 1, VoteKind::Enter, None),
+                        vote(&c, 2, 1, VoteKind::Prevote, None),
+                    ],
+                )]
+            };
+            assert_eq!(sink.proofs, [expected_proof.clone()]);
+            // A stale height initialization and periodic replay must retain
+            // the recovered signature without reopening the retired round.
+            assert!(!recovered.init(&c, BftHeight64(4), 0, &mut sink).unwrap());
+            recovered.elapse(c.rho, &mut sink).unwrap();
+            assert_eq!(sink.calls.get(), usize::from(!applied));
+            assert!(sink.sent.len() > 1);
+            assert!(sink.sent.iter().all(|vote| vote == &enter));
+            assert!(sink.proofs.iter().all(|proof| proof == &expected_proof));
+            let persisted =
+                DurableStore::open_buffered(recovered.into_storage().into_backend(), LIMITS)
+                    .unwrap();
+            assert_eq!(persisted.own(VoteKind::Enter), Some(&enter));
+            assert_eq!(persisted.descriptor().unwrap().intents[0], Some(intent));
+            println!(
+                "ENTER_RECOVERY {mode:?} applied={applied} signer_calls={} vote={}:{}",
+                sink.calls.get(),
+                enter.content.round,
+                hex::encode(enter.signature.as_bytes())
+            );
+        }
+    }
 }
 
 #[test]

@@ -3256,8 +3256,10 @@ changes and three restarts that sign both a prevote and a precommit. Ten corrupt
 must fail the intended invariant."""
 limitation = """
 Rust covers one signer, heights 4 and 5 and rounds 0 to 2 with simulated storage. Checks
-end at the runtime handoff and exclude ENTER votes, proposals and certificates. P-059
-and P-065 remain open. Checking durable intents does not establish that every checkpoint
+end at the runtime handoff. The 105-history trace replay covers prevotes and precommits.
+A separate Rust fixture checks one round-jump ENTER signed-image replacement across
+retained/applied outcomes and all three emission modes, including exact vote recovery
+and retransmission. Proposal and certificate signing, P-059 and P-065 remain open. Checking durable intents does not establish that every checkpoint
 follows the voting rules (P-109)."""
 
 [property.human_review]
@@ -3338,6 +3340,15 @@ claim = """
 P-064. Every signer call and signature must respect all earlier durable advances,
 even after restart."""
 inspect = ["Engine#start", "Engine#init_inner", "Rust crash tests#retirement", "Checks#controls"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C09"
+kind = "manual"
+claim = """
+At one jump from round zero to one, compare both failed signed-ENTER replacement
+outcomes. Check the durable intent, exact recovered vote and jump proof, signer
+counts, poisoned-engine refusal and subsequent replay in all emission modes."""
+inspect = ["Rust crash tests#round_entry_recovers_both_signed_checkpoint_failure_outcomes"]
 
 [property.artifacts]
 "Signing predicates" = "formal/consensus/spec/Signing.tla"
@@ -4701,6 +4712,7 @@ review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 "Runtime visible reoffers" = "tenderlink/src/engine/runtime/receive_admission.rs"
 "Hub refusal comparison" = "tenderlink/src/transport/refused_projection.rs"
 "Recurring ring opportunities" = "formal/consensus/admission/AdmissionWindows.tla"
+"Capacity release and native reply" = "tenderlink/src/transport/capacity_dispatch_tests.rs"
 "Admission fairness assumption model" = "formal/consensus/admission/Admission.tla"
 "Admission model check" = "formal/consensus/admission/check.py"
 
@@ -4994,6 +5006,9 @@ requirement = """
 The node must bind session-specific state to one authenticated session and prevent that
 session’s messages, timers, completions, identities and cleanup from affecting its replacement."""
 source = "tenderlink/src/transport.rs"
+
+[candidate.artifacts]
+"Native session and reply witness" = "tenderlink/src/transport/capacity_dispatch_tests.rs"
 
 [[candidate]]
 id = "P-107"

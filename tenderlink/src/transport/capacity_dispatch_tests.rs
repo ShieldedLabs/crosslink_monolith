@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::stp::{
-    CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b as MAGIC, new_keypair_from_connect_magic1,
+    new_keypair_from_connect_magic1, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b as MAGIC,
 };
 use network_trace::testing::TraceProbe;
 use shielded_transport_pigeon::pump::DisconnectReason;
@@ -217,5 +217,169 @@ fn capacity_release_grant_and_fresh_dispatch_match_loopback() {
             assert!(probe.take_events().is_empty());
             no_datagram(&socket);
         }
+    }
+}
+
+/// The released ordinary place leads to a native authenticated session and a reply on it.
+/// The payloads are fixed transport test data whose bytes and current peer are checked.
+#[test]
+fn capacity_release_reaches_authenticated_request_and_reply() {
+    let request = vec![0x01, 0x50, 0x31, 0x32, 0x31, 0x00];
+    let reply = vec![0x01, 0x50, 0x31, 0x32, 0x31, 0x01];
+    for dispatch_service in [false, true] {
+        let (mut caller, mut caller_pump, caller_address) = node(TransportLimits {
+            max_outbound_connections: 2,
+            max_pending_connects: 2,
+            unwanted_grace: Duration::ZERO,
+            rings: RingConfig {
+                control: 1,
+                ..TransportLimits::default().rings
+            },
+            ..TransportLimits::default()
+        });
+        let policy = capacity_plan::CapacityPolicy {
+            ordinary_basis_points: 5_000,
+            finalizer_basis_points: 0,
+            seed_reservation_cap: 0,
+            replacement_trials: 1,
+        };
+        caller.joint_plan(policy).unwrap();
+        caller.joint_policy = Some(policy);
+        let (_donor, mut donor_pump, donor_address) = node(TransportLimits::default());
+        let donor = donor_address.connection_key();
+        let (mut target, mut target_pump, target_address) = node(TransportLimits::default());
+        let target_key = target_address.connection_key();
+        let caller_key = caller_address.connection_key();
+        caller.service(NetworkThreadPush {
+            initiate_connections: vec![donor_address],
+            ..Default::default()
+        });
+        let connected = wait_for_event(
+            &mut caller,
+            &mut caller_pump,
+            &mut donor_pump,
+            |event| matches!(event, Event::Connected { peer, .. } if *peer == donor),
+        );
+        caller.handle_event(connected, &mut SessionMessages::new(), Instant::now());
+        assert_eq!(
+            observe(&caller, donor, &target_address),
+            (Owner::Live, Dial::Absent)
+        );
+        let offer = || NetworkThreadPush {
+            initiate_connections: vec![target_address.clone()],
+            ..Default::default()
+        };
+        caller.service(offer());
+        caller.service(offer());
+        assert_eq!(
+            observe(&caller, donor, &target_address),
+            (Owner::Retiring, Dial::Absent)
+        );
+        let terminal = wait_for_event(
+            &mut caller,
+            &mut caller_pump,
+            &mut donor_pump,
+            |event| matches!(event, Event::Disconnected { peer, reason: DisconnectReason::Local } if *peer == donor),
+        );
+        caller.handle_event(terminal, &mut SessionMessages::new(), Instant::now());
+        assert_eq!(
+            observe(&caller, donor, &target_address),
+            (Owner::Released, Dial::Absent)
+        );
+        assert!(caller.endpoint.try_disconnect(donor));
+        caller.service(offer());
+        assert_eq!(
+            observe(&caller, donor, &target_address),
+            (Owner::Released, Dial::Queued)
+        );
+        caller_pump.run_for(Duration::from_millis(2));
+        if !dispatch_service {
+            // Native pump progress alone cannot dispatch a grant still in the caller queue.
+            for _ in 0..16 {
+                caller_pump.run_for(Duration::from_millis(2));
+                target_pump.run_for(Duration::from_millis(2));
+            }
+            assert_eq!(
+                observe(&caller, donor, &target_address),
+                (Owner::Released, Dial::Queued)
+            );
+            assert!(target.endpoint.try_recv().is_none());
+            assert!(!caller.is_connected(target_key));
+            assert!(!target.is_connected(caller_key));
+            continue;
+        }
+        caller.service(NetworkThreadPush::default());
+        assert_eq!(
+            observe(&caller, donor, &target_address),
+            (Owner::Released, Dial::Accepted)
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while !caller.is_connected(target_key) || !target.is_connected(caller_key) {
+            caller_pump.run_for(Duration::from_millis(2));
+            target_pump.run_for(Duration::from_millis(2));
+            while let Some(event) = caller.endpoint.try_recv() {
+                caller.handle_event(event, &mut SessionMessages::new(), Instant::now());
+            }
+            while let Some(event) = target.endpoint.try_recv() {
+                target.handle_event(event, &mut SessionMessages::new(), Instant::now());
+            }
+            assert!(
+                Instant::now() < until,
+                "target did not establish a native session"
+            );
+        }
+        let caller_session = caller.peers[&target_key].handshake_hash;
+        let target_session = target.peers[&caller_key].handshake_hash;
+        assert_eq!(caller_session, target_session);
+        assert_eq!(
+            caller.accepted_outbound[&target_key].epoch,
+            Some(caller_session)
+        );
+        assert_eq!(caller.peers[&target_key].address, target_address);
+        assert_eq!(target.peers[&caller_key].address.key, caller_address.key);
+        let caller_wanted = vec![(target_address, caller_session)];
+        let target_wanted = vec![(target.peers[&caller_key].address.clone(), target_session)];
+        caller.service(NetworkThreadPush {
+            wanted_connections: caller_wanted.clone(),
+            send_unreliable: vec![(target_key, request.clone())],
+            ..Default::default()
+        });
+        let mut replied = false;
+        let mut completed = false;
+        let until = Instant::now() + Duration::from_secs(5);
+        while !completed {
+            caller_pump.run_for(Duration::from_millis(2));
+            target_pump.run_for(Duration::from_millis(2));
+            let received = target.service(NetworkThreadPush {
+                wanted_connections: target_wanted.clone(),
+                ..Default::default()
+            });
+            for message in received.received_unreliable_messages {
+                assert!(!replied, "request was delivered twice");
+                assert_eq!(message, (caller_key, request.clone()));
+                target.service(NetworkThreadPush {
+                    wanted_connections: target_wanted.clone(),
+                    send_unreliable: vec![(caller_key, reply.clone())],
+                    ..Default::default()
+                });
+                replied = true;
+            }
+            let received = caller.service(NetworkThreadPush {
+                wanted_connections: caller_wanted.clone(),
+                ..Default::default()
+            });
+            for message in received.received_unreliable_messages {
+                assert!(replied);
+                assert!(!completed, "reply was delivered twice");
+                assert_eq!(message, (target_key, reply.clone()));
+                completed = true;
+            }
+            assert!(
+                Instant::now() < until,
+                "authenticated request/reply did not complete"
+            );
+        }
+        assert_eq!(caller.peers[&target_key].handshake_hash, caller_session);
+        assert_eq!(target.peers[&caller_key].handshake_hash, target_session);
     }
 }
