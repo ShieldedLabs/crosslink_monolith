@@ -4687,7 +4687,13 @@ limitation = """
 The moving-tip model checks the arithmetic implication of bounded arrivals and guaranteed
 strictly faster prefix verification; neither premise has been established for the node.
 Persisted trusted-import provenance and independently verified snapshots remain bookmarked.
-Public recovery data cannot reconstruct private signing history."""
+Public recovery data cannot reconstruct private signing history.
+A bounded signed 0x42 fixture sends two consecutive decisions through synthetic peers
+into the production NewNet receive loop. Trailing-byte and truncated messages leave the
+exact applied genesis tip unchanged. A separate peer's complete unsolicited message
+advances both heights, and an abort/reopen preserves the final tip. This covers syntactic
+message refusal and this next-height schedule. Other message paths, transport
+authentication and general recovery remain open."""
 prerequisites = ["P-088", "P-089", "P-091", "SYNC-S001"]
 review_with = ["P-067", "P-107", "FC-S011"]
 
@@ -4696,6 +4702,9 @@ review_with = ["P-067", "P-107", "FC-S011"]
 "Moving-tip capacity lemma" = "formal/consensus/moving_target/MovingTarget.tla"
 "Capacity check and negative controls" = "formal/consensus/moving_target/check_moving_target.py"
 "Decided-chain wire tests" = "zebra-crosslink/zebra-state/src/new_network/bft_sync.rs"
+"Decided-chain receive fixture" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Decided-chain receive path" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Networking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-networking.md"
 
 [[candidate.obligations]]
 id = "P-099"

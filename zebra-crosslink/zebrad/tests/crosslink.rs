@@ -6682,6 +6682,47 @@ fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> 
     decided
 }
 
+/// NewNet must parse the whole signed decision message before applying its first
+/// height. The synthetic peers exercise the production receive loop; the scene
+/// does not measure transport authentication or socket delivery.
+#[test]
+fn crosslink_malformed_decided_chain_message_keeps_the_applied_tip() {
+    set_test_name(function_name!());
+    use zebra_state::new_network::bft_sync;
+
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let genesis = scene.genesis().blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(1, genesis, 0);
+    let decisions = bft_rounds_decisions(&scene, 20, 2);
+    let packet = bft_sync::bft_decisions_packet(decisions.iter()
+        .map(|(height, block, pointer)| (BftHeight64(*height), block, pointer)));
+    let mut trailing = packet.clone();
+    trailing.push(0);
+    let truncated = packet[..packet.len() - 1].to_vec();
+
+    for (peer, malformed) in [(7, trailing), (8, truncated)] {
+        tf.push_instr_recv_stp_packet(&malformed, peer, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("Malformed BFT_DECISIONS", 0);
+        tf.push_instr_expect_pos_chain_tip(1, genesis, 0);
+        tf.push_instr_expect_bft_dropped(false, None, 0);
+    }
+
+    // A separate peer sends the complete packet without a preceding request.
+    // Both consecutive heights are admissible in order, starting at our next.
+    tf.push_instr_recv_stp_packet(&packet, 9, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let second = decisions[1].1.blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(3, second, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_pos_chain_tip(3, second, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// Loads `decision` as an import does: checked and stored by the node, while tenderlink runs.
 fn push_scene_decision(tf: &mut TF, (_, block, fat_ptr): &SceneDecision, flags: u32) {
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block: block.clone(), fat_ptr: fat_ptr.clone() });

@@ -91,6 +91,32 @@ enabled, disabled and failing to open.
 The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
 checks the abstract pool separately. The Rust tests check when a slot can be reused.
 
+### Decided-chain messages (P-090)
+
+The [wire tests](../zebra-crosslink/zebra-state/src/new_network/bft_sync.rs)
+check signed `0x42` fields against an independently assembled two-decision
+packet, including the compressed parent certificate. The payload serializers
+remain premises of that framing comparison.
+
+The [node fixture](../zebra-crosslink/zebrad/tests/crosslink.rs)
+`crosslink_malformed_decided_chain_message_keeps_the_applied_tip` sends a
+two-decision message with a trailing byte and a separate truncated message.
+Each must cause peer refusal while the exact genesis tip remains applied.
+A fresh peer then sends the complete unsolicited message, and the node must
+apply both consecutive heights and restore their final tip after an abort.
+The synthetic peers enter the production NewNet receive loop. The fixture
+covers syntactic message rejection and this next-height admission schedule.
+
+From `zebra-crosslink/`, run the node fixture with
+
+```sh
+cargo test -p zebrad --test crosslink crosslink_malformed_decided_chain_message_keeps_the_applied_tip -- --exact --nocapture
+```
+
+Set `CROSSLINK_TEST_TIMINGS` to a fresh JSONL path and
+`CROSSLINK_TEST_RUN_ID` to a run identity to retain the independent instruction
+outcomes, exact tip reads and completion record.
+
 ## Browse properties
 
 From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.

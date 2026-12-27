@@ -17,6 +17,38 @@ published collection and draws on the existing scoped runs. A gap
 may have unregistered evidence, a documented departure in the draft, an
 implementation difference, or a design decision still to make.
 
+## Follow-up completed on 27 December 2026
+
+The selected M1–M3 batch completed ten bounded checks against the embedded
+ZIPs and the implementation revisions recorded with each result. The original
+inventory below retains its source pins and historical status. P-121 now has
+an integrated scoped verification entry. The existing 43-suite publication
+remains evidence for its recorded revision.
+
+| Area | Completed check | Recorded scope and evidence |
+|---|---|---|
+| M1 | P-121 typed validation | Six verdicts around one snapshot arrival match the model, harness and probe. Recorder on, off and failed-open outcomes agree. [Checker and scope](consensus/tfc_validation/README.md). |
+| M1 | ENTER recovery | Both retained and applied signed-checkpoint outcomes preserve the installed intent, recovered vote and proof across emission modes. [Signing fixture](../tenderlink/src/engine/tests/signing.rs), P-026-C09. |
+| M1 | Staking pool gate | Transparent companions are refused at common transaction admission and cached block-context validation. This verifies an existing structural gate. [Transaction tests](../zebra-crosslink/zebra-consensus/src/transaction/tests.rs), FC-S019-C10. |
+| M1 | Durable finality observation | A delayed subscriber reads the latest of two advances and the same marker after an abort and restart. Recorder-mode and trace controls pass. [Storage contract](fork_choice/traces/storage_contract.py), FC-S004-C04. |
+| M2 | Decided-chain wire fields | Independently assembled 0x42 fields match compression and reconstruction, including repeated, new and changed-signature seats and malformed reuse controls. [Wire tests](../zebra-crosslink/zebra-state/src/new_network/bft_sync.rs). |
+| M2 | Decided-chain receive boundary | Synthetic peers deliver trailing and truncated packets through NewNet. Neither partially advances the tip. The complete consecutive pair is accepted and survives restart. [Node fixtures](../zebra-crosslink/zebrad/tests/crosslink.rs). |
+| M2 | Raw proposal boundary | Malformed bytes and an intrinsically invalid tail preserve the missing-request map. Canonical raw and typed inputs agree around snapshot arrival under supplied ledger and work premises. [Validator fixture](../zebra-crosslink/zebra-state/src/new_network/bft.rs), P-121-C05. |
+| M3 | Native capacity and useful service | Confirmed release leads through queued grant, native dispatch, authentication and one requested reply. [Transport witness](../tenderlink/src/transport/capacity_dispatch_tests.rs). |
+| M3 | Fixed-round repair | A replacement session reauthenticates, refreshes its status and resumes repair under the fixture schedule. [Runtime witness](../tenderlink/src/engine/runtime/catchup.rs), TL-L001. |
+| M3 | Discovery provenance | Mixed endpoint reoffers preserve attribution to the actual outbound admission and refuse stale or mismatched credit. [Discovery regressions](../zebra-crosslink/peer-networking/src/discovery.rs). |
+
+The corresponding registry entries identify the executable checks and source
+artifacts. Each recorded run retains its tested revision, build inputs and any
+working-tree changes. [Property registry](properties.toml)
+
+Broader objective TFC validity, certificate ingress, full PoW verification and
+arbitrary signing recovery remain open. Transport interoperability across
+implementations, general fair service and moving-target catch-up still need
+composed evidence. The staking result leaves other pool combinations and wallet
+construction open. ZIP reconciliation, human review, deployment choices and the
+release-wide verification refresh remain queued.
+
 ## Priorities
 
 | Consequence | Gap and next work | Dependency |
@@ -246,8 +278,8 @@ resource policies stay in the registry because they are supporting obligations.
 
 Each of the 115 top-level entries at the audit pin appears once under its main role. Requirements with
 several dependencies also appear in the inventory above. Supporting obligations
-are listed under their registry parent. The entries keep their current registered
-or candidate status. The assessment adds P-121 as a candidate for the
+are listed under their registry parent. The entries retain their registered
+or candidate status at the original audit pin. The assessment adds P-121 as a candidate for the
 selected follow-up.
 
 | Main area | Role | Registry IDs |
