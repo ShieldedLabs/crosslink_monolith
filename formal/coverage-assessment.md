@@ -34,9 +34,9 @@ remains evidence for its recorded revision.
 | M2 | Decided-chain wire fields | Independently assembled 0x42 fields match compression and reconstruction, including repeated, new and changed-signature seats and malformed reuse controls. [Wire tests](../zebra-crosslink/zebra-state/src/new_network/bft_sync.rs). |
 | M2 | Decided-chain receive boundary | Synthetic peers deliver trailing and truncated packets through NewNet. Neither partially advances the tip. The complete consecutive pair is accepted and survives restart. [Node fixtures](../zebra-crosslink/zebrad/tests/crosslink.rs). |
 | M2 | Raw proposal boundary | Malformed bytes and an intrinsically invalid tail preserve the missing-request map. Canonical raw and typed inputs agree around snapshot arrival under supplied ledger and work premises. [Validator fixture](../zebra-crosslink/zebra-state/src/new_network/bft.rs), P-121-C05. |
-| M3 | Native capacity and useful service | Confirmed release leads through queued grant, native dispatch, authentication and one requested reply. [Transport witness](../tenderlink/src/transport/capacity_dispatch_tests.rs). |
+| M3 | Native capacity and request/reply | Confirmed release leads through queued grant, native dispatch, authentication and one exact transport test-data request/reply. [Transport witness](../tenderlink/src/transport/capacity_dispatch_tests.rs). |
 | M3 | Fixed-round repair | A replacement session reauthenticates, refreshes its status and resumes repair under the fixture schedule. [Runtime witness](../tenderlink/src/engine/runtime/catchup.rs), TL-L001. |
-| M3 | Discovery provenance | Mixed endpoint reoffers preserve attribution to the actual outbound admission and refuse stale or mismatched credit. [Discovery regressions](../zebra-crosslink/peer-networking/src/discovery.rs). |
+| M3 | Discovery provenance | Mixed endpoint reoffers preserve selected credit for the offered endpoint and supplied admission time, rejecting stale or mismatched credit. Authentication and admission receipts are caller inputs in this fixture. [Discovery regressions](../zebra-crosslink/peer-networking/src/discovery.rs). |
 
 The corresponding registry entries identify the executable checks and source
 artifacts. Each recorded run retains its tested revision, build inputs and any
@@ -49,7 +49,7 @@ composed evidence. The staking result leaves other pool combinations and wallet
 construction open. ZIP reconciliation, human review, deployment choices and the
 release-wide verification refresh remain queued.
 
-## Priorities
+## Priorities at the original audit pin
 
 | Consequence | Gap and next work | Dependency |
 |---|---|---|
@@ -62,7 +62,8 @@ release-wide verification refresh remain queued.
 
 ### Selected follow-up — objective TFC validity during snapshot recovery
 
-Extend the existing `crosslink_missing_bft_snapshot_is_fetched_by_hash` scene at
+The original selected follow-up was to extend the existing
+`crosslink_missing_bft_snapshot_is_fetched_by_hash` scene at
 the typed proposal boundary. Reuse one otherwise valid linked tail and one
 withheld snapshot. Use the existing intrinsic header refusal test as the
 control. Specify three expected outcomes independently of the implementation.
