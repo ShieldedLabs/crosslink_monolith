@@ -65,11 +65,11 @@ impl Config {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-/// Last authenticated success and durable policy state for one identity.
+/// Last authenticated session and durable policy state for one identity.
 pub struct Record {
     /// Authenticated peer identity.
     pub identity: Identity,
-    /// Unix seconds of the latest authenticated success.
+    /// Unix seconds when an authenticated session with the peer was last seen up.
     pub last_success: u64,
     /// Endpoint observed during the last successful authentication.
     pub endpoint: SocketAddr,
@@ -170,6 +170,15 @@ impl Records {
             record.public_address_group = public_address_group;
         }
         Self::observe_source(record, source, self.config.max_sources);
+    }
+    /// Call while a session stays up after [`Self::authenticated_success`]. Returns whether the
+    /// identity has a record.
+    pub fn session_still_up(&mut self, identity: &Identity, now: u64) -> bool {
+        let Some(record) = self.records.get_mut(identity) else {
+            return false;
+        };
+        record.last_success = record.last_success.max(now);
+        true
     }
     fn observe_source(record: &mut Record, source: Source, limit: usize) {
         record.recent_sources.retain(|s| *s != source);
@@ -432,6 +441,11 @@ mod tests {
         let r = s.get(&id(1)).unwrap();
         assert_eq!(r.original_source, id(2));
         assert_eq!(r.recent_sources, vec![id(5), id(6)]);
+        assert!(s.session_still_up(&id(1), 2));
+        let r = s.get(&id(1)).unwrap();
+        assert_eq!((r.last_success, r.original_source), (2, id(2)));
+        assert_eq!(r.recent_sources, vec![id(5), id(6)]);
+        assert!(!s.session_still_up(&id(9), 2), "a seed has no record");
         assert_eq!(s.snapshot(1).records.len(), 1);
         assert_eq!(s.snapshot(1).seeds, vec![id(9)]);
     }

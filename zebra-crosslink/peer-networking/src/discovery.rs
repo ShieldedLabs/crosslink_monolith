@@ -370,6 +370,16 @@ impl PeerManager {
         }
     }
 
+    /// Caller asserts that a session it reported with [`Self::authenticated_session_success`] is
+    /// still live.
+    pub fn authenticated_session_still_up(&mut self, address: &STPAddress, now: u64) {
+        if let (Some(state), Some(id)) = (&mut self.durable, identity(address)) {
+            if !state.records.session_still_up(&id, now) {
+                self.authenticated_session_success(address, None, now);
+            }
+        }
+    }
+
     /// Caller must verify objective misconduct attributable to this authenticated key.
     pub fn verified_authenticated_misconduct(&mut self, address: &STPAddress, now: u64) -> bool {
         match (&mut self.durable, identity(address)) {

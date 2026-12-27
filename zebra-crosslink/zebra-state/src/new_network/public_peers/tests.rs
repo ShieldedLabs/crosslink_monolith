@@ -221,7 +221,7 @@ fn outbound_flag_without_fresh_accepted_dial_cannot_supply_independent_selection
 }
 
 #[test]
-fn same_handshake_does_not_refresh_success_and_replacement_retires_choice() {
+fn same_handshake_is_one_success_between_checkpoints_and_replacement_retires_choice() {
     let (mut c, mut m, transport, start) = fixture();
     let a = address(2);
     c.offers.insert(a.clone(), start);
@@ -743,4 +743,47 @@ fn timeout_diagnostic_never_crosses_the_observed_handshake() {
     peer.requested_timeouts = 1;
     assert_eq!(current_requested_timeouts(&peer, [1; 64]), 0);
     assert_eq!(current_requested_timeouts(&peer, [2; 64]), 1);
+}
+
+/// Whether discovery dials a peer again after a session of `hours`, in a node outside recovery.
+fn dials_again_after_a_session_of(hours: u64) -> bool {
+    use rand::SeedableRng;
+    let (mut c, mut m, transport, start) = fixture();
+    let peer = address(2);
+    let mut observe = |m: &mut PeerManager, seconds: u64, sessions| {
+        c.observe_snapshot(
+            m,
+            &transport,
+            &HashMap::new(),
+            false,
+            sessions,
+            start + Duration::from_secs(seconds),
+            1000 + seconds,
+        );
+    };
+    for hour in 0..=hours {
+        observe(&mut m, hour * 3600, vec![snapshot(peer.clone(), 2, start, true)]);
+    }
+    let dropped = hours * 3600 + 60;
+    observe(&mut m, dropped, vec![]);
+    m.update_record_time(1000 + dropped, false);
+    let mut dials = Vec::new();
+    m.select_peers(
+        start + Duration::from_secs(dropped),
+        &[],
+        &mut rand::rngs::StdRng::seed_from_u64(342),
+        &mut dials,
+        &mut Vec::new(),
+    );
+    dials == [peer]
+}
+
+#[test]
+fn peer_is_dialled_again_after_a_session_longer_than_the_preferred_age() {
+    assert!(dials_again_after_a_session_of(48));
+}
+
+#[test]
+fn peer_is_dialled_again_after_a_session_longer_than_the_preferred_age_control() {
+    assert!(dials_again_after_a_session_of(1));
 }

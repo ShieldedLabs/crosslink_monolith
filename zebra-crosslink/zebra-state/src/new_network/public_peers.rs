@@ -302,6 +302,11 @@ impl Controller {
             self.last_progress = false;
         }
         if now.duration_since(self.checkpoint) >= Duration::from_secs(30) {
+            // Discovery passes over a peer it last had a session with too long ago, so a record has
+            // to say when the session was last up, not when it began.
+            for address in self.previous.values() {
+                manager.authenticated_session_still_up(address, wall);
+            }
             if let Some(writer) = &self.writer {
                 if let Err(error) = writer.schedule(manager, wall) {
                     tracing::warn!(%error,"Peer checkpoint delayed");

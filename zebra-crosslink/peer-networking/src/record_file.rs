@@ -34,11 +34,9 @@ pub fn save(path: &Path, records: &Records, now: u64) -> io::Result<()> {
     let snapshot = records.snapshot(now);
     let mut file = tempfile::NamedTempFile::new_in(parent(path))?;
     writeln!(file, "peer-records-v1 {}", snapshot.records.len())?;
-    for record in snapshot.records {
+    for mut record in snapshot.records {
         check_endpoint(&record)?;
-        if record.last_success > now {
-            return Err(invalid("future success"));
-        }
+        record.last_success = record.last_success.min(now);
         serde_json::to_writer(&mut file, &record)?;
         file.write_all(b"\n")?;
     }
@@ -51,6 +49,9 @@ pub fn save(path: &Path, records: &Records, now: u64) -> io::Result<()> {
 
 /// Reject truncated, oversized or malformed files as a unit. Counts are
 /// checked before allocation. The file is local trusted state, not wire input.
+/// A success after `now` counts as one at `now`: a connected peer's is seconds old when the node
+/// stops, so a clock a little behind at the next start must not cost the node every record. Nor must
+/// a penalty at its cap, which then ends later than a penalty given at `now` can.
 pub fn load(path: &Path, config: Config, seeds: &[Identity], now: u64) -> io::Result<Records> {
     config.validate().map_err(invalid)?;
     let mut file = BufReader::new(File::open(path)?);
@@ -75,8 +76,10 @@ pub fn load(path: &Path, config: Config, seeds: &[Identity], now: u64) -> io::Re
         if !line.ends_with('\n') {
             return Err(invalid("incomplete or oversized record"));
         }
-        let record: Record = serde_json::from_str(&line)?;
+        let mut record: Record = serde_json::from_str(&line)?;
         check_endpoint(&record)?;
+        record.last_success = record.last_success.min(now);
+        record.penalty_until = record.penalty_until.min(now.saturating_add(config.penalty_cap));
         if record.recent_sources.len() > config.max_sources {
             return Err(invalid("too many discovery sources"));
         }
@@ -127,6 +130,57 @@ mod tests {
         assert!(restored.snapshot(11).records.iter().all(|r| r.good_since.is_none()));
         assert!(load(&path, config.clone(), &[], 10 + config.retention)
             .unwrap().snapshot(10 + config.retention).records.is_empty());
+    }
+
+    /// The last success of a peer seen at second 100, after a save at second `saved` and a load at
+    /// second `loaded`.
+    fn last_success_after_a_restart(saved: u64, loaded: u64) -> u64 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        let mut peers = Records::new(Config::default()).unwrap();
+        let group = tenderlink::transport::address_group("::ffff:45.1.1.1".parse().unwrap()).map(|g| g as u64);
+        peers.authenticated_success([1; 32], [7; 32], "45.1.1.1:1729".parse().unwrap(), group, 100);
+        save(&path, &peers, saved).unwrap();
+        load(&path, Config::default(), &[], loaded).unwrap().get(&[1; 32]).unwrap().last_success
+    }
+
+    #[test]
+    fn a_clock_that_is_behind_keeps_the_records() {
+        assert_eq!(last_success_after_a_restart(100, 95), 95);
+        assert_eq!(last_success_after_a_restart(95, 100), 95);
+    }
+
+    #[test]
+    fn a_clock_that_is_behind_keeps_the_records_control() {
+        assert_eq!(last_success_after_a_restart(100, 105), 100);
+    }
+
+    /// When the penalty of a peer that misbehaved `times` times at second 100 ends, after a restart
+    /// at second `loaded`.
+    fn penalty_after_a_restart(times: u32, loaded: u64) -> u64 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers");
+        let mut peers = Records::new(Config::default()).unwrap();
+        let group = tenderlink::transport::address_group("::ffff:45.1.1.1".parse().unwrap()).map(|g| g as u64);
+        peers.authenticated_success([1; 32], [7; 32], "45.1.1.1:1729".parse().unwrap(), group, 50);
+        for _ in 0..times {
+            assert!(peers.verified_authenticated_misconduct(&[1; 32], 100));
+        }
+        save(&path, &peers, 100).unwrap();
+        load(&path, Config::default(), &[], loaded).unwrap().get(&[1; 32]).unwrap().penalty_until
+    }
+
+    #[test]
+    fn a_clock_that_is_behind_keeps_a_capped_penalty() {
+        let cap = Config::default().penalty_cap;
+        assert_eq!(penalty_after_a_restart(20, 95), 95 + cap);
+    }
+
+    #[test]
+    fn a_clock_that_is_behind_keeps_a_capped_penalty_control() {
+        let cap = Config::default().penalty_cap;
+        assert_eq!(penalty_after_a_restart(20, 105), 100 + cap);
+        assert_eq!(penalty_after_a_restart(1, 95), penalty_after_a_restart(1, 105));
     }
 
     #[test]
