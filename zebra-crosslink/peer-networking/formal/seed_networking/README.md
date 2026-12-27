@@ -200,6 +200,7 @@ last view of live STP sessions. Both consumers share one [transport hub][transpo
 2. After backoff and allow-list checks, the transport admits a dial if there is capacity
    and no session or attempt already holds the key. It queues a connect command. A full
    control ring delays handoff. The default 60-second local expiry starts at admission.
+   Joint accounting and seed recovery hold the place for at least 45 seconds from handoff.
 3. STP 7.0.0 consumes commands independently. Duplicate commands for an active attempt can
    have no effect. For a silent seed, STP repeats the saved Noise client hello during a
    roughly 30-second attempt. A failed attempt releases the local reservation when the

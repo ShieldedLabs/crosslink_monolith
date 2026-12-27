@@ -929,8 +929,8 @@ fn recovery_timeout_and_churn_do_not_authorize_a_second_recall() {
     h.initiate(peers[3].clone(), start);
     h.flush_controls();
     // A finalizer may enter through its separate dial share. Once it
-    // connects the live table is full again. Local expiry cannot free the
-    // already accepted native seed attempt.
+    // connects the live table is full again. The seed attempt keeps its place:
+    // a started dial has STARTED_DIAL_TIMEOUT from the service that first saw it.
     h.finalizer_addresses.insert(keys[2], PeerTier::NextRoster);
     h.initiate(peers[2].clone(), start);
     assert!(connect(&mut h, &peers[2], [1; 64], start));

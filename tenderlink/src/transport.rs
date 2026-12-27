@@ -170,7 +170,8 @@ pub struct TransportLimits {
     /// the shared ring is always admissible (see `flush_outboxes`).
     pub peer_high_water_bytes: u64,
     pub max_pending_connects: usize,
-    /// A connection attempt with no outcome after this long is forgotten locally.
+    /// A connection attempt with no outcome after this long is forgotten locally. See also
+    /// [`STARTED_DIAL_TIMEOUT`].
     pub connect_timeout: Duration,
     /// A connection the caller stops listing as wanted is closed once it is this old.
     pub unwanted_grace: Duration,
@@ -232,6 +233,15 @@ impl Default for TransportLimits {
 }
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+/// A dial that has left our queue holds its place at least this long, or the place could be lent
+/// again while STP still dials. STP gives a dial 30 s; the rest is for STP to pick the dial up and
+/// for its report to reach us.
+const STARTED_DIAL_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// For this long after we give up a dial, a report that a dial to that peer timed out is about the
+/// dial we gave up: STP gives a later one 30 s of its own.
+const LATE_TIMEOUT_WINDOW: Duration = Duration::from_secs(30);
 
 /// A peer keeps its slot at least this long: time for a finalizer to prove its key with a hello, so
 /// newcomers cannot push it out first.
@@ -510,6 +520,10 @@ pub struct NetworkThreadHandle {
     limits: TransportLimits,
     peers: HashMap<ConnectionKey, PeerState>,
     connecting: HashMap<ConnectionKey, Instant>,
+    /// For each dial in `connecting` that has left our queue, the time there and the time it left.
+    started_dials: HashMap<ConnectionKey, (Instant, Instant)>,
+    /// When we gave up a dial that STP had not reported on.
+    given_up_dials: HashMap<ConnectionKey, Instant>,
     accepted_outbound: HashMap<ConnectionKey, OutboundAdmission>,
     /// Peers the operator configured: outside the group shares, and never evicted.
     configured: seed_rotation::ConfiguredPeers,
@@ -1267,6 +1281,8 @@ impl NetworkThreadHandle {
             limits,
             peers: HashMap::new(),
             connecting: HashMap::new(),
+            started_dials: HashMap::new(),
+            given_up_dials: HashMap::new(),
             accepted_outbound: HashMap::new(),
             configured: Default::default(),
             recovery: Default::default(),
@@ -1422,6 +1438,9 @@ impl NetworkThreadHandle {
             .filter(|(key, started)| queued.contains(key) && now.saturating_duration_since(**started) >= self.limits.connect_timeout)
             .map(|(key, _)| *key).collect();
         for key in expired_unsent { self.shared_leases.terminal(key); }
+        if lease_mode {
+            self.give_up_lost_dials(now);
+        }
         self.connecting.retain(|key, started| now.duration_since(*started) < self.limits.connect_timeout
             || (lease_mode && !queued.contains(key)));
         // Invariant: every queued connect is a live attempt and keys are unique, so the queue
@@ -1442,6 +1461,7 @@ impl NetworkThreadHandle {
             self.initiate(address, now);
         }
         self.flush_controls();
+        self.note_started_dials(now);
         let sends = [
             (Channel::BftLive, push.send_bft_live),
             (Channel::Control, push.send_unreliable),
@@ -1470,6 +1490,65 @@ impl NetworkThreadHandle {
         (current_connections, received)
     }
 
+    /// STP reports nothing about a dial it ignores, such as one to an endpoint that has an
+    /// unfinished incoming handshake.
+    fn give_up_lost_dials(&mut self, now: Instant) {
+        self.given_up_dials
+            .retain(|_, at| now.saturating_duration_since(*at) < LATE_TIMEOUT_WINDOW);
+        let lost: Vec<_> = self
+            .started_dials
+            .iter()
+            .filter(|(key, (requested, started))| {
+                self.connecting.get(key) == Some(requested)
+                    && now.saturating_duration_since(*requested) >= self.limits.connect_timeout
+                    && now.saturating_duration_since(*started) >= STARTED_DIAL_TIMEOUT
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in lost {
+            self.shared_leases.terminal(key);
+            self.connecting.remove(&key);
+            if self.accepted_outbound.get(&key).is_some_and(|record| record.epoch.is_none()) {
+                self.accepted_outbound.remove(&key);
+            }
+            self.given_up_dials.insert(key, now);
+            self.stats.connects_failed += 1;
+        }
+    }
+
+    fn note_started_dials(&mut self, now: Instant) {
+        let queued: HashSet<_> = self.pending_connects.iter().map(STPAddress::connection_key).collect();
+        self.started_dials = self
+            .connecting
+            .iter()
+            .filter(|(key, _)| !queued.contains(key))
+            .map(|(key, requested)| {
+                let started = self
+                    .started_dials
+                    .get(key)
+                    .filter(|(dial, _)| dial == requested)
+                    .map_or(now, |(_, started)| *started);
+                (*key, (*requested, started))
+            })
+            .collect();
+    }
+
+    /// Whether the event is STP's late report on a dial that we gave up and counted as failed. It
+    /// says nothing about a later dial to the same peer.
+    fn is_late_timeout(&mut self, event: &Event, now: Instant) -> bool {
+        use shielded_transport_pigeon::pump::ConnectFailure;
+
+        let Event::ConnectFailed { address, reason: ConnectFailure::TimedOut } = event else {
+            return false;
+        };
+        let peer = address.connection_key();
+        !self.peers.get(&peer).is_some_and(|p| p.reconnecting)
+            && self
+                .given_up_dials
+                .remove(&peer)
+                .is_some_and(|at| now.saturating_duration_since(at) < LATE_TIMEOUT_WINDOW)
+    }
+
     fn drain_events(&mut self, received: &mut SessionMessages, now: Instant) {
         // Bounded: about one ring's worth plus what lands while we drain. The pump keeps
         // running on its own thread regardless of how often this is called.
@@ -1490,6 +1569,9 @@ impl NetworkThreadHandle {
     ) {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
+        if self.is_late_timeout(&event, now) {
+            return;
+        }
         if self.confirmed_capacity() {
             match &event {
                 Event::Disconnected { peer, reason: DisconnectReason::Local } if !self.shared_leases.is_retiring(peer) => return,

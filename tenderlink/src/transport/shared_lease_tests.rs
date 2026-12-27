@@ -2,7 +2,7 @@
 //! Pumps are retained but never run: no public test address is contacted.
 //! Grants are local admission opportunities, not socket sends or useful work.
 use super::*;
-use shielded_transport_pigeon::pump::DisconnectReason;
+use shielded_transport_pigeon::pump::{ConnectFailure, DisconnectReason};
 use shielded_transport_pigeon::stp::{
     CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, new_keypair_from_connect_magic1,
 };
@@ -339,6 +339,83 @@ fn joint_without_leases_retains_started_but_expires_unsent_attempts() {
         );
         assert!(!h.connecting.contains_key(&started.connection_key()));
     }
+}
+fn dial(h: &mut NetworkThreadHandle, now: Instant) {
+    let push = NetworkThreadPush {
+        initiate_connections: vec![address(80)],
+        ..Default::default()
+    };
+    h.service_sessions(push, &HashMap::new(), now);
+    assert!(h.pending_connects.is_empty(), "handed to STP");
+    assert!(h.connecting.contains_key(&address(80).connection_key()));
+}
+fn report_timeout(h: &mut NetworkThreadHandle, now: Instant) {
+    let event = Event::ConnectFailed {
+        address: address(80),
+        reason: ConnectFailure::TimedOut,
+    };
+    h.handle_event(event, &mut SessionMessages::new(), now);
+}
+fn holds_a_lease(h: &NetworkThreadHandle) -> bool {
+    let key = address(80).connection_key();
+    let leases = &h.shared_leases;
+    let holds = leases.attempts.contains_key(&key);
+    assert_eq!(h.connecting.contains_key(&key), holds);
+    if !holds {
+        assert!(!leases.owners.contains_key(&key) && !leases.horizons.contains_key(&key));
+        assert!(!leases.anchors.contains_key(&key));
+    }
+    holds
+}
+fn failed_dial_releases_its_lease(reported: bool) {
+    let (mut h, _pump, _, now) = fixture(0, true);
+    h.peers.clear();
+    dial(&mut h, now);
+    assert!(holds_a_lease(&h));
+    if reported {
+        report_timeout(&mut h, now + Duration::from_secs(30));
+    } else {
+        let deadline = now + h.limits.connect_timeout;
+        h.service_sessions(NetworkThreadPush::default(), &HashMap::new(), deadline);
+    }
+    assert!(!holds_a_lease(&h));
+    assert_eq!(h.stats.connects_failed, 1);
+}
+#[test]
+fn a_lost_dial_releases_its_lease() {
+    failed_dial_releases_its_lease(false);
+}
+#[test]
+fn a_lost_dial_releases_its_lease_control() {
+    failed_dial_releases_its_lease(true);
+}
+/// Dial a peer again after a first dial that STP `reported` in time or that we gave up, and have STP
+/// report a timeout `after` that. Returns whether the second dial keeps its lease, and how many dials
+/// count as failed.
+fn second_dial_after_a_timeout(reported: bool, after: Duration) -> (bool, u64) {
+    let (mut h, _pump, _, now) = fixture(0, true);
+    h.peers.clear();
+    dial(&mut h, now);
+    if reported {
+        report_timeout(&mut h, now + Duration::from_secs(30));
+    }
+    let again = now + h.limits.connect_timeout;
+    dial(&mut h, again);
+    assert_eq!(h.stats.connects_failed, 1);
+    report_timeout(&mut h, again + after);
+    (holds_a_lease(&h), h.stats.connects_failed)
+}
+#[test]
+fn a_late_report_on_a_lost_dial_leaves_the_next_one_alone() {
+    let own_timeout = Duration::from_secs(30);
+    for late in [Duration::ZERO, own_timeout - Duration::from_nanos(1)] {
+        assert_eq!(second_dial_after_a_timeout(false, late), (true, 1));
+    }
+    assert_eq!(second_dial_after_a_timeout(false, own_timeout), (false, 2));
+}
+#[test]
+fn a_late_report_on_a_lost_dial_leaves_the_next_one_alone_control() {
+    assert_eq!(second_dial_after_a_timeout(true, Duration::from_secs(30)), (false, 2));
 }
 #[test]
 fn joint_without_leases_recall_waits_for_actual_terminal() {

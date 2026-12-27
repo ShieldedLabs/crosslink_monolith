@@ -383,3 +383,132 @@ fn capacity_release_reaches_authenticated_request_and_reply() {
         assert_eq!(target.peers[&caller_key].handshake_hash, target_session);
     }
 }
+
+/// Dial a peer over loopback, after its unanswered first handshake packet if `hello`. STP then holds
+/// the endpoint for the incoming handshake and ignores the dial. The transport's clock moves past
+/// its deadline by hand, and STP's 15 s for the unfinished handshake pass in real time, with 5 s to
+/// spare.
+fn dial_after_an_incoming_hello(hello: bool) {
+    let (mut caller, mut caller_pump, caller_address) = node(TransportLimits::default());
+    caller.joint_policy = Some(capacity_plan::CapacityPolicy::default());
+    let key = new_keypair_from_connect_magic1(MAGIC).unwrap();
+    let port = tests::free_port();
+    let peer_address = STPAddress::from(Ipv6Addr::LOCALHOST, port, &key);
+    let peer = peer_address.connection_key();
+    let start_peer = || {
+        NetworkThreadHandle::new_unstarted_on(
+            vec![key.clone()],
+            port,
+            None,
+            (1_000_000, 512 * 1024, 8 << 20),
+            TransportLimits::default(),
+            Some(Ipv6Addr::LOCALHOST.into()),
+        )
+    };
+    if hello {
+        let (mut half, mut half_pump) = start_peer();
+        half.service(NetworkThreadPush {
+            initiate_connections: vec![caller_address],
+            ..Default::default()
+        });
+        half_pump.run_for(Duration::from_millis(5));
+        caller_pump.run_for(Duration::from_millis(5));
+    }
+    let (_peer, mut peer_pump) = start_peer();
+    let mut dial = |caller: &mut NetworkThreadHandle, now: Instant| {
+        caller.service_sessions(
+            NetworkThreadPush {
+                initiate_connections: vec![peer_address.clone()],
+                ..Default::default()
+            },
+            &HashMap::new(),
+            now,
+        );
+    };
+    let mut connects_within = |caller: &mut NetworkThreadHandle, time: Duration, now: Instant| {
+        let until = Instant::now() + time;
+        while !caller.is_connected(peer) && Instant::now() < until {
+            caller_pump.run_for(Duration::from_millis(2));
+            peer_pump.run_for(Duration::from_millis(2));
+            caller.drain_events(&mut SessionMessages::new(), now);
+        }
+        caller.is_connected(peer)
+    };
+
+    let start = Instant::now();
+    let mut requested = start;
+    dial(&mut caller, start);
+    assert!(caller.pending_connects.is_empty(), "STP accepted the command");
+    if hello {
+        assert!(!connects_within(&mut caller, Duration::from_secs(20), start));
+        assert_eq!(caller.stats.connects_failed, 0, "STP reports nothing");
+        requested = start + caller.limits.connect_timeout;
+        dial(&mut caller, requested - Duration::from_nanos(1));
+        assert_eq!(caller.connecting.get(&peer), Some(&start));
+        dial(&mut caller, requested);
+        assert_eq!(caller.connecting.get(&peer), Some(&requested), "dialled again");
+        assert_eq!(caller.stats.connects_failed, 1);
+    }
+    assert!(connects_within(&mut caller, Duration::from_secs(5), requested));
+    let session = caller.peers[&peer].handshake_hash;
+    assert_eq!(caller.outbound_admitted_at(&peer_address, session), Some(requested));
+}
+
+#[test]
+fn a_dial_stp_ignores_for_an_unfinished_incoming_handshake_is_given_up() {
+    dial_after_an_incoming_hello(true);
+}
+
+#[test]
+fn a_dial_stp_ignores_for_an_unfinished_incoming_handshake_is_given_up_control() {
+    dial_after_an_incoming_hello(false);
+}
+
+/// STP's 30 s for a dial begin after it leaves our queue. The place is held through them however
+/// long the dial waited there.
+#[test]
+fn a_started_dial_holds_its_place_until_its_own_deadline() {
+    for (waited, given_up) in [(0, 60), (15, 60), (59, 59 + 45)] {
+        let (mut caller, mut pump, _) = node(TransportLimits {
+            rings: RingConfig {
+                control: 1,
+                ..TransportLimits::default().rings
+            },
+            ..TransportLimits::default()
+        });
+        caller.joint_policy = Some(capacity_plan::CapacityPolicy::default());
+        let key = new_keypair_from_connect_magic1(MAGIC).unwrap();
+        let address = STPAddress::from(Ipv6Addr::LOCALHOST, tests::free_port(), &key);
+        let peer = address.connection_key();
+        let service = |caller: &mut NetworkThreadHandle, dials: &[&STPAddress], now: Instant| {
+            caller.service_sessions(
+                NetworkThreadPush {
+                    initiate_connections: dials.iter().copied().cloned().collect(),
+                    ..Default::default()
+                },
+                &HashMap::new(),
+                now,
+            );
+        };
+
+        let start = Instant::now();
+        if waited > 0 {
+            assert!(caller.endpoint.try_disconnect(peer), "fills the control ring");
+        }
+        service(&mut caller, &[&address], start);
+        assert_eq!(caller.pending_connects.len(), usize::from(waited > 0));
+        if waited > 0 {
+            pump.run_for(Duration::from_millis(2));
+            service(&mut caller, &[], start + Duration::from_secs(waited));
+            assert!(caller.pending_connects.is_empty());
+        }
+
+        let deadline = start + Duration::from_secs(given_up);
+        service(&mut caller, &[], deadline - Duration::from_nanos(1));
+        assert_eq!(caller.connecting.get(&peer), Some(&start));
+        service(&mut caller, &[], deadline);
+        assert!(caller.connecting.is_empty() && caller.started_dials.is_empty());
+        assert!(!caller.accepted_outbound.contains_key(&peer));
+        assert_eq!(caller.stats.connects_failed, 1);
+    }
+}

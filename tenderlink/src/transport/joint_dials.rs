@@ -1,6 +1,7 @@
 //! Experimental public outbound accounting at the local queue boundary.
-//! All pending commands consume outbound room. Started native work and
-//! accepted closes retain ownership until actual terminal events.
+//! All pending commands consume outbound room. Started native work retains
+//! ownership until a terminal event or the deadline of a lost dial, and
+//! accepted closes until actual terminal events.
 use super::{
     ConnectionKey, EVICTION_GRACE, Instant, NetworkThreadHandle, PeerTier, address_group,
     capacity_plan::{CapacityError, CapacityPlan, CapacityPolicy},
