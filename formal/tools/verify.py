@@ -1088,31 +1088,40 @@ def run_storage_checks(directory, run, out, rows, tier):
     run("Medium", "Compare L2 finality reads across recorder modes",
         PYTHON + [traces / "storage_contract.py", "--compare-modes", *witnesses])
     run_storage_watch_checks(traces, run, out, rows, binary)
+    run_storage_watch_checks(traces, run, out, rows, binary, delayed=True)
 
 
-def run_storage_watch_checks(traces, run, out, rows, binary):
-    scene = binary + ["crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch",
-                      "--", "--exact", "--nocapture"]
-    path = out / "fin-watch.trace"
+def run_storage_watch_checks(traces, run, out, rows, binary, delayed=False):
+    case = ("crosslink_delayed_fin_watch_reports_latest_marker_across_restart" if delayed else
+            "crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch")
+    scene = binary + [case, "--", "--exact", "--nocapture"]
+    label = "delayed FIN watch" if delayed else "live FIN watch"
+    stem = "fin-delayed-watch" if delayed else "fin-watch"
+    flag = "--delayed-watch" if delayed else "--watch"
+    path = out / (stem + ".trace")
     witnesses = []
     for mode, recorder in (("on", {"FIN_TRACE": str(path)}), ("off", {}),
                            ("open-failure", {"FIN_TRACE": str(out)})):
-        timing = out / f"fin-watch-{mode}.jsonl"
-        if not run("Medium", f"Observe the live FIN watch with recorder {mode}", scene,
+        timing = out / f"{stem}-{mode}.jsonl"
+        if not run("Medium", f"Observe the {label} with recorder {mode}", scene,
                    extra={"CROSSLINK_TEST_TIMINGS": str(timing),
-                          "CROSSLINK_TEST_RUN_ID": f"l2-watch-trace-{mode}", **recorder},
+                          "CROSSLINK_TEST_RUN_ID": f"l2-{'delayed-' if delayed else ''}watch-trace-{mode}", **recorder},
                    require="FIN_WATCH"):
             return
         log = out / rows[-1]["log"]
         witnesses.extend((log, timing))
         if mode == "on":
-            run("Medium", "Match live FIN notifications and cache reads to the trace",
-                PYTHON + [traces / "storage_contract.py", "--watch", path, log, timing])
-            run("Medium", "Replay two durable live FIN advances",
+            contract_label = ("Match delayed FIN consumption and restored cache to the trace" if delayed else
+                              "Match live FIN notifications and cache reads to the trace")
+            replay_label = ("Replay delayed FIN advances across restart" if delayed else
+                            "Replay two durable live FIN advances")
+            run("Medium", contract_label,
+                PYTHON + [traces / "storage_contract.py", flag, path, log, timing])
+            run("Medium", replay_label,
                 PYTHON + [traces / "replay.py", path, "--rule", "L2"],
                 require="Model checking completed. No error has been found.")
-    run("Medium", "Compare live FIN watch effects across recorder modes",
-        PYTHON + [traces / "storage_contract.py", "--watch", "--compare-modes", *witnesses])
+    run("Medium", f"Compare {label} effects across recorder modes",
+        PYTHON + [traces / "storage_contract.py", flag, "--compare-modes", *witnesses])
 
 
 def run_activation_checks(directory, run, out, rows, tier):

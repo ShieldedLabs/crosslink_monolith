@@ -525,3 +525,131 @@ fn guided_eligible_proposal_and_decision_requests_retry_refused_sink_with_comple
         assert_eq!(responder.outstanding(), 0);
     }
 }
+
+/// A pending repair survives one transport-session replacement when current authentication
+/// and delivery resume. STP and host callbacks are supplied by the deterministic fixture.
+#[test]
+fn guided_fixed_round_repair_resumes_after_session_replacement() {
+    for authenticate_replacement in [false, true] {
+        let mut behind = Endpoint::new(0);
+        let mut ahead = Endpoint::new(1);
+        ahead.inject(GOAL, VoteKind::Enter);
+        let mut old_hello = None;
+        let mut old_token = None;
+        let mut old_reply = None;
+        let mut replace_at = 0;
+        for now in (0..=200).step_by(TICK as usize) {
+            for bytes in behind.tick(now) {
+                if bytes[0] == wire::STATUS_TAG {
+                    if let Some(token) = wire::decode_status(&bytes).unwrap().request {
+                        old_token = Some(token);
+                    }
+                }
+                ahead.input(bytes);
+            }
+            for bytes in ahead.tick(now) {
+                if bytes[0] == wire::HELLO_TAG {
+                    old_hello = Some(bytes.clone());
+                }
+                if bytes[0] == wire::FRAME_TAG {
+                    let frame = wire::decode_frame(&bytes, behind.config.limits()).unwrap();
+                    if frame.request.is_some() {
+                        assert_eq!(frame.request, old_token);
+                        old_reply = Some(bytes);
+                        continue;
+                    }
+                }
+                behind.input(bytes);
+            }
+            assert_eq!(behind.engine.view().unwrap().round, 0);
+            if old_reply.is_some() {
+                replace_at = now + TICK;
+                break;
+            }
+        }
+        let old_token = old_token.expect("the original session requested the fixed-round witness");
+        let old_reply = old_reply.expect("the original reply is deliberately withheld");
+        let old_generation = behind.network.peers[0].generation;
+        let replacement = [43; 64];
+        for endpoint in [&mut behind, &mut ahead] {
+            endpoint.network.pull.received_unreliable_messages.clear();
+            endpoint.network.synthetic[0].handshake_hash = replacement;
+            endpoint.network.pull.current_connections[0].1 = replacement;
+            endpoint.network.sessions(&endpoint.config, replace_at).unwrap();
+            assert_eq!(endpoint.network.peers[0].member, None);
+        }
+        assert_ne!(behind.network.peers[0].generation, old_generation);
+        // Both the old HELLO and an otherwise valid complete proof arrive on the new,
+        // unproved connection. Neither can authenticate it or change the receiver's round.
+        behind.input(old_hello.expect("the old session emitted its HELLO"));
+        behind.input(old_reply);
+        let behind_hello = behind.tick(replace_at);
+        let ahead_hello = ahead.tick(replace_at);
+        assert_eq!(behind.network.peers[0].member, None);
+        assert_eq!(behind.engine.view().unwrap().round, 0);
+        if authenticate_replacement {
+            for bytes in behind_hello {
+                ahead.input(bytes);
+            }
+            for bytes in ahead_hello {
+                behind.input(bytes);
+            }
+        }
+        let replacement_generation = behind.network.peers[0].generation;
+        let mut requests = Vec::new();
+        let mut delivered = false;
+        for now in ((replace_at + TICK)..=(replace_at + 500)).step_by(TICK as usize) {
+            let outbound = behind.tick(now);
+            assert_eq!(behind.engine.view().unwrap().round, if delivered { GOAL } else { 0 });
+            if delivered {
+                break;
+            }
+            for bytes in outbound {
+                if bytes[0] == wire::HELLO_TAG && !authenticate_replacement {
+                    continue;
+                }
+                if bytes[0] == wire::STATUS_TAG {
+                    if let Some(token) = wire::decode_status(&bytes).unwrap().request {
+                        // Authentication may precede the first status of the new session.
+                        // Withhold an old nomination until current status resets its lease.
+                        if !behind.network.receiver.requests().any(|request| {
+                            request.sequence == token && request.generation == replacement_generation
+                        }) {
+                            continue;
+                        }
+                        assert_ne!(token, old_token);
+                        requests.push(token);
+                    }
+                }
+                ahead.input(bytes);
+            }
+            for bytes in ahead.tick(now) {
+                if bytes[0] == wire::HELLO_TAG && !authenticate_replacement {
+                    continue;
+                }
+                if bytes[0] == wire::FRAME_TAG {
+                    let frame = wire::decode_frame(&bytes, behind.config.limits()).unwrap();
+                    if let Some(token) = frame.request {
+                        if !requests.contains(&token) {
+                            continue;
+                        }
+                        frame.with_frame(|frame| {
+                            assert_eq!(frame.groups.len(), 1);
+                            assert_eq!(frame.groups[0].kind, CertKind::Jump { round: GOAL });
+                        });
+                        delivered = true;
+                    }
+                }
+                behind.input(bytes);
+            }
+        }
+        assert_eq!(delivered, authenticate_replacement);
+        assert_eq!(behind.engine.view().unwrap().round, if authenticate_replacement { GOAL } else { 0 });
+        assert_eq!(!requests.is_empty(), authenticate_replacement);
+        assert_eq!(behind.network.peers[0].member, authenticate_replacement.then_some(1));
+        println!(
+            "SESSION_CATCHUP authenticated={authenticate_replacement} old_generation={old_generation} new_generation={replacement_generation} old_token={old_token} new_tokens={requests:?} round={}",
+            behind.engine.view().unwrap().round,
+        );
+    }
+}

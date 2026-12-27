@@ -5,7 +5,7 @@ import unittest
 
 from replay import replay, storage_rows
 from storage_contract import (
-    PREFIX_TEST, TEST, compare_modes, compare_watch_modes, storage_contract, storage_watch_contract,
+    DELAYED_WATCH_TEST, PREFIX_TEST, TEST, compare_modes, compare_watch_modes, storage_contract, storage_watch_contract,
 )
 
 A, B, C = (f"{n}:" + s * 64 for n, s in zip((1, 2, 2), "abc"))
@@ -126,6 +126,72 @@ class StorageTests(unittest.TestCase):
         for off, failed in ((on, witness("open-failure")), (witness("off"), witness("open-failure", warnings=0))):
             with self.assertRaises(ValueError):
                 compare_watch_modes(on, off, failed)
+
+        self.check_delayed_watch(results, trace, first, second)
+
+    def check_delayed_watch(self, original, trace, first, second):
+        rows = [row for row in original if row[1] != f"fin watch: changed true, marker {first}"]
+        restart = len(rows)
+        rows.append(("RESTART (abort)", None, None))
+        # Reopening restores the same exact height and hash after the subscriber
+        # consumed only the second advance.
+        rows.append(rows[-3])
+        self.assertEqual(rows[-1][0].partition(" ")[0], "EXPECT_FINALIZED_TIP")
+        resumed_trace = trace + f"1 Load {second}\n2 Cache {second}\n3 Notify {second}\n"
+
+        def witness(mode, data=rows, warnings=None):
+            log = "".join(f" P {summary}\n" for summary, _, _ in data)
+            log += f"RESTART at instruction {restart}: aborting\n"
+            if warnings is None:
+                warnings = 2 if mode == "open-failure" else 0
+            log += "cannot open finality trace\n" * warnings
+            identity = dict(run=f"l2-delayed-watch-trace-{mode}", test=DELAYED_WATCH_TEST, failed=False)
+            timing = [dict(identity, type="instr", index=i, kind=summary.partition(" ")[0],
+                           message=message, accepted=accepted, should_fail=False)
+                      for i, (summary, message, accepted) in enumerate(data) if i != restart]
+            timing.append(dict(identity, type="test", passed=True, failed_count=0,
+                               instr_count=len(data) - restart - 1))
+            return log, "".join(json.dumps(row) + "\n" for row in timing)
+
+        on = witness("on")
+        storage_watch_contract(resumed_trace, *on, delayed=True)
+        compare_watch_modes(on, witness("off"), witness("open-failure"), delayed=True)
+        for bad in (
+            resumed_trace.replace(f"1 Load {second}", f"1 Load {first}"),
+            resumed_trace.replace(f"7 Notify {second}\n", ""),
+            resumed_trace.replace(f"4 Notify {first}", f"4 Notify {second}"),
+        ):
+            with self.assertRaises(ValueError):
+                storage_watch_contract(bad, *on, delayed=True)
+        for fault in (
+            on[1].replace(f"changed true, marker {second}", f"changed true, marker {first}"),
+            on[1].replace(f"changed false, marker {second}", f"changed true, marker {second}"),
+            "\n".join(on[1].splitlines()[:-1]) + "\n",
+        ):
+            with self.assertRaises(ValueError):
+                storage_watch_contract(resumed_trace, on[0], fault, delayed=True)
+        sibling = second.split(":", 1)[0] + ":" + "9" * 64
+        with self.assertRaises(ValueError):
+            storage_watch_contract(
+                resumed_trace, on[0],
+                on[1].replace(f"changed true, marker {second}", f"changed true, marker {sibling}"),
+                delayed=True,
+            )
+        missing_subscriber = [
+            ("WAIT", None, None) if message == f"fin watch: changed true, marker {second}"
+            else (summary, message, accepted)
+            for summary, message, accepted in rows
+        ]
+        with self.assertRaises(ValueError):
+            storage_watch_contract(resumed_trace, *witness("on", missing_subscriber), delayed=True)
+        for count in (0, 1):
+            with self.assertRaises(ValueError):
+                compare_watch_modes(on, witness("off"), witness("open-failure", warnings=count),
+                                    delayed=True)
+        # A subscribed watch can skip an update; a durable publisher cannot.
+        removed_first = resumed_trace.replace(f"4 Notify {first}\n", "")
+        with self.assertRaises(ValueError):
+            storage_watch_contract(removed_first, *on, delayed=True)
 
     def test_contract_detects_missing_publication(self):
         keys = [c * 64 for c in "abc"]

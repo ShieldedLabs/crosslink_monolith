@@ -2491,7 +2491,7 @@ fn crosslink_reorg_below_decided_snapshot() {
 #[test]
 fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch() {
     set_test_name(function_name!());
-    test_bytes(pow_branches_follow_the_decision(false));
+    test_bytes(pow_branches_follow_the_decision(false, false));
 }
 
 #[test]
@@ -2499,10 +2499,20 @@ fn crosslink_fin_stays_on_the_decided_prefix_while_best_is_on_the_other_branch()
     set_test_name(function_name!());
     *zebrad::crosslink::test_format::TEST_FINALIZED_BONDS.lock().unwrap() =
         Some(|state| state.db().all_bonds().collect());
-    test_bytes(pow_branches_follow_the_decision(true));
+    test_bytes(pow_branches_follow_the_decision(true, false));
 }
 
-fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
+/// A subscriber that misses an intermediate advance receives the latest durable
+/// marker. Reopening the database must restore that same marker after an abort.
+#[test]
+fn crosslink_delayed_fin_watch_reports_latest_marker_across_restart() {
+    set_test_name(function_name!());
+    *zebrad::crosslink::test_format::TEST_FINALIZED_BONDS.lock().unwrap() =
+        Some(|state| state.db().all_bonds().collect());
+    test_bytes(pow_branches_follow_the_decision(true, true));
+}
+
+fn pow_branches_follow_the_decision(check_prefix: bool, delayed_watch: bool) -> Vec<u8> {
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let read_prefix = |tf: &mut TF, tip: &BlockHash, fin: Option<&BlockHash>| {
         if check_prefix {
@@ -2581,7 +2591,7 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
         tf.push_instr_expect_pow_block_finality(&pow[9].hash(), Some(TFLBlockFinality::CantBeFinalized), 0);
     }
     read_prefix(&mut tf, &gen.tip.hash(), Some(&pow[1].hash()));
-    if check_prefix {
+    if check_prefix && !delayed_watch {
         tf.push_instr_check_fin_watch(Some(&pow[1].hash()));
     }
 
@@ -2615,6 +2625,13 @@ fn pow_branches_follow_the_decision(check_prefix: bool) -> Vec<u8> {
     read_prefix(&mut tf, &genb.tip.hash(), Some(&pow[9].hash()));
     if check_prefix {
         tf.push_instr_check_fin_watch(None);
+    }
+
+    if delayed_watch {
+        tf.push_instr_restart(true);
+        tf.push_instr_expect_finalized_tip(Some(&pow[9].hash()), 0);
+        tf.push_instr_expect_pow_tip(&genb.tip.hash(), 0);
+        tf.push_instr_expect_pos_chain_length(4, 0);
     }
 
     tf.write_to_bytes()

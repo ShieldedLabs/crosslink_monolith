@@ -292,6 +292,13 @@ hashes against the cache and the admitted snapshots. The watch stays quiet after
 the off-best decision and the deferred obsolete block. All three recorder modes
 agree. This exercises a subscriber that consumes each update before the next one.
 
+A second fixture leaves the first publication unread. After the second advance,
+the subscriber consumes the latest marker once and remains quiet at the next
+boundary. The cache holds the two admitted markers in order. After an abort,
+reopening restores the exact second marker. The trace retains both publisher
+notifications, and the harness separately records what the subscriber consumed.
+The delayed schedule and its recorder-mode comparison are part of FC-S004.
+
 ## Local finality at activation
 
 Read [L3][local-finality] and [Activation stages][activation] together. On a network that

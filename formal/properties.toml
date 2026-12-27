@@ -624,6 +624,16 @@ inspect = ["Database#write_synced", "Marker row#crosslink_fin", "Trace contract#
            "Trace contract#compare_modes",
            "Binary scenario#crosslink_fin_survives_restarts"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S004-C04"
+kind = "manual"
+claim = """
+Leave the first watch publication unread, then consume the exact latest marker
+after two durable advances. Check publisher rows and actual subscriber reads
+separately, restore the same marker after an abort, and compare recorder modes."""
+inspect = ["Binary scenario#crosslink_delayed_fin_watch_reports_latest_marker_across_restart",
+           "Trace contract#storage_watch_contract", "Trace contract#compare_watch_modes"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
@@ -2586,7 +2596,8 @@ proof = """
 TLC explores loss, late processing, limited leases and increasing retry delays. Check
 both a direct jump and a jump to the previous round followed by precommit timeout.
 Remove a service assumption or break the evidence or timer to obtain an infinite
-counterexample. Separately, exercise six finite schedules through the Rust exchange loop."""
+counterexample. Separately, exercise eight finite schedules through the Rust exchange loop,
+including one supplied session replacement with fresh authentication and current status."""
 limitation = """
 This is a conditional liveness result for a fixed gap. It gives no service deadline,
 no evidence that STP provides fair delivery, and no guarantee of agreement or termination.
@@ -2632,6 +2643,17 @@ Inspect the two-endpoint assertions and tally coverage. Check loss of the first 
 or reply, an expired token, sustained reply loss and the exact predecessor timer boundary."""
 inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_request_and_reply_loss",
            "Runtime tests#guided_round_catchup_via_predecessor_requires_precommit_timeout"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C04"
+kind = "manual"
+claim = """
+Replace one session with a repair request outstanding. A stale HELLO cannot
+authenticate the replacement. Fresh HELLO and current status yield a new-generation
+request whose complete witness reaches the fixed target. The fixture supplies
+transport and host inputs and finitely withholds old nominations."""
+inspect = ["Runtime tests#guided_fixed_round_repair_resumes_after_session_replacement",
+           "Checks#endpoints", "Guided service#request_for"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"

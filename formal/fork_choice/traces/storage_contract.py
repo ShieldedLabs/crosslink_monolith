@@ -12,6 +12,7 @@ from snapshot_contract import harness_output
 
 
 TEST = "crosslink_fin_survives_restarts"
+DELAYED_WATCH_TEST = "crosslink_delayed_fin_watch_reports_latest_marker_across_restart"
 HASH = "[0-9a-f]{64}"
 
 
@@ -91,16 +92,22 @@ def compare_modes(on, off, failed):
     print("Matched finalized-tip reads, instruction verdicts and restarts across recorder modes.")
 
 
-def watch_harness_effects(timing, log):
+def watch_harness_effects(timing, log, delayed=False):
     """Match actual cache/watch reads to two ordered advances in the decided-prefix scene."""
     _, summary = harness_output(log)
-    instructions, restarts = ordered_observations(timing, log, PREFIX_TEST)
-    if restarts or len(instructions) != len(summary):
-        raise ValueError("FIN watch fixture needs one complete lifetime")
+    test = DELAYED_WATCH_TEST if delayed else PREFIX_TEST
+    instructions, restarts = ordered_observations(timing, log, test)
+    if ([mode for _, mode in restarts] != (["aborting"] if delayed else [])
+            or len(instructions) + len(restarts) != len(summary)):
+        raise ValueError("FIN watch fixture has unexpected lifetimes or instructions")
+    for index, mode in restarts:
+        if summary[index][2] != "RESTART (abort)":
+            raise ValueError("FIN watch restart differs from the instruction summary")
     blocks = {}
     decisions, accepted, deferred, cache, watch = [], [], [], [], []
-    for row, printed in zip(instructions, summary):
+    for row in instructions:
         i, kind, message = row["index"], row["kind"], row["message"]
+        printed = summary[i]
         if kind != printed[2].partition(" ")[0]:
             raise ValueError(f"instruction kind at {i} differs from the FIN watch summary")
         if kind == "LOAD_POW":
@@ -137,28 +144,38 @@ def watch_harness_effects(timing, log):
                 cache.append((i, "-" if tip[1] is None else f"{tip[1]}:{tip[2]}"))
 
     if (len(decisions) != 4 or len({decision[1] for decision in decisions}) != 4 or len(accepted) < 2
-            or len(deferred) != 1 or len(cache) != 4 or len(watch) != 5):
+            or len(deferred) != 1 or len(cache) != (5 if delayed else 4)
+            or len(watch) != (4 if delayed else 5)):
         raise ValueError("missing decisions, admissions, cache reads or watch reads")
     common, decided = (decision[2] for decision in decisions[-2:])
     if blocks[common][0] >= blocks[decided][0]:
         raise ValueError("expected two increasing finalized markers")
     first, second = (f"{blocks[key][0]}:{key}" for key in (common, decided))
-    if [marker for _, marker in cache] != ["-", first, second, second]:
+    expected_cache = ["-", first, second, second] + ([second] if delayed else [])
+    if [marker for _, marker in cache] != expected_cache:
         raise ValueError("cache marker differs from the independently admitted snapshot")
-    if [message for _, message in watch] != [
+    expected_watch = [
         "fin watch: subscribed marker -", "fin watch: changed false, marker -",
-        f"fin watch: changed true, marker {first}", f"fin watch: changed true, marker {second}",
+        *([] if delayed else [f"fin watch: changed true, marker {first}"]),
+        f"fin watch: changed true, marker {second}",
         f"fin watch: changed false, marker {second}",
-    ]:
+    ]
+    if [message for _, message in watch] != expected_watch:
         raise ValueError("watch marker differs from the independently admitted snapshot")
     first_advance = [i for i in accepted if watch[1][0] < i < cache[1][0]]
     boundaries = [
         watch[0][0], decisions[-1][0], cache[0][0], watch[1][0],
-        *first_advance, cache[1][0], watch[2][0],
-        accepted[-1], cache[2][0], watch[3][0], deferred[0], cache[3][0], watch[4][0],
+        *first_advance, cache[1][0],
+        *([] if delayed else [watch[2][0]]),
+        accepted[-1], cache[2][0], watch[-2][0], deferred[0], cache[3][0], watch[-1][0],
+        *([restarts[0][0], cache[4][0]] if delayed else []),
     ]
+    paired_reads = [(cache[0][0], watch[1][0]), (cache[2][0], watch[-2][0]),
+                    (cache[3][0], watch[-1][0])]
+    if not delayed:
+        paired_reads.append((cache[1][0], watch[2][0]))
     if (len(first_advance) != 1 or boundaries != sorted(set(boundaries))
-            or any(cache[i][0] < j < watch[i+1][0] for i in range(4) for j in accepted)):
+            or any(left < i < right for left, right in paired_reads for i in accepted)):
         raise ValueError("watch and cache reads do not bracket the admitted advances and deferred block")
     return (first, second), [
         (row["index"], row["kind"], row["accepted"], row["should_fail"], row["message"])
@@ -166,25 +183,27 @@ def watch_harness_effects(timing, log):
     ]
 
 
-def storage_watch_contract(trace, log, timing):
-    markers, _ = watch_harness_effects(timing, log)
+def storage_watch_contract(trace, log, timing, delayed=False):
+    markers, _ = watch_harness_effects(timing, log, delayed)
     expected = [("Load", "-")]
     for marker in markers:
         expected.extend((event, marker) for event in ("Synced", "Cache", "Notify"))
+    if delayed:
+        expected.extend((event, markers[-1]) for event in ("Load", "Cache", "Notify"))
     if [(r["event"], r["marker"]) for r in storage_rows(trace)] != expected:
         raise ValueError("FIN trace differs from the cache reads and live subscription")
     print("Matched two synced markers to the cache and live subscription, with both quiet boundaries.")
 
 
-def compare_watch_modes(on, off, failed):
+def compare_watch_modes(on, off, failed, delayed=False):
     outcomes = []
     for (log, timing), mode in zip((on, off, failed), ("on", "off", "open-failure"), strict=True):
         rows = timing.splitlines()
-        if not rows or json.loads(rows[-1]).get("run") != f"l2-watch-trace-{mode}":
+        if not rows or json.loads(rows[-1]).get("run") != f"l2-{'delayed-' if delayed else ''}watch-trace-{mode}":
             raise ValueError(f"missing FIN watch evidence for recorder mode {mode}")
-        if log.count("cannot open finality trace") != (mode == "open-failure"):
+        if log.count("cannot open finality trace") != ((2 if delayed else 1) if mode == "open-failure" else 0):
             raise ValueError(f"unexpected recorder-open diagnostics with FIN watch mode {mode}")
-        outcomes.append(watch_harness_effects(timing, log))
+        outcomes.append(watch_harness_effects(timing, log, delayed))
     if not outcomes[0] == outcomes[1] == outcomes[2]:
         raise ValueError("live FIN watch effects changed with recorder mode")
     print("Matched the actual watch and cache reads across all three recorder modes.")
@@ -195,7 +214,9 @@ if __name__ == "__main__":
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--compare-modes", action="store_true")
     parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--delayed-watch", action="store_true")
     args = parser.parse_args()
+    args.watch = args.watch or args.delayed_watch
     expected = (6,) if args.compare_modes else ((3,) if args.watch else (2, 3))
     if len(args.inputs) not in expected:
         parser.error(
@@ -205,8 +226,11 @@ if __name__ == "__main__":
     contents = [path.read_text() for path in args.inputs]
     if args.compare_modes:
         compare = compare_watch_modes if args.watch else compare_modes
-        compare(contents[:2], contents[2:4], contents[4:])
+        if args.watch:
+            compare(contents[:2], contents[2:4], contents[4:], delayed=args.delayed_watch)
+        else:
+            compare(contents[:2], contents[2:4], contents[4:])
     elif args.watch:
-        storage_watch_contract(*contents)
+        storage_watch_contract(*contents, delayed=args.delayed_watch)
     else:
         storage_contract(*contents)

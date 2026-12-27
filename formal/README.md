@@ -396,7 +396,7 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | P-067 | 32 admission cases | 14 file fixtures | Four incorrect outcomes and missing observations |
 | P-068 | Four-event histories | 60 failed writes | Two forbidden actions and missing probes |
 | P-072, P-073 | 781 allocation and reference cases | Four Zebra scenarios | Engine replay and twelve corruptions |
-| TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
+| TL-L001 | Temporal model | Two guided endpoints under eight schedules | Seven infinite counterexamples |
 
 TL-S006 exercises [both deadlines](../tenderlink/src/engine/tests/rounds.rs) with a
 complete proposal awaiting its first validation. Expiry requires a nil prevote even
