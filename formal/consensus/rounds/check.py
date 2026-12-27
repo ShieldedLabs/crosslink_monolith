@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from observations import HERE, project, require
@@ -30,6 +31,7 @@ CASES = (
 DEADLINES = ("default_timer_with_unanswered_install", "default_timer_without_a_proposal")
 REOPEN = "reopened_propose_starts_round_capture_from_saved_timer"
 REOPEN_PREVOTE = "reopened_prevote_starts_round_capture_from_saved_timer"
+REOPEN_EXPIRY = "reopened_prevote_expires_at_saved_deadline"
 NODE = {
     "bft_round_decides_the_nodes_proposal": {0, 1},
     "bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided": {0, 1},
@@ -329,8 +331,23 @@ def audit_height_installation():
     print("P110 height audit matched both installations and the reopened configuration.")
 
 
-def match_reopened_timer(text, digest, witness, before, after_clocks, table):
+def match_reopened_rows(text, events):
     require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete reopened round trace")
+    rows = [line.split() for line in text.splitlines()[1:]]
+    require([row[0] for row in rows if row] == events
+            and [len(row) for row in rows] == [17 if event == "Tick" else 15 for event in events],
+            "missing, repeated or misleading recovery or tick observation")
+    return rows
+
+
+def match_reopened_state(row, state, table):
+    require(row[1:6] + [row[7], row[14]] == state
+            and row[6] == "30,5,10,3,1,2"
+            and row[8:14] == [table, "0", "false", "-:-", "-:-", "-"],
+            "round probe differs from the reopened or ticked state")
+
+
+def match_reopened_timer(text, digest, witness, before, after_clocks, table):
     expected = [line.split() for line in witness]
     require([len(part) for part in expected] == [9, 8, 8]
             and [part[0] for part in expected] == ["opened", "restored", "ticked"],
@@ -339,15 +356,9 @@ def match_reopened_timer(text, digest, witness, before, after_clocks, table):
     after = [*before[:5], after_clocks, before[-1]]
     require(opened[1:] == [digest, *before] and restored[1:] == before and ticked[1:] == after,
             "wrong image, recovered phase, stored votes or elapsed clock")
-    rows = [line.split() for line in text.splitlines()[1:]]
-    require([row[0] for row in rows if row] == ["Stable", "Stable", "Tick", "Stable"]
-            and [len(row) for row in rows] == [15, 15, 17, 15],
-            "missing, repeated or misleading recovery or tick observation")
+    rows = match_reopened_rows(text, ["Stable", "Stable", "Tick", "Stable"])
     for row, state in zip(rows, (before, before, after, after), strict=True):
-        require(row[1:6] + [row[7], row[14]] == state
-                and row[6] == "30,5,10,3,1,2"
-                and row[8:14] == [table, "0", "false", "-:-", "-:-", "-"],
-                "round probe differs from the reopened or ticked state")
+        match_reopened_state(row, state, table)
     require(rows[2][-2:] == [before[5], "1"], "tick differs from the observed prior timer or online interval")
     data = project(text)
     require(len(data[1]) == 1, "expected a single elapsed transition")
@@ -427,6 +438,50 @@ def audit_reopened_prevote_timer():
     print("Matched the saved Prevote timer and first tick across three modes; rejected seven controls.")
 
 
+def match_reopened_prevote_expiry(text, digest, witness):
+    roster = ["4", "0", "0", "Prevote", "1,2,3,1"]
+    prevote, precommit = "4:0:V:0:-", "4:0:C:0:-"
+    saved_votes = f"4:0:E:0:-,{prevote}"
+    before = [*roster, "4:0:0,-,4:0:4,-", saved_votes]
+    near = [*roster, "4:0:0,-,4:0:1,-", saved_votes]
+    zero = [*roster, "4:0:0,-,4:0:0,-", saved_votes]
+    after = [*zero[:3], "Precommit", zero[4], zero[5], f"{saved_votes},{precommit}"]
+    require(len(witness) == 5 and [line.split() for line in witness[:4]] == [
+        ["opened", digest, *before],
+        ["restored", *before],
+        ["before_expiry", *near],
+        ["expired", *after],
+    ], "wrong checkpoint, countdown or stored vote in the independent expiry witness")
+    require(re.fullmatch(rf"signed {precommit}:[0-9a-f]{{64}}", witness[4]),
+            "missing signature digest for the independently observed nil precommit")
+
+    rows = match_reopened_rows(text, ["Stable", "Stable", "Tick", "Stable", "Stable", "Tick", "Stable"])
+    for row, state in zip(rows[:-1], (before, before, near, near, near, zero), strict=True):
+        match_reopened_state(row, state, prevote)
+    match_reopened_state(rows[-1], after, f"{prevote},{precommit}")
+    require(rows[2][-2:] == [before[5], "3"] and rows[5][-2:] == [near[5], "1"],
+            "expiry Tick differs from the observed prior timer or online interval")
+    return project(text)[1]
+
+
+def audit_reopened_prevote_expiry():
+    trace, digest, observed = capture_reopened_timer(REOPEN_EXPIRY)
+    replay(1, match_reopened_prevote_expiry(trace, digest, observed), "P110 reopened Prevote expiry")
+    lines = trace.splitlines(keepends=True)
+    controls = (
+        ("omitted expiry", lines[:6] + lines[7:]),
+        ("early expiry", lines[:3] + [lines[3].replace("4:0:1", "4:0:0", 1)] + lines[4:]),
+        ("missing expiry precommit", lines[:-1] + [lines[-1].replace(",4:0:C:0:-", "")]),
+    )
+    for name, bad in controls:
+        try:
+            match_reopened_prevote_expiry("".join(bad), digest, observed)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted reopened Prevote expiry with {name}")
+    print("Matched the recovered Prevote timer expiry and nil precommit across three modes; rejected three controls.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -442,6 +497,7 @@ def engines(rules):
         audit_height_installation()
         audit_reopened_timer()
         audit_reopened_prevote_timer()
+        audit_reopened_prevote_expiry()
 
 
 def main():

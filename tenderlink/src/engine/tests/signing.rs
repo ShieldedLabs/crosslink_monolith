@@ -564,31 +564,28 @@ fn round_checkpoint_state(store: &impl Storage) -> String {
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(own.content.id, None);
-    let prevote = store
-        .own(VoteKind::Prevote)
-        .map_or_else(String::new, |vote| {
-            format!(",{}", vote_identity(vote.content))
-        });
+    let mut own_votes = format!(
+        "{}:{}:E:{}:-",
+        own.content.height, own.content.round, own.content.signer
+    );
+    for kind in [VoteKind::Prevote, VoteKind::Precommit] {
+        if let Some(vote) = store.own(kind) {
+            own_votes.push(',');
+            own_votes.push_str(&vote_identity(vote.content));
+        }
+    }
     format!(
-        "{} {} {} {:?} {weights} {times} {}:{}:E:{}:-{prevote}",
-        descriptor.height,
-        descriptor.round,
-        own.content.signer,
-        descriptor.step,
-        own.content.height,
-        own.content.round,
-        own.content.signer
+        "{} {} {} {:?} {weights} {times} {own_votes}",
+        descriptor.height, descriptor.round, own.content.signer, descriptor.step
     )
 }
 
-fn check_reopened_round_timer(
+fn load_round_checkpoint(
     checkpoint: impl FnOnce() -> Vec<u8>,
-    countdowns: [Option<u64>; 4],
-    assert_state: impl Fn(&Engine<DurableStore<Disk>>),
-) {
-    let mode = std::env::var("ROUND_REOPEN_MODE").ok();
+    mode: Option<&str>,
+) -> Option<(DurableStore<Disk>, blake3::Hash)> {
     let path = || std::env::var_os("ROUND_REOPEN_IMAGE").unwrap();
-    let bytes = match mode.as_deref() {
+    let bytes = match mode {
         Some("prepare") => {
             assert!(!network_trace::rounds::enabled());
             let bytes = checkpoint();
@@ -600,13 +597,13 @@ fn check_reopened_round_timer(
                 .write_all(&bytes)
                 .unwrap();
             println!("ROUND_REOPEN_IMAGE {}", blake3::hash(&bytes));
-            return;
+            return None;
         }
         Some("on" | "off" | "open-failure") => std::fs::read(path()).unwrap(),
         None => checkpoint(),
         Some(other) => panic!("unknown round checkpoint audit mode {other}"),
     };
-    if let Some(mode) = &mode {
+    if let Some(mode) = mode {
         assert_eq!(network_trace::rounds::enabled(), mode == "on");
     }
     let image = blake3::hash(&bytes);
@@ -614,7 +611,18 @@ fn check_reopened_round_timer(
         bytes: Some(bytes),
         ..Disk::default()
     };
-    let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+    Some((DurableStore::open_buffered(disk, LIMITS).unwrap(), image))
+}
+
+fn check_reopened_round_timer(
+    checkpoint: impl FnOnce() -> Vec<u8>,
+    countdowns: [Option<u64>; 4],
+    assert_state: impl Fn(&Engine<DurableStore<Disk>>),
+) {
+    let mode = std::env::var("ROUND_REOPEN_MODE").ok();
+    let Some((store, image)) = load_round_checkpoint(checkpoint, mode.as_deref()) else {
+        return;
+    };
     let opened = round_checkpoint_state(&store);
     let saved = store.descriptor().unwrap();
     let mut timers = countdowns.map(|remaining| Timer {
@@ -717,6 +725,102 @@ fn reopened_prevote_starts_round_capture_from_saved_timer() {
         let own = e.own_current(VoteKind::Prevote).unwrap();
         assert!(own.content.id.is_none() && own.verify(e.c()));
     });
+}
+
+#[test]
+fn reopened_prevote_expires_at_saved_deadline() {
+    let mode = std::env::var("ROUND_REOPEN_MODE").ok();
+    let Some((store, image)) = load_round_checkpoint(prevote_checkpoint, mode.as_deref()) else {
+        return;
+    };
+    let opened = round_checkpoint_state(&store);
+    let enter = store.own(VoteKind::Enter).unwrap().clone();
+    let prevote = store.own(VoteKind::Prevote).unwrap().clone();
+    assert!(store.own(VoteKind::Precommit).is_none());
+
+    let mut out = Out::default();
+    let mut e = Engine::recover(store, keys()[0].clone(), &mut out).unwrap();
+    let assert_waiting = |e: &Engine<DurableStore<Disk>>, out: &Out, remaining| {
+        let d = e.d();
+        assert_eq!(
+            (d.height, d.round, d.step),
+            (BftHeight64(4), 0, Step::Prevote)
+        );
+        assert_eq!(
+            d.timers[2],
+            Timer {
+                active: true,
+                height: BftHeight64(4),
+                round: 0,
+                remaining
+            }
+        );
+        assert!(d.intents[2].is_none());
+        assert!(e.own_current(VoteKind::Precommit).is_none());
+        assert_eq!(
+            out.sent,
+            [
+                (Target::All, Some(enter.clone()), None, Message::Ordinary),
+                (Target::All, Some(prevote.clone()), None, Message::Ordinary),
+            ]
+        );
+    };
+    assert_waiting(&e, &out, 4);
+    let restored = round_checkpoint_state(&e.store);
+    assert_eq!(restored, opened);
+    let mut refinement = super::refinement_prevote_expiry::Refinement::recover(&e, &out);
+
+    e.elapse(3, &mut out).unwrap();
+    assert_waiting(&e, &out, 1);
+    refinement.elapse(&e, &out, 3);
+    let before_expiry = round_checkpoint_state(&e.store);
+
+    e.elapse(1, &mut out).unwrap();
+    refinement.elapse(&e, &out, 1);
+    assert_eq!(
+        (e.d().height, e.d().round, e.d().step),
+        (BftHeight64(4), 0, Step::Precommit)
+    );
+    let vote = e.own_current(VoteKind::Precommit).unwrap().clone();
+    assert!(vote.verify(e.c()));
+    assert_eq!(
+        vote.content,
+        VoteContent {
+            height: BftHeight64(4),
+            round: 0,
+            kind: VoteKind::Precommit,
+            id: None,
+            signer: 0
+        }
+    );
+    assert_eq!(e.d().timers[2].remaining, 0);
+    assert_eq!(e.d().intents[2], Some(vote.content));
+    assert_eq!(e.own_current(VoteKind::Enter), Some(&enter));
+    assert_eq!(e.own_current(VoteKind::Prevote), Some(&prevote));
+    assert_eq!(e.pv[0].as_ref(), Some(&prevote));
+    assert_eq!(e.pc[0].as_ref(), Some(&vote));
+    assert!(e.pv[1..].iter().chain(&e.pc[1..]).all(Option::is_none));
+    assert_eq!(
+        out.sent,
+        [
+            (Target::All, Some(enter), None, Message::Ordinary),
+            (Target::All, Some(prevote), None, Message::Ordinary),
+            (Target::All, Some(vote.clone()), None, Message::Ordinary),
+        ]
+    );
+    assert_eq!((out.decisions.len(), out.acquire, out.retries), (0, 0, 0));
+    let expired = round_checkpoint_state(&e.store);
+    // Publication must already have installed the signed precommit.
+    let persisted = DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
+    assert_eq!(round_checkpoint_state(&persisted), expired);
+    assert_eq!(persisted.own(VoteKind::Precommit), Some(&vote));
+    if mode.is_some() {
+        println!("ROUND_REOPEN opened {image} {opened}");
+        println!("ROUND_REOPEN restored {restored}");
+        println!("ROUND_REOPEN before_expiry {before_expiry}");
+        println!("ROUND_REOPEN expired {expired}");
+        println!("ROUND_REOPEN signed {}", signature_identity(&vote));
+    }
 }
 
 fn deliver_prevotes(

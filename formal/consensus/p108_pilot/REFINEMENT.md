@@ -52,6 +52,17 @@ expires a scoped production timer directly before calling `drive`; that matrix a
 not establish clock correspondence. The reference accepts expiry as an input, without
 checking runtime scheduling or timer duration. Round entry is similarly an explicit premise.
 
+The recovered Prevote fixture checks how online time affects voting. It reopens an
+installed checkpoint at height 4, round 0, with a saved countdown of four units
+and a local nil prevote. It drives the engine to one unit remaining and then to
+expiry through public elapsed-time calls. The adapter reconstructs the reference
+Prevote state and supplies the expiry input at the saved deadline. It checks
+the resulting phase, absent lock and valid round, precommit intent, exact signed
+nil precommit and ordered local send. Reopening the image installed at publication
+recovers the same signed precommit. Controls require the comparison to reject an
+early expiry and a missing send. The timer value at recovery and the absence of
+volatile peer rows are premises of this fixture.
+
 One receive call can run the protocol driver twice, while a validity reply runs it once.
 The callback adapter preserves both reactions and every reply in order. Missing or surplus
 replies reject the evidence; speculative reference evaluation is not a claim that a failed
