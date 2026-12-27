@@ -4,12 +4,13 @@ import argparse
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from checks import expect, scene, tla, tlc
+from checks import ROOT, cargo, expect, scene, tla, tlc
 sys.path.insert(0, str(HERE.parents[1] / "fork_choice/traces"))
 from harness_observations import ordered_observations
 
@@ -125,15 +126,32 @@ def controls(feedback, log, timing, rows):
     expect(replay([dict(deferred, verdict="Reject")]), "reject missing context", violation="ObservedValidation")
 
 
+
+def host_boundary():
+    case = "new_network::bft::tests::raw_proposal_validation_checks_bytes_before_requesting_snapshot_context"
+    result = subprocess.run(
+        cargo("test", "-p", "zebra-state", "--lib", case, "--", "--exact", "--nocapture"),
+        cwd=ROOT / "zebra-crosslink", text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, timeout=1800,
+    )
+    if result.returncode or f"test {case} ... ok" not in result.stdout:
+        raise SystemExit(result.stdout)
+    print("Raw host validation and missing-snapshot queue assertions passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", "--model-only", action="store_true")
     parser.add_argument("--node", "--node-only", action="store_true")
+    parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--controls-only", action="store_true")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.host_only:
+        host_boundary()
+        return
     if args.controls_only:
         suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_check.py")
         result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -27,11 +27,14 @@ python3 -B formal/consensus/tfc_validation/check.py --replay FEEDBACK --log LOG 
 ```
 
 The model's `request` field means a NeedsBlock outcome. A by-hash reply proves
-the snapshot was actually requested and received in this schedule. Detecting an
-extra request emitted by the intrinsically invalid candidate would require a
-separate observation at the request boundary. The fixture disables full proof of
-work and uses intrinsic target checks and contextual time checks. Raw canonical
-encoding, other TFC validity rules, parent certificate ordering, certified
+the snapshot was actually requested and received in this schedule. The isolated raw-host
+fixture separately observes the missing-block request map. Trailing bytes,
+truncation and a canonically encoded intrinsic failure run before the first
+valid request, so deduplication cannot hide a spurious enqueue in that phase.
+The same canonical bytes agree with typed validation before and after snapshot
+arrival. This host fixture supplies checked ledger and proof-of-work premises. The fixture disables full proof of
+work and uses intrinsic target checks and contextual time checks. Full canonical-encoding
+coverage, other TFC validity rules, parent certificate ordering, certified
 network decision ingress and general liveness remain open.
 
 The node fixture also passed with recording disabled and with a recorder path

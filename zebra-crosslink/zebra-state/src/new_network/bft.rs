@@ -5703,6 +5703,72 @@ mod tests {
         assert_eq!(blocks.held().next_back().map(|(height, _)| height), Some(decided_n - 1));
     }
 
+    /// The raw host validator must reject invalid bytes before a semantic
+    /// lookup can enqueue the missing snapshot. Check the queue directly,
+    /// then compare the raw and typed paths when the context becomes available.
+    #[test]
+    fn raw_proposal_validation_checks_bytes_before_requesting_snapshot_context() {
+        isolated_host_test("raw_proposal_validation_checks_bytes_before_requesting_snapshot_context", || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(0);
+            let block = fixture.block(0, 1);
+            let snapshot = host_pow_block(1).hash();
+            assert_eq!(block.snapshot_block_hash().0, snapshot.0);
+            assert!(fixture.read.known_block(snapshot).is_none());
+            assert!(MISSING.lock().unwrap().requested.is_empty());
+
+            let canonical = block.zcash_serialize_to_vec().unwrap();
+            let mut trailing = canonical.clone();
+            trailing.push(0);
+            let truncated = canonical[..canonical.len() - 1].to_vec();
+            let mut intrinsic = block.clone();
+            intrinsic.headers.last_mut().unwrap().bits = 0x217f_ffff;
+            let intrinsic = intrinsic.zcash_serialize_to_vec().unwrap();
+            assert!(tfc_from_canonical_bytes(&intrinsic).is_some());
+
+            let bad_payloads = [&trailing, &truncated, &intrinsic];
+            let reject = (TMStatus::Fail, TMStatusReason::None);
+            for payload in bad_payloads {
+                let before = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, payload), reject);
+                let after = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(after, before);
+            }
+            let missing = (
+                TMStatus::Fail,
+                TMStatusReason::NeedsBlock {
+                    hash: zcash_primitives::block::BlockHash(snapshot.0),
+                },
+            );
+            assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, &canonical), missing);
+            assert_eq!(
+                fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &block),
+                missing,
+            );
+            assert_eq!(
+                MISSING.lock().unwrap().requested.keys().copied().collect::<Vec<_>>(),
+                [snapshot],
+            );
+
+            // Commit the missing block through the existing checkpoint writer.
+            // The host fixture supplies the checked ledger/PoW premises here.
+            fixture.writer.commit_checkpoint_verified(host_pow_block(1).into()).unwrap();
+            assert!(fixture.read.known_block(snapshot).is_some());
+            let accept = (TMStatus::Pass, TMStatusReason::None);
+            assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, &canonical), accept);
+            assert_eq!(
+                fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &block),
+                accept,
+            );
+            for payload in bad_payloads {
+                let before = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(validate_proposal_body(&fixture.runner.rules, &fixture.read, payload), reject);
+                let after = MISSING.lock().unwrap().requested.clone();
+                assert_eq!(after, before);
+            }
+        });
+    }
+
     #[test]
     fn only_the_canonical_encoding_of_a_tfc_is_accepted() {
         for version in [0, 1] {

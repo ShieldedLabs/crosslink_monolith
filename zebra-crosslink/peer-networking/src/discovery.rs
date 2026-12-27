@@ -1725,6 +1725,83 @@ mod tests {
         assert_eq!(dials, vec![retained]);
     }
 
+    /// One identity moves between endpoints while recent, gossip and durable hints coexist.
+    /// Authentication and admission times are caller inputs; selection never creates them.
+    #[test]
+    fn mixed_endpoint_reoffers_keep_selected_credit_with_its_own_admission() {
+        use std::time::Duration;
+        for seed in 0..16 {
+            let a = audit_public(2, 2);
+            let mut b = a.clone();
+            b.port += 1;
+            assert_ne!(a.connection_key(), b.connection_key());
+            assert_eq!(identity(&a), identity(&b));
+            let origin = [4; 32];
+            let relay = audit_public(5, 5);
+            let mut manager = PeerManager::new(audit_public(1, 1), vec![], 19);
+            manager.enable_memory_records(Default::default(), 100).unwrap();
+            manager.authenticated_session_success(&a, Some(origin), 100);
+            manager.mark_recent(a.clone(), 0);
+            let mut rng = StdRng::seed_from_u64(seed);
+            manager.add_alleged(&relay, [b.clone()], &mut rng);
+            let start = Instant::now();
+            let mut dials = Vec::new();
+            manager.select_peers_with_availability(start, &[], &mut rng, &mut dials,
+                &mut vec![], |address| address == &a);
+            assert_eq!(dials, [a.clone()]);
+            assert!(manager.has_selected_offer(&a));
+            assert!(!manager.has_selected_offer(&b));
+            let a_admitted = start + Duration::from_secs(1);
+
+            // A durable identity does not turn the alternate's gossip offer into a
+            // recent-peer claim, even when its original endpoint is locally unavailable.
+            dials.clear();
+            manager.select_peers_with_availability(start + Duration::from_secs(6), &[],
+                &mut rng, &mut dials, &mut vec![], |address| address == &b);
+            assert_eq!(dials, [b.clone()]);
+            assert!(!manager.has_selected_offer(&b));
+            assert!(!manager.take_selected(&b, Some(a_admitted), start + Duration::from_secs(7)));
+            assert!(!manager.take_selected(&b, Some(start + Duration::from_secs(6)),
+                start + Duration::from_secs(7)));
+
+            // The caller now reports B's authentication. This updates the successful
+            // endpoint, while retaining the identity's original recorded source.
+            manager.authenticated_session_success(&b, Some([5; 32]), 101);
+            manager.update_record_time(101, false);
+            let records = manager.checkpoint_records().unwrap();
+            let record = records.get(&[2; 32]).unwrap();
+            assert_eq!(record.endpoint, std::net::SocketAddr::new(b.ip.into(), b.port));
+            assert_eq!(record.original_source, origin);
+            assert_eq!(manager.record_source(&b), Some(origin));
+            for seconds in [10, 16, 22] {
+                dials.clear();
+                manager.select_peers_with_availability(start + Duration::from_secs(seconds),
+                    &[], &mut rng, &mut dials, &mut vec![], |address| address == &b);
+                assert!(!dials.is_empty() && dials.iter().all(|address| address == &b));
+                assert!(manager.has_selected_offer(&b));
+            }
+            let response = start + Duration::from_secs(24);
+            assert!(!manager.take_selected(&b, None, response));
+            assert!(!manager.take_selected(&b, Some(a_admitted), response));
+            assert!(manager.has_selected_offer(&b));
+
+            let previous = [(a.clone(), [1; 64])];
+            let current = [(b.clone(), [2; 64])];
+            assert!(selection::retire(1, 0));
+            assert!(!selection::retire(0, 2));
+            let mut retired = Vec::new();
+            manager.retire_changed_sessions(&previous, &current, |key| retired.push(key));
+            assert_eq!(retired, [a.connection_key()]);
+            assert!(!manager.take_selected(&a, Some(a_admitted), response));
+            assert!(manager.has_selected_offer(&b));
+            let b_admitted = start + Duration::from_secs(11);
+            assert!(manager.take_selected(&b, Some(b_admitted), response),
+                "B reoffers must retain B's original offer time, seed {seed}");
+            assert!(!manager.take_selected(&b, Some(b_admitted), response));
+            assert_eq!(manager.record_source(&b), Some(origin));
+        }
+    }
+
     #[test]
     fn available_alternate_endpoint_is_not_hidden_by_backed_off_durable_endpoint() {
         let stored = audit_public(2, 2);

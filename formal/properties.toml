@@ -4831,6 +4831,10 @@ relation checks retained selection before/after disk restart, including local el
 source scarcity and age/group ordering. This is bounded evidence with one stored endpoint
 per identity, not general mixed-table/churn fairness. A one-identity history comparison
 checks record expiry, provenance and penalty escalation.
+A separate sixteen-seed composition uses two endpoints for one identity across recent,
+gossip and durable hints. Gossip-only offers receive no selected-origin credit. Current
+admission, original source and first-offer time remain attached to the selected endpoint
+through reoffers and retirement of the other session.
 Public-prefix slot decisions have a bounded differential check against Tenderlink.
 It compares constructed snapshots and synthetic sessions, excluding private deployments.
 Shared local seed reservations rotate in configured order after each grant. The bounded
@@ -4842,6 +4846,8 @@ A separate local witness follows one ordinary place through native terminal rele
 a queued grant under control-ring pressure and the first UDP handshake at the fresh
 target after the next service. The control omits that service and retains the grant
 without dispatch. Eligibility, release and the next service follow the fixture schedule.
+A further native loopback fixture reaches matching authenticated epochs and exchanges an
+exact request and reply of fixed transport test bytes on that session.
 General class service, live roster changes and independent discovery recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 The deterministic discovery bound additionally needs per-window attempt caps for
@@ -5293,9 +5299,11 @@ checker. Separate recorded runs compare recorder on, off and failed-open modes."
 limitation = """
 This slice fixes all validity inputs outside the selected header and snapshot
 checks. The request predicate represents a NeedsBlock result. The by-hash reply
-witnesses a real request and delivery, while absence of a spurious request needs
-an independent request-boundary observation. Raw canonical encoding, other TFC
-validity rules, certificate validation and ingress, parent certificate ordering,
+witnesses a real request and delivery. A separate isolated host fixture observes
+the missing-request queue for malformed bytes and an intrinsic failure before
+the first canonical request. It supplies checked ledger and proof-of-work premises.
+Full canonical-encoding coverage, other TFC validity rules, certificate validation
+and ingress, parent certificate ordering,
 full proof of work and general liveness have separate obligations."""
 
 [property.human_review]
@@ -5347,6 +5355,18 @@ by-hash snapshot delivery between the third and fourth outcomes."""
 inspect = ["Checks#project", "Checks#controls", "Harness#ordered_observations",
            "Node fixtures#crosslink_tfc_snapshot_context_controls_validation",
            "Validator#validate_with_hash"]
+
+[[property.correspondence.writer.claims]]
+id = "P-121-C05"
+kind = "manual"
+claim = """
+Before context is available, raw trailing or truncated bytes and a canonical
+intrinsically invalid tail must leave the actual missing-block request map
+unchanged. Canonical raw and typed validation name the same missing snapshot
+and agree after it arrives. The isolated host fixture supplies checked ledger
+and proof-of-work premises."""
+inspect = ["Checks#host_boundary",
+           "Validator#raw_proposal_validation_checks_bytes_before_requesting_snapshot_context"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
