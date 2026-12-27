@@ -683,14 +683,19 @@ impl ReadStateService {
     /// Run the commit step's block commitment check early, on the history tree as of `block`'s
     /// parent (#303).
     ///
-    /// Returns `Ok` without checking when the parent has no tree here: a fork below the
-    /// finalized tip, which the commit step refuses.
+    /// Returns `Ok` without checking the commitment when the parent has no tree here: a fork
+    /// below the finalized tip, which the commit step refuses.
     pub(crate) fn block_commitment_is_valid_for_parent(
         &self,
         block: &Arc<block::Block>,
     ) -> Result<(), ValidateContextError> {
-        check::fat_pointer_is_null_where_unbindable(block, &self.network)?;
         let parent_hash = block.header.previous_block_hash;
+        // There is no tree yet as of a parent below Heartwood's activation, and the commitment
+        // check panics without one for a block above it, so the height must follow the parent's.
+        if let (Some(parent), Some(height)) = (self.known_block(parent_hash), block.coinbase_height()) {
+            check::height_one_more_than_parent_height(parent.height, height)?;
+        }
+        check::fat_pointer_is_null_where_unbindable(block, &self.network)?;
         // A chain keeps the tree as of each of its blocks.
         let history_tree = self.non_finalized_state_receiver.with_watch_data(|non_finalized_state| {
             non_finalized_state

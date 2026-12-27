@@ -4324,6 +4324,112 @@ fn crosslink_rpc_methods_exist() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// Once `blocks_first` blocks are on the chain, the node gets a child of genesis whose coinbase says
+/// `height`: from a peer that advertises it as the child of the node's own block below `height`, or,
+/// with no block on the chain, by local submission. At height 1 it is a valid block. At any other it
+/// must be refused for its height, and the node must go on: genesis has no history tree, and the
+/// check of a later block's commitment expects one.
+fn child_of_genesis_at_height(height: u32, blocks_first: usize, node_config: &str) {
+    let params = HARNESS_PARAMETERS;
+    let mut tf = TF::new_with_node_config(&params, node_config);
+    let network = test_network(&params, node_config);
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let mut chain = vec![gen.tip.clone()];
+    while chain.len() < 5 {
+        chain.push(gen.next_block(&miner));
+    }
+    // The generator needs histories for the commitment, and any will do: at height 1 they are unused.
+    let child = BlockGen::create_block(
+        &network,
+        &TestKey::new(b"crosslink other miner").address(),
+        BlockHeight(height),
+        BlockGen::REGTEST_GENESIS_HASH,
+        chain[0].header.time,
+        &gen.history_tree,
+        &gen.pointer_history,
+        chain[0].header.difficulty_threshold,
+        &[],
+        zebra_chain::amount::Amount::zero(),
+        0,
+    );
+    assert_ne!(child.hash(), chain[0].hash());
+
+    let (before, after) = chain.split_at(blocks_first);
+    for block in before {
+        tf.push_instr_load_pow(block, 0);
+    }
+    let flags = if height == 1 { 0 } else { SHOULD_FAIL };
+    if blocks_first == 0 {
+        tf.push_instr_load_pow(&child, flags);
+    } else {
+        let parent = if height == 1 { BlockGen::REGTEST_GENESIS_HASH } else { chain[height as usize - 2].hash() };
+        let claim = StpClaim { hash: child.hash(), parent, height };
+        tf.push_instr_recv_pow_claimed(claim, &child.zcash_serialize_to_vec().expect("a block serializes"), 0, flags);
+    }
+    if height != 1 {
+        tf.push_instr_expect_rejection_reason("NonSequentialBlock", 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+    for block in after {
+        tf.push_instr_load_pow(block, 0);
+    }
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    tf.push_instr_expect_pow_chain_length(chain.len() + 1, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The node's tip is at height 4, but the last block it has finalized is still genesis.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_from_a_peer_is_refused() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(5, 4, "");
+}
+
+/// The same block at height 1.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_from_a_peer_is_refused_control() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(1, 4, "");
+}
+
+/// Submitted locally, while the node's tip is genesis.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_at_genesis_is_refused() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(5, 0, "");
+}
+
+/// The same block at height 1.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_at_genesis_is_refused_control() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(1, 0, "");
+}
+
+/// Before NU5 a block commits to the history tree's root alone, which is a check of its own.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_before_nu5_is_refused() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(5, 4, &node_config_before_nu5());
+}
+
+/// The same block at height 1.
+#[test]
+fn crosslink_child_of_genesis_at_height_five_before_nu5_is_refused_control() {
+    set_test_name(function_name!());
+    child_of_genesis_at_height(1, 4, &node_config_before_nu5());
+}
+
+/// Regtest with Canopy at height 1 and NU5 above any block of `child_of_genesis_at_height`.
+fn node_config_before_nu5() -> String {
+    node_config_with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+        canopy: Some(1),
+        nu5: Some(10),
+        ..Default::default()
+    })
+}
+
 /// A forged body under an honest block's hash is rejected, and must not stop the honest block
 /// with that hash from being fetched and committed afterwards (upstream zebra PR 11052: the
 /// rejected hash stayed "known" and the honest block was never downloaded).

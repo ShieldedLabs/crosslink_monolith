@@ -383,7 +383,7 @@ fn block_is_not_orphaned(
 
 /// Returns `ValidateContextError::NonSequentialBlock` if the block height isn't
 /// equal to the parent_height+1.
-fn height_one_more_than_parent_height(
+pub(crate) fn height_one_more_than_parent_height(
     parent_height: block::Height,
     candidate_height: block::Height,
 ) -> Result<(), ValidateContextError> {
