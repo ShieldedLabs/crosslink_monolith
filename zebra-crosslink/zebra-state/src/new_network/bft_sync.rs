@@ -367,6 +367,109 @@ mod tests {
         assert_eq!(read_bft_decisions(&packet[1..]), Some(decisions));
     }
 
+    /// Check the signed 0x42 framing and parent-certificate compression against
+    /// bytes assembled from the ZIP field order. TFC and fat-pointer encoding
+    /// remain opaque payloads here. Synthetic signatures exercise byte identity,
+    /// position order and reuse without asserting certificate validity.
+    #[test]
+    fn compressed_parent_certificates_match_the_decided_chain_wire_fields() {
+        let mut first = decision(5);
+        first.fat_pointer = FatPointerToTFC::from_parts(
+            (&first.block).into(),
+            first.height,
+            2,
+            Certificate::from_signers([
+                (0, TaggedSignature::ed25519([0x11; 64])),
+                (127, TaggedSignature::ed25519([0x22; 64])),
+            ])
+            .unwrap(),
+        );
+        let mut second = decision(6);
+        second.block.previous_block_fat_ptr = first.fat_pointer.bft_info().with_certificate(
+            Certificate::from_signers([
+                (0, TaggedSignature::ed25519([0x11; 64])),
+                (8, TaggedSignature::ed25519([0x33; 64])),
+                (127, TaggedSignature::ed25519([0x44; 64])),
+            ])
+            .unwrap(),
+        );
+        second.block = with_parent_certificate(second.block);
+
+        // Use serialization only for the two opaque payload types. The count,
+        // heights, lengths, reuse bitmap and remaining signatures are written
+        // here independently of the decision packet and compression helpers.
+        let payloads = [&first, &second].map(|decision| {
+            let mut block = decision.block.clone();
+            block.previous_block_fat_ptr.certificate = Certificate::EMPTY;
+            (
+                block.zcash_serialize_to_vec().unwrap(),
+                decision.fat_pointer.to_bytes(),
+            )
+        });
+        let mut expected = vec![0x42, 2, 0];
+        expected.extend_from_slice(&5u64.to_le_bytes());
+        expected.extend_from_slice(&(payloads[0].0.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&payloads[0].0);
+        let first_repeated = expected.len();
+        expected.extend_from_slice(&[0; 16]);
+        let mut first_others = [0; 16];
+        first_others[0] = 1;
+        expected.extend_from_slice(&first_others);
+        expected.push(1); // Ed25519 signature tag.
+        expected.extend_from_slice(&[3; 64]);
+        expected.extend_from_slice(&(payloads[0].1.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&payloads[0].1);
+
+        expected.extend_from_slice(&6u64.to_le_bytes());
+        expected.extend_from_slice(&(payloads[1].0.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&payloads[1].0);
+        let second_repeated = expected.len();
+        let mut repeated = [0; 16];
+        repeated[0] = 1; // Only seat 0 repeats its exact earlier signature.
+        expected.extend_from_slice(&repeated);
+        let second_others = expected.len();
+        let mut others = [0; 16];
+        others[1] = 1; // Seat 8 is new.
+        others[15] = 0x80; // Seat 127 changes its signature.
+        expected.extend_from_slice(&others);
+        expected.push(1);
+        expected.extend_from_slice(&[0x33; 64]);
+        expected.push(1);
+        expected.extend_from_slice(&[0x44; 64]);
+        let second_parent_end = expected.len();
+        expected.extend_from_slice(&(payloads[1].1.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&payloads[1].1);
+
+        let decisions = vec![first, second];
+        assert_eq!(encode(&decisions), expected);
+        assert_eq!(read_bft_decisions(&expected[1..]), Some(decisions));
+
+        let mut invalid_first_repeat = expected.clone();
+        invalid_first_repeat[first_repeated + 1] = 1;
+        assert_eq!(read_bft_decisions(&invalid_first_repeat[1..]), None);
+        let mut absent_earlier_signer = expected.clone();
+        absent_earlier_signer[second_repeated] |= 2;
+        assert_eq!(read_bft_decisions(&absent_earlier_signer[1..]), None);
+
+        // Spell seat 0 out as well as reusing it, then spell it out with reuse
+        // cleared. Both encodings violate the canonical compression rule.
+        let mut explicit_repeat = others.to_vec();
+        explicit_repeat[0] = 1;
+        explicit_repeat.push(1);
+        explicit_repeat.extend_from_slice(&[0x11; 64]);
+        explicit_repeat.push(1);
+        explicit_repeat.extend_from_slice(&[0x33; 64]);
+        explicit_repeat.push(1);
+        explicit_repeat.extend_from_slice(&[0x44; 64]);
+        for reuse in [true, false] {
+            let mut duplicate = expected[..second_others].to_vec();
+            duplicate[second_repeated] = u8::from(reuse);
+            duplicate.extend_from_slice(&explicit_repeat);
+            duplicate.extend_from_slice(&expected[second_parent_end..]);
+            assert_eq!(read_bft_decisions(&duplicate[1..]), None);
+        }
+    }
+
     #[test]
     fn malformed_bft_sync_messages_are_refused() {
         let decisions = vec![decision(5), decision(6)];

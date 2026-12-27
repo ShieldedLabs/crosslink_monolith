@@ -4659,6 +4659,7 @@ review_with = ["P-067", "P-107", "FC-S011"]
 "Fixed-round catch-up model" = "formal/consensus/catchup/Pull.tla"
 "Moving-tip capacity lemma" = "formal/consensus/moving_target/MovingTarget.tla"
 "Capacity check and negative controls" = "formal/consensus/moving_target/check_moving_target.py"
+"Decided-chain wire tests" = "zebra-crosslink/zebra-state/src/new_network/bft_sync.rs"
 
 [[candidate.obligations]]
 id = "P-099"

@@ -395,7 +395,10 @@ class FinalityTests(unittest.TestCase):
             ("SYNC-S001", {"ObservedRecovery"}),
         ]:
             writer = props[key]["correspondence"]["writer"]
-            self.assertEqual({c["invariant"] for c in writer["claims"]}, names)
+            self.assertEqual(
+                {c["invariant"] for c in writer["claims"] if c["kind"] != "manual"},
+                names,
+            )
             self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], ["fast", "medium", "extensive"])
             for tier in ("fast", "medium", "extensive", "all"):
                 self.assertEqual(verify.needs_cargo(tier, key), tier != "fast")
