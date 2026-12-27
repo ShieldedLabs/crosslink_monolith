@@ -323,6 +323,17 @@ fn rpc_startup_error(error: tower::BoxError) -> Report {
     }
 }
 
+/// A Regtest listen address moved 7 ports per nextest slot, so tests running at once on fixed
+/// ports don't collide. Port 0 asks the OS for a free port, which needs no move, and moved it
+/// would name a fixed port below 1024 that only root may bind. Two nodes of one test, which
+/// share a slot, still need ports of their own.
+fn regtest_slot_addr(mut addr: std::net::SocketAddr, nextest_slot: u16) -> std::net::SocketAddr {
+    if addr.port() != 0 {
+        addr.set_port(addr.port() + nextest_slot * 7);
+    }
+    addr
+}
+
 impl StartCmd {
     /// Extra time Zebra waits for the zcashd-compat supervisor task beyond the
     /// child's `shutdown_grace_period`. The supervisor's `terminate_child` waits
@@ -551,10 +562,6 @@ impl StartCmd {
 
 
         let config = if is_regtest {
-            fn add_to_port(mut addr: std::net::SocketAddr, addend: u16) -> std::net::SocketAddr {
-                addr.set_port(addr.port() + addend);
-                addr
-            }
             let nextest_slot: u16 = if let Ok(str) = std::env::var("NEXTEST_TEST_GLOBAL_SLOT") {
                 if let Ok(slot) = str.parse::<u16>() {
                     slot
@@ -571,7 +578,7 @@ impl StartCmd {
                     ..config.mempool.clone()
                 },
                 network: zebra_network::config::Config {
-                    listen_addr: add_to_port(config.network.listen_addr.clone(), nextest_slot * 7),
+                    listen_addr: regtest_slot_addr(config.network.listen_addr, nextest_slot),
                     ..config.network.clone()
                 },
                 rpc: zebra_rpc::config::rpc::Config {
@@ -579,7 +586,7 @@ impl StartCmd {
                         .rpc
                         .listen_addr
                         .clone()
-                        .map(|addr| add_to_port(addr, nextest_slot * 7)),
+                        .map(|addr| regtest_slot_addr(addr, nextest_slot)),
                     ..config.rpc.clone()
                 },
                 ..Arc::unwrap_or_clone(config)
@@ -1687,6 +1694,23 @@ mod tests {
     use super::StartCmd;
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
+
+    /// A Regtest listen address on port 0 keeps port 0 under any nextest slot, so the OS
+    /// still chooses a free port.
+    #[test]
+    fn regtest_port_zero_stays_zero_under_a_nextest_slot() {
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().expect("an address");
+        assert_eq!(super::regtest_slot_addr(addr, 13), addr);
+    }
+
+    /// As `regtest_port_zero_stays_zero_under_a_nextest_slot`, with a fixed port: it moves 7
+    /// ports per slot.
+    #[test]
+    fn regtest_port_zero_stays_zero_under_a_nextest_slot_control() {
+        let addr: std::net::SocketAddr = "127.0.0.1:18344".parse().expect("an address");
+        assert_eq!(super::regtest_slot_addr(addr, 13).to_string(), "127.0.0.1:18435");
+        assert_eq!(super::regtest_slot_addr(addr, 0), addr);
+    }
 
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
     /// every interface with `lightwalletd.public`, and what the options say otherwise.
