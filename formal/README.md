@@ -1,5 +1,9 @@
 # Crosslink verification
 
+The [ZIP coverage assessment](coverage-assessment.md) maps the five draft ZIPs
+to the registry, existing evidence and gaps at recorded revisions. It also
+identifies the next bounded validation check.
+
 ## Consensus specification
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,

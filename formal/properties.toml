@@ -5027,7 +5027,7 @@ lock update. Where several Rust steps implement one abstract step, check interme
 crash behavior, effects and the resulting state. Extend executable reference models toward a
 complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
-review_with = ["TL-S007", "TL-S008", "P-107"]
+review_with = ["TL-S001", "TL-S007", "TL-S008", "TL-S012", "P-026", "P-107"]
 limitation = """Bounded checks cover validation identity, precommit and locks, signing
 across two checkpoint failure outcomes, weighted certificate admission, one composed
 recovery-to-decision schedule and one recovered Prevote expiry. The composition ends at the
@@ -5174,6 +5174,10 @@ limitation = """
 Agreed design. Existing checks cover a coherent best tip and fin, including a transaction
 status regression. Linearizability across all response fields remains to be verified."""
 
+[candidate.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Wallet probe audit" = "formal/consensus/wallet/check.py"
+
 [[candidate]]
 id = "P-119"
 category = "Safety"
@@ -5207,3 +5211,29 @@ prerequisites = ["P-117"]
 limitation = """
 Agreed policy pending ZIP, model and node alignment. The current draft and model use the
 timestamp of fin. The exact PoW best-tip freshness threshold remains bookmarked."""
+
+[candidate.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+
+[[candidate]]
+id = "P-121"
+category = "Safety"
+title = "Objective TFC validity"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+The node must apply the objective validity rules to a trailing finality certificate.
+Distinguish a failed intrinsic header check from unavailable snapshot context and
+check the header tail against its snapshot once that context is available."""
+source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
+limitation = """
+Existing evidence covers selected lineage, refusal and recovery paths. The first
+follow-up compares intrinsic refusal, context-dependent refusal and acceptance
+after the same snapshot arrives, at the typed proposal boundary. Other objective
+validity rules, raw canonical encoding and certified decision admission require
+their own correspondence checks."""
+
+[candidate.artifacts]
+"ZIP coverage assessment" = "formal/coverage-assessment.md"
+"TFC validator" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Node fixtures" = "zebra-crosslink/zebrad/tests/crosslink.rs"
