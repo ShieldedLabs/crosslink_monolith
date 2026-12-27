@@ -2788,6 +2788,68 @@ fn crosslink_missing_bft_snapshot_is_fetched_by_hash() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// One withheld snapshot separates intrinsic validity from contextual validity. The fixture's
+/// Regtest mode disables Equihash and target work, while retaining difficulty and time checks.
+#[test]
+fn crosslink_tfc_snapshot_context_controls_validation() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (gen, _, _) = pow_chain_for(&mut tf, 10);
+    let miner = Address::Transparent(
+        zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
+    );
+    let mut branch = gen.clone();
+    let side: Vec<Arc<Block>> = (0..4).map(|_| branch.next_block(&miner)).collect();
+    let valid = create_pos_and_ptr_to_finalize_pow(0, FatPointerToTFC::null(), &side[1..4]);
+    let snapshot = side[0].hash();
+
+    // Changing only the final header leaves every predecessor link intact and keeps the
+    // same snapshot. Each changed TFC gets its own correctly bound unsigned fixture pointer.
+    let mut intrinsic = valid.0.block.clone();
+    intrinsic.headers.last_mut().expect("the fixture carries sigma headers").bits = 0x217f_ffff;
+    let intrinsic = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
+        intrinsic, BftHeight64(0), 0, Certificate::EMPTY,
+    ));
+    let mut contextual = valid.0.block.clone();
+    contextual.headers.last_mut().expect("the fixture carries sigma headers").time = 0;
+    let contextual = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
+        contextual, BftHeight64(0), 0, Certificate::EMPTY,
+    ));
+    for (role, candidate) in [("valid", &valid), ("intrinsic", &intrinsic), ("contextual", &contextual)] {
+        assert_eq!(candidate.0.block.snapshot_block_hash().0, snapshot.0);
+        println!("P121 Candidate {role} {} {snapshot}", candidate.0.block.blake3_hash());
+    }
+    assert_ne!(valid.0.block.blake3_hash(), intrinsic.0.block.blake3_hash());
+    assert_ne!(valid.0.block.blake3_hash(), contextual.0.block.blake3_hash());
+    assert_ne!(intrinsic.0.block.blake3_hash(), contextual.0.block.blake3_hash());
+
+    // Exercise intrinsic refusal first, before a context-dependent check can request the
+    // shared snapshot. The harness records independently observed verdicts in this order.
+    tf.push_instr_check_pos(&intrinsic, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("rejected", 0);
+    tf.push_instr_check_pos(&contextual, SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason(
+        &format!("{:?}", tenderlink::TMStatusReason::NeedsBlock {
+            hash: zcash_primitives::block::BlockHash(snapshot.0),
+        }),
+        0,
+    );
+    tf.push_instr_check_pos(&valid, SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason(
+        &format!("{:?}", tenderlink::TMStatusReason::NeedsBlock {
+            hash: zcash_primitives::block::BlockHash(snapshot.0),
+        }),
+        0,
+    );
+    tf.push_instr_recv_pow(&side[0], 0, 0);
+    tf.push_instr_check_pos(&intrinsic, SHOULD_FAIL);
+    tf.push_instr_check_pos(&contextual, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("rejected", 0);
+    tf.push_instr_check_pos(&valid, 0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
 // Last Final Snapshot (Trailing Finality ZIP): a bc-block may cite a bft-block only if its own
 // ancestry contains that bft-block's snapshot. The test needs the decided snapshot to sit on a
 // branch the citing block is not on, which is possible only now that deciding does not commit.

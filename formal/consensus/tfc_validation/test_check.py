@@ -1,0 +1,88 @@
+"""Regression checks for incomplete and misleading P-121 evidence."""
+
+import json
+import unittest
+
+from check import SCHEDULE, harness, project, verdict
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        snapshot = "a" * 64
+        values = {role: digit * 64 for role, digit in
+                  (("valid", "1"), ("intrinsic", "2"), ("contextual", "3"))}
+        self.log = "".join(f"P121 Candidate {r} {v} {snapshot}\n" for r, v in values.items())
+        feedback = ["Feedback 1 p121"]
+        records = []
+        for i, (role, known) in enumerate(SCHEDULE):
+            if i == 3:
+                records.append(self.instruction(len(records), "LOAD_POW", True,
+                    f"LOAD_POW via STP peer 0 (answered by-hash request for {snapshot}): accepted: PoW ingest ok"))
+            result = verdict(role, known)
+            raw, reason = ("Pass", "None") if result == "Accept" else (
+                "Fail", f"NeedsBlock:{snapshot}" if result == "Defer" else "None")
+            feedback.append(f"{i+1} Objective {values[role]} {snapshot} {'b'*64} - {'b'*64} - {raw} {reason}")
+            message = {"Accept": "accepted", "Reject": "rejected: None", "Defer": f"pending: NeedsBlock {{ hash: {snapshot} }}"}[result]
+            record = self.instruction(len(records), "CHECK_POS", result == "Accept", "CHECK_POS: " + message)
+            record["should_fail"] = result == "Reject"
+            records.append(record)
+        feedback.append("7 End")
+        self.feedback = "\n".join(feedback) + "\n"
+        self.records = records
+        self.end = dict(type="test", run="p121", test="crosslink_tfc_snapshot_context_controls_validation",
+                        passed=True, failed_count=0, instr_count=len(records))
+
+    def instruction(self, index, kind, accepted, message):
+        return dict(type="instr", run="p121", test="crosslink_tfc_snapshot_context_controls_validation",
+                    index=index, kind=kind, accepted=accepted, message=message, failed=False,
+                    should_fail=False)
+
+    def timing(self, records=None, end=None):
+        return "".join(json.dumps(row) + "\n" for row in
+                       [*(self.records if records is None else records), self.end if end is None else end])
+
+    def test_complete_evidence(self):
+        self.assertEqual(len(project(self.feedback, self.log, self.timing())), 6)
+
+    def test_missing_or_duplicate_observation(self):
+        for changed in (self.feedback.replace("7 End", "8 End"),
+                        self.feedback.replace("1 Objective", "2 Objective")):
+            with self.assertRaises(ValueError):
+                project(changed, self.log, self.timing())
+
+    def test_missing_harness_completion(self):
+        with self.assertRaises(ValueError):
+            project(self.feedback, self.log, self.timing().rsplit("\n", 2)[0] + "\n")
+
+    def test_misleading_probe(self):
+        with self.assertRaises(ValueError):
+            project(self.feedback.replace("Fail None", "Pass None", 1), self.log, self.timing())
+
+    def test_wrong_snapshot_delivery(self):
+        records = [dict(r) for r in self.records]
+        records[3]["message"] = records[3]["message"].replace("a" * 64, "c" * 64)
+        with self.assertRaises(ValueError):
+            project(self.feedback, self.log, self.timing(records))
+
+    def test_delivery_before_deferrals(self):
+        records = [dict(self.records[i], index=n) for n, i in enumerate((3, 0, 1, 2, 4, 5, 6))]
+        with self.assertRaises(ValueError):
+            project(self.feedback, self.log, self.timing(records))
+
+    def test_contradictory_harness_flag(self):
+        records = [dict(r) for r in self.records]
+        records[0]["accepted"] = True
+        with self.assertRaises(ValueError):
+            project(self.feedback, self.log, self.timing(records))
+
+    def test_empty_feedback(self):
+        with self.assertRaises(ValueError):
+            project("", self.log, self.timing())
+
+    def test_duplicate_candidate(self):
+        with self.assertRaises(ValueError):
+            harness(self.log + self.log.splitlines()[0] + "\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

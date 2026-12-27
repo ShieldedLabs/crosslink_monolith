@@ -3330,7 +3330,7 @@ id = "P-026-C06"
 kind = "consistency"
 invariant = "RecoveredImage"
 claim = "P-063. Compare recovery with the backend bytes, including a write that landed despite an error."
-inspect = ["Recovery#recover_inner", "Rust crash tests#replace", "Probes#signing_image"]
+inspect = ["Recovery#recover_inner", "Rust crash tests", "Probes#signing_image"]
 
 [[property.correspondence.writer.claims]]
 id = "P-026-C08"
@@ -3609,7 +3609,7 @@ id = "P-068-C02"
 kind = "behaviour"
 invariant = "TerminalErrors"
 claim = "Check for a signer call, signature or handoff between a write error and reopening the store."
-inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust crash tests#run",
+inspect = ["Store#flush", "Engine#finish", "Rust crash tests", "Rust crash tests#run",
            "Rust crash tests#retirement", "Checks#terminal_controls"]
 
 [property.artifacts]
@@ -5231,25 +5231,92 @@ timestamp of fin. The exact PoW best-tip freshness threshold remains bookmarked.
 [candidate.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 
-[[candidate]]
+[[property]]
 id = "P-121"
 category = "Safety"
-title = "Objective TFC validity"
+title = "Typed TFC validity during snapshot recovery"
 origin = "Trailing Finality draft ZIP"
+directory = "formal/consensus/tfc_validation"
 requirement = """
-The node must apply the objective validity rules to a trailing finality certificate.
-Distinguish a failed intrinsic header check from unavailable snapshot context and
-check the header tail against its snapshot once that context is available."""
-source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+At the typed proposal boundary, refuse a header tail that fails intrinsic checks
+before requesting its unavailable snapshot. Defer an intrinsically valid tail
+until its snapshot context is available, then apply contextual header checks."""
 review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
+assumptions = [
+    "One height and side-branch snapshot; preceding parent certificate, version, namespace and slash-schedule checks succeed.",
+    "Regtest disables Equihash and target work while retaining intrinsic target bounds and contextual time checks.",
+]
+proof = """
+TLC checks eight combinations of intrinsic validity, context availability and
+contextual validity. A node fixture compares six typed verdicts and the exact
+missing snapshot with completed harness outcomes and ordered Objective probes.
+The accepted by-hash snapshot delivery separates the two context states. Reader
+regressions and missing, misleading and incorrect-verdict controls exercise the
+checker. Separate recorded runs compare recorder on, off and failed-open modes."""
 limitation = """
-Existing evidence covers selected lineage, refusal and recovery paths. The first
-follow-up compares intrinsic refusal, context-dependent refusal and acceptance
-after the same snapshot arrives, at the typed proposal boundary. Other objective
-validity rules, raw canonical encoding and certified decision admission require
-their own correspondence checks."""
+This slice fixes all validity inputs outside the selected header and snapshot
+checks. The request predicate represents a NeedsBlock result. The by-hash reply
+witnesses a real request and delivery, while absence of a spurious request needs
+an independent request-boundary observation. Raw canonical encoding, other TFC
+validity rules, certificate validation and ingress, parent certificate ordering,
+full proof of work and general liveness have separate obligations."""
 
-[candidate.artifacts]
+[property.human_review]
+spec = "formal/consensus/tfc_validation/Validation.tla"
+statements = ["IntrinsicRefusal", "ContextDeferral", "ContextResolution"]
+definitions = ["Verdict", "Allowed", "Init", "Next"]
+
+[property.correspondence.model]
+title = "Intrinsic validity and available context"
+origin = "Trailing Finality draft ZIP"
+model = "Validation.tla"
+configs = ["Validation.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-121-C01"
+kind = "behaviour"
+invariant = "IntrinsicRefusal"
+claim = "An intrinsic failure yields permanent refusal without a missing-context result."
+inspect = ["Checks#main", "Validator#header_pow_is_valid"]
+
+[[property.correspondence.model.claims]]
+id = "P-121-C02"
+kind = "behaviour"
+invariant = "ContextDeferral"
+claim = "An intrinsically valid tail with missing snapshot context yields deferral."
+inspect = ["Checks#main", "Validator#carried_headers_meet_required_difficulty"]
+
+[[property.correspondence.model.claims]]
+id = "P-121-C03"
+kind = "behaviour"
+invariant = "ContextResolution"
+claim = "Available context permits acceptance exactly when the contextual checks pass."
+inspect = ["Checks#main", "Validator#carried_headers_meet_required_difficulty"]
+
+[property.correspondence.writer]
+title = "Six typed verdicts around one snapshot arrival"
+origin = "Existing code"
+model = "ValidationReplay.tla"
+configs = ["ValidationReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-121-C04"
+kind = "consistency"
+invariant = "ObservedValidation"
+claim = """
+Match each Objective probe to the expected candidate and independent CHECK_POS
+verdict. Check the exact NeedsBlock hash, unchanged views and an accepted
+by-hash snapshot delivery between the third and fourth outcomes."""
+inspect = ["Checks#project", "Checks#controls", "Harness#ordered_observations",
+           "Node fixtures#crosslink_tfc_snapshot_context_controls_validation",
+           "Validator#validate_with_hash"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "ZIP coverage assessment" = "formal/coverage-assessment.md"
-"TFC validator" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Scope" = "formal/consensus/tfc_validation/README.md"
+"Checks" = "formal/consensus/tfc_validation/check.py"
+"Checker tests" = "formal/consensus/tfc_validation/test_check.py"
+"Harness" = "formal/fork_choice/traces/harness_observations.py"
+"Validator" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Node fixtures" = "zebra-crosslink/zebrad/tests/crosslink.rs"

@@ -1,0 +1,159 @@
+"""Check one typed TFC snapshot recovery scene against independent expectations."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from checks import expect, scene, tla, tlc
+sys.path.insert(0, str(HERE.parents[1] / "fork_choice/traces"))
+from harness_observations import ordered_observations
+
+HASH = r"[0-9a-f]{64}"
+CASE = "tfc_snapshot_context_controls_validation"
+SCHEDULE = (("intrinsic", False), ("contextual", False), ("valid", False),
+            ("intrinsic", True), ("contextual", True), ("valid", True))
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def verdict(role, known):
+    if role == "intrinsic":
+        return "Reject"
+    if not known:
+        return "Defer"
+    return "Accept" if role == "valid" else "Reject"
+
+
+def harness(log):
+    candidates = re.findall(rf"^P121 Candidate (valid|intrinsic|contextual) ({HASH}) ({HASH})$", log, re.M)
+    require(len(candidates) == 3 and {r for r, _, _ in candidates} == {"valid", "intrinsic", "contextual"},
+            "missing or duplicate candidate manifest")
+    require(len({h for _, h, _ in candidates}) == 3, "candidate identities must differ")
+    require(len({s for _, _, s in candidates}) == 1, "candidates must share one snapshot")
+    return {r: (h, s) for r, h, s in candidates}
+
+
+def project(feedback, log, timing):
+    candidates = harness(log)
+    require(feedback.endswith("\n"), "incomplete feedback capture")
+    lines = feedback.splitlines()
+    require(len(lines) >= 3, "empty feedback capture")
+    require(re.fullmatch(r"Feedback 1 [A-Za-z0-9_]+", lines[0]), "wrong feedback header")
+    events = []
+    for ordinal, line in enumerate(lines[1:], 1):
+        fields = line.split()
+        require(len(fields) >= 2 and fields[0] == str(ordinal), "feedback order")
+        events.append(fields[1:])
+    require(events[-1] == ["End"], "missing completion marker")
+    require(all(len(a) == 9 for a in events if a[0] == "Objective"), "malformed objective observation")
+    subjects = {h for h, _ in candidates.values()}
+    objective = [a[1:] for a in events if a[0] == "Objective" and a[1] in subjects]
+    require(len(objective) == len(SCHEDULE), "missing or duplicated candidate observation")
+    instructions, restarts = ordered_observations(timing, log, "crosslink_" + CASE)
+    require(not restarts, "unexpected restart in snapshot scene")
+    observed = [row for row in instructions if row["kind"] == "CHECK_POS"]
+    require(len(observed) == len(SCHEDULE), "missing independent harness verdicts")
+    snapshot = candidates["valid"][1]
+    delivered = [row for row in instructions if row["message"] and
+                 f"answered by-hash request for {snapshot}" in row["message"]]
+    require(len(delivered) == 1 and delivered[0]["accepted"] is True
+            and delivered[0]["kind"] == "LOAD_POW",
+            "missing independent accepted snapshot delivery")
+    require(observed[2]["index"] < delivered[0]["index"] < observed[3]["index"],
+            "snapshot arrived outside the missing/known context boundary")
+    rows = []
+    for (role, known), row, outcome in zip(SCHEDULE, objective, observed):
+        message = outcome["message"] or ""
+        match = re.fullmatch(r"CHECK_POS: (accepted|pending|rejected)(?:: (.*))?", message)
+        require(match is not None, "missing independent CHECK_POS outcome")
+        actual, reason = match.groups()
+        value, snapshot = candidates[role]
+        require(len(row) == 8, "objective row shape")
+        require(row[:2] == [value, snapshot], "wrong candidate or snapshot")
+        require(row[2:4] == row[4:6], "validation changed the selected-chain view")
+        expected = verdict(role, known)
+        require(outcome["accepted"] is (expected == "Accept"), "inconsistent harness acceptance flag")
+        require(outcome["should_fail"] is (expected == "Reject"), "wrong fixture expectation flags")
+        require(actual == {"Accept": "accepted", "Reject": "rejected", "Defer": "pending"}[expected],
+                "harness verdict disagrees with the independent schedule")
+        if expected == "Defer":
+            require(snapshot in (reason or ""), "harness missing exact requested snapshot")
+        require(row[6:] == (["Pass", "None"] if expected == "Accept" else
+                            ["Fail", "NeedsBlock:" + snapshot] if expected == "Defer" else
+                            ["Fail", "None"]), "probe disagrees with independent harness verdict")
+        rows.append(dict(intrinsic=role != "intrinsic", known=known,
+                         contextual=role == "valid", verdict=expected,
+                         request=expected == "Defer"))
+    return rows
+
+
+def replay(rows):
+    return tlc(HERE / "ValidationReplay.tla", HERE / "ValidationReplay.cfg", HERE / "Validation.tla",
+               records=[tla(row) for row in rows])
+
+
+def controls(feedback, log, timing, rows):
+    subjects = {h for h, _ in harness(log).values()}
+    lines = feedback.splitlines(keepends=True)
+    chosen = next(i for i, line in enumerate(lines) if " Objective " in line and line.split()[2] in subjects)
+    # Preserve ordinals to check completeness through candidate coverage itself.
+    missing = lines[:chosen] + lines[chosen+1:]
+    for i in range(chosen, len(missing)):
+        missing[i] = str(i) + " " + missing[i].split(" ", 1)[1]
+    misleading = lines.copy()
+    misleading[chosen] = misleading[chosen].replace(" Fail None", " Pass None")
+    for label, changed in (("missing observation", missing), ("misleading verdict", misleading)):
+        try:
+            project("".join(changed), log, timing)
+        except ValueError:
+            print(f"{label}: detected")
+        else:
+            raise ValueError(f"accepted {label}")
+    for label, change in (("accept intrinsic invalid", dict(verdict="Accept")),
+                          ("request intrinsically invalid snapshot", dict(request=True))):
+        bad = [dict(rows[0], **change)]
+        expect(replay(bad), label, violation="ObservedValidation")
+    deferred = next(row for row in rows if row["request"])
+    expect(replay([dict(deferred, verdict="Reject")]), "reject missing context", violation="ObservedValidation")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--models", "--model-only", action="store_true")
+    parser.add_argument("--node", "--node-only", action="store_true")
+    parser.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--replay", type=Path)
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--timing", type=Path)
+    args = parser.parse_args()
+    if args.controls_only:
+        suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_check.py")
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if not result.wasSuccessful():
+            raise SystemExit(1)
+    if args.models:
+        expect(tlc(HERE / "Validation.tla", HERE / "Validation.cfg"), "typed TFC validity", states=8)
+    if args.node:
+        os.environ.setdefault("BFT_FEEDBACK_NODE", "p121")
+        capture = scene(CASE, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121")
+        feedback, log, timing = capture["BFT_FEEDBACK_TRACE"], capture["log"], capture["timing"]
+    elif args.replay:
+        require(args.log and args.timing, "--replay needs --log and --timing")
+        feedback, log, timing = args.replay.read_text(), args.log.read_text(), args.timing.read_text()
+    else:
+        return
+    rows = project(feedback, log, timing)
+    expect(replay(rows), "typed TFC recovery observations", states=len(rows))
+    controls(feedback, log, timing, rows)
+
+
+if __name__ == "__main__":
+    main()

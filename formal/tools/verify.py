@@ -50,6 +50,11 @@ SIGNING = {
 }
 TENDERLINK = {
     **SIGNING,
+    "P-121": (
+        ("fast", "Typed header validity and snapshot context", "--model-only"),
+        ("medium", "Node verdicts around one snapshot delivery", "--node-only"),
+        ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
+    ),
     "FC-S021": (
         ("fast", "Bounded PoW and BFT history rules", "--model-only"),
         ("medium", "Active node histories, forks, restart and templates", "--node-only"),
