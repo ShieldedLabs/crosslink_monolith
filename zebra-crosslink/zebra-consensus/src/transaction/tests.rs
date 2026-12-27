@@ -7080,6 +7080,76 @@ mod staking_signature {
         assert!(check::coinbase_has_no_staking_action(&signed_with(create, &key)).is_ok());
     }
 
+    /// Pool restrictions reach the node's common admission and cached-block paths before
+    /// proof verification or contextual bond lookup. An unbond by itself is the control.
+    #[test]
+    fn staking_transparent_companions_are_rejected_by_common_node_rules() {
+        use zcash_primitives::transaction::zip248::BundleType;
+        use zebra_chain::transparent;
+
+        let network = zebra_chain::parameters::Network::new_regtest(
+            zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+                nu8: Some(1),
+                crosslink: zcash_primitives::bft::PROTOTYPE_PARAMETERS.bootstrap.activation_height(),
+                ..Default::default()
+            }.into(),
+        );
+        let height = block::Height(network.crosslink_parameters().bootstrap.activation_height()
+            .expect("the fixture's Crosslink network has an activation height"));
+        let upgrade = NetworkUpgrade::current(&network, height);
+        assert_eq!(upgrade, NU);
+        let context = crate::transaction::BlockContext {
+            height,
+            time: chrono::DateTime::<chrono::Utc>::from_timestamp(2_000_000_000, 0)
+                .expect("the fixture time is representable"),
+            network_upgrade: upgrade,
+        };
+        let action = StakingAction::Unbond {
+            unique_pubkey: BondKey([1; 32]),
+            signature: BondSignature::NIL,
+            spends: TxId::from_bytes([2; 32]),
+        };
+        let make = |inputs, outputs| Transaction::test_v7_with_staking(
+            NU, inputs, outputs, LockTime::unlocked(), block::Height(0), Some(action.clone()),
+        );
+        let input = transparent::Input::PrevOut {
+            outpoint: transparent::OutPoint {
+                hash: zebra_chain::transaction::Hash([3; 32]),
+                index: 0,
+            },
+            unlock_script: transparent::Script::new(&[]),
+            sequence: u32::MAX,
+        };
+        let output = transparent::Output::new(
+            zebra_chain::amount::Amount::try_from(0u64).expect("zero is a valid amount"),
+            transparent::Script::new(&[]),
+        );
+        for (name, transaction, expected) in [
+            ("staking alone", make(vec![], vec![]), Ok(())),
+            ("transparent input", make(vec![input], vec![]),
+                Err(V7ConsensusError::StakingCompanion { bundle_type: BundleType::TRANSPARENT })),
+            ("transparent output", make(vec![], vec![output]),
+                Err(V7ConsensusError::StakingCompanion { bundle_type: BundleType::TRANSPARENT })),
+        ] {
+            assert_eq!(transaction.check_v7_consensus_rules(), expected, "{name}");
+            let expected = expected.map_err(|error| TransactionError::V7ConsensusRule(error.to_string()));
+            assert_eq!(
+                crate::transaction::check_common_consensus_rules(
+                    &transaction, height, upgrade, &network, &Default::default(),
+                ),
+                expected,
+                "common admission: {name}",
+            );
+            assert_eq!(
+                crate::transaction::check_block_context_rules(
+                    &transaction, &context, &network, &Default::default(),
+                ),
+                expected,
+                "cached block context: {name}",
+            );
+        }
+    }
+
     /// The mempool admits a staking action only if the bond at the tip allows it, which is what
     /// keeps a second unbonding of the same bond out of the mempool and out of block templates.
     #[test]

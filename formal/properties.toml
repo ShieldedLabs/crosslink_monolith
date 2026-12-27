@@ -1875,6 +1875,18 @@ inspect = ["Hot-key audit#check_installed", "Hot-key audit#check_live_boundary",
            "Hot-key audit#certificate_inputs",
            "Scenario#hot_key_rotation_scene"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C10"
+kind = "manual"
+claim = """
+At Crosslink activation, compare a bare unbond action with a transparent input
+or output companion. Check the exact library error at both common admission
+and the cached block-context boundary. This structural check precedes proof
+and contextual bond validation."""
+inspect = ["Staking transaction tests#staking_transparent_companions_are_rejected_by_common_node_rules",
+           "Staking transaction validator#check_common_consensus_rules",
+           "Staking transaction validator#check_block_context_rules"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
@@ -1888,6 +1900,8 @@ inspect = ["Hot-key audit#check_installed", "Hot-key audit#check_live_boundary",
 "Roster checks" = "formal/consensus/s2_roster/check.py"
 "Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"
 "Staking spec" = "formal/consensus/spec/Staking.tla"
+"Staking transaction validator" = "zebra-crosslink/zebra-consensus/src/transaction.rs"
+"Staking transaction tests" = "zebra-crosslink/zebra-consensus/src/transaction/tests.rs"
 "Slashing spec" = "formal/consensus/spec/Slashing.tla"
 "Rewards spec" = "formal/consensus/spec/Rewards.tla"
 "Rewards replay" = "formal/consensus/s2_ledger/traces/RewardsReplay.tla"
