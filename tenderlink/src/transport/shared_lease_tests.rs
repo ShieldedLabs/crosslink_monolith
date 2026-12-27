@@ -1390,3 +1390,47 @@ fn later_group_churn_does_not_evict_previously_retained_one_shot() {
         "later ineligibility preserves the accepted one-shot; churn fairness remains conditional"
     );
 }
+
+/// Whether the queue of waiting dials takes one more, `after` it was filled if `filled`, on a node
+/// with no free place.
+fn full_queue_takes_a_dial(filled: bool, after: Duration) -> bool {
+    let (mut h, _pump, _, now) = fixture(0, true);
+    h.limits.max_pending_connects = 4;
+    let shared = hub_for(h);
+    let mut hub = lock(&shared.0);
+    hub.consumers[0].attached = true;
+    if filled {
+        let waiting = (100..104).map(address).collect();
+        assert_eq!(hub.retain_shared_intents(Consumer::Base, waiting, now).len(), 4);
+    }
+    hub.retain_shared_intents(Consumer::Base, vec![address(200)], now + after)
+        .contains(&address(200))
+}
+#[test]
+fn waiting_dials_expire_and_leave_room_for_others() {
+    let longest_wait = timing().lease * 2;
+    assert!(!full_queue_takes_a_dial(true, longest_wait - Duration::from_nanos(1)));
+    assert!(full_queue_takes_a_dial(true, longest_wait));
+}
+#[test]
+fn waiting_dials_expire_and_leave_room_for_others_control() {
+    assert!(full_queue_takes_a_dial(false, Duration::ZERO));
+}
+
+/// The order in which the node tries two dials to these addresses, asked for one after the other.
+fn dial_order(first: u8, second: u8) -> Vec<STPAddress> {
+    let (h, _pump, _, now) = fixture(0, true);
+    let shared = hub_for(h);
+    let mut hub = lock(&shared.0);
+    hub.consumers[0].attached = true;
+    hub.retain_shared_intents(Consumer::Base, vec![address(first)], now);
+    hub.retain_shared_intents(Consumer::Base, vec![address(second)], now + Duration::from_secs(1))
+}
+#[test]
+fn waiting_dials_are_tried_oldest_first() {
+    assert_eq!(dial_order(200, 100), [address(200), address(100)]);
+}
+#[test]
+fn waiting_dials_are_tried_oldest_first_control() {
+    assert_eq!(dial_order(100, 200), [address(100), address(200)]);
+}

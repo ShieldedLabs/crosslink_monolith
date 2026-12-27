@@ -750,6 +750,10 @@ impl NetworkThreadHandle {
     }
 }
 
+/// An ordinary dial waits for a place at most this many leases: long enough for one lent just
+/// before to be recalled, and short enough that dials nobody can grant do not fill the queue.
+const WAITING_DIAL_LEASES: u32 = 2;
+
 /// Opaque one-shot dial intent. A stale handle or earlier intent cannot
 /// withdraw a new intent at the same endpoint. Tokens are local observations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -764,6 +768,7 @@ pub(super) struct Intent {
     token: SharedRequestToken,
     address: STPAddress,
     issued_class: Class,
+    since: Instant,
 }
 impl Hub {
     pub(super) fn retain_shared_intents(
@@ -772,9 +777,9 @@ impl Hub {
         requests: Vec<STPAddress>,
         now: Instant,
     ) -> Vec<STPAddress> {
-        if self.handle.shared_leases.policy.is_none() {
+        let Some(policy) = self.handle.shared_leases.policy else {
             return requests;
-        }
+        };
         // Refresh real owner roles before eligibility admission. This neither
         // recalls a peer nor treats global fullness/young leases as unavailable.
         if let Some(plan) = self
@@ -788,10 +793,13 @@ impl Hub {
         }
         // A withdrawn role is not a new ordinary discovery request. Prune
         // before admitting more registry entries, including on other consumers.
+        let longest_wait = policy.lease.saturating_mul(WAITING_DIAL_LEASES);
         for state in &mut self.consumers {
-            state
-                .shared_intents
-                .retain(|key, intent| intent.issued_class == self.handle.dial_class(key));
+            state.shared_intents.retain(|key, intent| {
+                intent.issued_class == self.handle.dial_class(key)
+                    && (intent.issued_class != Class::Ordinary
+                        || now.saturating_duration_since(intent.since) < longest_wait)
+            });
         }
         let state = &mut self.consumers[me as usize];
         for address in requests {
@@ -844,14 +852,23 @@ impl Hub {
                     },
                     issued_class: self.handle.dial_class(&key),
                     address,
+                    since: now,
                 },
             );
         }
-        let mut union: Vec<_> = self
+        // Oldest first: whoever picks an address must not pick its place in the queue.
+        let mut waiting: Vec<_> = self
             .consumers
             .iter()
             .filter(|s| s.attached)
-            .flat_map(|s| s.shared_intents.values().map(|i| i.address.clone()))
+            .flat_map(|s| s.shared_intents.values())
+            .collect();
+        waiting.sort_by_key(|i| (i.since, i.token.serial, i.token.key));
+        let mut seen = HashSet::new();
+        let union: Vec<STPAddress> = waiting
+            .into_iter()
+            .filter(|i| seen.insert(&i.address))
+            .map(|i| i.address.clone())
             .collect();
         self.handle.shared_leases.active_addresses = Some(union.clone());
         self.handle.shared_leases.active_ordinary = Some(
@@ -861,8 +878,6 @@ impl Hub {
                 .map(STPAddress::connection_key)
                 .collect(),
         );
-        union.sort_by_key(STPAddress::connection_key);
-        union.dedup_by(|a, b| a == b);
         union
     }
     pub(super) fn consume_shared_intents(&mut self) {

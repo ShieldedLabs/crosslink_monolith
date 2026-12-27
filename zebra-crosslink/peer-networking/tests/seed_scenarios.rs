@@ -372,6 +372,7 @@ fn discovery_requests_and_actual_grants_have_different_budgets() {
                     &packet[1..],
                     &relay,
                     &[(relay.clone(), [2; 64])],
+                    start,
                     &mut rng
                 ),
                 Some(Ok(None))
@@ -650,4 +651,134 @@ fn joint_32_ninety_second_unsent_loans_recall_before_handoff() {
         3
     );
     assert_eq!(handed.len(), 7);
+}
+
+/// The longest that the dial to an honest peer waits before STP gets it, up to five minutes, while hole
+/// punch messages arrive for many other addresses if `flood`. Either the seed introduces the honest peer and
+/// a peer that floods the seed from one address, or the relay itself makes addresses up and discovery
+/// has chosen the honest peer.
+fn honest_dial_wait(behind_seed: bool, flood: bool) -> Option<u64> {
+    // The limits on hole punches renew every 60 s, so the wait depends on when the dial is wanted.
+    let waits = (10..130).step_by(5).map(|wanted| honest_dial_wait_from(wanted, behind_seed, flood));
+    waits.collect::<Option<Vec<_>>>()?.into_iter().max()
+}
+
+fn honest_dial_wait_from(wanted: u64, behind_seed: bool, flood: bool) -> Option<u64> {
+    use peer_networking::PeerAction;
+    use rand::{rngs::StdRng, SeedableRng};
+    use std::time::{Duration, Instant};
+    use tenderlink::transport::capacity_plan::SharedLeasePolicy;
+    use tenderlink::{SliceWrite, STP_ADDRESS_SERIALIZED_SIZE};
+
+    const TRY_HOLE_PUNCH: u8 = 0x06;
+    let public = |a, b, id| {
+        let mut peer = address(id);
+        peer.ip = std::net::Ipv4Addr::new(a, b, 1, 1).to_ipv6_mapped();
+        peer
+    };
+    let (seed, flooder, honest) = (public(45, 2, 2), public(45, 3, 3), public(200, 4, 4));
+    let mut manager = PeerManager::new(public(45, 1, 1), vec![seed.clone()], 19);
+    let probe = TraceProbe::new(&seed);
+    let mut sim = SeedSimulation::new(seed.clone(), probe.observer());
+    sim.configure_dials(vec![seed.clone()], 256, 32);
+    sim.configure_joint(&[]);
+    sim.configure_leases(SharedLeasePolicy {
+        lease: Duration::from_secs(30),
+        service_window: Duration::from_secs(3),
+        min_established: Duration::from_secs(20),
+        recall_interval: Duration::from_secs(1),
+        max_releasing: 1,
+    });
+    sim.authenticate_peer(seed.clone());
+    let relay = if behind_seed {
+        seed
+    } else {
+        sim.authenticate_peer(flooder.clone());
+        flooder.clone()
+    };
+    sim.base(vec![]);
+    let start = Instant::now();
+    let mut rng = StdRng::seed_from_u64(342);
+    let mut made_up = 0u32;
+    let mut dialling = std::collections::VecDeque::new();
+    for now in 0..wanted + 300 {
+        sim.advance_to(now);
+        while dialling.front().is_some_and(|(since, _)| now - since >= 30) {
+            sim.fail_peer(dialling.pop_front().unwrap().1);
+        }
+        let mut targets = Vec::new();
+        for _ in 0..if flood { 256 } else { 0 } {
+            let [_, _, high, low] = made_up.to_be_bytes();
+            let mut target = flooder.clone();
+            target.key[..4].copy_from_slice(&made_up.to_be_bytes());
+            if behind_seed {
+                target.port = 1024 + (made_up % 60_000) as u16;
+            } else {
+                // 25,600 address groups, all below the honest address.
+                target.ip = std::net::Ipv4Addr::new(11 + high % 100, low, 1, 1).to_ipv6_mapped();
+            }
+            made_up += 1;
+            targets.push(target);
+        }
+        let honest_turn = now >= wanted && (now - wanted) % 6 == 0;
+        if honest_turn && behind_seed {
+            targets.push(honest.clone());
+        }
+        let mut requests = Vec::new();
+        for target in targets {
+            let mut body = [0; STP_ADDRESS_SERIALIZED_SIZE];
+            target.write_to(&mut body);
+            let action = manager.receive_discovery(
+                TRY_HOLE_PUNCH,
+                &body,
+                &relay,
+                sim.base_snapshot(),
+                start + Duration::from_secs(now),
+                &mut rng,
+            );
+            if let Some(Ok(Some(PeerAction::Dial(target)))) = action {
+                requests.push(target);
+            }
+        }
+        if honest_turn && !behind_seed {
+            manager.mark_recent(honest.clone(), 0);
+            manager.select_peers(
+                start + Duration::from_secs(now),
+                sim.base_snapshot(),
+                &mut rng,
+                &mut requests,
+                &mut Vec::new(),
+            );
+        }
+        sim.base(requests);
+        for command in sim.take_commands() {
+            if command == honest {
+                return Some(now - wanted);
+            }
+            dialling.push_back((now, command));
+        }
+    }
+    None
+}
+
+#[test]
+fn hole_punch_messages_from_one_peer_do_not_hold_up_discovery() {
+    // STP gives each dial to a made-up address 30 s, and those hold every free place at first.
+    let wait = honest_dial_wait(false, true);
+    assert!(wait.is_some_and(|seconds| seconds <= 30), "{wait:?}");
+}
+
+#[test]
+fn hole_punch_messages_from_one_peer_do_not_hold_up_discovery_control() {
+    assert_eq!(honest_dial_wait(false, false), Some(0));
+}
+
+#[test]
+fn a_flooder_behind_the_seed_does_not_hold_up_a_peer_the_seed_introduces() {
+    assert_eq!(honest_dial_wait(true, true), Some(0));
+}
+
+#[test]
+fn a_flooder_behind_the_seed_does_not_hold_up_a_peer_the_seed_introduces_control() {
+    assert_eq!(honest_dial_wait(true, false), Some(0));
 }

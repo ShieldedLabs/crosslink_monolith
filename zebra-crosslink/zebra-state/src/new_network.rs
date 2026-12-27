@@ -4147,6 +4147,7 @@ pub fn sync(
                 msg,
                 &connection_address,
                 &current_connections,
+                clock(),
                 &mut peer_rng,
             ) {
                 match result {

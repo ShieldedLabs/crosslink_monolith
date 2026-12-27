@@ -105,6 +105,15 @@ impl SeedSimulation {
                 .collect(),
         );
     }
+    /// Rotate the shared places too, as a node does. Call after `configure_joint`.
+    pub fn configure_leases(&mut self, policy: capacity_plan::SharedLeasePolicy) {
+        let handle = &mut self.hub.handle;
+        let joint = handle.joint_policy.expect("the joint policy comes first");
+        policy
+            .validate(handle.joint_plan(joint).expect("compatible simulated limits"))
+            .expect("valid lease policy");
+        handle.shared_leases.policy = Some(policy);
+    }
     /// Inject authentication without claiming any wire I/O.
     pub fn authenticate_peer(&mut self, address: STPAddress) {
         self.generation = self.generation.wrapping_add(1);

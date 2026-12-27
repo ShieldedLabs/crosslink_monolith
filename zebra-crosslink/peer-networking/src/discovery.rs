@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rand::seq::{IteratorRandom, SliceRandom};
 use rand::RngExt;
@@ -115,6 +115,16 @@ pub enum PeerOrigin {
 
 const JUMBO_FRAG_SIZE: usize = max_single_datagram_message_size(CRYPTO_MAGIC).unwrap();
 const MAX_PEERS_TO_CONNECT_PER_ATTEMPT: usize = 2;
+/// Addresses in one address group that the relays in one address group may have us dial within
+/// [`HOLE_PUNCH_WINDOW`], so a peer that asks under many keys and ports does not use up the turns of
+/// the others that its relay introduces. A relay is any peer that passes a hole punch request on.
+/// Each group of relays has its own turns, or one could keep us from every peer in a group it picks.
+const MAX_HOLE_PUNCHES_PER_TARGET_GROUP: usize = 4;
+/// Addresses that the relays in one address group may have us dial within [`HOLE_PUNCH_WINDOW`]. A
+/// relay can make them up, and each waits for one of the places that our own dials need. A dial
+/// waits no longer than the window, so at most twice as many wait at once, of the 256 that can.
+const MAX_HOLE_PUNCHES_PER_RELAY_GROUP: usize = 32;
+const HOLE_PUNCH_WINDOW: Duration = Duration::from_secs(60);
 const RECENT_ADDRESS_TTL_NS: u64 = 10 * 60 * 1_000_000_000;
 const_assert!(MAX_RECENT_BUCKETS.is_power_of_two());
 const_assert!(MAX_SENDER_BUCKETS.is_power_of_two());
@@ -127,6 +137,14 @@ pub enum PeerAction {
     Dial(STPAddress),
     /// Queue a control packet for the given connection.
     SendControl(ConnectionKey, Vec<u8>),
+}
+
+/// A dial that a hole punch message had us make.
+struct HolePunch {
+    target: STPAddress,
+    /// The relay's address group, or its own address if it is in none.
+    relay_group: u128,
+    at: Instant,
 }
 
 /// Discovery and session state for the Crosslink peer protocol.
@@ -145,6 +163,7 @@ pub struct PeerManager {
     // The second extra request alternates only when both tables can use it.
     gossip_turn: bool,
     pending_selected: HashMap<ConnectionKey, (STPAddress, Instant)>,
+    recent_hole_punches: Vec<HolePunch>,
     hello_sessions: HelloSessions,
 }
 
@@ -192,6 +211,7 @@ impl PeerManager {
             alleged: HashMap::new(),
             gossip_turn: false,
             pending_selected: HashMap::new(),
+            recent_hole_punches: Vec::new(),
             hello_sessions: HelloSessions::default(),
         }
     }
@@ -715,13 +735,14 @@ impl PeerManager {
     }
 
     /// Dispatch address gossip and hole punches. Other packet types go to the caller.
-    // TODO: Rate-limit consumption of these messages.
+    // TODO: Rate-limit consumption of the address lists and of the requests to relay a hole punch.
     pub fn receive_discovery(
         &mut self,
         packet_type: u8,
         mut body: &[u8],
         sender: &STPAddress,
         current_connections: &[Connection],
+        now: Instant,
         rng: &mut impl RngExt,
     ) -> Option<Result<Option<PeerAction>, &'static str>> {
         Some(match packet_type {
@@ -742,11 +763,43 @@ impl PeerManager {
             PACKET_TYPE_TRY_HOLE_PUNCH => STPAddress::read_from(&mut body)
                 .ok_or("Address read failed")
                 .map(|target| {
-                    (!current_connections.iter().any(|(live, _)| *live == target))
-                        .then_some(PeerAction::Dial(target))
+                    (!current_connections.iter().any(|(live, _)| *live == target)
+                        && self.may_dial_for_hole_punch(sender, &target, now))
+                    .then_some(PeerAction::Dial(target))
                 }),
             _ => return None,
         })
+    }
+
+    /// Whether `relay` may have us dial `target`. A repeated target costs nothing.
+    fn may_dial_for_hole_punch(
+        &mut self,
+        relay: &STPAddress,
+        target: &STPAddress,
+        now: Instant,
+    ) -> bool {
+        let recent = &mut self.recent_hole_punches;
+        recent.retain(|punch| now.saturating_duration_since(punch.at) < HOLE_PUNCH_WINDOW);
+        if recent.iter().any(|punch| punch.target == *target) {
+            return true;
+        }
+        let relay_group = address_group(relay.ip).unwrap_or(relay.ip.into());
+        let target_group = address_group(target.ip);
+        let from_relays = recent.iter().filter(|punch| punch.relay_group == relay_group);
+        let to_group = from_relays
+            .clone()
+            .filter(|punch| target_group.is_some() && address_group(punch.target.ip) == target_group);
+        if from_relays.count() >= MAX_HOLE_PUNCHES_PER_RELAY_GROUP
+            || to_group.count() >= MAX_HOLE_PUNCHES_PER_TARGET_GROUP
+        {
+            return false;
+        }
+        recent.push(HolePunch {
+            target: target.clone(),
+            relay_group,
+            at: now,
+        });
+        true
     }
 
     fn add_alleged(
@@ -1003,7 +1056,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(19);
         assert!(
             manager
-                .receive_discovery(packet[0], &packet[1..], &sender, &[], &mut rng)
+                .receive_discovery(packet[0], &packet[1..], &sender, &[], Instant::now(), &mut rng)
                 .unwrap()
                 .is_ok()
         );
@@ -1396,6 +1449,7 @@ mod tests {
                     &bytes[1..],
                     observed,
                     live,
+                    Instant::now(),
                     &mut StdRng::seed_from_u64(17),
                 ),
                 Some(Ok(None))
@@ -2041,7 +2095,7 @@ mod tests {
         let mut body = [0; STP_ADDRESS_SERIALIZED_SIZE];
         advertised.write_to(&mut body);
         assert!(matches!(
-            manager.receive_discovery(0x04, &body, &sender, &live, &mut rng),
+            manager.receive_discovery(0x04, &body, &sender, &live, Instant::now(), &mut rng),
             Some(Ok(None))
         ));
         assert_eq!(manager.address_counts(), (0, 1));
@@ -2078,7 +2132,7 @@ mod tests {
         let len = target.connection_key().write_to(&mut body);
         let live = [(requester.clone(), [0; 64]), (target.clone(), [1; 64])];
         let Some(Ok(Some(PeerAction::SendControl(recipient, packet)))) =
-            relay_manager.receive_discovery(0x05, &body[..len], &requester, &live, &mut rng)
+            relay_manager.receive_discovery(0x05, &body[..len], &requester, &live, Instant::now(), &mut rng)
         else {
             panic!("expected a relayed hole-punch request");
         };
@@ -2089,11 +2143,51 @@ mod tests {
             &packet[1..],
             &relay,
             &[(relay.clone(), [1; 64])],
+            Instant::now(),
             &mut rng,
         );
         assert!(
             matches!(action, Some(Ok(Some(PeerAction::Dial(address)))) if address == requester)
         );
+    }
+
+    #[test]
+    fn hole_punch_dials_are_limited_per_target_group_relay_group_and_window() {
+        let mut manager = PeerManager::new(test_address(1), vec![], 17);
+        let mut rng = StdRng::seed_from_u64(0);
+        let start = Instant::now();
+        let mut dials = |relay: &STPAddress, target: &STPAddress, now: Instant| {
+            let mut body = [0; STP_ADDRESS_SERIALIZED_SIZE];
+            target.write_to(&mut body);
+            let action = manager.receive_discovery(0x06, &body, relay, &[], now, &mut rng);
+            matches!(action, Some(Ok(Some(PeerAction::Dial(address)))) if address == *target)
+        };
+        let relay = audit_public(2, 2);
+        let mut neighbour = audit_public(3, 3);
+        neighbour.ip = relay.ip;
+        let other_relay = audit_public(4, 4);
+
+        let in_group = |id: u8| audit_public(id, 10);
+        for id in 0..MAX_HOLE_PUNCHES_PER_TARGET_GROUP as u8 {
+            assert!(dials(&relay, &in_group(10 + id), start));
+        }
+        assert!(!dials(&relay, &in_group(50), start));
+        assert!(!dials(&neighbour, &in_group(50), start), "one group of relays has one allowance");
+        assert!(dials(&other_relay, &in_group(50), start), "one relay does not use up another's turns");
+        assert!(dials(&relay, &in_group(10), start), "asking again is free");
+
+        for used in MAX_HOLE_PUNCHES_PER_TARGET_GROUP..MAX_HOLE_PUNCHES_PER_RELAY_GROUP {
+            assert!(dials(&relay, &audit_public(100, 100 + used as u8), start));
+        }
+        let more = audit_public(60, 60);
+        assert!(!dials(&relay, &more, start));
+        assert!(!dials(&neighbour, &more, start), "one group of relays has one allowance");
+        assert!(dials(&other_relay, &audit_public(61, 61), start), "another has its own");
+
+        let later = start + HOLE_PUNCH_WINDOW;
+        assert!(!dials(&relay, &more, later - Duration::from_nanos(1)));
+        assert!(dials(&relay, &more, later));
+        assert!(dials(&relay, &in_group(51), later));
     }
 
     #[test]
@@ -2823,7 +2917,7 @@ mod selection_checks {
             assert_eq!(advertised.len(), expected.len());
             assert!(expected.iter().all(|a| advertised.contains(a)));
             assert!(matches!(
-                receiver.receive_discovery(packet[0], &packet[1..], &relay, &live, &mut rng),
+                receiver.receive_discovery(packet[0], &packet[1..], &relay, &live, Instant::now(), &mut rng),
                 Some(Ok(None))
             ));
             receiver.expire_addresses(RECENT_ADDRESS_TTL_NS + 2);
@@ -2873,7 +2967,7 @@ mod selection_checks {
                 assert_eq!(packets.len(), 1);
                 let packet = &packets[0].1;
                 assert!(matches!(
-                    manager.receive_discovery(packet[0], &packet[1..], &relay, &live, &mut rng),
+                    manager.receive_discovery(packet[0], &packet[1..], &relay, &live, Instant::now(), &mut rng),
                     Some(Ok(None))
                 ));
                 let at = now + Duration::from_secs(pass * 6);

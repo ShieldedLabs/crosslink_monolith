@@ -277,7 +277,7 @@ byte and the target's connection key:
 
 A peer that is connected to the target sends it a try-hole-punch message, which is the type byte and
 the STP address of the node that asked. A node that receives a try-hole-punch for an address to
-which it is not connected connects to that address, and both sides then send to each other.
+which it is not connected SHOULD connect to that address; both sides then send to each other.
 
 Finalizers are found as any peer is: a finalizer learns the addresses of the members of the voting
 roster from its initial peers, from peer address lists and from the connections it accepts. A peer
