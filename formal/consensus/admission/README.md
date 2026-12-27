@@ -598,6 +598,28 @@ The check requires at least three handoffs per seed in every positive
 capacity case. No recovery option, live sessions, finalizer addresses,
 STP packet timing or authentication are simulated here.
 
+### Confirmed capacity release to fresh dispatch
+
+The [loopback witness](../../../tenderlink/src/transport/capacity_dispatch_tests.rs)
+compares the production scheduler to a reference table with one ordinary outbound
+place and a separate reserved trial place. The initial peer is connected over
+STP. Its accepted close retains ownership until the native terminal event.
+The scheduler grants an eligible target a fresh dial after release, while a
+one-entry control ring is occupied. The next service after the ring drains hands
+that exact dial to STP, and the target socket receives its first UDP hello.
+
+The control omits the second service. The same local grant remains queued and the
+target socket receives no datagram during the controlled pump interval. The fixture
+supplies continuous eligibility, terminal release and the next service opportunity.
+Authentication of the fresh target, useful delivery and wall-clock service bounds
+remain separate.
+
+Run the witness from the repository root.
+
+```sh
+cargo test --locked --offline --manifest-path tenderlink/Cargo.toml --release --lib capacity_release_grant_and_fresh_dispatch_match_loopback
+```
+
 ### Diagnostic windows
 
 The Diagnostic namespace in [Recovery.lean](Recovery.lean) models the

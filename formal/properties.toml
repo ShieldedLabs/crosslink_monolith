@@ -4779,6 +4779,10 @@ comparison covers two keys with both consumers. Grant timing and fresh packet di
 remain assumptions. Opt-in one-place recovery preserves a configured ordinary floor
 during live recall. Experimental joint dial accounting compares minimum release
 on 9,504 public snapshots. A loopback HELLO can arrive while another dial is pending.
+A separate local witness follows one ordinary place through native terminal release,
+a queued grant under control-ring pressure and the first UDP handshake at the fresh
+target after the next service. The control omits that service and retains the grant
+without dispatch. Eligibility, release and the next service follow the fixture schedule.
 General class service, live roster changes and independent discovery recovery remain open.
 Lean proves stage composition assuming a common clock and service for the same attempt.
 The deterministic discovery bound additionally needs per-window attempt caps for
@@ -4819,6 +4823,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 "Recovery evidence" = "zebra-crosslink/zebra-state/src/new_network/recovery.rs"
 "Controller regressions" = "zebra-crosslink/zebra-state/src/new_network/public_peers/tests.rs"
 "Experimental joint dial path" = "tenderlink/src/transport/joint_dials.rs"
+"Confirmed release to fresh dispatch" = "tenderlink/src/transport/capacity_dispatch_tests.rs"
 "Capacity budgets" = "tenderlink/src/transport/capacity_plan.rs"
 "Isolation comparison" = "zebra-crosslink/peer-networking/formal/seed_networking/discovery/isolation_check.rs"
 "Recovery monitor" = "zebra-crosslink/peer-networking/src/isolation.rs"

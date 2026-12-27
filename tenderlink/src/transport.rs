@@ -2034,6 +2034,9 @@ pub mod simulation;
 mod trace_contract;
 
 #[cfg(test)]
+mod capacity_dispatch_tests;
+
+#[cfg(test)]
 mod eclipse_tests;
 
 #[cfg(test)]
