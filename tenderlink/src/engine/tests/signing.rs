@@ -420,7 +420,7 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
 }
 
 // Use public inputs to enter rounds, including the actual jump evidence needed on recovery.
-fn jump(engine: &mut Engine<DurableStore<Disk>>, round: u64, sink: &mut impl Sink) -> Result<()> {
+fn jump(engine: &mut Engine<impl Storage>, round: u64, sink: &mut impl Sink) -> Result<()> {
     let enter = vote(engine.c(), 1, round, VoteKind::Enter, None);
     let votes = [vote(engine.c(), 2, round, VoteKind::Prevote, None)];
     let groups = [Group {
@@ -936,8 +936,30 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
 /// of the signed-image replacement can leave either that intent or the signature.
 #[test]
 fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
+    struct EntryDisk {
+        disk: Disk,
+        installed: Rc<RefCell<Option<Vec<u8>>>>,
+    }
+    impl AtomicBlockStore for EntryDisk {
+        fn block_size(&self) -> usize {
+            self.disk.block_size()
+        }
+        fn load(&mut self, target: &mut [u8]) -> Result<bool> {
+            self.disk.load(target)
+        }
+        fn replace(&mut self, next: &[u8]) -> Result<()> {
+            let result = self.disk.replace(next);
+            // Observe the bytes actually retained by the backend, including both
+            // outcomes of a replacement that reports an error.
+            *self.installed.borrow_mut() = self.disk.bytes.clone();
+            result
+        }
+    }
     struct EntrySink {
         failed: Rc<Cell<bool>>,
+        installed: Rc<RefCell<Option<Vec<u8>>>>,
+        expected_intent: Cell<VoteContent>,
+        expected_config: Id,
         calls: Cell<usize>,
         sent: Vec<Vote>,
         proofs: Vec<Vec<(CertKind, Vec<Vote>)>>,
@@ -950,6 +972,16 @@ fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
         ) -> Result<T> {
             assert!(!self.failed.get(), "signing after a checkpoint failure");
             assert_eq!(kind, Some(VoteKind::Enter));
+            let installed = Disk {
+                bytes: self.installed.borrow().clone(),
+                ..Disk::default()
+            };
+            let durable = DurableStore::open_buffered(installed, LIMITS).unwrap();
+            let descriptor = durable.descriptor().expect("intent installed before signing");
+            let expected = self.expected_intent.get();
+            assert_eq!(descriptor.config, self.expected_config);
+            assert_eq!((descriptor.height, descriptor.round), (expected.height, expected.round));
+            assert_eq!(descriptor.intents[VoteKind::Enter.index()], Some(expected));
             let signed = sign()?;
             self.calls.set(self.calls.get() + 1);
             Ok(signed)
@@ -981,13 +1013,23 @@ fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
                 apply_on_error: applied,
                 ..Disk::default()
             };
+            let installed = Rc::new(RefCell::new(disk.bytes.clone()));
             let mut sink = EntrySink {
                 failed: disk.failed.clone(),
+                installed: installed.clone(),
+                expected_intent: Cell::new(VoteContent {
+                    height: BftHeight64(4),
+                    round: 0,
+                    kind: VoteKind::Enter,
+                    id: None,
+                    signer: 0,
+                }),
+                expected_config: c.hash(),
                 calls: Cell::new(0),
                 sent: Vec::new(),
                 proofs: Vec::new(),
             };
-            let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+            let store = DurableStore::open_buffered(EntryDisk { disk, installed }, LIMITS).unwrap();
             let mut engine = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
             engine.set_emission(mode);
             engine.init(&c, BftHeight64(4), 0, &mut sink).unwrap();
@@ -996,6 +1038,7 @@ fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
             sink.sent.clear();
             sink.proofs.clear();
 
+            sink.expected_intent.set(VoteContent { round: 1, ..sink.expected_intent.get() });
             assert_eq!(jump(&mut engine, 1, &mut sink), Err(Error::Storage));
             assert!(sink.failed.get());
             assert!(!engine.is_active());
@@ -1006,14 +1049,17 @@ fn round_entry_recovers_both_signed_checkpoint_failure_outcomes() {
             assert_eq!(sink.calls.get(), 1);
             assert!(sink.sent.is_empty());
 
-            let bytes = engine.into_storage().into_backend().bytes.unwrap();
+            let bytes = engine.into_storage().into_backend().disk.bytes.unwrap();
             let reopened = Disk {
                 bytes: Some(bytes),
                 ..Disk::default()
             };
             sink.failed = reopened.failed.clone();
             sink.calls.set(0);
-            let store = DurableStore::open_buffered(reopened, LIMITS).unwrap();
+            let store = DurableStore::open_buffered(EntryDisk {
+                disk: reopened,
+                installed: sink.installed.clone(),
+            }, LIMITS).unwrap();
             let descriptor = store.descriptor().unwrap();
             assert_eq!((descriptor.height, descriptor.round), (BftHeight64(4), 1));
             let intent = descriptor.intents[VoteKind::Enter.index()].unwrap();

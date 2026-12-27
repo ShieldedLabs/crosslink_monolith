@@ -3346,8 +3346,9 @@ id = "P-026-C09"
 kind = "manual"
 claim = """
 At one jump from round zero to one, compare both failed signed-ENTER replacement
-outcomes. Check the durable intent, exact recovered vote and jump proof, signer
-counts, poisoned-engine refusal and subsequent replay in all emission modes."""
+outcomes. Inspect the actual installed intent at every signer call. Check the
+exact recovered vote and jump proof, signer counts, poisoned-engine refusal and
+subsequent replay in all emission modes."""
 inspect = ["Rust crash tests#round_entry_recovers_both_signed_checkpoint_failure_outcomes"]
 
 [property.artifacts]
