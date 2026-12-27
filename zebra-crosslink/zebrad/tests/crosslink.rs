@@ -7714,6 +7714,65 @@ fn crosslink_bft_own_candidate_failing_the_block_rules_is_refused_without_a_cras
     test_bytes(tf.write_to_bytes());
 }
 
+/// The decided chain's search for a snapshot the node holds only in its commit queue, without its
+/// parent (#37). Tenderlink decides height 1 on a snapshot above the node's tip, which the node
+/// has queued already: it was loaded before its parent. The parent is served only to a request
+/// for it by hash, as a block of a branch no peer's status offers: the peer advertises it with a
+/// parent nobody has. The search must go from the queued snapshot to its parent and ask for it;
+/// a search left on the snapshot asks for it on every pass, and each copy that comes back is
+/// dropped as queued. The parent and the snapshot commit, and the decision is stored. The control
+/// queues nothing early: a peer serves the snapshot when the search asks for it, and the search,
+/// on receipt, moves to its parent. The two cannot differ in timing alone: a peer's block reaches
+/// the queue only when the node asks for it, and a local submission after the decision queues the
+/// snapshot without moving the search either.
+fn decided_search_through_the_queue_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let mut scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let genesis = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
+    let sigma = BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma;
+    let miner = scene.miner.clone();
+    // Above the node's tip: the snapshot's parent, the snapshot, and its sigma headers.
+    let parent = scene.gen.next_block(&miner);
+    let later: Vec<Arc<Block>> = (0..1 + sigma).map(|_| scene.gen.next_block(&miner)).collect();
+    let block = bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, genesis, 0, &later[1..]);
+    let fat_ptr = scene_certificate(&scene, &block, 1);
+    let candidate = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr });
+
+    if !control {
+        tf.push_instr_load_pow(&later[0], SHOULD_DEFER);
+    }
+    tf.push_instr_bft_push_candidate(&candidate, 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    if control {
+        tf.push_instr_recv_pow(&later[0], 0, SHOULD_DEFER);
+    }
+    let claim = StpClaim { parent: BlockHash([0x5a; 32]), ..StpClaim::of(&parent).expect("a generated block has a height") };
+    let bytes = parent.zcash_serialize_to_vec().expect("a block serializes");
+    tf.push_instr_recv_pow_claimed(claim, &bytes, 0, 0);
+    for block in &later[1..] {
+        tf.push_instr_load_pow(block, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_expect_pow_tip(&later.last().expect("sigma is not zero").hash(), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_decided_search_moves_past_a_snapshot_queued_without_its_parent() {
+    decided_search_through_the_queue_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_bft_decided_search_moves_past_a_snapshot_queued_without_its_parent_control() {
+    decided_search_through_the_queue_scene(function_name!(), true);
+}
+
 /// A failed signature check on tenderlink's own candidate must not store it or kill the node.
 /// A valid decision from a peer at the same height can still advance BFT afterwards.
 #[test]

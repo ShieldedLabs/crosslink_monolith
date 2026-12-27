@@ -1309,6 +1309,38 @@ const MAX_BLOCKS_TO_QUEUE_TO_COMMIT: usize = 10;
 /// it lands after that attempt defers.
 const MAX_DEFERRED_BLOCKS: usize = 256;
 
+/// Moves the decided chain's search past the blocks the commit queue holds without their parent,
+/// as receiving each would have, and returns the hash to ask peers for. A response for a queued
+/// block is dropped before the search can read its parent from it, so a search left on one would
+/// ask for it again on every pass and never reach the parent. The search stops at a block at or
+/// below the finalized height: the by-hash loop skips it while it is queued, the prune at the end
+/// of the pass takes it out of the queue, and from the next pass it is fetched, so that the receipt
+/// path compares it with the committed block there (Rule B4).
+fn decided_search_below_the_queue(
+    blocks_to_commit: &[(Hash, std::sync::Arc<Block>)],
+    read_state: &ReadState,
+    block_writer: &mut crate::service::write::WriteBlockWorkerTask,
+    mut hash: Hash,
+) -> Hash {
+    let finalized_height = read_state.finalized_tip().map_or(0, |(height, _)| height.0);
+    // Each step goes to the parent of a distinct queued block, so the queue's length bounds it.
+    for _ in 0..blocks_to_commit.len() {
+        if !bft::is_decided_missing_pow_block(hash) {
+            break;
+        }
+        let Some((_, block)) = blocks_to_commit.iter().find(|(queued, _)| *queued == hash) else { break };
+        let parent = block.header.previous_block_hash;
+        let above_finality = block.coinbase_height().is_some_and(|height| height.0 > finalized_height);
+        if !above_finality || read_state.known_block(parent).is_some() {
+            break;
+        }
+        bft::decided_missing_pow_block_needs_parent(hash, parent);
+        block_writer.trace_finality(network_trace::finality::Event::Need(parent));
+        hash = parent;
+    }
+    hash
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeightAndHashOr0 {
     height:    block::Height,
@@ -3260,7 +3292,13 @@ pub fn sync(
                 }
             }
             let prev_active_block_dls = active_block_dls;
-            let missing_bft_pow_blocks = bft::missing_pow_blocks(&read_state);
+            let mut missing_bft_pow_blocks = Vec::new();
+            for hash in bft::missing_pow_blocks(&read_state) {
+                let hash = decided_search_below_the_queue(&blocks_to_commit, &read_state, &mut block_writer, hash);
+                if !missing_bft_pow_blocks.contains(&hash) {
+                    missing_bft_pow_blocks.push(hash);
+                }
+            }
 
             // FlyClient: ask each peer that is far ahead to prove its chain's work, and start no
             // download from a peer the proofs rule out (`flyclient::download_sources`).
@@ -3367,6 +3405,11 @@ pub fn sync(
                 for &hash in &missing_bft_pow_blocks {
                     if active_block_dls >= max_block_dls || tfc_dls >= MAX_TFCS_PER_RES {
                         break;
+                    }
+                    // A response for a queued block is dropped on receipt, so asking for it again
+                    // would only cost the peer a send.
+                    if blocks_to_commit.iter().any(|(queued, _)| *queued == hash) {
+                        continue;
                     }
                     let dups = requests_by_hash.entry(hash).or_insert(0);
                     if *dups >= MAX_REQUEST_DUPLICATES_N || is_backing_off_from(&rejections, hash, connection_key) {
