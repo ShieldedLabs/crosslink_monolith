@@ -29,6 +29,7 @@ CASES = (
 )
 DEADLINES = ("default_timer_with_unanswered_install", "default_timer_without_a_proposal")
 REOPEN = "reopened_propose_starts_round_capture_from_saved_timer"
+REOPEN_PREVOTE = "reopened_prevote_starts_round_capture_from_saved_timer"
 NODE = {
     "bft_round_decides_the_nodes_proposal": {0, 1},
     "bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided": {0, 1},
@@ -328,23 +329,24 @@ def audit_height_installation():
     print("P110 height audit matched both installations and the reopened configuration.")
 
 
-def match_reopened_timer(text, digest, witness):
+def match_reopened_timer(text, digest, witness, before, after_clocks, table):
     require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete reopened round trace")
     expected = [line.split() for line in witness]
-    require(len(expected) == 3 and [part[0] for part in expected] == ["opened", "restored", "ticked"]
-            and [len(part) for part in expected] == [9, 8, 8], "missing checkpoint or clock witness")
+    require([len(part) for part in expected] == [9, 8, 8]
+            and [part[0] for part in expected] == ["opened", "restored", "ticked"],
+            "missing checkpoint or clock witness")
     opened, restored, ticked = expected
-    before = ["4", "2", "0", "Propose", "1,2,3,1", "4:2:35,-,-,-", "4:2:E:0:-"]
-    after = [*before[:5], "4:2:34,-,-,-", before[-1]]
+    after = [*before[:5], after_clocks, before[-1]]
     require(opened[1:] == [digest, *before] and restored[1:] == before and ticked[1:] == after,
-            "wrong image, recovered phase, ENTER or elapsed clock")
+            "wrong image, recovered phase, stored votes or elapsed clock")
     rows = [line.split() for line in text.splitlines()[1:]]
     require([row[0] for row in rows if row] == ["Stable", "Stable", "Tick", "Stable"]
             and [len(row) for row in rows] == [15, 15, 17, 15],
             "missing, repeated or misleading recovery or tick observation")
     for row, state in zip(rows, (before, before, after, after), strict=True):
         require(row[1:6] + [row[7], row[14]] == state
-                and row[8:14] == ["-", "0", "false", "-:-", "-:-", "-"],
+                and row[6] == "30,5,10,3,1,2"
+                and row[8:14] == [table, "0", "false", "-:-", "-:-", "-"],
                 "round probe differs from the reopened or ticked state")
     require(rows[2][-2:] == [before[5], "1"], "tick differs from the observed prior timer or online interval")
     data = project(text)
@@ -352,27 +354,36 @@ def match_reopened_timer(text, digest, witness):
     return data[1]
 
 
-def audit_reopened_timer():
+def capture_reopened_timer(case):
+    """Prepare one checkpoint and restart independently in each recorder mode."""
     def witness(log, marker):
         return [line.split(marker, 1)[1] for line in log.splitlines() if marker in line]
 
     with TemporaryDirectory(prefix="round-reopen-") as path:
         image = Path(path) / "checkpoint"
         shared = {"ROUND_REOPEN_IMAGE": str(image)}
-        prepare = engine_capture([REOPEN], capture_log=True, mode="off",
+        prepare = engine_capture([case], capture_log=True, mode="off",
                                  extra=shared | {"ROUND_REOPEN_MODE": "prepare"})
         digests = witness(prepare["log"], "ROUND_REOPEN_IMAGE ")
-        require(image.stat().st_size > 0 and len(digests) == 1 and len(digests[0]) == 64,
+        saved = image.read_bytes()
+        require(saved and len(digests) == 1 and len(digests[0]) == 64,
                 "missing saved checkpoint")
         captures = [
-            engine_capture([REOPEN], "ROUND_TRACE", capture_log=True, mode=mode,
+            engine_capture([case], "ROUND_TRACE", capture_log=True, mode=mode,
                            extra=shared | {"ROUND_REOPEN_MODE": mode})
             for mode in ("on", "off", "open-failure")
         ]
+        require(image.read_bytes() == saved, "restarts modified the prepared checkpoint")
     observed = [witness(capture["log"], "ROUND_REOPEN ") for capture in captures]
     require(observed[0] == observed[1] == observed[2], "reopened phase or clock effects differ across recorder modes")
-    trace = captures[0]["ROUND_TRACE"]
-    replay(1, match_reopened_timer(trace, digests[0], observed[0]), "P110 reopened Propose timer")
+    return captures[0]["ROUND_TRACE"], digests[0], observed[0]
+
+
+def audit_reopened_timer():
+    trace, digest, observed = capture_reopened_timer(REOPEN)
+    before = "4 2 0 Propose 1,2,3,1 4:2:35,-,-,- 4:2:E:0:-".split()
+    args = digest, observed, before, "4:2:34,-,-,-", "-"
+    replay(1, match_reopened_timer(trace, *args), "P110 reopened Propose timer")
     header, first, stable, tick, after = trace.splitlines(keepends=True)
     controls = (
         [header, stable, tick, after],
@@ -385,11 +396,35 @@ def audit_reopened_timer():
     )
     for bad in controls:
         try:
-            match_reopened_timer("".join(bad), digests[0], observed[0])
+            match_reopened_timer("".join(bad), *args)
         except ValueError:
             continue
         raise ValueError("accepted a missing, repeated or false reopened round observation")
     print("Matched the saved Propose timer and first tick across three modes; rejected seven controls.")
+
+
+def audit_reopened_prevote_timer():
+    trace, digest, observed = capture_reopened_timer(REOPEN_PREVOTE)
+    before = "4 0 0 Prevote 1,2,3,1 4:0:0,-,4:0:4,- 4:0:E:0:-,4:0:V:0:-".split()
+    args = digest, observed, before, "4:0:0,-,4:0:3,-", "4:0:V:0:-"
+    replay(1, match_reopened_timer(trace, *args), "P110 reopened Prevote timer")
+    header, first, stable, tick, after = trace.splitlines(keepends=True)
+    controls = (
+        ("omitted initial sample", [header, stable, tick, after]),
+        ("duplicated initial sample", [header, first, first, stable, tick, after]),
+        ("reordered tick and final sample", [header, first, stable, after, tick]),
+        ("wrong timer owner", [header, first.replace(",4:0:4,", ",4:1:4,", 1), stable, tick, after]),
+        ("wrong elapsed interval", [header, first, stable, tick.removesuffix(" 1\n") + " 2\n", after]),
+        ("missing own Prevote", [header, first.replace(",4:0:V:0:-", "", 1), stable, tick, after]),
+        ("missing restored table row", [header, first.replace(" 4:0:V:0:- ", " - ", 1), stable, tick, after]),
+    )
+    for name, bad in controls:
+        try:
+            match_reopened_timer("".join(bad), *args)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted reopened Prevote observation with {name}")
+    print("Matched the saved Prevote timer and first tick across three modes; rejected seven controls.")
 
 
 def engines(rules):
@@ -406,6 +441,7 @@ def engines(rules):
     if 1 in rules:
         audit_height_installation()
         audit_reopened_timer()
+        audit_reopened_prevote_timer()
 
 
 def main():

@@ -564,8 +564,13 @@ fn round_checkpoint_state(store: &impl Storage) -> String {
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(own.content.id, None);
+    let prevote = store
+        .own(VoteKind::Prevote)
+        .map_or_else(String::new, |vote| {
+            format!(",{}", vote_identity(vote.content))
+        });
     format!(
-        "{} {} {} {:?} {weights} {times} {}:{}:E:{}:-",
+        "{} {} {} {:?} {weights} {times} {}:{}:E:{}:-{prevote}",
         descriptor.height,
         descriptor.round,
         own.content.signer,
@@ -576,14 +581,17 @@ fn round_checkpoint_state(store: &impl Storage) -> String {
     )
 }
 
-#[test]
-fn reopened_propose_starts_round_capture_from_saved_timer() {
+fn check_reopened_round_timer(
+    checkpoint: impl FnOnce() -> Vec<u8>,
+    countdowns: [Option<u64>; 4],
+    assert_state: impl Fn(&Engine<DurableStore<Disk>>),
+) {
     let mode = std::env::var("ROUND_REOPEN_MODE").ok();
     let path = || std::env::var_os("ROUND_REOPEN_IMAGE").unwrap();
     let bytes = match mode.as_deref() {
         Some("prepare") => {
             assert!(!network_trace::rounds::enabled());
-            let bytes = propose_checkpoint(1);
+            let bytes = checkpoint();
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -595,7 +603,7 @@ fn reopened_propose_starts_round_capture_from_saved_timer() {
             return;
         }
         Some("on" | "off" | "open-failure") => std::fs::read(path()).unwrap(),
-        None => propose_checkpoint(1),
+        None => checkpoint(),
         Some(other) => panic!("unknown round checkpoint audit mode {other}"),
     };
     if let Some(mode) = &mode {
@@ -608,45 +616,107 @@ fn reopened_propose_starts_round_capture_from_saved_timer() {
     };
     let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
     let opened = round_checkpoint_state(&store);
-    let mut timers = store.descriptor().unwrap().timers;
-    assert_eq!(
-        timers[0],
-        Timer {
-            active: true,
-            height: BftHeight64(4),
-            round: 2,
-            remaining: 35,
-        }
-    );
-    assert!(timers[1..].iter().all(|timer| !timer.active));
-    let own = store.own(VoteKind::Enter).unwrap().clone();
+    let saved = store.descriptor().unwrap();
+    let mut timers = countdowns.map(|remaining| Timer {
+        active: remaining.is_some(),
+        remaining: remaining.unwrap_or(0),
+        height: saved.height,
+        round: saved.round,
+    });
+    assert_eq!(saved.timers, timers);
+    let kinds = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit];
+    let own = kinds.map(|kind| store.own(kind).cloned());
+    let assert_votes = |e: &Engine<DurableStore<Disk>>, out: &Out| {
+        assert_eq!(
+            kinds.map(|kind| e.own_current(kind)),
+            own.each_ref().map(Option::as_ref)
+        );
+        assert!(
+            out.sent
+                .iter()
+                .map(|(_, vote, _, _)| vote.as_ref())
+                .eq(own.iter().filter_map(Option::as_ref).map(Some))
+        );
+        // Recovery retains locally signed votes but drops the volatile peer rows.
+        assert_eq!(e.pv[0].as_ref(), own[VoteKind::Prevote.index()].as_ref());
+        assert!(e.pv[1..].iter().chain(&e.pc).all(Option::is_none));
+        assert!(out.decisions.is_empty());
+    };
 
     let mut out = Out::default();
     let mut e = Engine::recover(store, keys()[0].clone(), &mut out).unwrap();
-    assert_propose_checkpoint(&e);
-    assert_eq!(e.own_current(VoteKind::Enter), Some(&own));
-    assert_eq!(out.sent.len(), 1);
-    assert_eq!(out.sent[0].1.as_ref(), Some(&own));
-    assert!(e.pv.iter().chain(&e.pc).all(Option::is_none));
+    assert_state(&e);
+    assert_votes(&e, &out);
     let restored = round_checkpoint_state(&e.store);
     assert_eq!(restored, opened);
 
     e.elapse(1, &mut out).unwrap();
-    timers[0].remaining -= 1;
+    for timer in timers.iter_mut().filter(|timer| timer.active) {
+        timer.remaining = timer.remaining.saturating_sub(1);
+    }
     assert_eq!(e.d().timers, timers);
-    assert_propose_checkpoint(&e);
-    assert_eq!(out.sent.len(), 1);
-    assert!(e.pv.iter().chain(&e.pc).all(Option::is_none));
+    assert_state(&e);
+    assert_votes(&e, &out);
     let ticked = round_checkpoint_state(&e.store);
     e.checkpoint().unwrap();
     let persisted = DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
     assert_eq!(round_checkpoint_state(&persisted), ticked);
-    assert_eq!(persisted.own(VoteKind::Enter), Some(&own));
+    assert_eq!(kinds.map(|kind| persisted.own(kind).cloned()), own);
     if mode.is_some() {
         println!("ROUND_REOPEN opened {image} {opened}");
         println!("ROUND_REOPEN restored {restored}");
         println!("ROUND_REOPEN ticked {ticked}");
     }
+}
+
+#[test]
+fn reopened_propose_starts_round_capture_from_saved_timer() {
+    check_reopened_round_timer(
+        || propose_checkpoint(1),
+        [Some(35), None, None, None],
+        assert_propose_checkpoint,
+    );
+}
+
+fn prevote_checkpoint() -> Vec<u8> {
+    let c = config([1, 2, 3, 1]);
+    let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
+    let mut e = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+    let mut out = Out::default();
+    e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
+    e.elapse(c.timeouts.propose, &mut out).unwrap();
+    assert_eq!(e.d().step, Step::Prevote);
+    assert!(!e.d().timers[2].active);
+    // The peers supply a prevote quorum without a proposal or a nil quorum.
+    let id = body_id(b"unavailable proposal");
+    for seat in [1, 2] {
+        let peer = vote(&c, seat, 0, VoteKind::Prevote, Some(id));
+        e.receive(ordinary(Some(&peer), None, &[]), None, &mut out)
+            .unwrap();
+        assert_eq!(e.pv[seat].as_ref(), Some(&peer));
+    }
+    assert!(e.d().timers[2].active);
+    assert_eq!(e.d().timers[2].remaining, c.timeouts.prevote);
+    e.elapse(1, &mut out).unwrap();
+    e.checkpoint().unwrap();
+    e.into_storage().into_backend().bytes.unwrap()
+}
+
+#[test]
+fn reopened_prevote_starts_round_capture_from_saved_timer() {
+    check_reopened_round_timer(prevote_checkpoint, [Some(0), None, Some(4), None], |e| {
+        let d = e.d();
+        assert_eq!(
+            (d.height, d.round, d.step),
+            (BftHeight64(4), 0, Step::Prevote)
+        );
+        assert_eq!(e.local_index(), Some(0));
+        assert!(d.slot.is_none() && d.vc.is_none() && d.pending.is_none());
+        assert!(d.intents[..2].iter().all(Option::is_some) && d.intents[2].is_none());
+        assert!(e.own_current(VoteKind::Enter).unwrap().verify(e.c()));
+        let own = e.own_current(VoteKind::Prevote).unwrap();
+        assert!(own.content.id.is_none() && own.verify(e.c()));
+    });
 }
 
 fn deliver_prevotes(

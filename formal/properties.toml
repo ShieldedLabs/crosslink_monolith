@@ -2893,8 +2893,10 @@ id = "TL-S001-C02"
 kind = "behaviour"
 invariant = "ObservedTL1"
 claim = """Inspect carried roles and actual entry votes before requesting a proposal. Compare both
-online clock implementations at stored countdown updates. Match the first Propose timer
-sample and tick after recovery to a partially elapsed timer reopened from its checkpoint."""
+online clock implementations at stored countdown updates. Match the first Propose and
+Prevote timer samples and non-expiring online ticks after reopening partially elapsed
+timers from their checkpoints. In the Prevote case, match the recovered local votes
+and live vote table across recorder modes."""
 inspect = ["Probe#observe_entry",
            "Engine#start",
            "Engine#commit_progress",
@@ -2904,7 +2906,9 @@ inspect = ["Probe#observe_entry",
            "Observations#project",
            "Checks#faults",
            "Checks#audit_reopened_timer",
-           "Checkpoint fixture#reopened_propose_starts_round_capture_from_saved_timer"]
+           "Checks#audit_reopened_prevote_timer",
+           "Checkpoint fixture#reopened_propose_starts_round_capture_from_saved_timer",
+           "Checkpoint fixture#reopened_prevote_starts_round_capture_from_saved_timer"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bft-protocol.md"
