@@ -4134,6 +4134,15 @@ title = "Roster derivation"
 origin = "Tenderlink"
 requirement = "The node must derive the next voting roster from the authenticated prefix."
 source = "tenderlink/formal/COMPOSITION.md"
+review_with = ["FC-S019"]
+limitation = """
+FC-S019 checks selected branch-derived roster results. The voting roster also
+depends on the slash-fork and hot-key rules in force at the snapshot."""
+
+[candidate.artifacts]
+"Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
+"Roster model" = "formal/consensus/spec/Roster.tla"
+"Roster checks" = "formal/consensus/s2_roster/check.py"
 
 [[candidate]]
 id = "P-019"
@@ -5095,6 +5104,16 @@ Before applying the activation block’s transactions, the node must burn expose
 terminated finalizers’ rewards while preserving pool totals. It must apply ordinary conversion
 rules to commission credited from that block onward."""
 source = "formal/consensus/spec/Slashing.tla"
+review_with = ["FC-S019"]
+limitation = """
+The ledger replay checks selected activation blocks, exposed and unexposed
+bonds, pool totals and later commission conversion. The activation, adoption
+and certificate rules for slash forks have separate obligations."""
+
+[candidate.artifacts]
+"Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
+"Ledger checks" = "formal/consensus/s2_ledger/check.py"
+"Burn replay" = "formal/consensus/s2_ledger/traces/BurnReplay.tla"
 
 [[candidate]]
 id = "P-116"
@@ -5106,6 +5125,16 @@ The node must reject any withdrawal before activation for a bond active at the e
 in the slash window. In the activation block, it must apply the burn before processing
 withdrawals."""
 source = "formal/consensus/spec/Slashing.tla"
+review_with = ["FC-S019", "P-115"]
+limitation = """
+The slash-window model checks the calendar and finality premises within its
+bounds. The node fixtures check selected parent-chain withdrawal decisions
+and the order of burns and actions at activation."""
+
+[candidate.artifacts]
+"Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
+"Slash window model" = "formal/consensus/s2_ledger/models/SlashWindow.tla"
+"Ledger checks" = "formal/consensus/s2_ledger/check.py"
 
 [[candidate]]
 id = "P-117"
