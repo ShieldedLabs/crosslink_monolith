@@ -105,6 +105,103 @@ async fn notify_block_finality_waits_and_rechecks_after_each_watch_update() {
     .expect("the notification request sequence completes within its deadline");
 }
 
+/// The first transaction lookup reads the old view. Every subsequent state request
+/// reads the replacement view, including a follow-up in the very same RPC call.
+/// Both views contain the transaction at height 2 but have different block hashes
+/// and depths. The read services contain checkpoint-supplied fixture histories.
+#[tokio::test(flavor = "multi_thread")]
+async fn verbose_transaction_keeps_one_view_when_state_switches_during_call() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let _init_guard = zebra_test::init();
+    let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+        .values()
+        .take(4)
+        .map(|bytes| bytes.zcash_deserialize_into().unwrap())
+        .collect();
+    let old_best: Vec<_> = blocks[..3].iter().map(|b| b.hash().to_string()).collect();
+    let old_hash = blocks[2].hash();
+    let txid = blocks[2].transactions[0].hash();
+    let (state, old_view, tip, _) =
+        zebra_state::populated_state(blocks[..3].to_vec(), &Mainnet).await;
+
+    let mut replacement = blocks;
+    let block = Arc::make_mut(&mut replacement[2]);
+    Arc::make_mut(&mut block.header).time += chrono::Duration::seconds(1);
+    let new_hash = block.hash();
+    assert_ne!(old_hash, new_hash);
+    Arc::make_mut(&mut Arc::make_mut(&mut replacement[3]).header).previous_block_hash = new_hash;
+    let new_best: Vec<_> = replacement.iter().map(|b| b.hash().to_string()).collect();
+    let (_new_state, new_view, _, _) = zebra_state::populated_state(replacement, &Mainnet).await;
+    println!(
+        "WalletSwitch Inputs {}",
+        serde_json::json!({
+            "old": old_best,
+            "new": new_best,
+            "query": txid.to_string(),
+            "occurrences": [old_hash.to_string(), new_hash.to_string()],
+        })
+    );
+
+    let switched = Arc::new(AtomicBool::new(false));
+    let read = tower::service_fn(move |request: ReadRequest| {
+        let old_view = old_view.clone();
+        let new_view = new_view.clone();
+        let switched = switched.clone();
+        async move {
+            if matches!(&request, ReadRequest::AnyChainTransaction(id) if *id == txid)
+                && !switched.swap(true, Ordering::SeqCst)
+            {
+                old_view.oneshot(request).await
+            } else {
+                new_view.oneshot(request).await
+            }
+        }
+    });
+    let mempool = tower::service_fn(|_req: mempool::Request| async {
+        Ok::<_, BoxError>(mempool::Response::Transactions(vec![]))
+    });
+    let (_tx, rx) = tokio::sync::watch::channel(None);
+    let (rpc, rpc_tx_queue) = RpcImpl::new(
+        Mainnet,
+        Default::default(),
+        Default::default(),
+        "0.0.1",
+        "RPC test",
+        Buffer::new(mempool, 1),
+        state,
+        Buffer::new(read, 1),
+        MockService::build().for_unit_tests(),
+        MockSyncStatus::default(),
+        tip,
+        MockAddressBookPeers::default(),
+        rx,
+        None,
+    );
+    let old = (old_hash.to_string(), 1);
+    let new = (new_hash.to_string(), 2);
+    for first in [true, false] {
+        let reply = rpc
+            .get_raw_transaction(txid.to_string(), Some(1), None)
+            .await
+            .unwrap();
+        let json = serde_json::to_value(reply).unwrap();
+        println!("WalletSwitch Reply {json}");
+        assert_eq!(json["txid"], txid.to_string());
+        assert_eq!(json["height"], 2);
+        assert_eq!(json["in_active_chain"], true);
+        let observed = (
+            json["blockhash"].as_str().unwrap().to_owned(),
+            json["confirmations"].as_i64().unwrap(),
+        );
+        assert!(
+            observed == new || (first && observed == old),
+            "hash and depth {observed:?} must share one view; old {old:?}, new {new:?}"
+        );
+    }
+    rpc_tx_queue.abort();
+}
+
 /// Verbosity-0 `getblock` and `getrawtransaction` return byte-identical serialized payloads
 /// when served from stored bytes.
 #[tokio::test(flavor = "multi_thread")]

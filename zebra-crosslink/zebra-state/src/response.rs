@@ -272,8 +272,8 @@ impl std::fmt::Display for KnownBlockLocation {
 /// Information about a transaction in any chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnyTx {
-    /// A transaction in the best chain.
-    Mined(MinedTx),
+    /// A best-chain transaction and its containing block hash in the same view.
+    Mined(MinedTx, block::Hash),
     /// A transaction in a side chain, and the hash of the block it is in.
     Side((Arc<Transaction>, block::Hash)),
 }
@@ -281,7 +281,7 @@ pub enum AnyTx {
 impl From<AnyTx> for Arc<Transaction> {
     fn from(any_tx: AnyTx) -> Self {
         match any_tx {
-            AnyTx::Mined(mined_tx) => mined_tx.tx,
+            AnyTx::Mined(mined_tx, _) => mined_tx.tx,
             AnyTx::Side((tx, _)) => tx,
         }
     }

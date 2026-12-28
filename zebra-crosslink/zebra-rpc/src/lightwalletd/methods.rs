@@ -167,7 +167,7 @@ where
             .oneshot(ReadRequest::AnyChainTransaction(hash))
             .await
         {
-            Ok(ReadResponse::AnyChainTransaction(Some(zebra_state::AnyTx::Mined(mined_tx)))) => {
+            Ok(ReadResponse::AnyChainTransaction(Some(zebra_state::AnyTx::Mined(mined_tx, _)))) => {
                 return Ok(Response::new(RawTransaction {
                     data: serialize_transaction(&mined_tx.tx)?,
                     height: mined_tx.height.0.into(),

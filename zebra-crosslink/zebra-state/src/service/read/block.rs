@@ -373,13 +373,13 @@ pub fn any_transaction<'a>(
         let (tip_height, tip_hash) = tip(best_chain, db)?;
         // Database growth can pass a cached best tip during this lookup too.
         let confirmations = tip_height.0.checked_sub(height.0)? + 1;
-        Some(AnyTx::Mined(MinedTx::new(
-            tx,
-            height,
-            confirmations,
-            time,
-            tip_hash,
-        )))
+        // Resolve the containing block in the chain that supplied the transaction.
+        // A lookup by height in a later service request could see a different fork.
+        let block_hash = find::hash_by_height(containing_chain, db, height)?;
+        Some(AnyTx::Mined(
+            MinedTx::new(tx, height, confirmations, time, tip_hash),
+            block_hash,
+        ))
     } else {
         let block_hash = containing_chain?.block(height.into())?.hash;
         Some(AnyTx::Side((tx, block_hash)))

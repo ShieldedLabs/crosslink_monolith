@@ -3286,7 +3286,7 @@ where
                     // Use the caller-provided block context to avoid TOCTOU races
                     // between the validation query and the transaction fetch.
                     let (raw_tx, height, confirmations, block_time) = match &tx {
-                        AnyTx::Mined(mined) if in_best_chain => (
+                        AnyTx::Mined(mined, _) if in_best_chain => (
                             mined.tx.clone(),
                             Some(mined.height),
                             Some(mined.confirmations.into()),
@@ -3312,22 +3312,7 @@ where
                     ))
                 } else {
                     match tx {
-                        AnyTx::Mined(tx) => {
-                            let block_hash = match self
-                                .read_state
-                                .clone()
-                                .oneshot(zebra_state::ReadRequest::BestChainBlockHash(tx.height))
-                                .await
-                                .map_misc_error()?
-                            {
-                                zebra_state::ReadResponse::BlockHash(block_hash) => block_hash,
-                                _ => {
-                                    unreachable!(
-                                        "unmatched response to a `BestChainBlockHash` request"
-                                    )
-                                }
-                            };
-
+                        AnyTx::Mined(tx, block_hash) => {
                             GetRawTransactionResponse::Object(Box::new(
                                 TransactionObject::from_transaction(
                                     tx.tx.clone(),
@@ -3337,7 +3322,7 @@ where
                                     // TODO: Performance gain:
                                     // https://github.com/ZcashFoundation/zebra/pull/9458#discussion_r2059352752
                                     Some(tx.block_time),
-                                    block_hash,
+                                    Some(block_hash),
                                     Some(true),
                                     txid,
                                 ),
