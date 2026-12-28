@@ -59,6 +59,7 @@ TENDERLINK = {
         ("medium", "Unscheduled slash fork before parent context", "--slashfork-node-only"),
         ("medium", "Scheduled activation before parent context", "--activation-node-only"),
         ("medium", "Inherited inclusion bound after parent certificate resolution", "--inclusion-node-only"),
+        ("medium", "Exact header count before parent context on both boundaries", "--header-count-node-only"),
         ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
     ),
     "FC-S021": (
@@ -750,6 +751,10 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         audit = ["--audit"] if property_id == "FC-S021" or scene == CITATION_SCENES[0] else []
                         run(level.capitalize(), label_prefix + scene,
                             PYTHON + [script, flag, "--scene", scene, *audit])
+                elif property_id == "P-121" and flag == "--header-count-node-only":
+                    run(level.capitalize(), label,
+                        PYTHON + [script, flag, "--output", out / "header-count"],
+                        require="Four runtime parent-certificate verdicts match independent harness outcomes")
                 elif property_id == "SYNC-S001" and flag in (
                         "--native-only", "--native-recording-only", "--native-continuation-only"):
                     completion = {

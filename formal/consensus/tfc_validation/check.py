@@ -172,6 +172,8 @@ def validation_order():
 
 
 INCLUSION_CASE = "tfc_parent_inclusion_bound_waits_for_certificate"
+HEADER_COUNT_CASES = {"short": "tfc_short_tail_precedes_missing_parent_certificate",
+                      "long": "tfc_long_tail_precedes_missing_parent_certificate"}
 
 
 def parent_project(capture, case, *, contextual=False):
@@ -222,44 +224,60 @@ def parent_replay(rows):
                HERE / "ValidationOrder.tla", HERE / "Validation.tla", records=list(map(tla, rows)))
 
 
-def parent_controls(capture, case, rows):
+def parent_controls(capture, case, rows, *, contextual=True):
     lines = capture["BFT_FEEDBACK_TRACE"].splitlines()
+    bad = "contextual" if contextual else "intrinsic"
     candidates = {value for _, value in re.findall(
-        rf"^P121 ParentCandidate (contextual|valid) ({HASH})$", capture["log"], re.M)}
+        rf"^P121 ParentCandidate ({bad}|valid) ({HASH})$", capture["log"], re.M)}
     indices = [i for i, line in enumerate(lines) if " Objective " in line and line.split()[2] in candidates]
     changes = []
     changed = lines.copy()
     changed[indices[-1]] = changed[indices[-1]].removesuffix("Fail None") + "Pass None"
-    changes.append(("wrong contextual acceptance", changed))
+    changes.append(("wrong contextual acceptance" if contextual else "wrong intrinsic acceptance", changed))
     changed = lines.copy()
-    changed[indices[0]] = changed[indices[0]].replace("CertificateUnproven", "None")
-    changes.append(("contextual refusal before parent availability", changed))
+    before, after = ("CertificateUnproven", "None") if contextual else ("Fail None", "Fail CertificateUnproven")
+    changed[indices[0]] = changed[indices[0]].replace(before, after)
+    changes.append(("contextual refusal before parent availability" if contextual else "intrinsic refusal deferred for parent", changed))
     changed = lines[:indices[0]] + lines[indices[0] + 1:]
     changed[1:] = [str(i) + " " + line.split(" ", 1)[1] for i, line in enumerate(changed[1:], 1)]
     changes.append(("missing parent-context verdict", changed))
     for label, changed in changes:
         try:
-            parent_project(dict(capture, BFT_FEEDBACK_TRACE="\n".join(changed) + "\n"), case, contextual=True)
+            parent_project(dict(capture, BFT_FEEDBACK_TRACE="\n".join(changed) + "\n"), case, contextual=contextual)
         except ValueError:
             print(label + ": detected")
         else:
             raise ValueError("accepted " + label)
     records = [json.loads(line) for line in capture["timing"].splitlines()]
     check = next(row for row in records if row.get("kind") == "CHECK_POS")
-    check["message"] = "CHECK_POS: rejected: None"
+    check["message"] = "CHECK_POS: rejected: None" if contextual else "CHECK_POS: pending: CertificateUnproven"
     changed = dict(capture, timing="".join(json.dumps(row) + "\n" for row in records))
     try:
-        parent_project(changed, case, contextual=True)
+        parent_project(changed, case, contextual=contextual)
     except ValueError:
         print("misleading independent parent-context harness: detected")
     else:
         raise ValueError("accepted misleading independent parent-context harness")
-    expect(parent_replay([dict(rows[-1], verdict="Accept")]),
-           "accept wrong inherited inclusion bound", violation="ObservedOrder")
+    fault = dict(rows[-1], verdict="Accept") if contextual else dict(rows[0], verdict="Defer")
+    expect(parent_replay([fault]),
+           "accept wrong inherited inclusion bound" if contextual else "defer intrinsically wrong header count",
+           violation="ObservedOrder")
+
+
+def header_count_manifest(capture, kind):
+    metadata = re.findall(r"^P121 HeaderCount (short|long) (\d+) (\d+) (\d+)$", capture["log"], re.M)
+    require(len(metadata) == 1 and metadata[0][0] == kind, "missing header-count fixture metadata")
+    sigma, bad, valid = map(int, metadata[0][1:])
+    require(sigma >= 2 and valid == sigma and bad == sigma + (-1 if kind == "short" else 1),
+            "fixture does not isolate the exact header count")
+    parameters = [int(value) for row in map(json.loads, capture["timing"].splitlines())
+                  if row.get("kind") == "SET_PARAMS"
+                  for value in re.findall(r"bc_confirmation_depth_sigma: (\d+)", row.get("message") or "")]
+    require(parameters and set(parameters) == {sigma}, "header-count fixture differs from actual node sigma")
 
 
 def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certificate", *,
-                   contextual=False, output=None, capture=None):
+                   contextual=False, output=None, capture=None, audit_controls=False, count_kind=None):
     os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
     if capture is None:
         capture = scene(case, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121-parent")
@@ -269,10 +287,12 @@ def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certifica
             path = output / (key + ".txt")
             require(not path.exists(), "refusing to replace parent-context evidence")
             path.write_text(text, encoding="utf-8")
+    if count_kind:
+        header_count_manifest(capture, count_kind)
     rows = parent_project(capture, case, contextual=contextual)
     expect(parent_replay(rows), "runtime parent-context order", states=len(rows))
-    if contextual:
-        parent_controls(capture, case, rows)
+    if contextual or audit_controls:
+        parent_controls(capture, case, rows, contextual=contextual)
     print("Four runtime parent-certificate verdicts match independent harness outcomes")
     return rows
 
@@ -284,6 +304,7 @@ def main():
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--parent-node-only", action="store_true")
     parser.add_argument("--inclusion-node-only", action="store_true")
+    parser.add_argument("--header-count-node-only", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--version-node-only", action="store_true")
@@ -294,6 +315,13 @@ def main():
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.header_count_node_only:
+        for name, case in HEADER_COUNT_CASES.items():
+            capture = ({key: (args.capture / name / (key + ".txt")).read_text()
+                        for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
+            parent_context(case, output=args.output / name if args.output else None,
+                           capture=capture, audit_controls=True, count_kind=name)
+        return
     if args.inclusion_node_only:
         capture = ({key: (args.capture / (key + ".txt")).read_text()
                     for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)

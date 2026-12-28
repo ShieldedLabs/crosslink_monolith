@@ -333,6 +333,17 @@ A deliberate comparison change that permits the inherited bound to rise makes
 the final resolved-parent assertion fail. The production validator is restored
 byte-for-byte before clean-pin verification; this control adds no production defect.
 
+Two exact-count schedules carry one fewer or one more header than the node's
+configured sigma. Both tails remain linked and preserve the first snapshot and
+parent-history commitment; the long case alone loads a generated successor.
+Canonical parsing succeeds, but validation refuses both malformed counts before
+unresolved parent signatures can defer a verdict. Valid counterparts defer and
+then pass with full signatures. Actual count metadata is checked against the
+node's parameter, and both four-verdict captures replay the shared order model.
+Separate lower- and upper-bound comparison faults produce the expected wrong
+deferral and fail the real harness. Production source is restored byte-for-byte
+after each control. Full proof of work and general header validity remain open.
+
 ### HTTP notification across finality publication
 
 The selected WL1/FC-S018 fixture keeps a cookie-authenticated HTTP request

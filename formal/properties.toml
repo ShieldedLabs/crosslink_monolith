@@ -5526,7 +5526,8 @@ title = "Typed TFC validity during snapshot recovery"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/consensus/tfc_validation"
 requirement = """
-At the typed proposal boundary, refuse intrinsic header failures, unsupported
+At the typed proposal boundary, refuse an incorrect carried-header count,
+intrinsic header failures, unsupported
 versions, carried slash forks that differ from the configured schedule, and
 incorrect required scheduled activation values before requesting an unavailable snapshot or deferring for unresolved
 parent signatures. Defer an intrinsically valid tail
@@ -5559,7 +5560,10 @@ full proof of work and general liveness have separate obligations. The separate 
 context as a supplied status. Four-verdict runtime schedules exercise intrinsic tail, unsupported-version,
 unscheduled-list and incorrect scheduled-activation refusal and parent-certificate deferral, followed by acceptance when the alternate
 valid certificate signatures are supplied. Each capture replays the observed
-verdicts through the parent-context model. A further four-verdict schedule keeps
+verdicts through the parent-context model. Two header-count schedules use linked
+tails with one fewer or one more header than the configured sigma. Both refuse
+the invalid candidate before unresolved parent signatures can defer validation;
+valid counterparts defer and then pass. A further four-verdict schedule keeps
 all snapshots known and defers an incorrect inherited inclusion bound until the
 alternate parent certificate is supplied, then rejects it. Its valid counterpart
 defers and passes. Other parent-relative checks and full proof of work remain
@@ -5677,7 +5681,8 @@ kind = "consistency"
 invariant = "ObservedOrder"
 claim = """
 Replay actual parent-context verdicts with independent fixture premises. A failure
-of an intrinsic header check, an unsupported version, an unscheduled rule or an
+of an intrinsic header check, a short or long carried-header count, an unsupported
+version, an unscheduled rule or an
 incorrect scheduled activation requires final refusal despite missing parent signatures. A supported
 valid proposal defers, then passes when the alternate certificate is supplied.
 With all PoW snapshots known and no scheduled slash fork, an incorrect inherited
@@ -5688,6 +5693,8 @@ inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_short_tail_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_long_tail_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
 [property.artifacts]

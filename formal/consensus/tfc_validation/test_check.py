@@ -3,7 +3,8 @@
 import json
 import unittest
 
-from check import INCLUSION_CASE, SCHEDULE, harness, parent_project, project, verdict
+from check import (HEADER_COUNT_CASES, INCLUSION_CASE, SCHEDULE, harness,
+                   header_count_manifest, parent_project, project, verdict)
 
 
 class Evidence(unittest.TestCase):
@@ -134,6 +135,52 @@ class ParentInclusionEvidence(unittest.TestCase):
         capture["BFT_FEEDBACK_TRACE"] = "\n".join(lines) + "\n"
         with self.assertRaises(ValueError):
             parent_project(capture, INCLUSION_CASE, contextual=True)
+
+
+class HeaderCountEvidence(unittest.TestCase):
+    def capture(self, kind):
+        capture = ParentInclusionEvidence().capture()
+        case = HEADER_COUNT_CASES[kind]
+        capture["log"] = capture["log"].replace("contextual", "intrinsic")
+        capture["log"] += f"P121 HeaderCount {kind} 3 {2 if kind == 'short' else 4} 3\n"
+        capture["BFT_FEEDBACK_TRACE"] = capture["BFT_FEEDBACK_TRACE"].replace("CertificateUnproven", "None", 1)
+        rows = [json.loads(line) for line in capture["timing"].splitlines()]
+        for row in rows:
+            row["test"] = "crosslink_" + case
+        rows[0].update(should_fail=True, message="CHECK_POS: rejected: None")
+        params = dict(rows[0], kind="SET_PARAMS", should_fail=False, accepted=True,
+                      message="file bc_confirmation_depth_sigma: 3, node bc_confirmation_depth_sigma: 3")
+        for row in rows[:-1]:
+            row["index"] += 1
+        rows[-1]["instr_count"] += 1
+        params["index"] = 0
+        capture["timing"] = "".join(json.dumps(row) + "\n" for row in [params, *rows])
+        return capture
+
+    def test_both_intrinsic_count_schedules(self):
+        for kind, case in HEADER_COUNT_CASES.items():
+            capture = self.capture(kind)
+            header_count_manifest(capture, kind)
+            rows = parent_project(capture, case)
+            self.assertEqual([row["verdict"] for row in rows], ["Reject", "Defer", "Accept", "Reject"])
+            self.assertEqual([row["intrinsic"] for row in rows], [False, True, True, False])
+            self.assertEqual([row["parentKnown"] for row in rows], [False, False, True, False])
+            self.assertTrue(all(row["known"] and row["contextual"] for row in rows))
+
+    def test_intrinsic_invalid_cannot_defer_or_pass(self):
+        for replacement in ("Fail CertificateUnproven", "Pass None"):
+            capture = self.capture("short")
+            capture["BFT_FEEDBACK_TRACE"] = capture["BFT_FEEDBACK_TRACE"].replace("Fail None", replacement, 1)
+            with self.assertRaises(ValueError):
+                parent_project(capture, HEADER_COUNT_CASES["short"])
+
+    def test_count_metadata_matches_actual_parameter(self):
+        for field, before, after in (("log", "short 3 2 3", "short 3 3 3"),
+                                     ("timing", "bc_confirmation_depth_sigma: 3", "bc_confirmation_depth_sigma: 4")):
+            capture = self.capture("short")
+            capture[field] = capture[field].replace(before, after)
+            with self.assertRaises(ValueError):
+                header_count_manifest(capture, "short")
 
 
 if __name__ == "__main__":

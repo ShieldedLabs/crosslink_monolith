@@ -2991,6 +2991,20 @@ fn crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate(
     tfc_parent_certificate_context_scene(TfcParentFault::ScheduledActivation);
 }
 
+/// Too few carried headers are intrinsically invalid before parent signatures arrive.
+#[test]
+fn crosslink_tfc_short_tail_precedes_missing_parent_certificate() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(TfcParentFault::ShortTail);
+}
+
+/// A fully linked but overlong tail is intrinsically invalid before parent signatures arrive.
+#[test]
+fn crosslink_tfc_long_tail_precedes_missing_parent_certificate() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(TfcParentFault::LongTail);
+}
+
 /// With no scheduled slash fork, the inherited inclusion bound needs the parent
 /// certificate. Missing signatures defer both candidates; full evidence separates them.
 #[test]
@@ -3005,6 +3019,8 @@ enum TfcParentFault {
     UnscheduledSlashfork,
     ScheduledActivation,
     InheritedInclusionBound,
+    ShortTail,
+    LongTail,
 }
 
 fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
@@ -3017,6 +3033,11 @@ fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
     };
     let scheduled = matches!(&fault, TfcParentFault::ScheduledActivation);
     let contextual = matches!(&fault, TfcParentFault::InheritedInclusionBound);
+    let header_count_kind = match &fault {
+        TfcParentFault::ShortTail => Some("short"),
+        TfcParentFault::LongTail => Some("long"),
+        _ => None,
+    };
     let mut tf = if scheduled {
         let config = format!(
             r#"[network]
@@ -3033,7 +3054,16 @@ terminated_finalizers = ["{}"]
     } else {
         TF::new(&HARNESS_PARAMETERS)
     };
-    let (_, _, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let successor = if matches!(&fault, TfcParentFault::LongTail) {
+        // Extend the very same chain beyond the valid tail. Other cases retain
+        // their original input bytes and do not load an additional block.
+        let block = gen.next_block(&miner);
+        tf.push_instr_load_pow(&block, 0);
+        Some(zebrad::crosslink::bc_hdr_to_lrz(block.header.as_ref()))
+    } else {
+        None
+    };
     let (height, pointer) = (&mut 0, &mut FatPointerToTFC::null());
     let genesis = next_signed_pos_at_round(height, pointer, &pow[1..4], 0);
     push_decided_pos(&mut tf, &genesis, 0);
@@ -3052,7 +3082,7 @@ terminated_finalizers = ["{}"]
     assert!(!alternate.is_same(&parent.0.fat_ptr));
     let mut unresolved = alternate.clone();
     unresolved.certificate = unresolved.certificate.without_signatures();
-    if contextual {
+    if contextual || header_count_kind.is_some() {
         assert!(alternate.certificate.holds_signatures());
         assert!(!unresolved.certificate.holds_signatures());
     }
@@ -3083,6 +3113,33 @@ terminated_finalizers = ["{}"]
                 parent.0.block.do_not_include_until_bc_height.0 + 1,
             );
         }
+        TfcParentFault::ShortTail => {
+            intrinsic.headers.pop().expect("valid sigma tail");
+        }
+        TfcParentFault::LongTail => {
+            intrinsic.headers.push(successor.expect("known linked successor"));
+        }
+    }
+    if let Some(kind) = header_count_kind {
+        let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
+        assert_eq!(valid.headers.len(), sigma);
+        assert_eq!(intrinsic.headers.len(), if kind == "short" { sigma - 1 } else { sigma + 1 });
+        assert_eq!(intrinsic.snapshot_block_hash(), valid.snapshot_block_hash());
+        for pair in intrinsic.headers.windows(2) {
+            assert_eq!(pair[1].prev_block, zcash_primitives::block::BlockHash::from_header_data(&pair[0]));
+        }
+        assert_ne!(intrinsic.blake3_hash(), valid.blake3_hash());
+        let mut with_full_parent = intrinsic.clone();
+        with_full_parent.previous_block_fat_ptr = alternate.clone();
+        assert_eq!(intrinsic.blake3_hash(), with_full_parent.blake3_hash());
+        assert_eq!(intrinsic.fat_pointer_history_root, valid.fat_pointer_history_root);
+        assert_eq!(intrinsic.fat_pointer_history_path, valid.fat_pointer_history_path);
+        let mut digest_bytes = Vec::new();
+        intrinsic.write_without_signatures(&mut digest_bytes).expect("fixture serializes");
+        assert_eq!(TFC::from_canonical_bytes_without_signatures(&digest_bytes), Some(intrinsic.clone()));
+        let full_bytes = with_full_parent.zcash_serialize_to_vec().unwrap();
+        assert_eq!(TFC::from_canonical_bytes(&full_bytes), Some(with_full_parent));
+        println!("P121 HeaderCount {kind} {sigma} {} {}", intrinsic.headers.len(), valid.headers.len());
     }
     let valid = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
         valid,

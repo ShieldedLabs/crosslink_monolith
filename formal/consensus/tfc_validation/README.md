@@ -99,3 +99,19 @@ or misleading probe/harness outcomes, and a semantic control rejects acceptance
 of the known-parent wrong bound. Parent validity and snapshot availability are
 supplied fixture premises; this slice does not cover an unknown snapshot or
 general inclusion-bound validity.
+
+The exact header-count schedules separately remove the last header or append a
+loaded real successor, producing tails of sigma minus one and sigma plus one.
+The long tail remains fully linked; both candidates retain the valid snapshot,
+and every required proof-of-work block is already available. Both malformed
+counts are intrinsically invalid before unresolved parent signatures can defer
+validation. Each four-verdict schedule is refusal, deferral, acceptance and
+refusal, reusing the intrinsic branch of the existing order model. Fixture
+count metadata is compared with the actual harness/node sigma parameter.
+Run `check.py --header-count-node-only --output DIRECTORY`; the `short` and
+`long` subdirectories retain their separate captures. Use the same selector
+with `--capture DIRECTORY` for replay. Reader controls cover false acceptance,
+incorrect deferral, missing verdicts and misleading harness evidence; the
+existing ObservedOrder invariant rejects deferring an intrinsically invalid
+count. These are exact-count checks with other header-validity premises supplied,
+not general tail or proof-of-work validation.
