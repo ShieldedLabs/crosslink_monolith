@@ -2066,6 +2066,46 @@ impl BftRules {
             return fail;
         }
 
+        // Tail Confirmation (Trailing Finality ZIP): `headers_bc` is a sigma-header proof-of-work
+        // tail on the snapshot. The rule is objective -- it says nothing about this validator's
+        // own best chain -- and has four parts: the count, the linkage, the snapshot being a
+        // block this state holds, and each header's own proof of work.
+        let sigma = self.params.bc_confirmation_depth_sigma as usize;
+        if new_block.headers.len() != sigma {
+            tracing::warn!(
+                "TFC carries {} headers; Tail Confirmation requires exactly sigma = {}",
+                new_block.headers.len(), sigma,
+            );
+            return fail;
+        }
+        for i in 1..new_block.headers.len() {
+            let expected = BlockHash::from_header_data(&new_block.headers[i - 1]);
+            if new_block.headers[i].prev_block != expected {
+                tracing::warn!(
+                    "TFC header {} does not follow header {}: its previous-block hash is {}, not {}",
+                    i, i - 1, new_block.headers[i].prev_block, expected,
+                );
+                return fail;
+            }
+        }
+        // The tail itself is checked from the headers alone: each extends the one below it
+        // (above), the deepest extends the snapshot (by definition of the snapshot), and each
+        // carries its own proof of work. The blocks behind the headers are never required. A
+        // tail is the proposer's `bc_best` at proposal time and bc can orphan it afterwards;
+        // nodes retain and serve only the blocks on their chains, so a node catching up on a
+        // decided bft-block could never download an orphaned tail, and every bc-block whose fat
+        // pointer names that bft-block would stay deferred.
+        //
+        // Trailing Finality makes an intrinsic failure final even when chain data is missing.
+        // Do this before the parent certificate and snapshot checks can defer the verdict.
+        let network = read_state.network();
+        for (i, header) in new_block.headers.iter().enumerate() {
+            if let Err(reason) = header_pow_is_valid(header, network) {
+                tracing::warn!("TFC header {i} fails proof of work: {reason}");
+                return fail;
+            }
+        }
+
         // The previous-block pointer must be a certificate for the parent and not only its hash:
         // once this block is decided, that pointer is what `fat_pointer_to_block_at_height` hands
         // miners for the parent.
@@ -2176,46 +2216,6 @@ impl BftRules {
         let parent_snapshot_hash = parent
             .filter(|p| !p.headers.is_empty())
             .map(|p| Hash(p.snapshot_block_hash().0));
-
-        // Tail Confirmation (Trailing Finality ZIP): `headers_bc` is a sigma-header proof-of-work
-        // tail on the snapshot. The rule is objective -- it says nothing about this validator's
-        // own best chain -- and has four parts: the count, the linkage, the snapshot being a
-        // block this state holds, and each header's own proof of work.
-        let sigma = self.params.bc_confirmation_depth_sigma as usize;
-        if new_block.headers.len() != sigma {
-            tracing::warn!(
-                "TFC carries {} headers; Tail Confirmation requires exactly sigma = {}",
-                new_block.headers.len(), sigma,
-            );
-            return fail;
-        }
-        for i in 1..new_block.headers.len() {
-            let expected = BlockHash::from_header_data(&new_block.headers[i - 1]);
-            if new_block.headers[i].prev_block != expected {
-                tracing::warn!(
-                    "TFC header {} does not follow header {}: its previous-block hash is {}, not {}",
-                    i, i - 1, new_block.headers[i].prev_block, expected,
-                );
-                return fail;
-            }
-        }
-        // The tail itself is checked from the headers alone: each extends the one below it
-        // (above), the deepest extends the snapshot (by definition of the snapshot), and each
-        // carries its own proof of work. The blocks behind the headers are never required. A
-        // tail is the proposer's `bc_best` at proposal time and bc can orphan it afterwards;
-        // nodes retain and serve only the blocks on their chains, so a node catching up on a
-        // decided bft-block could never download an orphaned tail, and every bc-block whose fat
-        // pointer names that bft-block would stay deferred.
-        //
-        // This runs before the snapshot lookup, which may ask peers for the snapshot: a tail
-        // that fails on its own headers is refused without asking for anything.
-        let network = read_state.network();
-        for (i, header) in new_block.headers.iter().enumerate() {
-            if let Err(reason) = header_pow_is_valid(header, network) {
-                tracing::warn!("TFC header {i} fails proof of work: {reason}");
-                return fail;
-            }
-        }
 
         // The `snapshot` this proposal finalizes: the parent of the deepest carried header.
         let new_final_hash = Hash(new_block.snapshot_block_hash().0);
