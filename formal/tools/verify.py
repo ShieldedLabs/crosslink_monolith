@@ -58,6 +58,7 @@ TENDERLINK = {
         ("medium", "Unsupported version before parent context", "--version-node-only"),
         ("medium", "Unscheduled slash fork before parent context", "--slashfork-node-only"),
         ("medium", "Scheduled activation before parent context", "--activation-node-only"),
+        ("medium", "Greatest scheduled activation before parent context", "--scheduled-maximum-node-only"),
         ("medium", "Inherited inclusion bound after parent certificate resolution", "--inclusion-node-only"),
         ("medium", "Exact header count before parent context on both boundaries", "--header-count-node-only"),
         ("medium", "Broken header linkage before parent context", "--linkage-node-only"),
@@ -79,6 +80,7 @@ TENDERLINK = {
         ("medium", "Native fixed-target archive transfer and receiver reconstruction", "--native-only"),
         ("extensive", "Four node restart scenarios and six faults", "--node-only"),
         ("extensive", "Native feedback recorder on, off and open-failure", "--native-recording-only"),
+        ("extensive", "Native archive to live engine handover", "--native-handover-only"),
         ("extensive", "Native continuation after receiver reopen and archive append", "--native-continuation-only"),
     ),
     "P-072": (
@@ -804,9 +806,10 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         PYTHON + [script, flag, "--output", destination],
                         require="Four runtime parent-certificate verdicts match independent harness outcomes")
                 elif property_id == "SYNC-S001" and flag in (
-                        "--native-only", "--native-recording-only", "--native-continuation-only"):
+                        "--native-only", "--native-recording-only", "--native-continuation-only", "--native-handover-only"):
                     completion = {
                         "--native-only": "Matched",
+                        "--native-handover-only": "Archive-to-live handover verified",
                         "--native-recording-only": "Native recorder controls:",
                         "--native-continuation-only": "Native continuation recorder controls:",
                     }[flag]
@@ -1076,6 +1079,10 @@ def run_status_checks(directory, run, out, rows, tier):
         PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--family", "transaction-reorg",
                   "--output", out / "wallet-http-transaction-reorg"],
         ROOT, require="Matched 6 HTTP observations")
+    run("Medium", "Same-response transaction fields across a mined-height reorganization",
+        PYTHON + [ROOT / "formal/consensus/wallet/verbose_transaction.py",
+                  "--capture", out / "wallet-http-transaction-reorg"], ROOT,
+        require="Matched three verbose transaction responses and rejected three mixed-branch controls")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,

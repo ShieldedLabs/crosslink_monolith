@@ -481,7 +481,7 @@ class FinalityTests(unittest.TestCase):
                 {c["invariant"] for c in writer["claims"] if c["kind"] != "manual"},
                 names,
             )
-            expected_tiers = (["fast", "medium", "medium", "extensive", "extensive", "extensive"]
+            expected_tiers = (["fast", "medium", "medium", "extensive", "extensive", "extensive", "extensive"]
                               if key == "SYNC-S001" else ["fast", "medium", "extensive"])
             self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], expected_tiers)
             for tier in ("fast", "medium", "extensive", "all"):

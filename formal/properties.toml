@@ -4206,7 +4206,41 @@ outcomes and exact reconstructed prefixes agree across these modes. Native
 request/reply and session-order claims use the enabled capture only."""
 inspect = ["ContinuationChecks#recording_controls", "ContinuationChecks#behavioral_outcomes"]
 
+[property.correspondence.handover_model]
+title = "Ordered application across the archive and live boundary"
+origin = "Bounded model"
+model = "Handover.tla"
+configs = ["Handover.cfg"]
+
+[[property.correspondence.handover_model.claims]]
+id = "SYNC-S001-C08"
+kind = "behaviour"
+invariant = "OrderedPrefix"
+claim = "The four-height abstract receiver applies only the next height, even if offers arrive out of order."
+inspect = ["Handover#model"]
+
+[[property.correspondence.handover_model.claims]]
+id = "SYNC-S001-C09"
+kind = "behaviour"
+temporal = "EventuallyComplete"
+claim = "Under weak fairness of each offer and application, the receiver reaches the fixed target. Each height has a unique valid decision and delivered offers stay available."
+inspect = ["Handover#model"]
+
+[property.correspondence.handover_replay]
+title = "Fetched and engine decisions in one receiver lifetime"
+origin = "Node observations"
+model = "HandoverReplay.tla"
+configs = ["HandoverReplay.cfg"]
+
+[[property.correspondence.handover_replay.claims]]
+id = "SYNC-S001-C10"
+kind = "consistency"
+invariant = "ObservedHandover"
+claim = "The receiver admits heights 1 through 3 from the archive and height 4 from its engine, in order. Its next lifetime restores the same four identities at the same heights."
+inspect = ["Handover#check_handover"]
+
 [property.artifacts]
+"Handover" = "formal/consensus/history/handover.py"
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
 "Runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Disk" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs"
