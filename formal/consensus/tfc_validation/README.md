@@ -12,6 +12,13 @@ those three facts and checks the corresponding verdict and missing-block result.
 This finite truth table validates the abstract rule. The Rust comparison comes
 from the separate node capture.
 
+`ValidationOrder.tla` adds supplied parent-context availability to the abstract
+rule, giving sixteen combinations. Intrinsic invalidity always requires a final
+refusal. An intrinsically valid tail with unavailable parent context defers, and
+the known-parent subset reduces to the existing snapshot rule. A context-first
+abstract evaluator is a negative control. These checks take parent status as an
+input. The runtime captures continue to use valid parent context.
+
 `check.py` joins six ordered Objective probe rows to the candidate manifest and
 the harness's completed CHECK_POS outcomes. It verifies exact candidate and
 snapshot identities, unchanged chain views across each validation, and exact

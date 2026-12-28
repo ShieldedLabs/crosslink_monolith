@@ -5366,12 +5366,13 @@ before requesting its unavailable snapshot. Defer an intrinsically valid tail
 until its snapshot context is available, then apply contextual header checks."""
 review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
 assumptions = [
-    "One height and side-branch snapshot; preceding parent certificate, version, namespace and slash-schedule checks succeed.",
+    "Runtime fixtures use one height and side-branch snapshot with preceding parent certificate, version, namespace and slash-schedule checks supplied valid.",
     "Regtest disables Equihash and target work while retaining intrinsic target bounds and contextual time checks.",
 ]
 proof = """
 TLC checks eight combinations of intrinsic validity, context availability and
-contextual validity. A node fixture compares six typed verdicts and the exact
+contextual validity. A separate 16-case model supplies parent context as valid
+or unavailable and rejects a context-first abstract evaluation control. A node fixture compares six typed verdicts and the exact
 missing snapshot with completed harness outcomes and ordered Objective probes.
 The accepted by-hash snapshot delivery separates the two context states. Reader
 regressions and missing, misleading and incorrect-verdict controls exercise the
@@ -5384,7 +5385,9 @@ the missing-request queue for malformed bytes and an intrinsic failure before
 the first canonical request. It supplies checked ledger and proof-of-work premises.
 Full canonical-encoding coverage, other TFC validity rules, certificate validation
 and ingress, parent certificate ordering,
-full proof of work and general liveness have separate obligations."""
+full proof of work and general liveness have separate obligations. The separate 16-case order model takes valid or unavailable parent
+context as a supplied status. Runtime correspondence remains scoped to valid
+parent context."""
 
 [property.human_review]
 spec = "formal/consensus/tfc_validation/Validation.tla"
@@ -5447,6 +5450,33 @@ and agree after it arrives. The isolated host fixture supplies checked ledger
 and proof-of-work premises."""
 inspect = ["Checks#host_boundary",
            "Validator#raw_proposal_validation_checks_bytes_before_requesting_snapshot_context"]
+
+[property.correspondence.order]
+title = "Intrinsic finality with supplied parent context"
+origin = "Trailing Finality draft ZIP"
+model = "ValidationOrder.tla"
+configs = ["ValidationOrder.cfg"]
+
+[[property.correspondence.order.claims]]
+id = "P-121-C06"
+kind = "behaviour"
+invariant = "IntrinsicFinal"
+claim = "An intrinsic failure has a final refusal even with unavailable parent or snapshot context."
+inspect = ["Checks#validation_order"]
+
+[[property.correspondence.order.claims]]
+id = "P-121-C07"
+kind = "behaviour"
+invariant = "MissingParentDefers"
+claim = "An intrinsically valid tail with supplied unavailable parent context defers in the abstract model."
+inspect = ["Checks#validation_order"]
+
+[[property.correspondence.order.claims]]
+id = "P-121-C08"
+kind = "consistency"
+invariant = "KnownParentReduction"
+claim = "The abstract known-parent subset has the existing snapshot-validation verdicts."
+inspect = ["Checks#validation_order"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

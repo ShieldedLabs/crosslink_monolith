@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -139,6 +140,31 @@ def host_boundary():
     print("Raw host validation and missing-snapshot queue assertions passed")
 
 
+
+def validation_order():
+    module, config = HERE / "ValidationOrder.tla", HERE / "ValidationOrder.cfg"
+    expect(tlc(module, config, HERE / "Validation.tla"), "supplied parent-context order", states=16)
+    # A context-first abstract evaluator defers before checking an immutable
+    # intrinsic failure. Require that exact invariant failure, without runtime inputs.
+    with TemporaryDirectory(prefix="p121-order-control-") as directory:
+        control = Path(directory) / "OrderControl.tla"
+        control.write_text(
+            "---- MODULE OrderControl ----\nEXTENDS ValidationOrder\n"
+            'ContextFirst(intrinsic, parentKnown, known, contextual) ==\n'
+            '    IF ~parentKnown THEN "Defer" ELSE Verdict(intrinsic, known, contextual)\n'
+            "ControlInit ==\n"
+            "    \\E intrinsic, parentKnown, known, contextual \\in BOOLEAN :\n"
+            "        state = [intrinsic |-> intrinsic, parentKnown |-> parentKnown,\n"
+            "                 known |-> known, contextual |-> contextual,\n"
+            "                 verdict |-> ContextFirst(intrinsic, parentKnown, known, contextual)]\n"
+            "====\n"
+        )
+        control_config = Path(directory) / "OrderControl.cfg"
+        control_config.write_text("INIT ControlInit\nNEXT Next\nINVARIANT IntrinsicFinal\n")
+        expect(tlc(control, control_config, module, HERE / "Validation.tla"),
+               "context-first abstract order control", violation="IntrinsicFinal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", "--model-only", action="store_true")
@@ -159,6 +185,7 @@ def main():
             raise SystemExit(1)
     if args.models:
         expect(tlc(HERE / "Validation.tla", HERE / "Validation.cfg"), "typed TFC validity", states=8)
+        validation_order()
     if args.node:
         os.environ.setdefault("BFT_FEEDBACK_NODE", "p121")
         capture = scene(CASE, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121")
