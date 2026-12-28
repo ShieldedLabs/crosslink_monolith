@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
+use hyper::header::ORIGIN;
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{json, Value};
 use zcash_primitives::transaction::StakingActionRequest;
@@ -44,6 +45,15 @@ fn err(code: i64, message: impl Into<String>) -> RpcError { RpcError { code, mes
 
 /// Binds `listen` and serves until the process ends. Returns the bound address once listening.
 pub async fn serve(listen: SocketAddr, ctx: RpcContext) -> Result<SocketAddr, String> {
+    if !listen.ip().to_canonical().is_loopback() {
+        tracing::warn!(
+            name: "wallet.rpc_not_loopback",
+            %listen,
+            "the wallet's JSON-RPC address is not a loopback address: every host that can reach it can spend from this wallet. \
+             Set rpc.listen (or --rpc-listen) to an address such as {}",
+            super::config::DEFAULT_RPC_LISTEN,
+        );
+    }
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("wallet JSON-RPC cannot listen on {listen}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     tokio::spawn(async move {
@@ -69,6 +79,11 @@ async fn handle_http(ctx: RpcContext, req: Request<Incoming>) -> Result<Response
             .body(Full::new(Bytes::from(body.to_string())))
             .unwrap())
     };
+    // A browser names the page that sent a POST in its Origin header; scripts send none. No web page
+    // has business here, so the header is refused whatever it names, before the body is read.
+    if req.headers().contains_key(ORIGIN) {
+        return reply(StatusCode::FORBIDDEN, json!({"error": "the wallet's JSON-RPC does not serve web pages: send the request without an Origin header"}));
+    }
     if req.method() != Method::POST {
         return reply(StatusCode::METHOD_NOT_ALLOWED, json!({"error": "POST a JSON-RPC request"}));
     }
@@ -257,6 +272,76 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_str(&res.text().await.unwrap()).unwrap()
+    }
+
+    fn context() -> RpcContext {
+        RpcContext { rpc: WalletRpcState::new(), wallet_state: Arc::new(Mutex::new(WalletState::default())), faucet: false }
+    }
+
+    /// The status and body a request for the viewing key is answered with, sent with `origin`.
+    async fn ask_with_origin(origin: Option<&str>) -> (StatusCode, String) {
+        let ctx = context();
+        ctx.rpc.publish_ufvk("uviewtest1x".into());
+        let addr = serve("127.0.0.1:0".parse().unwrap(), ctx).await.unwrap();
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{addr}"))
+            .body(r#"{"id":1,"method":"get_wallet_ufvk"}"#);
+        if let Some(origin) = origin { request = request.header("Origin", origin); }
+        let response = request.send().await.unwrap();
+        (response.status(), response.text().await.unwrap())
+    }
+
+    /// A request with an Origin header is refused, whatever the header names: a page elsewhere,
+    /// one served from this host, or the `null` of a sandboxed page.
+    #[tokio::test]
+    async fn a_request_with_an_origin_is_refused() {
+        for origin in ["https://example.com", "http://127.0.0.1:18237", "null"] {
+            let (status, body) = ask_with_origin(Some(origin)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin}: {body}");
+            assert!(body.contains("Origin header") && !body.contains("uviewtest1x"), "{origin}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_with_an_origin_is_refused_control() {
+        let (status, body) = ask_with_origin(None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("uviewtest1x"), "{body}");
+    }
+
+    /// Keeps the names of the events logged while it is the default subscriber.
+    #[derive(Clone, Default)]
+    struct EventNames(Arc<Mutex<Vec<&'static str>>>);
+
+    impl tracing::Subscriber for EventNames {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) { self.0.lock().unwrap().push(event.metadata().name()); }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    async fn warns_when_listening_on(listen: &str) -> bool {
+        let names = EventNames::default();
+        let _guard = tracing::subscriber::set_default(names.clone());
+        let _ = serve(listen.parse().unwrap(), context()).await;
+        let names = names.0.lock().unwrap();
+        names.contains(&"wallet.rpc_not_loopback")
+    }
+
+    /// 192.0.2.1 is a documentation address no host has, so the test opens no port to others.
+    #[tokio::test]
+    async fn an_address_off_loopback_is_warned_about() {
+        assert!(warns_when_listening_on("192.0.2.1:0").await);
+    }
+
+    #[tokio::test]
+    async fn an_address_off_loopback_is_warned_about_control() {
+        for listen in ["127.0.0.1:0", "[::1]:0", "[::ffff:127.0.0.1]:0"] {
+            assert!(!warns_when_listening_on(listen).await, "{listen}");
+        }
     }
 
     #[tokio::test]

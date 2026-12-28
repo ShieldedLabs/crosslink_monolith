@@ -410,7 +410,7 @@ Where: `zebra-crosslink/zebra-rpc/src/methods.rs`. A method that no table here n
 | `wallet_staking_positions` | `zebrad` | `crosslink-wallet` |
 | `requestfaucetdonation` | `zebrad` | `crosslink-wallet`, when `[rpc] faucet = true` |
 
-Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST with JSON-RPC 1.0 or 2.0 and a body of at most 1 MiB. Its default address is `127.0.0.1:18237` when it runs headless. With a window, it listens when `[rpc] listen` is set. The code shows no authentication, so keep it on loopback.
+Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST with JSON-RPC 1.0 or 2.0 and a body of at most 1 MiB. Its default address is `127.0.0.1:18237` when it runs headless. With a window, it listens when `[rpc] listen` is set. The code shows no authentication, so keep it on loopback. It answers a request with an `Origin` header, which is what a web page sends, with HTTP 403.
 
 | Error code | Meaning |
 |---|---|
