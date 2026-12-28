@@ -160,6 +160,14 @@ const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1
 const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 #[cfg(test)]
 const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a request may take to arrive whole, counted from its headers. One still unfinished
+/// then is reset, however recently more of it arrived. Its answer may take any time. This holds
+/// for callers on this host too, since a proxy here may carry other hosts' requests. A minute is
+/// enough for the largest request, REQ_MAX, at 0.6 Mbit/s, and wallets send theirs in one go.
+#[cfg(not(test))]
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Readiness-probe connections at once, and how long one may take to send its request.
 const MAX_READY_CONNS: usize = 32;
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -307,6 +315,8 @@ struct Stream {
     path: Vec<u8>,
     req: Vec<u8>,
     req_done: bool,
+    /// When its headers began to arrive.
+    opened: std::time::Instant,
     dispatched: bool,
     out: VecDeque<u8>,
     done: bool,
@@ -660,6 +670,21 @@ fn spawn_server(
                                 // nor write, and the connection is dropped.
                                 ng::nghttp2_session_terminate_session(session, ng::NGHTTP2_NO_ERROR);
                                 (*c).closing = true;
+                                lap = true;
+                            }
+
+                            // Reset requests still unfinished at REQUEST_TIMEOUT. What has arrived
+                            // is freed here, not when the RST_STREAM goes out, which waits for
+                            // the peer to read.
+                            let late: Vec<i32> = (*c)
+                                .streams
+                                .iter()
+                                .filter(|(_, s)| !s.req_done && now.duration_since(s.opened) > REQUEST_TIMEOUT)
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in late {
+                                (*c).streams.remove(&id);
+                                ng::nghttp2_submit_rst_stream(session, ng::NGHTTP2_FLAG_NONE as u8, id, ng::NGHTTP2_CANCEL);
                                 lap = true;
                             }
 
@@ -2072,6 +2097,7 @@ unsafe extern "C" fn cb_begin_headers(
                 path: Vec::new(),
                 req: Vec::new(),
                 req_done: false,
+                opened: std::time::Instant::now(),
                 dispatched: false,
                 out: VecDeque::new(),
                 done: false,
@@ -2404,6 +2430,25 @@ mod tests {
     async fn serve_with_tls(loopback_trusted: bool, tls: Option<std::sync::Arc<rustls::ServerConfig>>) -> Server {
         let network = Network::new_default_testnet();
         let (_state, read_state, tip, _changes) = zebra_state::init_test_services(&network).await;
+        serve_state(loopback_trusted, tls, network, read_state, tip)
+    }
+
+    /// [`serve`], over a state that holds the genesis block.
+    async fn serve_genesis(loopback_trusted: bool) -> Server {
+        let network = Network::new_default_testnet();
+        let genesis = Block::zcash_deserialize(&zebra_test::vectors::BLOCK_TESTNET_GENESIS_BYTES[..]).expect("a block");
+        let (_state, read_state, tip, _changes) =
+            zebra_state::populated_state([std::sync::Arc::new(genesis)], &network).await;
+        serve_state(loopback_trusted, None, network, read_state, tip)
+    }
+
+    fn serve_state(
+        loopback_trusted: bool,
+        tls: Option<std::sync::Arc<rustls::ServerConfig>>,
+        network: Network,
+        read_state: ReadStateService,
+        tip: LatestChainTip,
+    ) -> Server {
         let mempool: MempoolSvc = tower::buffer::Buffer::new(
             BoxService::new(tower::service_fn(|request: mempool::Request| async move {
                 match request {
@@ -2730,6 +2775,46 @@ mod tests {
         }
         assert!(pings >= 1, "no keepalive PING before GOAWAY");
         assert!(started.elapsed() >= IDLE_TIMEOUT, "GOAWAY too soon: {:?}", started.elapsed());
+    }
+
+    /// A request that sends an address every tenth of a second and ends after `length`.
+    fn slow_request(length: std::time::Duration) -> impl futures::Stream<Item = Address> + Send + 'static {
+        futures::stream::unfold(std::time::Instant::now(), move |started| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let address = Address { address: "tmYXBYJj1K7vhejSec5osXK2QsGa5MTisUQ".to_string() };
+            (started.elapsed() < length).then_some((address, started))
+        })
+    }
+
+    /// A request that has not ended by REQUEST_TIMEOUT is reset, though more of it keeps arriving,
+    /// and its connection still answers other requests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unfinished_request_is_reset() {
+        let server = serve_genesis(true).await;
+        let mut client = client(&server).await;
+        let started = std::time::Instant::now();
+        let answer = tokio::time::timeout(
+            REQUEST_TIMEOUT * 3,
+            client.get_taddress_balance_stream(slow_request(REQUEST_TIMEOUT * 10)),
+        ).await;
+        let status = answer.expect("reset at the timeout").expect_err("reset, not answered");
+        assert_eq!(status.code(), Code::Cancelled, "{status:?}");
+        assert!(started.elapsed() >= REQUEST_TIMEOUT, "reset too soon: {:?}", started.elapsed());
+        client.get_lightd_info(Empty {}).await.expect("answered on the same connection");
+    }
+
+    /// A slow request that ends in time is answered, and an answer may take longer than
+    /// REQUEST_TIMEOUT: a mempool stream stays open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unfinished_request_is_reset_control() {
+        let server = serve_genesis(true).await;
+        let mut client = client(&server).await;
+        let balance = client.get_taddress_balance_stream(slow_request(REQUEST_TIMEOUT / 2)).await.expect("answered");
+        assert_eq!(balance.into_inner().value_zat, 0);
+
+        let mut mempool = client.get_mempool_stream(Empty {}).await.expect("a stream").into_inner();
+        let ended = tokio::time::timeout(REQUEST_TIMEOUT * 2, mempool.message()).await;
+        assert!(ended.is_err(), "the stream ended: {ended:?}");
     }
 
     /// One request may name at most MAX_ADDRESSES addresses; the control shows the address
