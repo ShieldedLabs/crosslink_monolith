@@ -42,6 +42,29 @@ there:
    is the only finalizer, nothing is decided until it does, so the operator has to step in. Do
    not delete the signing image to make it sign: that is how a key signs a height twice.
 
+While it waits, the node logs `this finalizer does not vote: its signing image is of BFT height N`
+at the start and every ten minutes.
+
+## The seed was used on an earlier chain
+
+The node logs the line above, its chain is synced, and its seed ran a finalizer on an earlier chain
+with the same genesis block. A new chain starts at BFT height 0, so the finalizer does not vote until
+the chain reaches the height it signed on the old one. If finalizers holding 1/3 of the stake or more
+wait like this, the chain decides nothing and never gets there. When it does get there, tenderlink may
+stop with `restored tenderlink configuration disagrees with host chain` in the log. Restart the node
+once the chain has passed that height.
+
+**Do not delete the signing image, and never start a node on the seed without it.** The node would
+vote as a new key does, on heights that the key signed on the old chain. That is how a key signs a
+height twice.
+
+To vote sooner, set up a new finalizer with a new seed, as the list for finalizer operators in
+[MIGRATING.md](MIGRATING.md) says, and have the stake redelegated to it. This helps only while the
+other finalizers still decide heights: a height keeps the roster it started with. Move the old
+`secret.seed`, `tenderlink.img` and `tenderlink.journal` away together, leave no copy behind, and keep
+them. The old seed is the only key to the node wallet's coins and bonds, and to the old finalizer's
+rewards.
+
 ## A height stalls and will not recover by waiting
 
 This section is a draft. The tools it calls for do not exist, and issue #546 tracks them. Until

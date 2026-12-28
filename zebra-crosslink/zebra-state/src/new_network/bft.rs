@@ -4320,10 +4320,49 @@ impl BftRunner {
     }
 }
 
+/// How often the log repeats that tenderlink waits for the height in its signing image.
+const IMAGE_WAIT_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// When the log last said that tenderlink waits for the height in its signing image. `None` while it
+/// does not wait.
+static IMAGE_WAIT_LOGGED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether to log now that tenderlink waits: when the wait starts, and at each interval after.
+fn image_wait_is_due(logged_at: &mut Option<std::time::Instant>, waits: bool, now: std::time::Instant) -> bool {
+    if !waits {
+        *logged_at = None;
+        return false;
+    }
+    let due = logged_at.is_none_or(|at| now.saturating_duration_since(at) >= IMAGE_WAIT_LOG_INTERVAL);
+    if due {
+        *logged_at = Some(now);
+    }
+    due
+}
+
+/// Logs that this finalizer signs nothing because its image is of a height its chain has not reached.
+/// That passes by itself when the chain was lost or is still syncing. When the seed was used on an
+/// earlier chain it may last for months, and nothing else shows it. The image names no chain, so the
+/// node cannot tell the two apart.
+fn log_image_wait(snapshot: &tenderlink::engine::runtime::Snapshot<'_>) {
+    let next = if snapshot.catching_up { next_height() } else { snapshot.height };
+    let waits = snapshot.height > next;
+    if image_wait_is_due(&mut IMAGE_WAIT_LOGGED_AT.lock().unwrap(), waits, std::time::Instant::now()) {
+        tracing::warn!(
+            name: "bft.signing_image_ahead", image_height = snapshot.height.0, next_height = next.0,
+            "this finalizer does not vote: its signing image is of BFT height {}, and this chain is at {next}. \
+            If the node lost its chain or is still syncing, it votes again once the chain gets there. \
+            If its seed was used on an earlier chain, that can take very long: see FINALIZER_RECOVERY.md",
+            snapshot.height,
+        );
+    }
+}
+
 /// Publish tenderlink's live view through the existing monitoring structure.
 /// No historical round bank or new chain-facing structure is introduced.
 fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
     use tenderlink::engine::{Status, Step};
+    log_image_wait(snapshot);
     if let Some(config) = snapshot.engine_config {
         network_trace::roster::live(snapshot.height.0, snapshot.round, config.hash(), || {
             traced_sequence(config.members().iter().map(|m| (PubKeyID(m.identity), m.weight)), false)
@@ -4400,6 +4439,31 @@ fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The seconds at which the log says that tenderlink waits for its image's height, when it waits
+    /// from second 0 to `until`, runs for a second, and waits again to second 2000.
+    fn image_wait_logs(until: u64) -> Vec<u64> {
+        let start = std::time::Instant::now();
+        let mut logged_at = None;
+        (0..2000)
+            .filter(|&second| {
+                let now = start + std::time::Duration::from_secs(second);
+                image_wait_is_due(&mut logged_at, second != until, now)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes() {
+        assert_eq!(image_wait_logs(700), [0, 600, 701, 1301, 1901]);
+    }
+
+    /// As `a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes`, when
+    /// tenderlink runs from the start, and waits later.
+    #[test]
+    fn a_wait_for_the_signing_images_height_is_logged_at_its_start_and_every_ten_minutes_control() {
+        assert_eq!(image_wait_logs(0), [1, 601, 1201, 1801]);
+    }
 
     /// The hot key the test node signs with.
     fn test_signing_key() -> zcash_primitives::bft::scheme::SecretKey {
