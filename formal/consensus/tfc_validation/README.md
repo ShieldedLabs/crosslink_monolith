@@ -158,3 +158,29 @@ order, reader controls and ObservedOrder semantic control. This checks rejection
 before unresolved parent signatures for this one broken link; other linkage
 shapes and general header validity remain separate. Full proof of work remains
 disabled under the existing fixture premises.
+
+### Citing a TFC at its slash-fork bound
+
+The embedded Slash Forks ZIP's TF4 governs the height at which a PoW block
+can first cite a TFC. Run the following command from the repository root.
+
+```sh
+python3 -B formal/consensus/tfc_validation/check.py --citation-bound-host-only
+```
+
+The host fixture submits a non-null signed pointer to a height-one TFC carrying
+one slash fork. The three candidate PoW blocks extend three distinct, held
+parents. Admission initially defers all three. Once the TFC is decided, the
+same pointer and parent hashes are retried. The block one height below
+activation is permanently refused. The block exactly at activation and its
+one-height-higher counterpart pass. The fixture passes the actual return value
+from `admit_fat_pointer` to the checker alongside the bound read from the
+decided TFC. TLC replays all six outcomes and rejects three substituted verdicts.
+The separate Lean theorem `citationEligible` proves an exact characterization for any
+finite canonical schedule and any prefix length. A PoW height meets the current
+bound if and only if it has reached every activation carried by that prefix.
+Use `--output DIR` to retain a fresh log and `--capture DIR` to replay it later.
+
+This fixture invokes the PoW pointer admission function directly with a valid
+supplied certificate, checkpoint-verified parent blocks and a null parent
+citation. It does not drive full PoW block ingestion or public-network delivery.

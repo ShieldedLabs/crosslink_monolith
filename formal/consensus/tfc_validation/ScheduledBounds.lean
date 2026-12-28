@@ -71,6 +71,20 @@ theorem monotonePrefix {first last : Nat} (h : first ≤ last) :
   | refl => exact Nat.le_refl _
   | step _ ih => exact Nat.le_trans ih (parentBound s _)
 
+/-- A PoW height meets TF4 exactly when all activations carried by the cited
+prefix have been reached, including every earlier TFC and same-height rule. -/
+theorem citationEligible {blocks powHeight : Nat} :
+    boundAfter s blocks ≤ powHeight ↔
+      ∀ h < blocks, ∀ a ∈ activationsAt s h, a ≤ powHeight := by
+  constructor
+  · intro eligible h earlier a member
+    have here : a ≤ boundAfter s (h + 1) := List.le_max?_getD_of_mem member
+    exact Nat.le_trans here (Nat.le_trans (monotonePrefix s earlier) eligible)
+  · intro reached
+    rcases bound_origin s blocks with zero | ⟨h, earlier, member⟩
+    · omega
+    · exact reached h earlier _ member
+
 /-- A concrete schedule exercises an empty BFT height, two rules sharing
     a height, a later rule, and a PoW-only rule. -/
 private def exampleSchedule : Schedule 4 where
@@ -86,4 +100,5 @@ example : (List.range 5).map (boundAfter exampleSchedule) = [0, 0, 300, 450, 450
 
 #print axioms parentBound
 #print axioms monotonePrefix
+#print axioms citationEligible
 end ScheduledBounds

@@ -5788,6 +5788,27 @@ inspect = ["Checks#parent_context", "Checks#parent_bound_host", "Validator#check
            "Node fixtures#crosslink_tfc_broken_tail_linkage_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
+[property.correspondence.slash_fork_citation]
+title = "Earliest PoW height of a slash-fork citation"
+origin = "Slash Forks draft ZIP, TF4"
+model = "CitationBoundReplay.tla"
+configs = ["CitationBoundReplay.cfg"]
+
+[[property.correspondence.slash_fork_citation.claims]]
+id = "P-121-C12"
+kind = "consistency"
+invariant = "ObservedCitation"
+claim = """
+A non-null pointer to an unavailable TFC defers at the PoW admission boundary.
+With the signed TFC decided and other admission requirements satisfied, citation
+is permanently refused below the carried activation bound and accepted at or
+above it. The host fixture retries the same three PoW parent hashes at the
+adjacent heights before and after one TFC decision. Lean proves that reaching the
+current bound is equivalent to reaching all activations carried by any prefix
+of a fixed finite schedule satisfying SF3 and SF4."""
+inspect = ["Checks#citation_bound_host", "Scheduled bound proof#citationEligible", "Validator#admit_fat_pointer",
+           "Validator#slash_fork_citation_obeys_immutable_activation_height"]
+
 [property.artifacts]
 "Header work vectors" = "zebra-crosslink/zebra-state/src/new_network/bft/tests/tail_pow.rs"
 "Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"

@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from check import (HEADER_COUNT_CASES, INCLUSION_CASE, LINKAGE_CASE, SCHEDULE, harness,
+from check import (HEADER_COUNT_CASES, INCLUSION_CASE, LINKAGE_CASE, SCHEDULE, citation_bound_rows, harness,
                    header_count_manifest, linkage_manifest, parent_bound_project, parent_project, project, verdict)
 
 
@@ -204,6 +204,26 @@ class LinkageEvidence(unittest.TestCase):
         capture["BFT_FEEDBACK_TRACE"] = capture["BFT_FEEDBACK_TRACE"].replace("Fail None", "Fail CertificateUnproven", 1)
         with self.assertRaises(ValueError):
             parent_project(capture, LINKAGE_CASE)
+
+
+class CitationBoundEvidence(unittest.TestCase):
+    def test_retry_preserves_pointer_pow_parent_and_heights(self):
+        pointer = "a" * 64
+        parents = [str(i) * 64 for i in range(1, 4)]
+        lines = [f"P121 Citation {pointer} {parent} {height} {bound} {verdict}"
+                 for bound, verdicts in (("-", ["Defer"] * 3), ("150", ["Reject", "Accept", "Accept"]))
+                 for parent, height, verdict in zip(parents, (149, 150, 151), verdicts)]
+        self.assertEqual(len(citation_bound_rows("\n".join(lines))), 6)
+        with self.assertRaises(ValueError):
+            citation_bound_rows("\n".join(lines + ["P121 Citation malformed row"]))
+        for index, changed in ((1, lines[1].replace(pointer, parents[0])),
+                               (2, lines[2].replace(parents[2], parents[0])),
+                               (3, lines[3].replace(" 149 ", " 148 ")),
+                               (4, lines[4].replace(" 150 Accept", " 151 Accept"))):
+            altered = lines.copy()
+            altered[index] = changed
+            with self.assertRaises(ValueError):
+                citation_bound_rows("\n".join(altered))
 
 
 class ParentBoundEvidence(unittest.TestCase):

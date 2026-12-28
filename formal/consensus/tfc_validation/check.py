@@ -175,31 +175,75 @@ def parent_bound_project(log, feedback):
     return rows
 
 
-def parent_bound_host(source=None, output=None):
-    name = "scheduled_activation_respects_the_decided_parent_bound"
+def host_evidence(name, source, output, *, feedback_node=None):
+    """Run exactly one isolated admission test, or read a previously retained run."""
     case = "new_network::bft::tests::" + name
+    files = ["log.txt"]
+    if feedback_node:
+        files.append("BFT_FEEDBACK_TRACE.txt")
     if source:
-        log = (source / "log.txt").read_text(encoding="utf-8")
-        feedback = (source / "BFT_FEEDBACK_TRACE.txt").read_text(encoding="utf-8")
+        evidence = {file: (source / file).read_text(encoding="utf-8") for file in files}
     else:
-        with TemporaryDirectory(prefix="p121-bound-") as tmp:
-            trace = Path(tmp) / "feedback"
-            env = dict(os.environ, ZEBRA_BFT_HOST_TEST=name, BFT_FEEDBACK_TRACE=str(trace),
-                       BFT_FEEDBACK_NODE="p121_bound", TMPDIR=tmp)
+        with TemporaryDirectory(prefix="p121-host-") as tmp:
+            env = dict(os.environ, ZEBRA_BFT_HOST_TEST=name, TMPDIR=tmp)
+            if feedback_node:
+                env.update(BFT_FEEDBACK_TRACE=str(Path(tmp) / files[1]), BFT_FEEDBACK_NODE=feedback_node)
             result = subprocess.run(cargo("test", "-p", "zebra-state", "--lib", case, "--",
                                           "--exact", "--nocapture"), cwd=ROOT / "zebra-crosslink",
                                     env=env, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, timeout=1800)
             if result.returncode:
                 raise SystemExit(result.stdout)
-            log = result.stdout
-            feedback = trace.read_text(encoding="utf-8")
+            evidence = {"log.txt": result.stdout}
+            if feedback_node:
+                evidence[files[1]] = (Path(tmp) / files[1]).read_text(encoding="utf-8")
+    log = evidence["log.txt"]
+    require(f"test {case} ... ok" in log and "1 passed; 0 failed;" in log, "missing successful exact host test")
     if output:
         output.mkdir(exist_ok=True, parents=True)
-        for file, content in (("log.txt", log), ("BFT_FEEDBACK_TRACE.txt", feedback)):
+        for file, content in evidence.items():
             with (output / file).open("x", encoding="utf-8") as stream:
                 stream.write(content)
-    require(f"test {case} ... ok" in log and "1 passed; 0 failed;" in log, "missing successful exact host test")
+    return evidence
+
+
+def citation_bound_rows(log):
+    matches = re.findall(rf"^P121 Citation ({HASH}) ({HASH}) (\d+) (-|\d+) (Defer|Accept|Reject)$", log, re.M)
+    require(len(matches) == len(re.findall(r"^P121 Citation ", log, re.M)) == 6
+            and len({pointer for pointer, *_ in matches}) == 1,
+            "expected six admissions of one pointer")
+    unknown, known = matches[:3], matches[3:]
+    require([row[:3] for row in unknown] == [row[:3] for row in known]
+            and len({row[1] for row in known}) == 3, "retry must match the three distinct PoW parents")
+    require(all(row[3] == "-" for row in unknown) and len({row[3] for row in known}) == 1
+            and known[0][3] != "-", "expected unresolved pointer followed by one decided bound")
+    bound = int(known[0][3])
+    require([int(row[2]) for row in known] == [bound - 1, bound, bound + 1], "missing TF4 boundary")
+    return [dict(height=int(height), bound=[] if limit == "-" else [int(limit)], verdict=verdict)
+            for _, _, height, limit, verdict in matches]
+
+
+def citation_bound_host(source=None, output=None):
+    evidence = host_evidence("slash_fork_citation_obeys_immutable_activation_height", source, output)
+    rows = citation_bound_rows(evidence["log.txt"])
+
+    def replay(records):
+        return tlc(HERE / "CitationBoundReplay.tla", HERE / "CitationBoundReplay.cfg",
+                   HERE / "ValidationReplay.tla", HERE / "Validation.tla", records=list(map(tla, records)))
+
+    expect(replay(rows), "TF4 citation admission around the decided bound", states=6)
+    for index, verdict, label in ((0, "Reject", "reject unresolved"), (3, "Accept", "accept too soon"),
+                                  (4, "Reject", "reject equality")):
+        substituted = rows.copy()
+        substituted[index] = dict(rows[index], verdict=verdict)
+        expect(replay(substituted), label, violation="ObservedCitation")
+    print("Six TF4 citation admissions matched the model around one decided bound")
+
+
+def parent_bound_host(source=None, output=None):
+    evidence = host_evidence("scheduled_activation_respects_the_decided_parent_bound", source, output,
+                             feedback_node="p121_bound")
+    log, feedback = evidence["log.txt"], evidence["BFT_FEEDBACK_TRACE.txt"]
     rows = parent_bound_project(log, feedback)
     expect(parent_replay(rows), "scheduled activation against decided parent", states=3)
     for index, incorrect_parent in ((0, rows[0]["bound"]), (1, rows[1]["bound"] + 1)):
@@ -209,8 +253,8 @@ def parent_bound_host(source=None, output=None):
 
 
 def scheduled_bounds_lean():
-    check_lean_file(HERE / "ScheduledBounds.lean", ["parentBound", "monotonePrefix"])
-    print("Lean checked parentBound and monotonePrefix on finite canonical schedules")
+    check_lean_file(HERE / "ScheduledBounds.lean", ["parentBound", "monotonePrefix", "citationEligible"])
+    print("Lean checked parentBound, monotonePrefix and citationEligible on finite canonical schedules")
 
 
 def validation_order():
@@ -430,6 +474,7 @@ def main():
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--parent-bound-host-only", action="store_true")
+    parser.add_argument("--citation-bound-host-only", action="store_true")
     family_selection = parser.add_mutually_exclusive_group()
     family_selection.add_argument("--parent-family", choices=(*PARENT_FAMILIES, "all"))
     for family in PARENT_FAMILIES:
@@ -442,6 +487,9 @@ def main():
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.citation_bound_host_only:
+        citation_bound_host(args.capture, args.output)
+        return
     if args.lean_only:
         scheduled_bounds_lean()
         return

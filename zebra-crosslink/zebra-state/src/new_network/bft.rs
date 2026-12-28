@@ -4905,7 +4905,11 @@ mod tests {
         }
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
-            let block = self.block(height, snapshot);
+            self.certify_block(self.block(height, snapshot))
+        }
+
+        fn certify_block(&self, block: TFC) -> (TFC, FatPointerToTFC) {
+            let height = block.height.0;
             let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, Certificate::EMPTY);
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
@@ -4980,6 +4984,54 @@ mod tests {
             }
             if let Some(finish) = network_trace::finality::seal_feedback() {
                 finish.wait().expect("complete the host verdict trace");
+            }
+        });
+    }
+
+    #[test]
+    fn slash_fork_citation_obeys_immutable_activation_height() {
+        const NAME: &str = "slash_fork_citation_obeys_immutable_activation_height";
+        isolated_host_test(NAME, || {
+            let activation = zcash_primitives::transaction::STAKING_PERIOD;
+            let mut fixture = HostFixture::new(activation);
+            let rule = SlashForkConfig {
+                bft_certificate_height: BftHeight64(1),
+                pow_activation_height: BlockHeight64(u64::from(activation)),
+                terminated_finalizers: vec![PubKeyID([0x51; 32])],
+            };
+            fixture.runner.rules.slashforks = Arc::new(zebra_chain::parameters::SlashForkSchedule::new(vec![rule.clone()]));
+            fixture.genesis();
+            fixture.aggregate(1, Some(host_stakes(10)));
+            let mut block = fixture.block(1, 1);
+            block.do_not_include_until_bc_height = rule.pow_activation_height;
+            block.slashforks = vec![rule];
+            let decision = fixture.certify_block(block);
+            let (block, pointer) = &decision;
+
+            for known in [false, true] {
+                if known {
+                    assert_eq!(fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, block),
+                               (TMStatus::Pass, TMStatusReason::None));
+                    assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Decided)));
+                }
+                let chain = BFT_CHAIN.read().unwrap();
+                let cited = decided_block_by_hash(&chain, pointer.points_at_block_hash());
+                assert_eq!(cited.is_some(), known);
+                let bound = cited.map(|cited| cited.do_not_include_until_bc_height.0);
+                for height in activation - 1..=activation + 1 {
+                    let parent_hash = host_pow_block(height - 1).hash();
+                    let actual = admit_fat_pointer(&chain, &fixture.runner.rules.params, &fixture.read, parent_hash,
+                                                   &FatPointerToTFC::null(), pointer, Height(height));
+                    let verdict = match actual {
+                        None => "Defer",
+                        Some(CrosslinkVerdict::Reject) => "Reject",
+                        Some(CrosslinkVerdict::Accept { .. }) => "Accept",
+                    };
+                    let expected = if !known { "Defer" } else if height < activation { "Reject" } else { "Accept" };
+                    assert_eq!(verdict, expected, "citation at height {height}, known {known}");
+                    println!("P121 Citation {} {} {} {} {}", pointer.points_at_block_hash(), parent_hash, height,
+                             bound.map_or_else(|| "-".to_owned(), |value| value.to_string()), verdict);
+                }
             }
         });
     }
