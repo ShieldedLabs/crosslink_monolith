@@ -1,7 +1,6 @@
 """Run explicitly selected standalone formal checks; never run the 43 registered suites.
 
-Results stay in ignored formal/reports/ and logs in ignored target/. A successful
-process exit alone is not a proof of the model's premises or Rust correspondence.
+Retain each run under formal/evidence/runs/ and update the latest report.
 """
 
 import argparse
@@ -20,7 +19,6 @@ import verify
 
 ROOT = verify.ROOT
 REPORT = verify.REPORTS / "standalone.json"
-LOGS = verify.ZEBRA / "target/formal-standalone-logs"
 
 
 def step(name, directory, *arguments):
@@ -50,24 +48,16 @@ GROUPS = {
 }
 
 
-def store(report, path=None):
-    """Atomically replace an incomplete report after every step; never leave an old PASS."""
-    path = REPORT if path is None else path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
-                                     prefix=".standalone-", delete=False) as tmp:
-        tmp.write(json.dumps(report, indent=2) + "\n")
-        tmp_path = Path(tmp.name)
-    try:
-        tmp_path.replace(path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+def store(report, out):
+    """Update the run and latest reports as checks finish."""
+    content = json.dumps(report, indent=2) + "\n"
+    verify.write_report(out / "results.json", content)
+    verify.write_report(REPORT, content)
 
 
-def run_step(group, number, command, *, timeout=1200):
+def run_step(group, number, command, out, *, timeout=1200):
     """Keep both Python's temporary files and Java's Naturals.tla per-step."""
-    LOGS.mkdir(parents=True, exist_ok=True)
-    log = LOGS / f"{group}-{number:02}.log"
+    log = out / f"{group}-{number:02}.log"
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="standalone-java-") as private_tmp:
         env = os.environ.copy()
@@ -77,6 +67,7 @@ def run_step(group, number, command, *, timeout=1200):
         env["JAVA_TOOL_OPTIONS"] = f"-Djava.io.tmpdir={private_tmp}"
         env["TMPDIR"] = private_tmp
         env["PYTHONUTF8"] = "1"
+        env["FORMAL_EVIDENCE_DIR"] = str(out)
         with log.open("w", encoding="utf-8") as output:
             try:
                 process = subprocess.run(command["argv"], cwd=ROOT / command["cwd"],
@@ -107,28 +98,32 @@ def run(selected):
     head, digest = plan_reruns.source_identity()  # A report must name its exact clean input.
     if not selected or len(selected) != len(set(selected)) or set(selected) - GROUPS.keys():
         raise ValueError("select distinct known standalone groups")
+    out = verify.new_evidence_run(ROOT, "standalone")
+    started = time.monotonic()
     report = dict(kind="standalone", head=head, digest=digest, dirty=False,
+                  output=str(out.relative_to(ROOT)),
                   started=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   groups=selected, checks=[], completed=False, stable=False, passed=False)
-    store(report)
+    store(report, out)
     first_failure = 0
     for group in selected:
         for number, command in enumerate(GROUPS[group], 1):
             print(f"{group}: {command['name']}", flush=True)
-            row = run_step(group, number, command)
+            row = run_step(group, number, command, out)
             report["checks"].append(row)
             code = row["exit_code"] if row["exit_code"] >= 0 else 128 - row["exit_code"]
             first_failure = first_failure or code or (0 if row["ok"] else 1)
-            store(report)
+            store(report, out)
             print(f"  {'PASS' if row['ok'] else 'FAIL'} ({row['exit_code']}) {row['log']}", flush=True)
     try:
         report["stable"] = plan_reruns.source_identity() == (head, digest)
     except (OSError, ValueError):
         report["stable"] = False
+    report["seconds"] = round(time.monotonic() - started, 3)
     report["completed"] = True
     report["passed"] = not first_failure and report["stable"]
     report["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    store(report)
+    store(report, out)
     print(f"Standalone: {sum(row['ok'] for row in report['checks'])}/{len(report['checks'])} "
           f"checks, stable={report['stable']}, report={REPORT}", flush=True)
     return first_failure or (0 if report["stable"] else 1)

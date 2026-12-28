@@ -357,8 +357,9 @@ def main():
     args = parser.parse_args()
     if args.parent_family == "all":
         for family in PARENT_FAMILIES:
-            run_parent_family(family, args.output / family if args.output else None,
-                              args.capture / family if args.capture else None)
+            directory = "header-linkage" if family == "linkage" else family
+            run_parent_family(family, args.output / directory if args.output else None,
+                              args.capture / directory if args.capture else None)
         return
     if args.parent_family:
         run_parent_family(args.parent_family, args.output, args.capture)

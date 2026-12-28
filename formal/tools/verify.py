@@ -673,11 +673,15 @@ def write_report(path, content):
             temporary.unlink(missing_ok=True)
 
 
+def new_evidence_run(root, name):
+    evidence = root / "formal/evidence/runs"
+    evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=evidence))
+
+
 def execute(tier, property_id="NET-S001"):
     prop = registry()[property_id]
-    evidence = ROOT / "formal/evidence/runs"
-    evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
-    out = Path(tempfile.mkdtemp(prefix=f"{property_id}-", dir=evidence))
+    out = new_evidence_run(ROOT, property_id)
     print(f"Advisory run • {out}", flush=True)
     rows = []
     report = dict(property=prop, tier=tier, checks=rows, output=str(out.relative_to(ROOT)),

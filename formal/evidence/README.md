@@ -1,7 +1,7 @@
 # Verification evidence
 
-Each invocation of `formal/tools/verify.py` retains a separate directory under
-`runs/`. Open its `results.json` for the tested revision, checked-input fingerprint,
+The registered and standalone runners each retain a separate directory under
+`runs/` for every invocation. Open its `results.json` for the tested revision, checked-input fingerprint,
 dirty and stable flags, tier, elapsed times and relative log names. Trace and
 fixture files are retained when the suite emits them. A directory without a
 finished report is an interrupted or incomplete run. Failed runs remain available
