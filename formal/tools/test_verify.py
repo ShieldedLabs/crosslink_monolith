@@ -3,12 +3,91 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import os
 import re
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 import verify
+
+
+class RustToolContextTests(unittest.TestCase):
+    def test_versions_are_resolved_in_each_working_directory(self):
+        root = Path("/test-project")
+        versions = {root: "root", root / "zebra-crosslink": "zebra", root / "tenderlink": "engine"}
+
+        def output(command, *, cwd, text, timeout, stderr):
+            self.assertEqual(command[1:], ("--version",))
+            self.assertTrue(text)
+            self.assertEqual(timeout, 10)
+            self.assertEqual(stderr, subprocess.STDOUT)
+            return f"{command[0]} {versions[cwd]}\n"
+
+        with patch.multiple(verify, ROOT=root, ZEBRA=root / "zebra-crosslink"), \
+                patch.dict(os.environ, {"RUSTUP_TOOLCHAIN": "chosen-toolchain"}), \
+                patch.object(verify.subprocess, "check_output", side_effect=output):
+            report = verify.rust_tool_contexts()
+        self.assertEqual(report["requested_toolchain"], "chosen-toolchain")
+        self.assertEqual(report["contexts"], [
+            dict(cwd=directory, cargo=dict(version=f"cargo {name}"),
+                 rustc=dict(version=f"rustc {name}"))
+            for directory, name in ((".", "root"), ("zebra-crosslink", "zebra"), ("tenderlink", "engine"))
+        ])
+
+    def test_unavailable_unused_context_does_not_hide_other_versions(self):
+        root = Path("/test-project")
+        for failure in (FileNotFoundError("unavailable"),
+                        subprocess.CalledProcessError(1, ["cargo", "--version"]),
+                        subprocess.TimeoutExpired(["cargo", "--version"], 10)):
+            with self.subTest(failure=type(failure).__name__):
+                def output(tool, *_args, cwd, timeout):
+                    if cwd == root / "zebra-crosslink":
+                        raise failure
+                    return f"{tool} available"
+
+                with patch.multiple(verify, ROOT=root, ZEBRA=root / "zebra-crosslink"), \
+                        patch.dict(os.environ, {}, clear=True), \
+                        patch.object(verify, "version", side_effect=output):
+                    report = verify.rust_tool_contexts()
+                self.assertIsNone(report["requested_toolchain"])
+                for context in report["contexts"]:
+                    for tool in ("cargo", "rustc"):
+                        if context["cwd"] == "zebra-crosslink":
+                            self.assertEqual(set(context[tool]), {"unavailable"})
+                            self.assertTrue(context[tool]["unavailable"])
+                        else:
+                            self.assertEqual(context[tool], dict(version=f"{tool} available"))
+
+
+class FingerprintInputsTests(unittest.TestCase):
+    def test_rpc_source_and_both_workspace_toolchain_pins_change_digest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = {
+                "zebra-crosslink/zebra-rpc/src/methods.rs": "fn rpc_method() {}\n",
+                "zebra-crosslink/rust-toolchain.toml": '[toolchain]\nchannel = "1.94.0"\n',
+                "tenderlink/rust-toolchain.toml": '[toolchain]\nchannel = "1.94.0"\n',
+            }
+            for name, content in inputs.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "add", "--", "."], cwd=root, check=True)
+            with patch.multiple(verify, ROOT=root, ZEBRA=root / "zebra-crosslink"):
+                baseline = verify.fingerprint()
+                for name, content in inputs.items():
+                    with self.subTest(input=name):
+                        path = root / name
+                        changed = (content.replace("rpc_method", "rpc_method_updated")
+                                   if name.endswith(".rs") else content.replace('"1.94.0"', '"1.95.0"'))
+                        self.assertNotEqual(changed, content)
+                        path.write_text(changed)
+                        self.assertNotEqual(verify.fingerprint(), baseline)
+                        path.write_text(content)
+                        self.assertEqual(verify.fingerprint(), baseline)
 
 
 class RustTestSuccessTests(unittest.TestCase):
@@ -130,11 +209,14 @@ class RustTestSuccessTests(unittest.TestCase):
                         patch.object(verify, "registry", return_value={"Test": {"id": "Test"}}), \
                         patch.object(verify, "fingerprint", return_value="same-inputs"), \
                         patch.object(verify, "version", return_value=""), \
-                        patch.object(verify, "needs_cargo", return_value=False), \
+                        patch.object(verify, "needs_cargo", return_value=True), \
+                        patch.object(verify, "rust_tool_contexts", return_value={"contexts": ["test"]}), \
                         patch.object(verify, "needs_lean", return_value=False), \
                         patch.object(verify, "run_checks", side_effect=schedule):
                     self.assertEqual(verify.execute("medium", "Test"), passed)
                 result = json.loads((reports / "Test.json").read_text())
+                self.assertEqual(result["rust_tools"], {"contexts": ["test"]})
+                self.assertNotIn("cargo", result)
                 self.assertEqual([row["name"] for row in result["checks"]],
                                  ["Rust scenarios", "Replay"] if passed else ["Rust scenarios"])
 

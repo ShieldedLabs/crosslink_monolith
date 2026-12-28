@@ -617,6 +617,9 @@ The `output` field points to a directory under
 the results. The two-node test also stores local test identities there. Git ignores these
 generated files.
 
-The JSON records the toolchain, revision, local changes, input digest and whether the
-environment supplied a RocksDB library directory. Times include process startup, compilation
+The JSON records resolved Cargo and rustc versions in the root, Zebra and Tenderlink
+directories, including any `RUSTUP_TOOLCHAIN` override; these snapshots do not identify
+the compiler of cached binaries or imply every context was used. It also records the
+revision, local changes, input digest and whether the environment supplied a RocksDB
+library directory. Times include process startup, compilation
 and waits for real timeouts. Compare runs on similar hardware with similar cache states.

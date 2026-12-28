@@ -566,8 +566,25 @@ def registry():
     return properties
 
 
-def version(*cmd):
-    return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
+def version(*cmd, cwd=None, timeout=None):
+    return subprocess.check_output(cmd, cwd=ROOT if cwd is None else cwd,
+                                   text=True, timeout=timeout, stderr=subprocess.STDOUT).strip()
+
+
+def rust_tool_contexts():
+    """Snapshot tool resolution by directory, not the compiler of cached artifacts."""
+    contexts = []
+    for directory in (ROOT, ZEBRA, ROOT / "tenderlink"):
+        context = dict(cwd=str(directory.relative_to(ROOT)))
+        for tool in ("cargo", "rustc"):
+            try:
+                context[tool] = dict(version=version(tool, "--version", cwd=directory, timeout=10))
+            except (OSError, subprocess.SubprocessError) as error:
+                # An unused workspace's missing toolchain must not fail this run.
+                detail = getattr(error, "output", None) or str(error)
+                context[tool] = dict(unavailable=str(detail)[:400])
+        contexts.append(context)
+    return dict(requested_toolchain=os.environ.get("RUSTUP_TOOLCHAIN"), contexts=contexts)
 
 
 def rust_tests_passed(log, required=(), *, allow_selection=False):
@@ -618,12 +635,14 @@ def fingerprint():
     targets = ["formal", "tenderlink/src", "tenderlink/tests", "tenderlink/formal/*.lean",
                "tenderlink/formal/check_lean.py",
                "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
+               "tenderlink/rust-toolchain.toml",
                "librustzcash/zcash_primitives/src/bft.rs",
                "librustzcash/components/zcash_protocol/src/consensus.rs",
                "zebra-crosslink/zebra-chain/src/block",
                "zebra-crosslink/zebra-chain/src/parameters",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
-               "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
+               "zebra-crosslink/zebra-state", "zebra-crosslink/zebra-rpc", "zebra-crosslink/zebrad",
+               "zebra-crosslink/Cargo.*", "zebra-crosslink/rust-toolchain.toml"]
     drafts = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-"
     paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, drafts + "*.md")
     digest = hashlib.sha256()
@@ -645,7 +664,7 @@ def execute(tier, property_id="NET-S001"):
     report = dict(property=prop, tier=tier, checks=rows, output=str(out.relative_to(ROOT)),
                   started=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   head=version("git", "rev-parse", "HEAD"),
-                  cargo=version("cargo", "--version") if needs_cargo(tier, property_id) else None,
+                  rust_tools=rust_tool_contexts() if needs_cargo(tier, property_id) else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
     if needs_lean(tier, property_id):
