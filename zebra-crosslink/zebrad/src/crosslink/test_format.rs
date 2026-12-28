@@ -521,6 +521,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::EXPECT_FINALIZER_BANK as usize] = "EXPECT_FINALIZER_BANK";
     strs[TFInstr::EXPECT_POOL_TOTALS as usize] = "EXPECT_POOL_TOTALS";
     strs[TFInstr::RECV_STP_PACKET as usize] = "RECV_STP_PACKET";
+    strs[TFInstr::EXPECT_STP_PACKET as usize] = "EXPECT_STP_PACKET";
     strs[TFInstr::EXPECT_POW_TIP as usize] = "EXPECT_POW_TIP";
     strs[TFInstr::EXPECT_FINALIZED_TIP as usize] = "EXPECT_FINALIZED_TIP";
     strs[TFInstr::FIN_WATCH as usize] = "FIN_WATCH";
@@ -553,7 +554,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 48);
+    const_assert!(TFInstr::COUNT == 49);
     strs
 };
 
@@ -762,7 +763,12 @@ impl TFInstr {
     /// Subscribe while fin is unset (0), check that no update is pending (1),
     /// or consume an update naming the block hash in data (2).
     pub const FIN_WATCH: TFInstrKind = 47;
-    pub const COUNT: TFInstrKind = 48;
+    /// Consume this synthetic peer's queued output. Exactly one packet of the data's
+    /// type byte must equal the complete data bytes; other packet types are ignored.
+    /// Observe immediately after RECV_STP_PACKET, which clears earlier output and
+    /// settles the receive loop. This does not observe STP authentication or sockets.
+    pub const EXPECT_STP_PACKET: TFInstrKind = 48;
+    pub const COUNT: TFInstrKind = 49;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -914,6 +920,9 @@ impl TFInstr {
             },
             Some(TestInstr::RecvStpPacket { packet, peer }) => {
                 str += &format!("type {:?}, {} bytes from peer {peer}", packet.first(), packet.len())
+            }
+            Some(TestInstr::ExpectStpPacket { packet, peer }) => {
+                str += &format!("type {:?}, {} exact bytes to peer {peer}", packet.first(), packet.len())
             }
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
@@ -1360,6 +1369,11 @@ impl TF {
 
     pub fn push_instr_recv_stp_packet(&mut self, packet: &[u8], peer: u64, flags: u32) {
         self.push_instr_ex(TFInstr::RECV_STP_PACKET, flags, packet, [peer, 0])
+    }
+
+    /// Assert one exact reply of this packet type in the peer's queued output.
+    pub fn push_instr_expect_stp_packet(&mut self, packet: &[u8], peer: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_STP_PACKET, flags, packet, [peer, 0])
     }
 
     pub fn push_instr_recv_tx_stp(&mut self, tx: &Transaction, peer: u64, flags: u32) {
@@ -1930,7 +1944,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 48);
+    const_assert!(TFInstr::COUNT == 49);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2124,6 +2138,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             packet: instr.data_slice(bytes).to_vec(),
             peer: instr.val[0],
         }),
+        TFInstr::EXPECT_STP_PACKET => Some(TestInstr::ExpectStpPacket {
+            packet: instr.data_slice(bytes).to_vec(),
+            peer: instr.val[0],
+        }),
         TFInstr::FIN_WATCH => {
             let data = instr.data_slice(bytes);
             let action = match (instr.val[0], data.is_empty()) {
@@ -2222,6 +2240,7 @@ pub(crate) enum TestInstr {
     /// With a claim, the peer advertises it instead of what the bytes parse to.
     RecvPoW { block: Vec<u8>, peer: u64, claim: Option<StpClaim> },
     RecvStpPacket { packet: Vec<u8>, peer: u64 },
+    ExpectStpPacket { packet: Vec<u8>, peer: u64 },
     RecvTxStp { tx: Transaction, peer: u64 },
     MineFromTemplate { slot: u64 },
     /// The block named by `hash`, or by `slot` when there is no hash.
@@ -2962,6 +2981,23 @@ pub(crate) async fn handle_instr(
                 let (survived, message) = deliver_stp_packet(&mut stp, packet).await;
                 put_stp_peer(stp);
                 test_check(flags, survived, &message);
+            }
+        },
+
+        TestInstr::ExpectStpPacket { packet, peer } => match take_stp_peer(peer) {
+            Err(err) => test_check_outcome(false, false, &format!("EXPECT_STP_PACKET: {err}")),
+            Ok(mut stp) => {
+                let mut actual = Vec::new();
+                while let Ok(bytes) = stp.link.outbound.try_recv() {
+                    actual.push(bytes);
+                }
+                let matching = actual.iter().filter(|bytes| bytes.first() == packet.first()).count();
+                let matched = exact_stp_packet(&packet, &actual);
+                put_stp_peer(stp);
+                test_check(flags, matched, &format!(
+                    "EXPECT_STP_PACKET: peer {peer} type {:?}, {matching} matching-type packet(s), {} exact bytes: {matched}",
+                    packet.first(), packet.len(),
+                ));
             }
         },
 
@@ -4329,6 +4365,13 @@ fn put_stp_peer(peer: HarnessStpPeer) {
     TEST_STP_PEERS.lock().unwrap().push(peer);
 }
 
+/// One exact reply of the expected type, ignoring unrelated periodic output.
+fn exact_stp_packet(expected: &[u8], packets: &[Vec<u8>]) -> bool {
+    let Some(kind) = expected.first() else { return false };
+    let mut matching = packets.iter().filter(|packet| packet.first() == Some(kind));
+    matching.next().is_some_and(|packet| packet == expected) && matching.next().is_none()
+}
+
 /// Forgets whatever the peer received since its last instruction, keeping only a kill.
 fn drain_stp_peer(stp: &mut HarnessStpPeer) {
     while stp.link.outbound.try_recv().is_ok() {}
@@ -5237,6 +5280,28 @@ pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_stp_packet_rejects_missing_duplicate_and_changed_replies() {
+        let expected = vec![0x42, 1, 2, 3];
+        assert!(exact_stp_packet(&expected, &[vec![0x40], expected.clone()]));
+        assert!(!exact_stp_packet(&expected, &[]));
+        assert!(!exact_stp_packet(&[], &[vec![]]));
+        assert!(!exact_stp_packet(&expected, &[expected.clone(), expected.clone()]));
+        for i in 1..expected.len() {
+            let mut changed = expected.clone();
+            changed[i] ^= 1;
+            assert!(!exact_stp_packet(&expected, &[changed]));
+        }
+        let mut tf = TF::new(&HARNESS_PARAMETERS);
+        tf.push_instr_expect_stp_packet(&expected, 7, 0);
+        let bytes = tf.write_to_bytes();
+        let tf = TF::read_from_bytes(&bytes).unwrap();
+        let instr = tf.instrs.last().unwrap();
+        assert_eq!(instr.kind, 48);
+        assert_eq!(TFInstr::str_from_kind(instr.kind), "EXPECT_STP_PACKET");
+        assert!(matches!(tf_read_instr(&bytes, instr), Some(TestInstr::ExpectStpPacket { packet, peer: 7 }) if packet == expected));
+    }
 
     const SHORT: StakingParameters = StakingParameters { period: 10, day_window: 5, action_delay: 6 };
 

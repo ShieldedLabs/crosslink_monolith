@@ -4660,15 +4660,18 @@ A bounded node fixture reaches a live height-1 precommit, waits without a live
 decision, then completes that obligation from verified historical peer decisions
 at heights 1 through 3. A message omitting height 1 leaves the applied tip and
 engine unchanged; the complete message, replay and abort/reopen agree on the
-final tip and height-4 engine. Synthetic peers enter the production NewNet loop.
-The fixture supplies archival sender availability and complete evidence. It does
-not measure outgoing live-repair ownership or establish a general gap-free handover."""
+final tip and height-4 engine. A separate sender fixture serves the exact
+archived height-1 decision with the engine at height 4, before and after reopen.
+Both fixtures use synthetic peers at the production NewNet loop. They supply
+complete archive entries. Continuous sender ownership across retirement and
+transport delivery remain open."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
 
 [candidate.artifacts]
 "Live decision service tests" = "tenderlink/src/engine/tests/guided_repair.rs"
 "Historical completion fixture" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Exact archive reply observer" = "zebra-crosslink/zebrad/src/crosslink/test_format.rs"
 "Historical peer receive path" = "zebra-crosslink/zebra-state/src/new_network.rs"
 "Conditional handover model" = "formal/consensus/catchup/RepairDraft.tla"
 

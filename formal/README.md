@@ -128,16 +128,23 @@ engine and applied tip unchanged. The complete three-height message advances
 the engine to height 4, and replay and abort/reopen preserve the exact tip.
 [Node fixture](../zebra-crosslink/zebrad/tests/crosslink.rs)
 
-This checks receiver-side continuation of one live obligation. Archival sender
-availability and complete evidence are supplied by the fixture. The
-[handover model](consensus/catchup/RepairDraft.tla) assumes atomic transfer from
-live to historical ownership. Establishing that premise for the sender and its
-outgoing repair remains open.
+A separate sender fixture,
+`crosslink_retired_decision_is_served_from_the_archive_after_reopen`,
+requests height 1 with the engine at height 4 and compares the complete
+outgoing reply to the fixture's height-1 decision before and after reopen.
+The observer reads the synthetic peer's output in NewNet. The wire format
+has a separate independent comparison under P-090.
+
+These fixtures supply complete archived decisions. The
+[handover model](consensus/catchup/RepairDraft.tla) assumes atomic transfer
+from live to historical ownership. Proving that the sender stays available
+through the transfer, including transport delivery, remains open.
 
 From `zebra-crosslink/`, run
 
 ```sh
 cargo test -p zebrad --test crosslink crosslink_live_precommit_is_completed_by_historical_peer_decisions -- --exact --nocapture
+cargo test -p zebrad --test crosslink crosslink_retired_decision_is_served_from_the_archive_after_reopen -- --exact --nocapture
 ```
 
 The harness timing capture records the observed precommit, engine positions,

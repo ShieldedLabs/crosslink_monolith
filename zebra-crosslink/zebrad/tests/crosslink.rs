@@ -6886,6 +6886,57 @@ fn crosslink_live_precommit_is_completed_by_historical_peer_decisions() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// Once higher INIT has retired the live height, its complete signed archive
+/// still answers an ordinary request with the exact old decision, also after reopen.
+/// Synthetic output observes NewNet's sender, not STP delivery or continuous handover.
+#[test]
+fn crosslink_retired_decision_is_served_from_the_archive_after_reopen() {
+    set_test_name(function_name!());
+    use zebra_state::new_network::bft_sync;
+
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let decisions = bft_rounds_decisions(&scene, 20, 3);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, None, 0);
+    for decision in &decisions {
+        push_scene_decision(&mut tf, decision, 0);
+    }
+    let tip = decisions[2].1.blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+
+    // The oracle is the independently constructed height-1 fixture, never read
+    // back from the archive or inferred from the outgoing packet. Codec correctness
+    // has a separate known-answer vector; this scene checks sender routing/identity.
+    let (height, block, pointer) = &decisions[0];
+    assert_eq!(*height, 1);
+    let reply = bft_sync::bft_decisions_packet(std::iter::once((BftHeight64(*height), block, pointer)));
+    let decoded = bft_sync::read_bft_decisions(&reply[1..]).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].height, BftHeight64(1));
+    assert_eq!(decoded[0].block.zcash_serialize_to_vec().unwrap(), block.zcash_serialize_to_vec().unwrap());
+    assert_eq!(decoded[0].fat_pointer.to_bytes(), pointer.to_bytes());
+    let request = bft_sync::bft_req_packet(1, 1);
+    tf.push_instr_recv_stp_packet(&request, 7, 0);
+    tf.push_instr_expect_stp_packet(&reply, 7, 0);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_recv_stp_packet(&request, 8, 0);
+    tf.push_instr_expect_stp_packet(&reply, 8, 0);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// A tenderlink far behind the decisions the node stores takes them all on its next tick and
 /// starts a round only at the height after the newest: 300 heights arrive from a peer while the
 /// engine is at height 1, and one tick later it is at 301. A pull of at most 256 heights a tick
