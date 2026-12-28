@@ -389,7 +389,9 @@ python3 -B formal/tools/check_reports.py
 ```
 
 Replace `COMMIT` and `DIGEST` with the full values printed by `--show-source`.
-Use `--help` for report selection and output options.
+Use `--run` to execute the plan and `--full` to run all suites in the batch.
+Both accept repeated `--property` filters and use the current clean source
+identity by default. Use `--help` for report selection and output options.
 
 ### Prerequisites
 
@@ -612,9 +614,9 @@ registry entries and runner errors always fail. No CI workflow runs the suite.
 
 The runner prints each result and timing, then saves the latest run in
 `formal/reports/results.json` and a copy in `formal/reports/<property-id>.json`.
-The `output` field points to a directory under
-`zebra-crosslink/target/formal-*/` containing logs, scenario inputs, traces and a copy of
-the results. The two-node test also stores local test identities there. Git ignores these
+The `output` field points to a retained directory under
+[formal/evidence/runs/](evidence/README.md) containing logs, suite-generated inputs,
+traces and a copy of the results. Older reports can still reference build directories. The two-node test also stores local test identities there. Git ignores these
 generated files.
 
 The JSON records resolved Cargo and rustc versions in the root, Zebra and Tenderlink

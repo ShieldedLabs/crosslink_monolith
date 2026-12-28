@@ -651,7 +651,8 @@ def fingerprint():
     paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, drafts + "*.md")
     digest = hashlib.sha256()
     for path in sorted(paths.splitlines()):
-        if "__pycache__" in Path(path).parts or Path(path).suffix == ".pyc":
+        if (path.startswith(("formal/evidence/runs/", "formal/evidence/archive/", "formal/reports/"))
+                or "__pycache__" in Path(path).parts or Path(path).suffix == ".pyc"):
             continue
         if (ROOT / path).is_file() and (path.startswith(drafts) or Path(path).suffix != ".md"):
             digest.update(path.encode() + b"\0")
@@ -659,10 +660,24 @@ def fingerprint():
     return digest.hexdigest()
 
 
+def write_report(path, content):
+    # Publish a complete latest report even with other invocations reading it.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".", suffix=".tmp", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def execute(tier, property_id="NET-S001"):
     prop = registry()[property_id]
-    (ZEBRA / "target").mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="formal-", dir=ZEBRA / "target"))
+    evidence = ROOT / "formal/evidence/runs"
+    evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out = Path(tempfile.mkdtemp(prefix=f"{property_id}-", dir=evidence))
     print(f"Advisory run • {out}", flush=True)
     rows = []
     report = dict(property=prop, tier=tier, checks=rows, output=str(out.relative_to(ROOT)),
@@ -709,15 +724,18 @@ def execute(tier, property_id="NET-S001"):
     run_checks(prop, tier, run, out, rows, report)
 
     report["seconds"] = round(time.monotonic() - start, 3)
-    report["passed"] = all(row["ok"] for row in rows)
-    report["stable"] = report["digest"] == fingerprint()
+    observed = [(row["group"], row["name"]) for row in rows]
+    report["passed"] = all(row["ok"] for row in rows) and observed == planned_checks(prop, tier)
+    report["stable"] = (report["digest"] == fingerprint()
+                        and report["head"] == version("git", "rev-parse", "HEAD")
+                        and report["dirty"] == bool(version("git", "status", "--porcelain")))
     content = json.dumps(report, indent=2) + "\n"
     (out / "results.json").write_text(content)
-    (REPORTS / "results.json").write_text(content)
-    (REPORTS / f"{property_id}.json").write_text(content)
+    write_report(REPORTS / "results.json", content)
+    write_report(REPORTS / f"{property_id}.json", content)
     print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
           f"{REPORTS / 'results.json'}")
-    return report["passed"]
+    return report["passed"] and report["stable"]
 
 
 def planned_checks(prop, tier):
@@ -752,8 +770,9 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         audit = ["--audit"] if property_id == "FC-S021" or scene == CITATION_SCENES[0] else []
                         run(level.capitalize(), label_prefix + scene,
                             PYTHON + [script, flag, "--scene", scene, *audit])
-                elif property_id == "P-121" and flag in ("--header-count-node-only", "--linkage-node-only"):
-                    destination = out / ("header-count" if flag == "--header-count-node-only" else "header-linkage")
+                elif property_id == "P-121" and flag.endswith("-node-only") and flag != "--node-only":
+                    family = flag.removeprefix("--").removesuffix("-node-only")
+                    destination = out / ("header-linkage" if family == "linkage" else family)
                     run(level.capitalize(), label,
                         PYTHON + [script, flag, "--output", destination],
                         require="Four runtime parent-certificate verdicts match independent harness outcomes")

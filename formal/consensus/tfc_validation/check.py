@@ -177,6 +177,33 @@ HEADER_COUNT_CASES = {"short": "tfc_short_tail_precedes_missing_parent_certifica
                       "long": "tfc_long_tail_precedes_missing_parent_certificate"}
 
 
+# Each entry supplies a pre-existing Rust fixture. Every fixture emits the
+# same four observations, read and replayed through the same adapter.
+PARENT_FAMILIES = {
+    "parent": {"intrinsic-work": "tfc_intrinsic_refusal_precedes_missing_parent_certificate"},
+    "version": {"unsupported-version": "tfc_unsupported_version_precedes_missing_parent_certificate"},
+    "slashfork": {"unscheduled-slashfork": "tfc_unscheduled_slashfork_precedes_missing_parent_certificate"},
+    "activation": {"wrong-activation": "tfc_wrong_scheduled_activation_precedes_missing_parent_certificate"},
+    "inclusion": {"inherited-inclusion": INCLUSION_CASE},
+    "header-count": HEADER_COUNT_CASES,
+    "linkage": {"broken-linkage": LINKAGE_CASE},
+}
+CAPTURE_FILES = ("BFT_FEEDBACK_TRACE", "log", "timing")
+
+
+def run_parent_family(family, output=None, capture=None):
+    cases = PARENT_FAMILIES[family]
+    for name, case in cases.items():
+        nested = len(cases) > 1
+        source = capture / name if capture and nested else capture
+        destination = output / name if output and nested else output
+        saved = ({key: (source / (key + ".txt")).read_text(encoding="utf-8")
+                  for key in CAPTURE_FILES} if source else None)
+        parent_context(case, output=destination, capture=saved, audit_controls=True,
+                       contextual=family == "inclusion",
+                       count_kind=name if family == "header-count" else None)
+
+
 def parent_project(capture, case, *, contextual=False):
     """Match supplied fixture premises with independent probe and harness verdicts."""
     bad = "contextual" if contextual else "intrinsic"
@@ -316,48 +343,25 @@ def main():
     parser.add_argument("--models", "--model-only", action="store_true")
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
-    parser.add_argument("--parent-node-only", action="store_true")
-    parser.add_argument("--inclusion-node-only", action="store_true")
-    parser.add_argument("--header-count-node-only", action="store_true")
-    parser.add_argument("--linkage-node-only", action="store_true")
+    family_selection = parser.add_mutually_exclusive_group()
+    family_selection.add_argument("--parent-family", choices=(*PARENT_FAMILIES, "all"))
+    for family in PARENT_FAMILIES:
+        family_selection.add_argument(f"--{family}-node-only", dest="parent_family",
+                                      action="store_const", const=family)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--capture", type=Path)
-    parser.add_argument("--version-node-only", action="store_true")
-    parser.add_argument("--slashfork-node-only", action="store_true")
-    parser.add_argument("--activation-node-only", action="store_true")
     parser.add_argument("--controls-only", action="store_true")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
-    if args.linkage_node_only:
-        capture = ({key: (args.capture / (key + ".txt")).read_text()
-                    for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
-        parent_context(LINKAGE_CASE, output=args.output, capture=capture, audit_controls=True)
+    if args.parent_family == "all":
+        for family in PARENT_FAMILIES:
+            run_parent_family(family, args.output / family if args.output else None,
+                              args.capture / family if args.capture else None)
         return
-    if args.header_count_node_only:
-        for name, case in HEADER_COUNT_CASES.items():
-            capture = ({key: (args.capture / name / (key + ".txt")).read_text()
-                        for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
-            parent_context(case, output=args.output / name if args.output else None,
-                           capture=capture, audit_controls=True, count_kind=name)
-        return
-    if args.inclusion_node_only:
-        capture = ({key: (args.capture / (key + ".txt")).read_text()
-                    for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
-        parent_context(INCLUSION_CASE, contextual=True, output=args.output, capture=capture)
-        return
-    if args.activation_node_only:
-        parent_context("tfc_wrong_scheduled_activation_precedes_missing_parent_certificate")
-        return
-    if args.slashfork_node_only:
-        parent_context("tfc_unscheduled_slashfork_precedes_missing_parent_certificate")
-        return
-    if args.version_node_only:
-        parent_context("tfc_unsupported_version_precedes_missing_parent_certificate")
-        return
-    if args.parent_node_only:
-        parent_context()
+    if args.parent_family:
+        run_parent_family(args.parent_family, args.output, args.capture)
         return
     if args.host_only:
         host_boundary()

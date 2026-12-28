@@ -196,7 +196,7 @@ class RustTestSuccessTests(unittest.TestCase):
                 reports.mkdir()
                 (root / "zebra").mkdir()
 
-                def schedule(_prop, _tier, run, *_args):
+                def schedule(_prop, _tier, run, *_args, planning=False):
                     command = [sys.executable, "-c",
                                "import sys; print(sys.argv[1], end=''); sys.exit(int(sys.argv[2]))",
                                text, str(returncode)]
@@ -341,7 +341,7 @@ class JavaIsolationTests(unittest.TestCase):
             reports.mkdir()
             (root / "zebra").mkdir()
 
-            def schedule(_prop, _tier, run, *_args):
+            def schedule(_prop, _tier, run, *_args, planning=False):
                 for name in ("first", "second"):
                     run("Fast", name, [sys.executable, "-c", code], cwd=root)
 

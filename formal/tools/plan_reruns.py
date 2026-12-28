@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 
 import check_reports
@@ -125,6 +126,23 @@ def source_identity():
     return verify.version("git", "rev-parse", "HEAD"), verify.fingerprint()
 
 
+def run_batch(result, selected, identity):
+    failed = []
+    for key in selected:
+        if source_identity() != identity:
+            raise ValueError("checkout changed during verification")
+        command = [sys.executable, *result["commands"][key][1:]]
+        print(f"Running {key}", flush=True)
+        if subprocess.run(command, cwd=verify.ROOT).returncode:
+            failed.append(key)
+    if source_identity() != identity:
+        raise ValueError("checkout changed during verification")
+    print(f"Completed {len(selected) - len(failed)}/{len(selected)} selected suites.")
+    if failed:
+        print("Failed suites: " + ", ".join(failed), file=sys.stderr)
+    return int(bool(failed))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--show-source", action="store_true",
@@ -138,9 +156,20 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="emit a machine-readable plan")
     parser.add_argument("--summary-only", action="store_true",
                         help="show counts and source identity without individual rerun commands")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--run", action="store_true", help="execute the selected reruns")
+    mode.add_argument("--full", action="store_true", help="execute every suite in scope")
+    parser.add_argument("--property", choices=sorted(RUNNABLE), action="append",
+                        help="limit the execution batch to these properties")
     args = parser.parse_args(argv)
     try:
         head, digest = source_identity()
+        executing = args.run or args.full
+        if executing and (args.json or args.summary_only or args.show_source
+                          or args.reports_dir != verify.REPORTS):
+            raise ValueError("batch execution uses the default reports directory and console output")
+        if args.property and not executing:
+            raise ValueError("--property requires --run or --full")
         if args.summary_only and args.json:
             raise ValueError("--summary-only cannot be combined with --json")
         if args.show_source:
@@ -148,6 +177,8 @@ def main(argv=None):
                 raise ValueError("--show-source cannot be combined with --source-head/--source-digest")
             print(f"source_head={head}\nsource_digest={digest}")
             return 0
+        if executing and args.source_head is None and args.source_digest is None:
+            args.source_head, args.source_digest = head, digest
         if not args.source_head or not args.source_digest:
             raise ValueError("supply both --source-head and --source-digest (see --show-source)")
         if not re.fullmatch(r"[0-9a-f]{40}", args.source_head) or not re.fullmatch(
@@ -161,6 +192,13 @@ def main(argv=None):
                       exact_revision=args.exact_revision)
         if source_identity() != (head, digest):
             raise ValueError("checkout changed while planning; retry with a fresh source identity")
+        if executing:
+            keys = list(result["categories"]) if args.full else result["selected"]
+            selected = [key for key in keys if not args.property or key in args.property]
+            for key in selected:
+                result["commands"].setdefault(key, ["python3", "-B", "formal/tools/verify.py",
+                                                    "--property", key, "--tier", args.tier, "--strict"])
+            return run_batch(result, selected, (head, digest))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"Cannot plan reruns: {error}\n")
     if args.json:
