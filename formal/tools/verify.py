@@ -60,6 +60,7 @@ TENDERLINK = {
         ("medium", "Unscheduled slash fork before parent context", "--slashfork-node-only"),
         ("medium", "Scheduled activation before parent context", "--activation-node-only"),
         ("medium", "Scheduled activation compared with resident parent", "--parent-bound-host-only"),
+        ("medium", "PoW citation before and after the decided activation bound", "--citation-bound-host-only"),
         ("medium", "Greatest scheduled activation before parent context", "--scheduled-maximum-node-only"),
         ("medium", "Inherited inclusion bound after parent certificate resolution", "--inclusion-node-only"),
         ("medium", "Exact header count before parent context on both boundaries", "--header-count-node-only"),
@@ -808,6 +809,10 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                     run(level.capitalize(), label,
                         cargo("test", "-p", "zebra-state", "--lib", case, "--", "--exact"),
                         require=lambda log: rust_tests_passed(log, {case}, allow_selection=True))
+                elif property_id == "P-121" and flag == "--citation-bound-host-only":
+                    run(level.capitalize(), label,
+                        PYTHON + [script, flag, "--output", out / "citation-bound"],
+                        require="Six TF4 citation admissions matched the model around one decided bound")
                 elif property_id == "P-121" and flag == "--parent-bound-host-only":
                     run(level.capitalize(), label,
                         PYTHON + [script, flag, "--output", out / "parent-bound"],
