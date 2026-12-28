@@ -5296,11 +5296,16 @@ Agreed design. A unified RPC is preferred for Zebra. Dev obtains depth separatel
 existing model and probes cover only part of the intended response. The fork fixture compares
 the complete harness workload and actual in-process RPC responses with the probe records.
 Standalone capture replay needs the paired harness log and timings for this comparison.
-A separate loopback test matches ordinary authenticated HTTP replies to state reads at genesis."""
+A separate loopback test matches ordinary authenticated HTTP replies to state reads at genesis.
+The block notification method has a bounded test for subscribing before the first status query,
+waiting on the watch while the block remains unfinalized and querying again after each update.
+Status responses are supplied by the fixture. HTTP notification during real FIN publication
+remains open."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
 "Wallet loopback audit" = "formal/consensus/wallet/loopback.py"
+"Wallet notification test" = "zebra-crosslink/zebra-rpc/src/methods/tests/raw_rpc.rs"
 
 [[candidate]]
 id = "P-118"

@@ -18,6 +18,93 @@ use zebra_test::mock_service::MockService;
 
 use super::super::*;
 
+/// The ordinary notification method subscribes before reading, stays pending while supplied
+/// state answers are not final, and reads again after each watch update. This tests the RPC
+/// method with mocked state answers and a real watch; it does not exercise HTTP or FIN storage.
+#[tokio::test(flavor = "multi_thread")]
+async fn notify_block_finality_waits_and_rechecks_after_each_watch_update() {
+    let _init_guard = zebra_test::init();
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        // Obtain the existing response wrapper without exporting another test API. Only the
+        // local watch below supplies notifications to the RPC under test.
+        let (_, actual_read_state, _, _) = zebra_state::init_test_services(&Mainnet).await;
+        let mut listener = actual_read_state
+            .oneshot(ReadRequest::CrosslinkFinalizedTipChange)
+            .await
+            .unwrap();
+        let (updates, local_receiver) = tokio::sync::watch::channel(None);
+        let ReadResponse::CrosslinkFinalizedTipChange(subscription) = &mut listener else {
+            panic!("the real read service returns a FIN listener");
+        };
+        subscription.0 = local_receiver;
+
+        let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+        let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+        let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+        let (_tx, rx) = tokio::sync::watch::channel(None);
+        let (rpc, rpc_tx_queue) = RpcImpl::new(
+            Mainnet,
+            Default::default(),
+            Default::default(),
+            "0.0.1",
+            "RPC test",
+            Buffer::new(mempool, 1),
+            Buffer::new(state, 1),
+            Buffer::new(read_state.clone(), 1),
+            MockService::build().for_unit_tests(),
+            MockSyncStatus::default(),
+            NoChainTip,
+            MockAddressBookPeers::default(),
+            rx,
+            None,
+        );
+        let hash = zebra_chain::block::Hash([7; 32]);
+        let notification = tokio::spawn(async move {
+            rpc.notify_tfl_block_becomes_final_by_hash(GetBlockHashResponse::new(hash))
+                .await
+        });
+
+        read_state
+            .expect_request(ReadRequest::CrosslinkFinalizedTipChange)
+            .await
+            .respond(listener);
+        for height in [1, 2] {
+            read_state
+                .expect_request(ReadRequest::CrosslinkBlockFinality(hash))
+                .await
+                .respond(ReadResponse::CrosslinkBlockFinality(
+                    TFLBlockFinality::NotYetFinalized,
+                ));
+            read_state.expect_no_requests().await;
+            assert!(
+                !notification.is_finished(),
+                "a pending answer must keep waiting"
+            );
+            let marker = if height == 1 {
+                zebra_chain::block::Hash([1; 32])
+            } else {
+                hash
+            };
+            updates.send_replace(Some((zebra_chain::block::Height(height), marker)));
+        }
+        read_state
+            .expect_request(ReadRequest::CrosslinkBlockFinality(hash))
+            .await
+            .respond(ReadResponse::CrosslinkBlockFinality(
+                TFLBlockFinality::Finalized,
+            ));
+        assert_eq!(
+            notification.await.unwrap(),
+            Some(TFLBlockFinality::Finalized)
+        );
+        read_state.expect_no_requests().await;
+        rpc_tx_queue.abort();
+    })
+    .await
+    .expect("the notification request sequence completes within its deadline");
+}
+
 /// Verbosity-0 `getblock` and `getrawtransaction` return byte-identical serialized payloads
 /// when served from stored bytes.
 #[tokio::test(flavor = "multi_thread")]

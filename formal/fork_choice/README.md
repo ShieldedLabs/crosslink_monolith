@@ -169,9 +169,18 @@ a publication for a controlled concurrency test. Reading a marker separately aft
 a transaction lookup can promote a discarded transaction to final. The bounded model
 and regression capture this error. The normal node run does not force this schedule.
 
-Depth comes from a separate header call. The status enum lacks a confirmation count.
-The fixture tests immediate replies from the notification methods and the marker watch,
-not delivery to a remote subscriber. Wallet presentation and WL4 have model checks only.
+Depth and status come from separate calls. The fork fixture checks immediate replies
+from the notification methods and the marker watch. A separate RPC test supplies state
+answers and an ordinary Tokio watch. It requires subscription before the first query,
+one new query for each watch update while waiting, and a reply only after the queried
+block is reported final.
+
+```sh
+cargo test -p zebra-rpc --lib notify_block_finality_waits_and_rechecks_after_each_watch_update
+```
+
+Delivery to a remote subscriber during actual FIN publication remains open.
+Wallet presentation and WL4 have model checks only.
 
 ## Block status and local finality
 
