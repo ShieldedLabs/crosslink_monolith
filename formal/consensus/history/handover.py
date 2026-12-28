@@ -28,7 +28,7 @@ def check_handover(events, reopened):
     expect(replay(rows), "archive to live handover and durable prefix", states=4)
     faults = {
         "skipped boundary height": rows[:2] + rows[3:],
-        "duplicated admission": rows[:3] + rows[2:3] + rows[3:],
+        "duplicate height substituted for the third admission": [rows[0], rows[1], rows[1], rows[3]],
         "archive substituted for engine": rows[:-1] + [dict(rows[-1], source="Fetched")],
         "old durable identity at handover": rows[:-1] + [dict(rows[-1], reopenedId=rows[-2]["decisionId"])],
     }
