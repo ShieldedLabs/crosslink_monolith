@@ -5700,6 +5700,18 @@ and proof-of-work premises."""
 inspect = ["Checks#host_boundary",
            "Validator#raw_proposal_validation_checks_bytes_before_requesting_snapshot_context"]
 
+[[property.correspondence.writer.claims]]
+id = "P-121-C11"
+kind = "manual"
+claim = """
+The context-free carried-header validator accepts the ten linked historical
+mainnet headers above genesis with proof-of-work validation enabled. Conversion
+preserves every header hash. For each header the validator rejects a zero
+difficulty threshold and a changed nonce. This exercises the called helper
+independently of complete TFC and parent-context validation."""
+inspect = ["Header work vectors#mainnet_carried_headers_match_historical_work",
+           "Validator#header_pow_is_valid", "Validator#check_tfc"]
+
 [property.correspondence.order]
 title = "Intrinsic finality with supplied parent context"
 origin = "Trailing Finality draft ZIP"
@@ -5777,6 +5789,7 @@ inspect = ["Checks#parent_context", "Checks#parent_bound_host", "Validator#check
            "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
 [property.artifacts]
+"Header work vectors" = "zebra-crosslink/zebra-state/src/new_network/bft/tests/tail_pow.rs"
 "Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
 "Scheduled bound proof" = "formal/consensus/tfc_validation/ScheduledBounds.lean"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

@@ -5,7 +5,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from checks import expect, tla, tlc
+from checks import check_lean_file, expect, tla, tlc
 
 
 def model():
@@ -37,4 +37,11 @@ def check_handover(events, reopened):
 
 
 if __name__ == "__main__":
-    model()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lean-only", action="store_true")
+    if parser.parse_args().lean_only:
+        check_lean_file(HERE / "Handover.lean", ["eventuallyComplete", "missingBoundary", "noService"])
+        print("Lean checked finite handover completion and both missing-premise results")
+    else:
+        model()

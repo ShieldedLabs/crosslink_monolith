@@ -143,6 +143,23 @@ def tlc(module, config, *dependencies, records=None, dfid=None, timeout=180):
             raise
 
 
+def check_lean_file(path, theorems):
+    """Kernel-check a standalone module and audit its named theorem dependencies."""
+    directory = ROOT / "tenderlink/formal"
+    sys.path.insert(0, str(directory))
+    from check_lean import audit
+
+    source = path.read_text(encoding="utf-8")
+    if re.findall(r"^#print axioms (\S+)", source, re.M) != list(theorems):
+        raise ValueError(f"{path.name}: expected axiom declarations for {theorems}")
+    result = subprocess.run(["lean", str(path)], cwd=directory, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    print(result.stdout, end="")
+    if result.returncode:
+        raise SystemExit(f"Lean failed to check {path.name}")
+    audit(path.name, source, result.stdout)
+
+
 def expect(result, label, *, violation=None, states=None):
     """A syntax error, crash or unrelated invariant failure never counts as a caught fault."""
     if violation:

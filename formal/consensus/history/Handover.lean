@@ -85,4 +85,7 @@ theorem noService (target cut : Nat) (a : Source → Nat → Nat → Bool) (t : 
   | zero => rfl
   | succ t ih => simp [heightAt, step, ih]
 
+#print axioms eventuallyComplete
+#print axioms missingBoundary
+#print axioms noService
 end Handover

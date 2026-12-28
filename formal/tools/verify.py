@@ -53,15 +53,18 @@ TENDERLINK = {
     "P-121": (
         ("fast", "Typed header validity and snapshot context", "--model-only"),
         ("medium", "Node verdicts around one snapshot delivery", "--node-only"),
+        ("medium", "Carried header work for ten historical mainnet blocks", "--mainnet-pow-vectors"),
         ("medium", "Raw host refusal and snapshot request boundary", "--host-only"),
         ("medium", "Intrinsic refusal before unresolved parent certificate", "--parent-node-only"),
         ("medium", "Unsupported version before parent context", "--version-node-only"),
         ("medium", "Unscheduled slash fork before parent context", "--slashfork-node-only"),
         ("medium", "Scheduled activation before parent context", "--activation-node-only"),
+        ("medium", "Scheduled activation compared with resident parent", "--parent-bound-host-only"),
         ("medium", "Greatest scheduled activation before parent context", "--scheduled-maximum-node-only"),
         ("medium", "Inherited inclusion bound after parent certificate resolution", "--inclusion-node-only"),
         ("medium", "Exact header count before parent context on both boundaries", "--header-count-node-only"),
         ("medium", "Broken header linkage before parent context", "--linkage-node-only"),
+        ("extensive", "Monotone inclusion bounds on finite canonical schedules", "--lean-only"),
         ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
     ),
     "FC-S021": (
@@ -800,6 +803,15 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         audit = ["--audit"] if property_id == "FC-S021" or scene == CITATION_SCENES[0] else []
                         run(level.capitalize(), label_prefix + scene,
                             PYTHON + [script, flag, "--scene", scene, *audit])
+                elif property_id == "P-121" and flag == "--mainnet-pow-vectors":
+                    case = "new_network::bft::tests::tail_pow::mainnet_carried_headers_match_historical_work"
+                    run(level.capitalize(), label,
+                        cargo("test", "-p", "zebra-state", "--lib", case, "--", "--exact"),
+                        require=lambda log: rust_tests_passed(log, {case}, allow_selection=True))
+                elif property_id == "P-121" and flag == "--parent-bound-host-only":
+                    run(level.capitalize(), label,
+                        PYTHON + [script, flag, "--output", out / "parent-bound"],
+                        require="Three host activation bounds matched the decided parent and model")
                 elif property_id == "P-121" and flag.endswith("-node-only") and flag != "--node-only":
                     family = flag.removeprefix("--").removesuffix("-node-only")
                     destination = out / ("header-linkage" if family == "linkage" else family)
@@ -807,8 +819,8 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         PYTHON + [script, flag, "--output", destination],
                         require="Four runtime parent-certificate verdicts match independent harness outcomes")
                 elif property_id == "SYNC-S001" and flag == "--lean-only":
-                    run(level.capitalize(), label, ["lean", ROOT / prop["directory"] / "Handover.lean"],
-                        ROOT / "tenderlink/formal")
+                    run(level.capitalize(), label, PYTHON + [script.with_name("handover.py"), flag],
+                        require="Lean checked finite handover completion and both missing-premise results")
                 elif property_id == "SYNC-S001" and flag in (
                         "--native-only", "--native-recording-only", "--native-continuation-only", "--native-handover-only"):
                     completion = {

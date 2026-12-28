@@ -4413,6 +4413,7 @@ mod tests {
     }
 
     mod replay;
+    mod tail_pow;
 
     fn test_bft_launch() -> BftLaunch {
         // Each launch has a directory of its own, kept to the end of the test process, since a

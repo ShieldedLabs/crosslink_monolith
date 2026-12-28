@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from checks import ROOT, cargo, expect, scene, tla, tlc
+from checks import ROOT, cargo, check_lean_file, expect, scene, tla, tlc
 sys.path.insert(0, str(HERE.parents[1] / "fork_choice/traces"))
 from harness_observations import ordered_observations
 
@@ -209,17 +209,7 @@ def parent_bound_host(source=None, output=None):
 
 
 def scheduled_bounds_lean():
-    directory = ROOT / "tenderlink/formal"
-    sys.path.insert(0, str(directory))
-    from check_lean import audit
-
-    path = HERE / "ScheduledBounds.lean"
-    result = subprocess.run(["lean", str(path)], cwd=directory, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    print(result.stdout, end="")
-    require(result.returncode == 0, "Lean failed to check the scheduled-bound proof")
-    count = audit(path.name, path.read_text(encoding="utf-8"), result.stdout)
-    require(count == 2, "missing axiom reports for parentBound or monotonePrefix")
+    check_lean_file(HERE / "ScheduledBounds.lean", ["parentBound", "monotonePrefix"])
     print("Lean checked parentBound and monotonePrefix on finite canonical schedules")
 
 
