@@ -147,6 +147,82 @@ def host_boundary():
 
 
 
+def parent_bound_project(log, feedback):
+    manifest = re.findall(rf"^P121 ParentBound ({HASH}) (\d+) ({HASH}) (\d+) (\d+) (Pass|Fail)$", log, re.M)
+    require(len(manifest) == 3 and len({row[0] for row in manifest}) == 1 and
+            len({row[2] for row in manifest}) == 3, "incomplete parent-bound fixture")
+    candidates = {row[2] for row in manifest}
+    events = [event[1:] for event in feedback_events(feedback) if event[0] == "Objective"]
+    parent = manifest[0][0]
+    first_child = next((i for i, event in enumerate(events) if event[0] in candidates), len(events))
+    require(parent not in candidates and
+            any(event[0] == parent and event[6:] == ["Pass", "None"] for event in events[:first_child]),
+            "missing validated parent before child checks")
+    objective = [event for event in events if event[0] in candidates]
+    require(len(objective) == 3 and len({tuple(e[1:6]) for e in objective}) == 1,
+            "incomplete parent-bound verdicts with a common snapshot and views")
+    rows = []
+    for (_, parent_bound, key, scheduled, bound, result), event in zip(manifest, objective):
+        require(event[0] == key and event[6:] == [result, "None"], "wrong host parent-bound verdict")
+        require(event[2:4] == event[4:6], "host parent-bound check changed views")
+        require(scheduled == bound, "candidate does not carry its own scheduled bound")
+        rows.append(dict(intrinsic=True, known=True, parentKnown=True, parentBound=int(parent_bound),
+                         activations=[int(scheduled)], bound=int(bound),
+                         verdict="Accept" if result == "Pass" else "Reject"))
+    require(len({row["parentBound"] for row in rows}) == 1 and
+            rows[0]["bound"] < rows[1]["bound"] == rows[1]["parentBound"] < rows[2]["bound"],
+            "fixture must include lower, equal and higher bounds for one parent")
+    return rows
+
+
+def parent_bound_host(source=None, output=None):
+    name = "scheduled_activation_respects_the_decided_parent_bound"
+    case = "new_network::bft::tests::" + name
+    if source:
+        log = (source / "log.txt").read_text(encoding="utf-8")
+        feedback = (source / "BFT_FEEDBACK_TRACE.txt").read_text(encoding="utf-8")
+    else:
+        with TemporaryDirectory(prefix="p121-bound-") as tmp:
+            trace = Path(tmp) / "feedback"
+            env = dict(os.environ, ZEBRA_BFT_HOST_TEST=name, BFT_FEEDBACK_TRACE=str(trace),
+                       BFT_FEEDBACK_NODE="p121_bound", TMPDIR=tmp)
+            result = subprocess.run(cargo("test", "-p", "zebra-state", "--lib", case, "--",
+                                          "--exact", "--nocapture"), cwd=ROOT / "zebra-crosslink",
+                                    env=env, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=1800)
+            if result.returncode:
+                raise SystemExit(result.stdout)
+            log = result.stdout
+            feedback = trace.read_text(encoding="utf-8")
+    if output:
+        output.mkdir(exist_ok=True, parents=True)
+        for file, content in (("log.txt", log), ("BFT_FEEDBACK_TRACE.txt", feedback)):
+            with (output / file).open("x", encoding="utf-8") as stream:
+                stream.write(content)
+    require(f"test {case} ... ok" in log and "1 passed; 0 failed;" in log, "missing successful exact host test")
+    rows = parent_bound_project(log, feedback)
+    expect(parent_replay(rows), "scheduled activation against decided parent", states=3)
+    for index, incorrect_parent in ((0, rows[0]["bound"]), (1, rows[1]["bound"] + 1)):
+        expect(parent_replay([dict(rows[index], parentBound=incorrect_parent)]),
+               "substituted parent activation bound", violation="ObservedOrder")
+    print("Three host activation bounds matched the decided parent and model")
+
+
+def scheduled_bounds_lean():
+    directory = ROOT / "tenderlink/formal"
+    sys.path.insert(0, str(directory))
+    from check_lean import audit
+
+    path = HERE / "ScheduledBounds.lean"
+    result = subprocess.run(["lean", str(path)], cwd=directory, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    print(result.stdout, end="")
+    require(result.returncode == 0, "Lean failed to check the scheduled-bound proof")
+    count = audit(path.name, path.read_text(encoding="utf-8"), result.stdout)
+    require(count == 2, "missing axiom reports for parentBound or monotonePrefix")
+    print("Lean checked parentBound and monotonePrefix on finite canonical schedules")
+
+
 def validation_order():
     module, config = HERE / "ValidationOrder.tla", HERE / "ValidationOrder.cfg"
     expect(tlc(module, config, HERE / "Validation.tla"), "supplied parent-context order", states=16)
@@ -360,8 +436,10 @@ def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certifica
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", "--model-only", action="store_true")
+    parser.add_argument("--lean-only", action="store_true")
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
+    parser.add_argument("--parent-bound-host-only", action="store_true")
     family_selection = parser.add_mutually_exclusive_group()
     family_selection.add_argument("--parent-family", choices=(*PARENT_FAMILIES, "all"))
     for family in PARENT_FAMILIES:
@@ -374,6 +452,9 @@ def main():
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.lean_only:
+        scheduled_bounds_lean()
+        return
     if args.parent_family == "all":
         for family in PARENT_FAMILIES:
             directory = "header-linkage" if family == "linkage" else family
@@ -382,6 +463,9 @@ def main():
         return
     if args.parent_family:
         run_parent_family(args.parent_family, args.output, args.capture)
+        return
+    if args.parent_bound_host_only:
+        parent_bound_host(args.capture, args.output)
         return
     if args.host_only:
         host_boundary()

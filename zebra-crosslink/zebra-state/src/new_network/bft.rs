@@ -4927,6 +4927,63 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_activation_respects_the_decided_parent_bound() {
+        const NAME: &str = "scheduled_activation_respects_the_decided_parent_bound";
+        isolated_host_test(NAME, || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(2);
+            let rule = |height, activation| SlashForkConfig {
+                bft_certificate_height: BftHeight64(height),
+                pow_activation_height: BlockHeight64(activation),
+                terminated_finalizers: vec![PubKeyID([0x51; 32])],
+            };
+            let parent_rule = rule(0, 300);
+            let schedule = |rules| Arc::new(zebra_chain::parameters::SlashForkSchedule::new(rules));
+            fixture.runner.rules.slashforks = schedule(vec![parent_rule.clone(), rule(1, 450)]);
+            fixture.aggregate(0, Some(host_stakes(10)));
+            let mut parent = fixture.block(0, 0);
+            parent.do_not_include_until_bc_height = parent_rule.pow_activation_height;
+            parent.slashforks = vec![parent_rule.clone()];
+            assert_eq!(fixture.runner.rules.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &parent),
+                       (TMStatus::Pass, TMStatusReason::None));
+            let parent_hash = parent.blake3_hash();
+            let certificate = FatPointerToTFC::from_parts(parent_hash, BftHeight64(0), 0, Certificate::EMPTY);
+            assert!(matches!(fixture.store(Source::Tenderlink, &(parent, certificate)), Ok(Stored::Decided)));
+
+            for activation in [150, 300, 450] {
+                let child_rule = rule(1, activation);
+                // The fixed schedule is consistent with the decided parent in the rising
+                // case. A lower or equal new activation cannot follow a prior rule in
+                // one canonical schedule. Supply the same previously admitted parent
+                // under a different child schedule to exercise these guard boundaries.
+                let rules = if activation > 300 {
+                    vec![parent_rule.clone(), child_rule.clone()]
+                } else {
+                    vec![child_rule.clone()]
+                };
+                fixture.runner.rules.slashforks = schedule(rules);
+                let mut child = fixture.block(1, 1);
+                child.slashforks = vec![child_rule];
+                child.do_not_include_until_bc_height = child.slashforks[0].pow_activation_height;
+                let chain = BFT_CHAIN.read().unwrap();
+                let parent = chain.blocks.last().unwrap();
+                assert_eq!(parent.blake3_hash(), child.previous_block_hash());
+                assert_eq!(parent.blake3_hash(), parent_hash);
+                let actual = fixture.runner.rules.validate(&chain, &fixture.read, &child);
+                let expected = if activation < 300 { TMStatus::Fail } else { TMStatus::Pass };
+                assert_eq!(actual, (expected, TMStatusReason::None));
+                println!("P121 ParentBound {} {} {} {} {} {:?}",
+                         parent_hash, parent.do_not_include_until_bc_height.0, child.blake3_hash(),
+                         child.slashforks[0].pow_activation_height.0, child.do_not_include_until_bc_height.0,
+                         actual.0);
+            }
+            if let Some(finish) = network_trace::finality::seal_feedback() {
+                finish.wait().expect("complete the host verdict trace");
+            }
+        });
+    }
+
+    #[test]
     fn prospective_roster_refreshes_when_bft_height_changes() {
         isolated_host_test("prospective_roster_refreshes_when_bft_height_changes", || {
             let mut fixture = HostFixture::new(2);

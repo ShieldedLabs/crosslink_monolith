@@ -4,7 +4,7 @@ import json
 import unittest
 
 from check import (HEADER_COUNT_CASES, INCLUSION_CASE, LINKAGE_CASE, SCHEDULE, harness,
-                   header_count_manifest, linkage_manifest, parent_project, project, verdict)
+                   header_count_manifest, linkage_manifest, parent_bound_project, parent_project, project, verdict)
 
 
 class Evidence(unittest.TestCase):
@@ -204,6 +204,27 @@ class LinkageEvidence(unittest.TestCase):
         capture["BFT_FEEDBACK_TRACE"] = capture["BFT_FEEDBACK_TRACE"].replace("Fail None", "Fail CertificateUnproven", 1)
         with self.assertRaises(ValueError):
             parent_project(capture, LINKAGE_CASE)
+
+
+class ParentBoundEvidence(unittest.TestCase):
+    def test_host_feedback_must_bind_the_same_parent_snapshot_and_candidates(self):
+        parent, snapshot = "a" * 64, "b" * 64
+        keys = [str(i) * 64 for i in range(1, 4)]
+        schedule = [(150, "Fail"), (300, "Pass"), (450, "Pass")]
+        log = "".join(f"P121 ParentBound {parent} 300 {key} {bound} {bound} {status}\n"
+                      for key, (bound, status) in zip(keys, schedule))
+        feedback = ["Feedback 1 host", f"1 Objective {parent} {snapshot} - - - - Pass None"]
+        for ordinal, (key, (_, status)) in enumerate(zip(keys, schedule), 2):
+            feedback.append(f"{ordinal} Objective {key} {snapshot} - - - - {status} None")
+        trace = "\n".join(feedback + ["5 End", ""])
+        rows = parent_bound_project(log, trace)
+        self.assertEqual([r["verdict"] for r in rows], ["Reject", "Accept", "Accept"])
+        for changed in (trace.replace(parent, keys[0], 1),
+                        trace.replace(keys[0], keys[1], 1),
+                        trace.replace(f"{keys[0]} {snapshot}", f"{keys[0]} {parent}"),
+                        trace.replace("Fail None", "Pass None")):
+            with self.assertRaises(ValueError):
+                parent_bound_project(log, changed)
 
 
 if __name__ == "__main__":

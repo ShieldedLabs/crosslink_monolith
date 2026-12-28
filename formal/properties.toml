@@ -5608,7 +5608,10 @@ or unavailable and rejects a context-first abstract evaluation control. A node f
 missing snapshot with completed harness outcomes and ordered Objective probes.
 The accepted by-hash snapshot delivery separates the two context states. Reader
 regressions and missing, misleading and incorrect-verdict controls exercise the
-checker. Separate recorded runs compare recorder on, off and failed-open modes."""
+checker. Separate recorded runs compare recorder on, off and failed-open modes.
+For a fixed finite schedule satisfying SF3 and SF4, Lean proves that TF2 maximum
+selection and TF3 inheritance give nondecreasing inclusion bounds at arbitrary
+BFT prefix lengths."""
 limitation = """
 This slice fixes all validity inputs outside the selected header, supported-version,
 configured slash-schedule, inherited inclusion bound, parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
@@ -5629,7 +5632,10 @@ only the last predecessor hash and requires intrinsic refusal before unresolved
 parent signatures can defer validation. A further four-verdict schedule keeps
 all snapshots known and defers an incorrect inherited inclusion bound until the
 alternate parent certificate is supplied, then rejects it. Its valid counterpart
-defers and passes. Other parent-relative checks and full proof of work remain
+defers and passes. A typed host fixture evaluates the scheduled maximum below,
+at and above a previously admitted parent bound. The lower and equal candidates
+use a different child schedule to exercise guard boundaries outside fixed
+schedule histories. Other parent-relative checks and full proof of work remain
 outside the fixtures."""
 
 [property.human_review]
@@ -5749,12 +5755,17 @@ version, an unscheduled rule or an
 incorrect scheduled activation requires final refusal despite missing parent signatures.
 When two rules share a BFT height, the replay checks TF2 against the activation
 heights carried by each observed candidate. Only their greatest height is the
-correct bound. A supported
+correct bound. With parent evidence and the snapshot held, a child with the
+correct scheduled maximum must also preserve or increase the decided parent's
+bound. A host fixture supplies lower, equal and greater cases for one parent.
+The lower and equal cases use different child schedules against the same
+previously admitted parent. A supported
 valid proposal defers, then passes when the alternate certificate is supplied.
 With all PoW snapshots known and no scheduled slash fork, an incorrect inherited
 inclusion bound defers until parent signatures are supplied, then rejects; the
 valid counterpart passes with the same supplied parent context."""
-inspect = ["Checks#parent_context", "Validator#check_tfc",
+inspect = ["Checks#parent_context", "Checks#parent_bound_host", "Validator#check_tfc",
+           "Validator#scheduled_activation_respects_the_decided_parent_bound",
            "Node fixtures#tfc_parent_certificate_context_scene",
            "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate",
@@ -5766,6 +5777,8 @@ inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
 [property.artifacts]
+"Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
+"Scheduled bound proof" = "formal/consensus/tfc_validation/ScheduledBounds.lean"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "ZIP coverage assessment" = "formal/coverage-assessment.md"
 "Scope" = "formal/consensus/tfc_validation/README.md"

@@ -94,8 +94,29 @@ chosen bound. TLC derives the maximum from those heights and checks it alongside
 the observed verdict. Two model controls substitute the first height and a value
 above both heights into the accepted row. Run
 `check.py --scheduled-maximum-node-only --output DIRECTORY` and replay with
-`--capture DIRECTORY`. Parent-bound monotonicity and other schedules retain
-their separate obligations.
+`--capture DIRECTORY`.
+
+`check.py --parent-bound-host-only --output DIRECTORY` covers TF2's separate
+parent-bound condition with the existing isolated host fixture. The host
+validates and stores a parent with bound 300, then validates children carrying
+one scheduled rule and the correct maximum for that rule. Their bounds are
+150, 300 and 450. The rising case keeps the original configuration. The other
+two cases supply the previously decided parent to a different schedule. SF3
+and SF4 preclude a later distinct rule at an equal or lower activation height
+in a fixed valid schedule. These two fixtures exercise the defensive validator
+boundary. The harness records the parent and child hashes and bounds. Replay
+matches those hashes to the production Objective verdicts at one snapshot and
+checks the child's bound against the resident parent's bound in TLC. Mutating
+the parent across either boundary must violate the replay invariant. The
+fixture supplies the parent certificate and disables full PoW verification.
+
+`check.py --lean-only` checks the fixed-schedule implication separately. For any
+finite SF3/SF4 schedule and any BFT prefix length, `ScheduledBounds.lean`
+computes each bound by taking the maximum activation at that height or carrying
+forward the previous bound. It proves the result is nondecreasing over any
+two prefix lengths. PoW-only rules have no certificate height and do not enter
+this calculation. A concrete schedule exercises simultaneous, absent and later
+rules. The proof models the ZIP's height fields and the max/carry construction.
 
 The inherited inclusion-bound schedule uses no scheduled slash fork and keeps
 all proof-of-work snapshots available. Both an intrinsically valid child with a
