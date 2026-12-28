@@ -2213,6 +2213,13 @@ fn block_request_packet(height_hash: HeightAndHashOr0, without_signatures: bool,
     Vec::from(&buf[..o])
 }
 
+/// The height of the block under `hash`, or `u32::MAX` if it is not here. It comes from the index of
+/// hashes: a request costs its sender a few bytes, and the block itself is read only once the send
+/// budget admits the response.
+fn height_or_max(read_state: &ReadState, hash: Hash) -> Height {
+    read_state.known_block(hash).map_or(Height(u32::MAX), |known| known.height)
+}
+
 /// `(height, hash, offset)` if `packet` is a BLOCK_REQ. A zero hash asks by height alone.
 pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
     let mut msg = packet;
@@ -4235,12 +4242,7 @@ pub fn sync(
                 } else if height_hash.height.0 == u32::MAX {
                     // A by-hash request from BFT validation does not know the PoW height. Return
                     // the real height so the receiver can apply its normal finalized/window checks.
-                    height_hash.height = read_state
-                        .block_from_any_chain(height_hash.hash_or_0.into())
-                        .ok()
-                        .flatten()
-                        .and_then(|block| block.coinbase_height())
-                        .unwrap_or(block::Height(u32::MAX));
+                    height_hash.height = height_or_max(&read_state, height_hash.hash_or_0);
                 }
 
                 if height_hash.hash_or_0 != block::Hash([0;32])
@@ -5483,6 +5485,42 @@ mod tests {
     #[test]
     fn a_status_branch_finds_its_parent_by_index_control() {
         assert_eq!(height_on_the_fourth_hash(Hash([2; 32]), Hash([4; 32])), 51);
+    }
+
+    /// Asks for the height of the block at height 1, and of a block that is not here. If `no_body`, the
+    /// first one's transactions are gone from the database, so nothing that reads them answers.
+    #[cfg(test)]
+    async fn heights_by_hash(no_body: bool) -> (Height, Height) {
+        use crate::{DiskWriteBatch, TransactionLocation, WriteDisk};
+        use zebra_chain::serialization::ZcashDeserialize;
+        let blocks = [&zebra_test::vectors::BLOCK_MAINNET_GENESIS_BYTES[..], &zebra_test::vectors::BLOCK_MAINNET_1_BYTES[..]]
+            .map(|bytes| std::sync::Arc::new(Block::zcash_deserialize(bytes).unwrap()));
+        let hash = blocks[1].hash();
+        let network = zebra_chain::parameters::Network::Mainnet;
+        let (_state, read_state, _, _) = crate::service::arbitrary::populated_state_with_debug(blocks, &network, true).await;
+        if no_body {
+            let db = read_state.db();
+            let mut batch = DiskWriteBatch::new();
+            batch.zs_delete_range(
+                &db.cf_handle("tx_by_loc").unwrap(),
+                TransactionLocation::min_for_height(Height(1)),
+                TransactionLocation::min_for_height(Height(2)),
+            );
+            db.write_batch(batch).unwrap();
+        }
+        assert_eq!(read_state.block_from_any_chain(hash.into()).is_err(), no_body);
+        (height_or_max(&read_state, hash), height_or_max(&read_state, Hash([7; 32])))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_height_for_a_by_hash_request_is_found_without_the_blocks_body() {
+        assert_eq!(heights_by_hash(true).await, (Height(1), Height(u32::MAX)));
+    }
+
+    /// As `the_height_for_a_by_hash_request_is_found_without_the_blocks_body`, with the body there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_height_for_a_by_hash_request_is_found_without_the_blocks_body_control() {
+        assert_eq!(heights_by_hash(false).await, (Height(1), Height(u32::MAX)));
     }
 
     #[test]
