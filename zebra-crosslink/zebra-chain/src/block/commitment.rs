@@ -466,4 +466,7 @@ pub enum CommitmentError {
 
     #[error("invalid certificate history or signer bitmap")]
     InvalidPointerHistory,
+
+    #[error("the commitment binds a fat pointer whose certificate or history is invalid")]
+    BoundInvalidPointerHistory,
 }

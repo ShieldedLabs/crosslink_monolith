@@ -4445,7 +4445,8 @@ fn crosslink_honest_block_accepted_after_forged_body_with_its_hash() {
     tf.push_instr_load_pow(&gen.tip, 0);
     let mut chain_length = 2;
 
-    // a body that doesn't match the merkle root: from one peer, then the honest block from another
+    // a body that doesn't match the merkle root: from one peer, which is dropped for it, then the
+    // honest block from another
     let honest = gen.next_block(&miner);
     let mut forged = honest.as_ref().clone();
     forged.transactions.push(forged.transactions[0].clone());
@@ -4456,17 +4457,11 @@ fn crosslink_honest_block_accepted_after_forged_body_with_its_hash() {
     chain_length += 1;
     tf.push_instr_expect_pow_chain_length(chain_length, 0);
 
-    // the same forger again: the node no longer asks a peer for a hash it served bad bytes
-    // under, so the honest block comes from another peer, but it still asks the forger for
-    // other blocks
+    // the forger is gone, so the next block comes from another peer
     let honest = gen.next_block(&miner);
-    let mut forged = honest.as_ref().clone();
-    forged.transactions.push(forged.transactions[0].clone());
-    tf.push_instr_recv_pow(&forged, 0, SHOULD_FAIL);
+    tf.push_instr_recv_pow(&honest, 0, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("already killed", 0);
     tf.push_instr_recv_pow(&honest, 4, 0);
-    chain_length += 1;
-    tf.push_instr_expect_pow_chain_length(chain_length, 0);
-    tf.push_instr_recv_pow(&gen.next_block(&miner), 0, 0);
     chain_length += 1;
     tf.push_instr_expect_pow_chain_length(chain_length, 0);
 
@@ -4512,6 +4507,786 @@ fn crosslink_honest_block_accepted_after_forged_body_with_its_hash() {
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// Loads a chain whose next block can carry a transparent spend by the key returned.
+fn start_with_a_matured_coinbase(tf: &mut TF) -> (BlockGen, TestKey) {
+    let key = TestKey::new(b"crosslink test miner");
+    let mut gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &key.address());
+    tf.push_instr_load_pow(&gen.tip, 0);
+    while gen.mature_coinbase_for(&key).is_none() {
+        tf.push_instr_load_pow(&gen.next_block(&key.address()), 0);
+    }
+    (gen, key)
+}
+
+/// The node asks `peer` for the last of `blocks` as soon as the peer advertises them: no backoff
+/// and no deadline has to run out first, as the clock stands still during a `not_asked` check.
+fn push_asked_at_once(tf: &mut TF, blocks: &[Arc<Block>], peer: u64) {
+    let hash = blocks.last().expect("a peer advertises a block").hash();
+    tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(blocks, 0), peer, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason(&format!("asked peer {peer} for block {hash}"), 0);
+}
+
+/// The next block, carrying a transparent spend of `key`'s.
+fn next_block_with_spend(gen: &mut BlockGen, key: &TestKey) -> Arc<Block> {
+    let spend = transparent_spend(gen.next_upgrade(), key, gen.mature_coinbase_for(key).expect("a coinbase has matured"));
+    gen.next_block_with_txs(&key.address(), &[spend])
+}
+
+/// The length of the chain that ends at the generator's last block.
+fn pow_chain_length(gen: &BlockGen) -> usize {
+    gen.tip.coinbase_height().expect("generated blocks have a height").0 as usize + 1
+}
+
+/// The STATUS of a peer whose best chain holds `blocks` and then `made_up_n` blocks nobody has.
+fn stp_status_of(blocks: &[Arc<Block>], made_up_n: u32) -> Vec<u8> {
+    use zebra_state::new_network::{status_packet, NearTipChains, ShadowBlock};
+    let mut chain: Vec<ShadowBlock> = blocks
+        .iter()
+        .map(|block| ShadowBlock {
+            this_hash: block.hash(),
+            parent_hash: block.header.previous_block_hash,
+            this_height: block.coinbase_height().expect("generated blocks have a height").0,
+        })
+        .collect();
+    for i in 0..made_up_n {
+        let parent = *chain.last().expect("the chain holds a block");
+        let mut this_hash = [0xee; 32];
+        this_hash[..4].copy_from_slice(&i.to_le_bytes());
+        chain.push(ShadowBlock { this_hash: BlockHash(this_hash), parent_hash: parent.this_hash, this_height: parent.this_height + 1 });
+    }
+    let mut chains = NearTipChains::default();
+    chains.push_chain_unchecked(chain);
+    status_packet(&[], &chains, None)
+}
+
+/// `hostile_n` peers each serve a forged copy of an honest block, if `forge`, then another peer
+/// serves the block itself. The copies match the merkle root and not the block commitment.
+fn forged_copies_then_the_honest_block(hostile_n: u64, forge: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let honest = next_block_with_spend(&mut gen, &key);
+    let forged = with_forged_signature(&honest);
+    assert_eq!(forged.hash(), honest.hash());
+    if forge {
+        for peer in 0..hostile_n {
+            tf.push_instr_recv_pow(&forged, peer, SHOULD_FAIL);
+            tf.push_instr_expect_rejection_reason("commitment", 0);
+        }
+        // The first forger is still remembered, however many came after it: it is not asked now, and
+        // was not meanwhile, or these bytes, which are no block, would get it killed.
+        tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[honest.clone()], 0), 0, 0);
+        let height = honest.coinbase_height().expect("generated blocks have a height").0;
+        for packet in zebra_state::new_network::block_chunk_packets(&[0], height, honest.hash(), 0) {
+            tf.push_instr_recv_stp_packet(&packet, 0, 0);
+        }
+    }
+    push_asked_at_once(&mut tf, &[honest.clone()], hostile_n);
+    tf.push_instr_recv_pow(&honest, hostile_n + 1, 0);
+    tf.push_instr_expect_pow_chain_length(pow_chain_length(&gen), 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// Six peers that each serve a forged copy of an honest block do not delay it: the next peer that
+/// advertises it is asked at once (#492).
+#[test]
+fn crosslink_forged_copies_from_six_peers_do_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(forged_copies_then_the_honest_block(6, true));
+}
+
+/// As `crosslink_forged_copies_from_six_peers_do_not_delay_the_honest_block`, without the copies.
+#[test]
+fn crosslink_forged_copies_from_six_peers_do_not_delay_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(forged_copies_then_the_honest_block(6, false));
+}
+
+/// As with six, and no forger is asked again however many there are.
+#[test]
+fn crosslink_forged_copies_from_twenty_peers_do_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(forged_copies_then_the_honest_block(20, true));
+}
+
+/// As `crosslink_forged_copies_from_twenty_peers_do_not_delay_the_honest_block`, without the copies.
+#[test]
+fn crosslink_forged_copies_from_twenty_peers_do_not_delay_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(forged_copies_then_the_honest_block(20, false));
+}
+
+/// Six peers, if `silent`, advertise a block and answer no request for it, two at a time. They also
+/// advertise 40 blocks nobody has on top of it, whose requests fill the node's download budget. A
+/// seventh peer then serves the block.
+fn silent_peers_then_the_honest_block(silent: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let honest = gen.next_block(&key.address());
+    let status = stp_status_of(&[honest.clone()], 40);
+    let overdue_millis = zebra_state::new_network::BLOCK_REQUEST_OVERDUE.as_millis() as u64 + 1;
+    for first_of_pair in [0, 2, 4] {
+        for peer in [first_of_pair, first_of_pair + 1] {
+            if silent {
+                tf.push_instr_recv_stp_packet_not_asked(&status, peer, SHOULD_FAIL);
+                tf.push_instr_expect_rejection_reason(&format!("asked peer {peer} for block {}", honest.hash()), 0);
+            }
+        }
+        tf.push_instr_advance_time(overdue_millis, 0);
+    }
+    tf.push_instr_recv_pow(&honest, 6, 0);
+    tf.push_instr_expect_pow_chain_length(pow_chain_length(&gen), 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// Peers that take a request and never answer hold the next block for BLOCK_REQUEST_OVERDUE a pair,
+/// not for the minutes until the requests expire (#492).
+#[test]
+fn crosslink_silent_peers_hold_the_next_block_only_until_overdue() {
+    set_test_name(function_name!());
+    test_bytes(silent_peers_then_the_honest_block(true));
+}
+
+/// As `crosslink_silent_peers_hold_the_next_block_only_until_overdue`, without the silent peers.
+#[test]
+fn crosslink_silent_peers_hold_the_next_block_only_until_overdue_control() {
+    set_test_name(function_name!());
+    test_bytes(silent_peers_then_the_honest_block(false));
+}
+
+/// BFT needs a block, and every peer that is asked for it by hash has it. If `another`, BFT has first
+/// needed a block nobody has, for as long as five requests for it in a row take to go overdue.
+fn bft_needs_a_block(another: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (gen, _, pow) = pow_chain_for(&mut tf, 10);
+    let mut side = gen.clone();
+    let side: Vec<Arc<Block>> = (0..4).map(|_| side.next_block(&TestKey::new(b"another miner").address())).collect();
+    let proposal = create_pos_and_ptr_to_finalize_pow(0, FatPointerToTFC::null(), &side[1..4]);
+    let on_a_block_nobody_has = pos_on_a_snapshot_nobody_holds(&pow[2..5], [0xa5; 32], None);
+    let peers = 0..12;
+    let status = stp_status_of(&[gen.tip.clone()], 0);
+    for peer in peers.clone() {
+        tf.push_instr_recv_stp_packet(&status, peer, 0);
+    }
+    for _ in 0..5 {
+        if another {
+            tf.push_instr_check_pos(&on_a_block_nobody_has, SHOULD_DEFER);
+        }
+        tf.push_instr_advance_time(zebra_state::new_network::BLOCK_REQUEST_OVERDUE.as_millis() as u64 + 1, 0);
+    }
+    tf.push_instr_check_pos(&proposal, SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason("NeedsBlock", 0);
+    tf.push_instr_advance_time(1_000, 0);
+    // The node reads the block only from a peer it asked.
+    let height = side[0].coinbase_height().expect("generated blocks have a height").0;
+    let bytes = side[0].zcash_serialize_to_vec().expect("a block serializes");
+    for peer in peers {
+        for packet in zebra_state::new_network::block_chunk_packets(&bytes, height, side[0].hash(), 0) {
+            tf.push_instr_recv_stp_packet(&packet, peer, 0);
+        }
+    }
+    tf.push_instr_check_pos(&proposal, 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// Requests for a block nobody has leave room to ask for the next block BFT needs (#492).
+#[test]
+fn crosslink_block_nobody_has_leaves_room_for_the_next_one_bft_needs() {
+    set_test_name(function_name!());
+    test_bytes(bft_needs_a_block(true));
+}
+
+/// As `crosslink_block_nobody_has_leaves_room_for_the_next_one_bft_needs`, without the block nobody
+/// has.
+#[test]
+fn crosslink_block_nobody_has_leaves_room_for_the_next_one_bft_needs_control() {
+    set_test_name(function_name!());
+    test_bytes(bft_needs_a_block(false));
+}
+
+/// What two peers do when they are asked for a block.
+#[derive(Clone, Copy, PartialEq)]
+enum FirstAnswer {
+    NotAsked,
+    Silent,
+    Forged,
+    Served,
+}
+
+/// Two peers are asked for a block and answer as given; another peer serves it. The two then take
+/// the requests for the next block and never answer, before a fourth peer advertises it: it is
+/// asked at once, unless nothing was wrong with what the two did for the first block.
+fn two_peers_then_a_second_block(answer: FirstAnswer) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let first = next_block_with_spend(&mut gen, &key);
+    let second = gen.next_block(&key.address());
+    let overdue_millis = zebra_state::new_network::BLOCK_REQUEST_OVERDUE.as_millis() as u64 + 1;
+    for peer in [0, 1] {
+        match answer {
+            FirstAnswer::NotAsked => {}
+            FirstAnswer::Silent => push_asked_at_once(&mut tf, &[first.clone()], peer),
+            FirstAnswer::Forged => {
+                tf.push_instr_recv_pow(&with_forged_signature(&first), peer, SHOULD_FAIL);
+                tf.push_instr_expect_rejection_reason("commitment", 0);
+            }
+            FirstAnswer::Served => tf.push_instr_recv_pow(&first, peer, 0),
+        }
+    }
+    tf.push_instr_advance_time(overdue_millis, 0);
+    tf.push_instr_recv_pow(&first, 2, 0);
+    tf.push_instr_advance_time(zebra_state::new_network::SYNC_STALLED_AFTER.as_millis() as u64 + 1, 0);
+    for peer in [0, 1] {
+        push_asked_at_once(&mut tf, &[second.clone()], peer);
+    }
+    if matches!(answer, FirstAnswer::Silent | FirstAnswer::Forged) {
+        // Both places are free to them, so neither of the two holds one.
+        for peer in [3, 4] {
+            push_asked_at_once(&mut tf, &[second.clone()], peer);
+        }
+        tf.push_instr_recv_pow(&second, 4, 0);
+        tf.push_instr_expect_pow_chain_length(pow_chain_length(&gen), 0);
+    } else {
+        tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[second.clone()], 0), 3, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// Peers that let the requests for one block go overdue do not hold up the next one: another peer
+/// is asked for it at once (#492).
+#[test]
+fn crosslink_silent_peers_do_not_hold_a_second_block() {
+    set_test_name(function_name!());
+    test_bytes(two_peers_then_a_second_block(FirstAnswer::Silent));
+}
+
+/// As `crosslink_silent_peers_do_not_hold_a_second_block`, but the two were asked for nothing
+/// before, so they hold both places and the fourth peer is not asked yet.
+#[test]
+fn crosslink_silent_peers_do_not_hold_a_second_block_control() {
+    set_test_name(function_name!());
+    test_bytes(two_peers_then_a_second_block(FirstAnswer::NotAsked));
+}
+
+/// Nor do peers that answered with a forged copy: they could otherwise hold every new block for a
+/// while and then send a bad copy, never overdue (#492).
+#[test]
+fn crosslink_forging_peers_do_not_hold_a_second_block() {
+    set_test_name(function_name!());
+    test_bytes(two_peers_then_a_second_block(FirstAnswer::Forged));
+}
+
+/// As `crosslink_forging_peers_do_not_hold_a_second_block`, but their copies are the block itself,
+/// so they hold both places and the fourth peer is not asked yet.
+#[test]
+fn crosslink_forging_peers_do_not_hold_a_second_block_control() {
+    set_test_name(function_name!());
+    test_bytes(two_peers_then_a_second_block(FirstAnswer::Served));
+}
+
+/// Three peers let the requests for a block go overdue; then the first of them, or another peer,
+/// serves it. The other two take the requests for the next block, and then the first advertises it.
+fn slow_peer_then_two_blocks(it_serves: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let first = gen.next_block(&key.address());
+    let second = gen.next_block(&key.address());
+    let overdue_millis = zebra_state::new_network::BLOCK_REQUEST_OVERDUE.as_millis() as u64 + 1;
+    tf.push_instr_advance_time(overdue_millis, 0);
+    for peers in [&[0, 1][..], &[2]] {
+        for &peer in peers {
+            push_asked_at_once(&mut tf, &[first.clone()], peer);
+        }
+        tf.push_instr_advance_time(overdue_millis, 0);
+    }
+    tf.push_instr_recv_pow(&first, if it_serves { 0 } else { 3 }, 0);
+    tf.push_instr_advance_time(overdue_millis, 0);
+    for peer in [1, 2] {
+        push_asked_at_once(&mut tf, &[second.clone()], peer);
+    }
+    if it_serves {
+        push_asked_at_once(&mut tf, &[second.clone()], 0);
+    } else {
+        tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[second.clone()], 0), 0, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A slow peer is relied on again once a block it served commits (#492).
+#[test]
+fn crosslink_slow_peer_is_relied_on_again_once_it_serves() {
+    set_test_name(function_name!());
+    test_bytes(slow_peer_then_two_blocks(true));
+}
+
+/// As `crosslink_slow_peer_is_relied_on_again_once_it_serves`, but another peer serves the block, so
+/// the slow peer waits for a place.
+#[test]
+fn crosslink_slow_peer_is_relied_on_again_once_it_serves_control() {
+    set_test_name(function_name!());
+    test_bytes(slow_peer_then_two_blocks(false));
+}
+
+/// Two peers let the request for a block go overdue, and the block then comes from elsewhere. The two
+/// take the requests for the next block, and then a third peer advertises it. With `checkpoint`, the
+/// node's config names the first block as its checkpoint, so the two were asked for it as a probe.
+fn overdue_checkpoint_probe_then_a_block(checkpoint: bool) -> Vec<u8> {
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let start = gen.tip.clone();
+    let first = gen.next_block(&miner);
+    let second = gen.next_block(&miner);
+    let mut node_config = "[network]\nnetwork = \"Regtest\"\n".to_string();
+    if checkpoint {
+        node_config += &format!("\n[state.network_checkpoint]\nheight = 2\nhash = \"{}\"\n", first.hash());
+    }
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &node_config);
+    tf.push_instr_load_pow(&start, 0);
+    for peer in [0, 1] {
+        push_asked_at_once(&mut tf, &[first.clone()], peer);
+    }
+    tf.push_instr_advance_time(zebra_state::new_network::BLOCK_REQUEST_OVERDUE.as_millis() as u64 + 1, 0);
+    tf.push_instr_load_pow(&first, 0);
+    tf.push_instr_advance_time(zebra_state::new_network::SYNC_STALLED_AFTER.as_millis() as u64 + 1, 0);
+    for peer in [0, 1] {
+        push_asked_at_once(&mut tf, &[second.clone()], peer);
+    }
+    if checkpoint {
+        tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[second.clone()], 0), 2, 0);
+    } else {
+        push_asked_at_once(&mut tf, &[second.clone()], 2);
+    }
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A peer that leaves the checkpoint probe unanswered loses no standing, as it may never have had
+/// the block: the two hold both places for the next block, and the third waits (#492).
+#[test]
+fn crosslink_overdue_checkpoint_probe_leaves_a_peer_reliable() {
+    set_test_name(function_name!());
+    test_bytes(overdue_checkpoint_probe_then_a_block(true));
+}
+
+/// As `crosslink_overdue_checkpoint_probe_leaves_a_peer_reliable`, but the node has no checkpoint, so
+/// the two were asked for a block they advertised, and the third is asked at once.
+#[test]
+fn crosslink_overdue_checkpoint_probe_leaves_a_peer_reliable_control() {
+    set_test_name(function_name!());
+    test_bytes(overdue_checkpoint_probe_then_a_block(false));
+}
+
+/// Two peers in turn serve `bad`, which fails as `failure`; after each, another peer advertises the
+/// block. If every copy fails the same way that peer is not asked: at once after the first failure,
+/// nor, after the second, once the clock has run as long as the first wait. If only the copies are
+/// bad it is asked at once both times.
+fn push_bad_block_from_two_peers(tf: &mut TF, bad: &Arc<Block>, failure: &str, every_copy_fails: bool) {
+    for (server, other) in [(0, 2), (1, 3)] {
+        tf.push_instr_recv_pow(bad, server, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(failure, 0);
+        if server == 1 {
+            tf.push_instr_advance_time(1_001, 0);
+        }
+        if every_copy_fails {
+            tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[bad.clone()], 0), other, 0);
+        } else {
+            push_asked_at_once(tf, &[bad.clone()], other);
+        }
+        tf.push_instr_advance_time(1_001, 0);
+    }
+}
+
+/// Two peers serve a block with an invalid signature. The block's header commits to it, or, if
+/// `in_the_copy`, to the valid one.
+fn invalid_signature_from_two_peers(in_the_copy: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let valid_length = pow_chain_length(&gen);
+    let spend = transparent_spend(gen.next_upgrade(), &key, gen.mature_coinbase_for(&key).expect("a coinbase has matured"));
+    if in_the_copy {
+        let honest = gen.next_block_with_txs(&key.address(), &[spend]);
+        push_bad_block_from_two_peers(&mut tf, &Arc::new(with_forged_signature(&honest)), "commitment", false);
+    } else {
+        let invalid = gen.next_block_with_txs(&key.address(), &[Arc::new(forged_signature(&spend))]);
+        push_bad_block_from_two_peers(&mut tf, &invalid, "expensive", true);
+    }
+    tf.push_instr_expect_pow_chain_length(valid_length, 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A block that is itself invalid fails from every peer, so each failure puts off the next request
+/// to any of them, the second for longer than the first (#492).
+#[test]
+fn crosslink_invalid_block_from_many_peers_is_not_downloaded_from_each() {
+    set_test_name(function_name!());
+    test_bytes(invalid_signature_from_two_peers(false));
+}
+
+/// As `crosslink_invalid_block_from_many_peers_is_not_downloaded_from_each`, but the invalid
+/// signature is in the copies only, so another peer is asked at once.
+#[test]
+fn crosslink_invalid_block_from_many_peers_is_not_downloaded_from_each_control() {
+    set_test_name(function_name!());
+    test_bytes(invalid_signature_from_two_peers(true));
+}
+
+/// Two peers serve the block at `height`, 1 or 2, whose header holds a wrong commitment.
+fn wrong_commitment_from_two_peers(height: usize) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    if height == 2 {
+        tf.push_instr_load_pow(&gen.tip, 0);
+        gen.next_block(&miner);
+    }
+    let mut bad = gen.tip.as_ref().clone();
+    Arc::make_mut(&mut bad.header).commitment_bytes = HexDebug([1; 32]);
+    push_bad_block_from_two_peers(&mut tf, &Arc::new(bad), "commitment", height == 1);
+    tf.push_instr_expect_pow_chain_length(height, 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// The commitment of the block at Heartwood's activation, height 1, must be zero whatever else the
+/// block holds. When it is not, every copy of the block fails, so no peer is asked for a while (#492).
+#[test]
+fn crosslink_wrong_commitment_that_no_copy_can_match_makes_every_peer_wait() {
+    set_test_name(function_name!());
+    test_bytes(wrong_commitment_from_two_peers(1));
+}
+
+/// As `crosslink_wrong_commitment_that_no_copy_can_match_makes_every_peer_wait`, but at height 2,
+/// where the commitment covers the signatures. The node cannot tell it from an honest block's copy
+/// with forged signatures, so another peer is asked at once.
+#[test]
+fn crosslink_wrong_commitment_that_no_copy_can_match_makes_every_peer_wait_control() {
+    set_test_name(function_name!());
+    test_bytes(wrong_commitment_from_two_peers(2));
+}
+
+/// Two peers serve a block whose fat pointer names a TFC the node holds and signs for another height.
+/// The block's header commits to that pointer, or, if `in_the_copy`, to the TFC's own certificate.
+fn invalid_fat_pointer_from_two_peers(in_the_copy: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let decided = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+    push_decided_pos(&mut tf, &decided, 0);
+    let valid = decided.0.fat_ptr;
+    let mut invalid = valid.clone();
+    invalid.vote_for_block_without_finalizer_public_key[32] += 1;
+
+    let valid_length = pow_chain_length(&gen);
+    gen.next_block(&miner);
+    let bad = if in_the_copy {
+        Arc::new(copy_citing(&point_tip_at_bft(&mut gen, &valid), &invalid))
+    } else {
+        point_tip_at_bft(&mut gen, &invalid)
+    };
+    push_bad_block_from_two_peers(&mut tf, &bad, "commitment", !in_the_copy);
+    tf.push_instr_expect_pow_chain_length(valid_length, 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A block whose commitment binds an invalid fat pointer fails from every peer, so no peer is asked
+/// for a while (#492).
+#[test]
+fn crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait() {
+    set_test_name(function_name!());
+    test_bytes(invalid_fat_pointer_from_two_peers(false));
+}
+
+/// As `crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait`, but the pointer is
+/// in the copies only, so another peer is asked at once.
+#[test]
+fn crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait_control() {
+    set_test_name(function_name!());
+    test_bytes(invalid_fat_pointer_from_two_peers(true));
+}
+
+/// `honest` with its last transaction repeated. With three transactions, that leaves the merkle root
+/// as it was (CVE-2012-2459).
+fn copy_with_a_repeated_transaction(honest: &Block) -> Block {
+    let mut copy = honest.clone();
+    copy.transactions.push(copy.transactions.last().expect("a block has a coinbase").clone());
+    let root: merkle::Root = copy.transactions.iter().collect();
+    assert_eq!(root == honest.header.merkle_root, honest.transactions.len() == 3);
+    copy
+}
+
+/// `honest` with a certificate in which the last of the bitmap's 128 seats signed. A block's hash
+/// covers no certificate.
+fn copy_with_a_signer_past_the_roster(honest: &Block) -> Block {
+    let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]);
+    let certificate = Certificate::from_signers([(zcash_primitives::bft::CERTIFICATE_SEATS - 1, signature)]).expect("the last seat is in the bitmap");
+    let pointer = FatPointerToTFC::from_parts(honest.fat_pointer_to_tfc.points_at_block_hash(), BftHeight64(1), 0, certificate);
+    copy_citing(honest, &pointer)
+}
+
+/// A peer, if there is a `forge`, serves a copy of a block that it makes, before the block's parent
+/// is here, and is dropped for the reason given. Then another peer serves the block itself, and then
+/// the parent comes. The block carries `spends_n` spends and its coinbase.
+fn forged_copy_before_its_parent(spends_n: usize, forge: Option<(fn(&Block) -> Block, &str)>) -> Vec<u8> {
+    use zebra_state::new_network::block_chunk_packets;
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, key) = start_with_a_matured_coinbase(&mut tf);
+    let coinbases = matured_coinbases(&mut tf, &mut gen, &key, spends_n);
+    let parent = gen.next_block(&key.address());
+    let spends: Vec<_> = coinbases.into_iter().map(|coinbase| transparent_spend(gen.next_upgrade(), &key, coinbase)).collect();
+    let honest = gen.next_block_with_txs(&key.address(), &spends);
+    let status = stp_status_of(&[parent.clone(), honest.clone()], 0);
+    let chunks = |block: &Block| {
+        let height = honest.coinbase_height().expect("generated blocks have a height").0;
+        block_chunk_packets(&block.zcash_serialize_to_vec().expect("a block serializes"), height, block.hash(), 0)
+    };
+    // Both peers are asked for both blocks.
+    for peer in [0, 1] {
+        tf.push_instr_recv_stp_packet_not_asked(&status, peer, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(&format!("asked peer {peer}"), 0);
+    }
+    if let Some((forge, reason)) = forge {
+        let forged = forge(&honest);
+        assert_eq!(forged.hash(), honest.hash());
+        let packets = chunks(&forged);
+        let (last, before) = packets.split_last().expect("a block has a chunk");
+        for packet in before {
+            tf.push_instr_recv_stp_packet(packet, 0, 0);
+        }
+        tf.push_instr_recv_stp_packet(last, 0, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(reason, 0);
+    }
+    for packet in chunks(&honest) {
+        tf.push_instr_recv_stp_packet(&packet, 1, 0);
+    }
+    tf.push_instr_load_pow(&parent, 0);
+    // The block commits right after its parent; a child of it commits only if it did.
+    tf.push_instr_load_pow(&gen.next_block(&key.address()), 0);
+    tf.push_instr_expect_pow_chain_length(pow_chain_length(&gen), 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A forged body does not wait in the queue for its parent in the honest block's place (#492).
+#[test]
+fn crosslink_forged_copy_before_its_parent_does_not_displace_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(forged_copy_before_its_parent(0, Some((copy_with_a_repeated_transaction, "merkle"))));
+}
+
+/// As `crosslink_forged_copy_before_its_parent_does_not_displace_the_honest_block`, without the
+/// forged copy.
+#[test]
+fn crosslink_forged_copy_before_its_parent_does_not_displace_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(forged_copy_before_its_parent(0, None));
+}
+
+/// Nor does a body whose repeated transaction leaves the merkle root as it was (#492).
+#[test]
+fn crosslink_repeated_transaction_before_its_parent_does_not_displace_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(forged_copy_before_its_parent(2, Some((copy_with_a_repeated_transaction, "duplicate transactions"))));
+}
+
+/// As `crosslink_repeated_transaction_before_its_parent_does_not_displace_the_honest_block`, without
+/// the forged copy.
+#[test]
+fn crosslink_repeated_transaction_before_its_parent_does_not_displace_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(forged_copy_before_its_parent(2, None));
+}
+
+/// Nor does one whose certificate names a seat that the roster does not have (#492). The control is
+/// `crosslink_forged_copy_before_its_parent_does_not_displace_the_honest_block_control`.
+#[test]
+fn crosslink_copy_with_a_signer_past_the_roster_does_not_displace_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(forged_copy_before_its_parent(0, Some((copy_with_a_signer_past_the_roster, "seats of the active roster"))));
+}
+
+/// Peers serve `copies` of `honest` in turn, each failing for its reason; after each, or at once
+/// when there is none, another peer advertises the block and is asked for it at once. The last peer
+/// asked serves it. At most two copies, as each peer that was asked holds a place.
+fn push_copies_then_the_honest_block(tf: &mut TF, honest: &Arc<Block>, copies: &[(Block, &str)]) {
+    for (server, (copy, reason)) in (0..).zip(copies) {
+        assert_eq!(copy.hash(), honest.hash());
+        tf.push_instr_recv_pow(copy, server, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(reason, 0);
+        push_asked_at_once(tf, &[honest.clone()], 2 + server);
+    }
+    if copies.is_empty() {
+        push_asked_at_once(tf, &[honest.clone()], 2);
+    }
+    tf.push_instr_recv_pow(honest, 1 + copies.len().max(1) as u64, 0);
+    tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+}
+
+/// The hash leaves out the fat pointer, so peers can serve a block with another pointer. If `forge`,
+/// one copy cites a TFC the node does not hold, and one carries a pointer that no history can hold.
+fn copies_with_another_fat_pointer(forge: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let unknown = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0).0.fat_ptr;
+    let honest = gen.next_block(&miner);
+    let citing = copy_citing(&honest, &unknown);
+    let no_leaf = copy_whose_pointer_makes_no_leaf(&citing, &unknown);
+    let copies = [
+        (citing, "commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment"),
+        (no_leaf, "commitment: InvalidBlockCommitment(InvalidPointerHistory)"),
+    ];
+    push_copies_then_the_honest_block(&mut tf, &honest, if forge { &copies } else { &[] });
+    tf.write_to_bytes()
+}
+
+/// Copies of a block with another fat pointer do not delay the block: the next peer that advertises
+/// it is asked at once (#492).
+#[test]
+fn crosslink_copies_with_another_fat_pointer_do_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(copies_with_another_fat_pointer(true));
+}
+
+/// As `crosslink_copies_with_another_fat_pointer_do_not_delay_the_honest_block`, without the copies.
+#[test]
+fn crosslink_copies_with_another_fat_pointer_do_not_delay_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(copies_with_another_fat_pointer(false));
+}
+
+/// The block at height 1, whose commitment can bind no fat pointer, comes to a node at genesis; if
+/// `forge`, first in a copy that carries one.
+fn copy_with_a_fat_pointer_none_can_bind(forge: bool) -> Vec<u8> {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let honest = gen.tip.clone();
+    let later: Vec<Arc<Block>> = (0..3).map(|_| gen.next_block(&miner)).collect();
+    let pointer = next_pos(&mut 0, &mut FatPointerToTFC::null(), &later).0.fat_ptr;
+    let copies = [(copy_citing(&honest, &pointer), "commitment: InvalidBlockCommitment(FatPointerWithoutCommitment")];
+    push_copies_then_the_honest_block(&mut tf, &honest, if forge { &copies } else { &[] });
+    tf.write_to_bytes()
+}
+
+/// Nor does a copy with a fat pointer where the block can have none (#492).
+#[test]
+fn crosslink_copy_with_a_fat_pointer_none_can_bind_does_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    test_bytes(copy_with_a_fat_pointer_none_can_bind(true));
+}
+
+/// As `crosslink_copy_with_a_fat_pointer_none_can_bind_does_not_delay_the_honest_block`, without
+/// the copy.
+#[test]
+fn crosslink_copy_with_a_fat_pointer_none_can_bind_does_not_delay_the_honest_block_control() {
+    set_test_name(function_name!());
+    test_bytes(copy_with_a_fat_pointer_none_can_bind(false));
+}
+
+/// Gives the generator's tip a version 6 coinbase, which holds the height in its script, and returns
+/// it. The version 7 coinbase the generator builds from NU8 states the height in what its id covers.
+fn give_tip_a_v6_coinbase(gen: &mut BlockGen) -> Arc<Block> {
+    let height = gen.tip.coinbase_height().expect("generated blocks have a height");
+    // A coinbase script holds at least two bytes, and a low height takes one.
+    let input = zebra_chain::transparent::Input::Coinbase { height, data: vec![0], sequence: u32::MAX };
+    let outputs = gen.tip.transactions[0].outputs();
+    let coinbase = Transaction::test_v6(NetworkUpgrade::current(&gen.network, height), vec![input], outputs, LockTime::unlocked(), height);
+    gen.tip = gen.tip_with_coinbase(&gen.tip, coinbase);
+    gen.tip.clone()
+}
+
+/// `block` with another height in its coinbase's script. The id of the transaction leaves scripts
+/// out (ZIP-244), so the merkle root and the block hash stay the honest block's.
+fn with_coinbase_height(block: &Block, height: u32) -> Block {
+    let mut copy = block.clone();
+    let mut inputs = block.transactions[0].inputs();
+    let zebra_chain::transparent::Input::Coinbase { height: in_script, .. } = &mut inputs[0] else {
+        panic!("a coinbase has a coinbase input");
+    };
+    *in_script = BlockHeight(height);
+    copy.transactions[0] = Arc::new(block.transactions[0].as_ref().clone().with_transparent_inputs(inputs));
+    assert_eq!(copy.transactions[0].hash(), block.transactions[0].hash());
+    copy
+}
+
+/// BFT decides a snapshot the node does not have, so the node asks for that block by its hash. A
+/// peer, if `forge`, first serves a copy whose coinbase names the height of a finalized block; then
+/// another peer serves the block itself.
+fn decided_snapshot_served_with_another_height(forge: bool) -> Vec<u8> {
+    use zebra_state::new_network::block_chunk_packets;
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let mut scene = bft_rounds_scene(&mut tf, &[false]);
+    let tip = scene.gen.tip.clone();
+    scene.gen.next_block(&scene.miner);
+    scene.pow.push(give_tip_a_v6_coinbase(&mut scene.gen));
+    for _ in 0..BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma {
+        let block = scene.gen.next_block(&scene.miner);
+        scene.pow.push(block);
+    }
+    let snapshot_height = tip.coinbase_height().expect("generated blocks have a height").0 + 1;
+    let snapshot = scene.pow_at(snapshot_height).clone();
+    // The other finalizers precommit the proposal, which is a decision's worth.
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let value = bft_proposal_value(&bft_rounds_decisions(&scene, snapshot_height, 1)[0].1);
+    let id = bft_value_id(&value);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, 0);
+    }
+    for _ in 0..2 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+
+    let mut serve = |peer: u64, copy: &Block, refused: bool| {
+        // The peer advertises only the node's own tip, so the request is by hash alone.
+        tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[tip.clone()], 0), peer, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(&format!("asked peer {peer} for block {}", snapshot.hash()), 0);
+        let height = copy.coinbase_height().expect("a copy has a height").0;
+        let packets = block_chunk_packets(&copy.zcash_serialize_to_vec().expect("a block serializes"), height, copy.hash(), 0);
+        let (last, before) = packets.split_last().expect("a block has a chunk");
+        for packet in before {
+            tf.push_instr_recv_stp_packet(packet, peer, 0);
+        }
+        tf.push_instr_recv_stp_packet(last, peer, if refused { SHOULD_FAIL } else { 0 });
+        if refused {
+            tf.push_instr_expect_rejection_reason("coinbase expiry", 0);
+        }
+        tf.push_instr_expect_bft_dropped(false, None, 0);
+    };
+    if forge {
+        serve(0, &with_coinbase_height(&snapshot, 5), true);
+    }
+    serve(1, &snapshot, false);
+    tf.push_instr_expect_pow_tip(&snapshot.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A peer cannot make the node drop BFT, which is permanent, with a copy of a decided block that
+/// names a height the node has finalized.
+#[test]
+fn crosslink_made_up_height_in_a_decided_block_does_not_drop_bft() {
+    set_test_name(function_name!());
+    test_bytes(decided_snapshot_served_with_another_height(true));
+}
+
+/// As `crosslink_made_up_height_in_a_decided_block_does_not_drop_bft`, without the copy.
+#[test]
+fn crosslink_made_up_height_in_a_decided_block_does_not_drop_bft_control() {
+    set_test_name(function_name!());
+    test_bytes(decided_snapshot_served_with_another_height(false));
 }
 
 /// The clock is the test's. A block's timestamp is judged against a time the test supplies:

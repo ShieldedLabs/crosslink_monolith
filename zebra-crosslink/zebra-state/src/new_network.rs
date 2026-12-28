@@ -1499,9 +1499,9 @@ const BLOCK_RESPONSE_DEADLINE_ALLOWANCE: std::time::Duration = std::time::Durati
 ///
 /// Limit: the bound assumes the response is admitted at our first request. A response the
 /// responder deferred (backlog full) and admitted on a later retry starts its drain later.
-fn block_response_deadline(peer_bulk_cap_bytes: u64) -> std::time::Duration {
+const fn block_response_deadline(peer_bulk_cap_bytes: u64) -> std::time::Duration {
     let drain_ms = peer_bulk_cap_bytes.saturating_mul(1000) / BLOCK_MIN_GOODPUT_BYTES_PER_SEC;
-    std::time::Duration::from_millis(drain_ms) + BLOCK_RESPONSE_DEADLINE_ALLOWANCE
+    std::time::Duration::from_millis(drain_ms).saturating_add(BLOCK_RESPONSE_DEADLINE_ALLOWANCE)
 }
 
 /// Whether the download in `dl` should be cancelled at `now`.
@@ -1529,6 +1529,56 @@ fn block_download_expired(dl: &mut PeerPowBlockDownload, now: std::time::Instant
         }
     }
     false
+}
+
+/// How long a request for the block the chain waits for, or one BFT needs, holds one of the hash's
+/// `MAX_REQUEST_DUPLICATES_N` places. Past it another peer may be asked too, while the first may
+/// still answer until its deadline: without this, two peers that never answer keep the block from
+/// every other peer for the whole deadline. A block comes in one message, so nothing shows that one
+/// is on its way: this is long enough for that many copies of the largest block over a link at the
+/// assumed floor, so at the tip, where a peer owes us a block or two, a slow link does not start
+/// more copies by itself.
+///
+/// Limit: a node that catches up asks a peer for up to `BLOCK_DOWNLOADS_N` blocks at once. When they
+/// are the largest, a link slower than about 930 kB/s does not bring them all in this time, so its
+/// peer is marked `is_unreliable` although it answers every request.
+pub const BLOCK_REQUEST_OVERDUE: std::time::Duration = block_response_deadline(MAX_REQUEST_DUPLICATES_N as u64 * zebra_chain::block::MAX_BLOCK_BYTES);
+/// With no block committed for this long, the chain waits for the next one.
+pub const SYNC_STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Most requests for one block hash that hold a place at once, across peers.
+const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
+
+/// Most requests in flight, overdue ones included, for one block BFT needs. A block nobody has could
+/// otherwise take all `MAX_TFCS_PER_RES` places and keep out the next block BFT needs.
+const MAX_REQUESTS_FOR_ONE_BFT_BLOCK: usize = 4;
+const_assert!(MAX_REQUESTS_FOR_ONE_BFT_BLOCK < MAX_TFCS_PER_RES);
+
+fn is_overdue(dl: &PeerPowBlockDownload, now: std::time::Instant) -> bool {
+    dl.first_requested.is_some_and(|first| now.saturating_duration_since(first) > BLOCK_REQUEST_OVERDUE)
+}
+
+/// The requests in flight for one hash: all of them, those not yet overdue, and how many of those
+/// are to peers that are not `is_unreliable`.
+#[derive(Default)]
+struct HashRequests {
+    all: usize,
+    recent: usize,
+    recent_to_reliable_peers: usize,
+}
+
+impl HashRequests {
+    fn note(&mut self, is_overdue: bool, peer_is_unreliable: bool) {
+        self.all += 1;
+        self.recent += usize::from(!is_overdue);
+        self.recent_to_reliable_peers += usize::from(!is_overdue && !peer_is_unreliable);
+    }
+
+    /// The places taken, to a peer that could be asked for a block we cannot go on without. An
+    /// unreliable peer keeps no reliable one waiting, and is still asked when a place is left.
+    fn places_taken_for(&self, peer_is_unreliable: bool) -> usize {
+        if peer_is_unreliable { self.recent } else { self.recent_to_reliable_peers }
+    }
 }
 
 /// Bookkeeping for a fragment that landed in `dl`. It resets only the never-requested rule's
@@ -1798,6 +1848,13 @@ pub struct Peer {
     // has served us the checkpoint block (see the checkpoint gate in dl-init)
     has_checkpoint_block: bool,
 
+    /// It let a request for a block it advertised go overdue, or served a copy whose block
+    /// commitment is wrong, and no block it served has committed since. Without this, such peers
+    /// could hold up every new block, not only one. A request for a block it may never have
+    /// advertised does not count: the checkpoint probe, or one by hash alone until the peer starts
+    /// to answer it, which gives the request its height.
+    is_unreliable: bool,
+
     // block responses queued to this peer and not yet known transmitted (duplicate guard)
     queued_block_responses: QueuedBlockResponses,
 
@@ -1885,6 +1942,14 @@ pub struct VerifyFns {
         &zebra_chain::parameters::Network,
         Height,
     ) -> Result<CheapBlockChecks, BlockVerifyError>,
+
+    /// Whether this copy of a block is the one its header commits to, at the height given: the
+    /// part of `check_body` that a peer's forgery fails and no valid block does.
+    pub check_copy: fn(
+        &Block,
+        &zebra_chain::parameters::Network,
+        Height,
+    ) -> Result<(), BlockVerifyError>,
 
     pub check_cheap: fn(
         &Block,
@@ -2378,22 +2443,69 @@ fn known_outcome(read_state: &ReadState, hash: Hash) -> Option<IngestOutcome> {
     read_state.known_block(hash).map(|known| IngestOutcome::Known { location: known.location, height: known.height })
 }
 
-// A peer-served block that failed verification. Its hash goes unrequested until `retry_at` rather
-// than being banned: the hash covers only the header, and a forged body or forged signatures can
-// sit under an honest block's hash, so a ban would let any peer keep us off the honest block.
+// Peer-served bytes that failed verification under a block hash. What failed decides who waits:
 //
-// The peers that served it are not asked for the hash again while the entry lives. Each request
-// holds one of the hash's MAX_REQUEST_DUPLICATES_N places until it is answered or its deadline
-// (minutes) passes, so two peers that serve forged bytes and then go quiet would otherwise hold
-// both places, and the peer with the real block would never be asked.
+// - The block: the bytes are the ones its header commits to, or what fails is in the header, so
+//   every peer's copy fails the same way. The hash goes unrequested from every peer until
+//   `retry_at`, and longer after each strike, so a bad block that many honest peers hold is not
+//   downloaded from each of them in turn.
+// - The copy: the bytes are not the ones the header commits to. The hash covers only the header,
+//   so any peer can serve such a copy of an honest block, and no honest peer does. It says nothing
+//   about the block, so no other peer waits. The merkle root, the height and the seats of the
+//   certificate's signers are checked when the copy arrives (`check_served_block`), and a peer whose
+//   copy fails one of them is dropped. The block
+//   commitment, which covers signatures, proofs and the fat pointer, needs the parent's histories,
+//   so it is checked once the parent is committed; until then such a copy keeps its hash's place in
+//   the queue. A block whose own commitment is wrong looks the same as such a copy, so no other peer
+//   waits for it either.
+//
+// Either way the peers that served it are not asked for the hash again while the entry lives, and
+// each failure renews the entry, so a hash costs at most one bad copy per connection until
+// REJECTED_BLOCK_BACKOFF_MAX passes without one.
 struct Rejection {
     strikes: u32,
     retry_at: std::time::Instant,
+    /// Only connected peers (pruned each download pass), so the connection caps bound it.
     served_by: Vec<ConnectionKey>,
 }
 
-const MAX_REJECTION_SERVERS: usize = 16;
+/// Checks a block a peer served, whose coinbase names `height`, before it takes its hash's place in
+/// the queue, where a forged body would keep the honest copies out until the parent commits. A
+/// failure that scores is the server's fault: a node serves only blocks it has committed.
+///
+/// The header goes first: until its proof of work is checked a served block costs its sender
+/// nothing, and hashing its transactions costs us. The commit loop checks it again, as a block
+/// submitted to this node never comes through here and the clock moves while a block waits.
+fn check_served_block(
+    block: &Block,
+    height: Height,
+    network: &zebra_chain::parameters::Network,
+    now: chrono::DateTime<chrono::Utc>,
+    verify_fns: &VerifyFns,
+) -> Result<(), BlockVerifyError> {
+    if !network.disable_pow() {
+        (verify_fns.check_header)(&block.header, network, height, now, true)
+            .map_err(|err| BlockVerifyError { msg: format!("header: {}", err.msg), ..err })?;
+    }
+    // Full score: only a server's own forgery fails this, whatever the error would score elsewhere.
+    (verify_fns.check_copy)(block, network, height)
+        .map_err(|err| BlockVerifyError { misbehavior_score: 100, ..err })
+}
 
+/// Whether a block that failed its commitment check did so because this copy of it is bad. The
+/// merkle root and the height held when the copy arrived, so copies can still differ in what else
+/// the hash leaves out: the auth data and the fat pointer. The header commits to the first from NU5
+/// and to the second from the Crosslink upgrade, and a pointer it cannot commit to, or one that
+/// cannot follow the parent's, may be the copy's alone. Every other error is about the block: its
+/// height does not follow its parent's, its commitment does not parse, its history root is wrong, or
+/// its commitment binds a pointer that is invalid here.
+fn commitment_blames_the_copy(commitment: Result<(), crate::ValidateContextError>) -> bool {
+    use zebra_chain::block::CommitmentError::{FatPointerWithoutCommitment, InvalidChainHistoryBlockTxAuthCommitment, InvalidPointerHistory};
+    matches!(commitment, Err(crate::ValidateContextError::InvalidBlockCommitment(
+        InvalidChainHistoryBlockTxAuthCommitment { .. } | FatPointerWithoutCommitment | InvalidPointerHistory)))
+}
+
+/// Adds a strike against `key`, a block's hash or a peer, and backs off from it.
 fn note_rejection<K: Eq + std::hash::Hash>(rejections: &mut HashMap<K, Rejection>, key: K) -> &mut Rejection {
     let now = clock();
     let rejection = rejections.entry(key).or_insert(Rejection { strikes: 0, retry_at: now, served_by: Vec::new() });
@@ -2403,14 +2515,19 @@ fn note_rejection<K: Eq + std::hash::Hash>(rejections: &mut HashMap<K, Rejection
     rejection
 }
 
+/// A copy of the block under `hash` is bad, which adds no strike and no wait. The entry then lives
+/// as long as one whose backoff has just run out.
+fn note_rejected_copy(rejections: &mut HashMap<Hash, Rejection>, hash: Hash) -> &mut Rejection {
+    let now = clock();
+    let rejection = rejections.entry(hash).or_insert(Rejection { strikes: 0, retry_at: now, served_by: Vec::new() });
+    rejection.retry_at = rejection.retry_at.max(now);
+    rejection
+}
+
 fn note_rejected_server(rejection: &mut Rejection, server: ConnectionKey) {
-    if rejection.served_by.contains(&server) {
-        return;
+    if !rejection.served_by.contains(&server) {
+        rejection.served_by.push(server);
     }
-    if rejection.served_by.len() >= MAX_REJECTION_SERVERS {
-        rejection.served_by.remove(0);
-    }
-    rejection.served_by.push(server);
 }
 
 fn is_backing_off<K: Eq + std::hash::Hash>(rejections: &HashMap<K, Rejection>, key: K) -> bool {
@@ -2506,6 +2623,8 @@ pub fn sync(
     }
     let mut fates: HashMap<Hash, BlockFate> = HashMap::new();
     let mut rejections: HashMap<Hash, Rejection> = HashMap::new();
+    // When the sync loop last committed a block, on any chain.
+    let mut last_commit = clock();
     let mut peers_to_kill: Vec<(ConnectionKey, String)> = Vec::new();
 
     {
@@ -3223,7 +3342,10 @@ pub fn sync(
 
             // An entry outlives its backoff by the max, so a hash failing again soon after keeps
             // its strike count and waits longer.
-            rejections.retain(|_, rejection| clock() < rejection.retry_at + REJECTED_BLOCK_BACKOFF_MAX);
+            rejections.retain(|_, rejection| {
+                rejection.served_by.retain(|server| peers.contains_key(server));
+                clock() < rejection.retry_at + REJECTED_BLOCK_BACKOFF_MAX
+            });
 
             // Same deal as the STATUS block: built here, used here, dropped here.
             let Some(near_tip_chains) = near_tip_chains_from_state(&read_state) else {
@@ -3243,10 +3365,19 @@ pub fn sync(
             // By-hash requests for BFT, counted apart: they are capped at a share of the budget,
             // so hashes named in proposals can never crowd out near-tip sync.
             let mut tfc_dls = 0;
-            let mut requests_by_hash: HashMap<Hash, usize> = HashMap::new();
+            let mut requests_by_hash: HashMap<Hash, HashRequests> = HashMap::new();
             let mut requests_by_height: HashMap<u32, usize> = HashMap::new();
-            const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
             for (key, peer) in &mut peers {
+                // A peer asked by hash alone (height u32::MAX) has not said it has the block until it
+                // starts to answer, and one asked for the checkpoint block may not have it: a probe
+                // outlives the block's commit.
+                let downloads = &peer.block_downloads;
+                peer.is_unreliable |= (0..downloads.slots.len()).any(|dl_i| {
+                    let dl = &downloads.slots[dl_i];
+                    let HeightAndHashOr0 { height, hash_or_0 } = dl.height_hash;
+                    let is_advertised = height.0 != u32::MAX && !checkpoint.is_some_and(|cp| cp.height == height.0 && cp.hash == hash_or_0);
+                    downloads.slot_is_used(dl_i) && is_advertised && is_overdue(dl, clock())
+                });
                 for dl_i in 0..peer.block_downloads.slots.len() {
                     if peer.block_downloads.slot_is_used(dl_i) {
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
@@ -3277,7 +3408,7 @@ pub fn sync(
                             }
 
                         } else if hash_or_0 != block::Hash([0; 32]) {
-                            requests_by_hash.entry(hash_or_0).and_modify(|c| *c += 1).or_insert(1);
+                            requests_by_hash.entry(hash_or_0).or_default().note(is_overdue(&peer.block_downloads.slots[dl_i], clock()), peer.is_unreliable);
                             if height == u32::MAX {
                                 tfc_dls += 1;
                             }
@@ -3357,13 +3488,14 @@ pub fn sync(
 
             let mut count_of_peers_we_started_download_from = 0;
             'send_to_peers: for connection_key in peer_random_keys {
-                let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, protocol, .. } = peers.get_mut(&connection_key).unwrap();
+                let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, is_unreliable, protocol, .. } = peers.get_mut(&connection_key).unwrap();
                 let without_signatures_up_to = fly_peers
                     .get(&connection_key)
                     .and_then(|state| state.proven)
                     .filter(|_| blocks_by_proof && protocol.capabilities() & CAPABILITY_BLOCKS_WITHOUT_SIGNATURES != 0)
                     .map_or(0, |proven| proven.tip_height.saturating_sub(BURIED_UNDER_PROVEN_WORK));
                 if count_of_peers_we_started_download_from >= MAX_PEERS_TO_INIT_DLS_FROM { break 'send_to_peers; }
+                let is_unreliable = *is_unreliable;
                 let active_block_dls_before_this_peer = active_block_dls; // to detect if we start any dl for this peer
 
 
@@ -3411,8 +3543,10 @@ pub fn sync(
                     if blocks_to_commit.iter().any(|(queued, _)| *queued == hash) {
                         continue;
                     }
-                    let dups = requests_by_hash.entry(hash).or_insert(0);
-                    if *dups >= MAX_REQUEST_DUPLICATES_N || is_backing_off_from(&rejections, hash, connection_key) {
+                    let requests = requests_by_hash.entry(hash).or_default();
+                    if requests.all >= MAX_REQUESTS_FOR_ONE_BFT_BLOCK
+                        || requests.places_taken_for(is_unreliable) >= MAX_REQUEST_DUPLICATES_N
+                        || is_backing_off_from(&rejections, hash, connection_key) {
                         continue;
                     }
                     let request = HeightAndHashOr0 {
@@ -3427,7 +3561,7 @@ pub fn sync(
                         tracing::debug!("Requesting PoW block {hash} needed by BFT validation from peer {connection_key:?}");
                         active_block_dls += 1;
                         tfc_dls += 1;
-                        *dups += 1;
+                        requests.note(false, is_unreliable);
                     }
                 }
 
@@ -3482,15 +3616,24 @@ pub fn sync(
                         let bgn_h = near_tip_chains.finalized_height.max(max_height_we_both_share) + 1;
                         if bgn_h < their_branch_height_end {
                             for height in bgn_h .. their_branch_height_end {
-                                if active_block_dls >= max_block_dls {
-                                    break;
-                                }
-
                                 let chain_i = (height - their_branch_height_bgn) as usize;
 
                                 let block_to_queue = &their_branch[chain_i];
 
                                 let hash = block_to_queue.this_hash;
+
+                                // The chain waits for the first block we lack. Once it has stood
+                                // still for a while, neither that block's overdue requests, nor
+                                // those to unreliable peers, nor a full budget keeps the block from
+                                // being asked of a reliable peer, so peers that do not answer
+                                // cannot hold the chain.
+                                let requests = requests_by_hash.entry(hash).or_default();
+                                let is_stalled_on_it = height == bgn_h && clock().saturating_duration_since(last_commit) > SYNC_STALLED_AFTER;
+                                let places_taken = if is_stalled_on_it { requests.places_taken_for(is_unreliable) } else { requests.all };
+                                let budget_allows = active_block_dls < max_block_dls || (is_stalled_on_it && max_block_dls > 0);
+                                if !budget_allows {
+                                    break;
+                                }
 
                                 if blocks_to_commit.iter().any(|(block_hash, _)| *block_hash == hash) {
                                     if TRACE { tracing::info!("Skipped requesting block already in our queue. Peer {connection_address:?}. Hash: {hash}"); }
@@ -3509,13 +3652,12 @@ pub fn sync(
                                 if let Some(_dl_i) = block_downloads.position(height_hash) {
                                     // already included
                                 } else {
-                                    let dups = requests_by_hash.entry(hash).or_insert(0);
-                                    if *dups < MAX_REQUEST_DUPLICATES_N {
+                                    if places_taken < MAX_REQUEST_DUPLICATES_N {
                                         if let Some(dl_i) = block_downloads.insert(height_hash) {
                                             block_downloads.slots[dl_i].without_signatures = height <= without_signatures_up_to;
                                             active_block_dls += 1; // total in flight
-                                            *dups += 1; // duplicates of this block
-                                            if TRACE { tracing::info!("Include request for near-tip   block @ {height}, {hash}, x{}! New DL count for peer: {}", *dups, block_downloads.used_flags.count_ones()); }
+                                            requests.note(false, is_unreliable); // duplicates of this block
+                                            if TRACE { tracing::info!("Include request for near-tip   block @ {height}, {hash}, x{}! New DL count for peer: {}", requests.all, block_downloads.used_flags.count_ones()); }
                                         } else {
                                             break; // not enough space for more downloads
                                         }
@@ -4335,10 +4477,21 @@ pub fn sync(
                     continue 'process_packets;
                 }
 
+                if let Err(err) = check_served_block(&block, height, read_state.network(), zebra_debug_time::now(), &verify_fns) {
+                    if err.misbehavior_score > 0 {
+                        kill!("served bad block {hash}: {}", err.msg);
+                    } else {
+                        // The header's time, checked after its proof of work, so remembering the
+                        // hash does not let a peer add hashes for free.
+                        note_rejected_server(note_rejection(&mut rejections, hash), connection_key);
+                        drop_block!(hash, "{}", err.msg);
+                    }
+                    continue 'process_packets;
+                }
+
                 if on_decided_chain {
                     if height.0 <= finalized_height {
-                        // The hash commits to the header alone, so the height is only this
-                        // block's once the body is checked against the header's merkle root.
+                        // The body must be valid here. Its height was checked when it arrived.
                         if let Err(err) = (verify_fns.check_body)(&block, read_state.network(), height) {
                             drop_block!(hash, "Block {hash} on the decided chain has an invalid body: {}", err.msg);
                             continue 'process_packets;
@@ -4901,6 +5054,7 @@ pub fn sync(
             if res.is_ok() {
                 committed_this_tick += 1;
                 committed_blocks.push((height, hash, block_arc.header.time.timestamp()));
+                last_commit = clock();
             }
             commit_head.get_or_insert(if failed { CommitHead::Failed } else { CommitHead::Committed });
             if let (Some(request), Some(key)) = (fate.observation, fate.delivered_by) {
@@ -4919,15 +5073,25 @@ pub fn sync(
                     }
                 }
             }
+            // The header checks read only what the hash covers. The body checks read what the merkle
+            // root covers and the certificate's bitmap, and both held when the copy arrived. A copy
+            // that passed the commitment check is the one its header commits to. So only the
+            // commitment can blame the copy.
+            let is_bad_copy = matches!(&verdict, Err(("commitment", ..)))
+                && commitment_blames_the_copy(read_state.block_commitment_is_valid_for_parent(&block_arc));
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
 
-            // Only a bad header gets the peer killed: the hash commits to the header and nothing
+            // Here only a bad header gets the peer killed: the hash commits to the header and nothing
             // else, so the peer advertised a block that cannot exist. A bad body may be forged
             // under an honest block's hash, and the same peer may serve the honest one once its
             // rejection entry expires.
             if let Some(key) = delivered_by {
                 if failed {
-                    note_rejected_server(note_rejection(&mut rejections, hash), key);
+                    let rejection = if is_bad_copy { note_rejected_copy(&mut rejections, hash) } else { note_rejection(&mut rejections, hash) };
+                    note_rejected_server(rejection, key);
+                }
+                if let Some(peer) = peers.get_mut(&key) {
+                    peer.is_unreliable = is_bad_copy || (peer.is_unreliable && res.is_err());
                 }
                 if let Err(("header", err, _)) = &verdict {
                     if err.misbehavior_score > 0 {
@@ -5102,15 +5266,14 @@ mod tests {
     }
 
     /// Random failed deliveries of a few hashes from a few peers, with backoffs run out at random:
-    /// a hash is never asked of the last `MAX_REJECTION_SERVERS` peers that served it bad bytes
-    /// while its entry lives, and is asked of every other peer once its backoff runs out, so peers
-    /// serving forged bytes can never keep the hash from a peer with the real block.
+    /// a hash is never asked of a peer that served it bad bytes while its entry lives. A bad copy
+    /// leaves it open to every other peer at once, and a bad block once its backoff runs out.
     #[test]
     fn fuzz_rejected_servers() {
         use rand::{RngExt, SeedableRng};
         let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
-        let (mut excluded_after_backoff, mut asked_after_backoff, mut evictions) = (0, 0, 0);
+        let (mut excluded, mut asked_after_backoff, mut asked_after_only_bad_copies) = (0, 0, 0);
         for case in 0..200 {
             let hashes: Vec<Hash> = (0..rng.random_range(1..4u8)).map(|i| Hash([i; 32])).collect();
             let servers: Vec<ConnectionKey> = (0..rng.random_range(1..40u16))
@@ -5123,15 +5286,15 @@ mod tests {
                 let server = servers[rng.random_range(0..servers.len())];
                 match rng.random_range(0..4) {
                     0 | 1 => {
-                        note_rejected_server(note_rejection(&mut rejections, hash), server);
+                        let is_bad_copy = op % 5 != 0;
+                        let rejection = if is_bad_copy { note_rejected_copy(&mut rejections, hash) } else { note_rejection(&mut rejections, hash) };
+                        note_rejected_server(rejection, server);
                         let (strikes, backing_off, served) = model.entry(hash).or_default();
-                        *strikes += 1;
-                        *backing_off = true;
+                        if !is_bad_copy {
+                            *strikes += 1;
+                            *backing_off = true;
+                        }
                         if !served.contains(&server) {
-                            if served.len() >= MAX_REJECTION_SERVERS {
-                                served.remove(0);
-                                evictions += 1;
-                            }
                             served.push(server);
                         }
                     }
@@ -5148,8 +5311,11 @@ mod tests {
                             Some((_, backing_off, served)) => !backing_off && !served.contains(&server),
                         };
                         assert_eq!(asked, expected, "seed {seed} case {case} op {op}: hash {hash} server {server:?}");
-                        if model.get(&hash).is_some_and(|m| !m.1) {
-                            if asked { asked_after_backoff += 1 } else { excluded_after_backoff += 1 }
+                        match model.get(&hash) {
+                            Some((_, false, _)) if !asked => excluded += 1,
+                            Some((0, ..)) => asked_after_only_bad_copies += 1,
+                            Some((_, false, _)) => asked_after_backoff += 1,
+                            _ => {}
                         }
                     }
                 }
@@ -5157,14 +5323,13 @@ mod tests {
                     let rejection = &rejections[hash];
                     assert_eq!(rejection.strikes, *strikes, "seed {seed} case {case} op {op}");
                     assert_eq!(&rejection.served_by, served, "seed {seed} case {case} op {op}");
-                    assert!(rejection.served_by.len() <= MAX_REJECTION_SERVERS);
                     assert_eq!(is_backing_off(&rejections, *hash), model[hash].1, "seed {seed} case {case} op {op}");
                 }
             }
         }
         assert!(
-            excluded_after_backoff > 100 && asked_after_backoff > 100 && evictions > 10,
-            "seed {seed}: {excluded_after_backoff} excluded and {asked_after_backoff} asked after a backoff, {evictions} evictions"
+            excluded > 100 && asked_after_backoff > 100 && asked_after_only_bad_copies > 100,
+            "seed {seed}: {excluded} excluded, {asked_after_backoff} asked after a backoff, {asked_after_only_bad_copies} asked after only bad copies"
         );
     }
 
@@ -5245,6 +5410,45 @@ mod tests {
         let mut msg = &packet[1..];
         let hdr = PeerPowBlockResponseChunkHdr::read_from(&mut msg).unwrap();
         (hdr, msg)
+    }
+
+    /// The harness runs only networks without proof of work, so no scenario reaches this order.
+    #[test]
+    fn a_served_block_is_hashed_only_after_its_header_is_checked() {
+        use zebra_chain::{parameters::Network, serialization::ZcashDeserialize};
+        let block = Block::zcash_deserialize(&zebra_test::vectors::BLOCK_MAINNET_1_BYTES[..]).unwrap();
+        let accept = VerifyFns {
+            check_header: |_, _, _, _, _| Ok(()),
+            check_body: |_, _, _| unreachable!(),
+            check_copy: |_, _, _| Ok(()),
+            check_cheap: |_, _, _, _| unreachable!(),
+            verify_expensive: |_, _, _, _| unreachable!(),
+        };
+        let bad_header = VerifyFns {
+            check_header: |_, _, height, _, check_pow| {
+                assert_eq!((height, check_pow), (Height(1), true));
+                Err(BlockVerifyError { msg: "refused".to_string(), misbehavior_score: 7 })
+            },
+            check_copy: |_, _, _| unreachable!(),
+            ..accept
+        };
+        let bad_copy = VerifyFns {
+            check_copy: |_, _, height| {
+                assert_eq!(height, Height(1));
+                Err(BlockVerifyError { msg: "forged".to_string(), misbehavior_score: 0 })
+            },
+            ..accept
+        };
+        let check = |network: &Network, verify_fns: &VerifyFns| {
+            check_served_block(&block, Height(1), network, chrono::Utc::now(), verify_fns).map_err(|err| (err.msg, err.misbehavior_score))
+        };
+        let forged = Err(("forged".to_string(), 100));
+        let regtest = Network::new_regtest(Default::default());
+        assert_eq!(check(&Network::Mainnet, &bad_header), Err(("header: refused".to_string(), 7)));
+        assert_eq!(check(&Network::Mainnet, &bad_copy), forged);
+        assert_eq!(check(&Network::Mainnet, &accept), Ok(()));
+        // Without proof of work the header is left to the commit loop.
+        assert_eq!(check(&regtest, &VerifyFns { check_header: |_, _, _, _, _| unreachable!(), ..bad_copy }), forged);
     }
 
     #[test]

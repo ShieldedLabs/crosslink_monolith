@@ -717,10 +717,16 @@ impl ReadStateService {
             // leaf those bytes make or refuse the pointer, so a leaf that cannot extend the
             // parent's history, or a commitment that does not bind it, fails whichever TFC
             // arrives. Only a block whose commitment binds its pointer goes on waiting.
-            Err(block::CommitmentError::UnavailablePointerHistory) => {
+            //
+            // A pointer the TFC refuses gets the same comparison, to say what is at fault: the
+            // block, if its commitment binds that pointer, or else this copy of it.
+            Err(error @ (block::CommitmentError::UnavailablePointerHistory | block::CommitmentError::InvalidPointerHistory)) => {
                 let unchecked = self.pow_history(check::PointerSource::Unchecked, parent_hash, pointer)?;
                 check::block_commitment_matches_unrecorded(block.clone(), &self.network, &history_tree, &unchecked)?;
-                return Err(block::CommitmentError::UnavailablePointerHistory.into());
+                return Err(match error {
+                    block::CommitmentError::InvalidPointerHistory => block::CommitmentError::BoundInvalidPointerHistory,
+                    error => error,
+                }.into());
             }
             result => result?,
         };

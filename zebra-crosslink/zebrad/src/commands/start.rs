@@ -960,6 +960,7 @@ impl StartCmd {
                 let verify_fns = zebra_state::new_network::VerifyFns {
                     check_header: zebra_consensus::sync_verify::block_check_header,
                     check_body: zebra_consensus::sync_verify::block_check_body,
+                    check_copy: zebra_consensus::sync_verify::block_check_copy,
                     check_cheap: zebra_consensus::sync_verify::block_check_cheap,
                     verify_expensive: zebra_consensus::sync_verify::block_verify_expensive,
                 };

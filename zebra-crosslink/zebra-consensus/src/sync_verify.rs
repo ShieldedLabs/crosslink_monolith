@@ -131,6 +131,30 @@ pub fn block_check_header(
     Ok(())
 }
 
+/// Whether this copy of a block can be the one its header was made for, as far as the copy alone
+/// shows: the certificate names only seats the active roster has, and the header commits to
+/// `height`, which the coinbase names, and to the transactions.
+///
+/// [`block_check_body`] runs the same checks, so no valid block fails here. This is for a node that
+/// was just served the block and may have to wait for its parent. It costs hashing the transactions,
+/// so check the header's proof of work first.
+pub fn block_check_copy(block: &Block, network: &Network, height: Height) -> Result<(), BlockVerifyError> {
+    let check = || {
+        check::fat_pointer_fits_active_roster(block, network, &block.hash())?;
+        check::coinbase_height_is_committed(block, height)?;
+        let transaction_hashes: Vec<_> = block.transactions.iter().map(|t| t.hash()).collect();
+        check::transactions_match_merkle_root(block, &transaction_hashes)
+    };
+    check().map_err(|err| {
+        // The error for a transaction does not say what is wrong with it.
+        let msg = match &err {
+            BlockError::Transaction(err) => err.to_string(),
+            err => err.to_string(),
+        };
+        BlockVerifyError { msg, ..VerifyBlockError::from(err).into() }
+    })
+}
+
 /// The body checks: the certificate's signature count, then bind the transactions to the header,
 /// then the block-level subsidy rules.
 ///
@@ -469,6 +493,53 @@ fn block_verify_expensive_with_shutdown(
 mod tests {
     use super::*;
     use zebra_chain::serialization::ZcashDeserialize;
+
+    /// What [`block_check_copy`] says to a valid block with a version 5 coinbase after `forge`. The
+    /// block hash stays the block's own. [`block_check_body`] has to agree, or a node would drop
+    /// peers for blocks it finds valid.
+    fn check_v5_copy(forge: impl FnOnce(&mut Block)) -> Result<(), String> {
+        let network = Network::Mainnet;
+        let block = zebra_test::vectors::MAINNET_BLOCKS.values()
+            .map(|bytes| Block::zcash_deserialize(&bytes[..]).unwrap())
+            .find(|block| block.transactions[0].version() == 5)
+            .expect("a vector has a version 5 coinbase");
+        let mut copy = block.clone();
+        forge(&mut copy);
+        assert_eq!(copy.hash(), block.hash());
+        let height = copy.coinbase_height().unwrap();
+        let of_copy = block_check_copy(&copy, &network, height).map_err(|err| err.msg);
+        let of_body = block_check_body(&copy, &network, height).map(|_| ()).map_err(|err| err.msg);
+        assert_eq!(of_copy.is_ok(), of_body.is_ok(), "{of_copy:?}, {of_body:?}");
+        of_copy
+    }
+
+    /// Names another height in the coinbase, which leaves the merkle root as it is.
+    fn name_height(copy: &mut Block, height: u32) {
+        let mut inputs = copy.transactions[0].inputs();
+        let transparent::Input::Coinbase { height: in_script, .. } = &mut inputs[0] else {
+            panic!("a coinbase has a coinbase input");
+        };
+        *in_script = Height(height);
+        copy.transactions[0] = Arc::new(copy.transactions[0].as_ref().clone().with_transparent_inputs(inputs));
+        assert_eq!(copy.coinbase_height(), Some(Height(height)));
+    }
+
+    #[test]
+    fn a_copy_its_header_does_not_commit_to_is_refused() {
+        let heights: [fn(&Block) -> u32; 2] = [|_| 1, |copy| copy.coinbase_height().unwrap().0 + 1];
+        for height_of in heights {
+            let refusal = check_v5_copy(|copy| name_height(copy, height_of(copy))).unwrap_err();
+            assert!(refusal.contains("coinbase expiry"), "{refusal}");
+        }
+        let refusal = check_v5_copy(|copy| copy.transactions.push(copy.transactions[0].clone())).unwrap_err();
+        assert!(refusal.contains("merkle root"), "{refusal}");
+    }
+
+    /// As `a_copy_its_header_does_not_commit_to_is_refused`, with the block's own bytes.
+    #[test]
+    fn a_copy_its_header_does_not_commit_to_is_refused_control() {
+        assert_eq!(check_v5_copy(|copy| name_height(copy, copy.coinbase_height().unwrap().0)), Ok(()));
+    }
 
     #[test]
     fn shutdown_cancels_before_utxo_lookup_or_crypto() {

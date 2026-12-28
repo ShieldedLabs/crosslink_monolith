@@ -272,6 +272,28 @@ pub fn merkle_root_validity(
     block: &Block,
     transaction_hashes: &[transaction::Hash],
 ) -> Result<(), BlockError> {
+    transactions_match_merkle_root(block, transaction_hashes)?;
+
+    // # Security
+    //
+    // The block's network upgrade comes from its coinbase height, which a peer can rewrite. Check
+    // that the transactions are the ones the header commits to first, so a body that doesn't match
+    // its header is reported as a mismatch, whatever height it claims.
+    //
+    // TODO: deduplicate zebra-chain and zebra-consensus errors (#2908)
+    block
+        .check_transaction_network_upgrade_consistency(network)
+        .map_err(|_| BlockError::WrongTransactionConsensusBranchId)?;
+
+    Ok(())
+}
+
+/// Returns `Ok(())` if `block`'s header commits to exactly these `transaction_hashes`, which must
+/// be the hashes of its transactions.
+pub fn transactions_match_merkle_root(
+    block: &Block,
+    transaction_hashes: &[transaction::Hash],
+) -> Result<(), BlockError> {
     let merkle_root = transaction_hashes.iter().cloned().collect();
 
     if block.header.merkle_root != merkle_root {
@@ -302,17 +324,6 @@ pub fn merkle_root_validity(
     if transaction_hashes.len() != transaction_hashes.iter().collect::<HashSet<_>>().len() {
         return Err(BlockError::DuplicateTransaction);
     }
-
-    // # Security
-    //
-    // The block's network upgrade comes from its coinbase height, which a peer can rewrite. Check
-    // that the transactions are the ones the header commits to first, so a body that doesn't match
-    // its header is reported as a mismatch, whatever height it claims.
-    //
-    // TODO: deduplicate zebra-chain and zebra-consensus errors (#2908)
-    block
-        .check_transaction_network_upgrade_consistency(network)
-        .map_err(|_| BlockError::WrongTransactionConsensusBranchId)?;
 
     Ok(())
 }

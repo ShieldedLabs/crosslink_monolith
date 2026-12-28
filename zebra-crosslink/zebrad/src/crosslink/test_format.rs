@@ -637,7 +637,9 @@ impl TFInstr {
     /// three little-endian u64 zatoshi amounts, each skipped when `TEST_STAKE_IGNORED`.
     pub const EXPECT_POOL_TOTALS: TFInstrKind = 17;
     /// An STP application packet (the data, type byte first) arriving from synthetic peer
-    /// `val[0]`. Fails when the node kills the peer for it; any other handling passes.
+    /// `val[0]`. Fails when the node kills the peer for it; any other handling passes. With
+    /// `TF_STP_NOT_ASKED` in `val[1]`, also fails when the node asks the peer for a block within
+    /// the passes the instruction waits.
     pub const RECV_STP_PACKET: TFInstrKind = 19;
     /// The best chain's tip is the block whose hash is the data, or, with no data, the block
     /// remembered in slot `val[0]`. Says which of two equally long branches the node is on.
@@ -936,8 +938,11 @@ impl TFInstr {
                 FinWatch::Unchanged => str += "unchanged",
                 FinWatch::Changed(hash) => str += &format!("changed {hash}"),
             },
-            Some(TestInstr::RecvStpPacket { packet, peer }) => {
-                str += &format!("type {:?}, {} bytes from peer {peer}", packet.first(), packet.len())
+            Some(TestInstr::RecvStpPacket { packet, peer, not_asked }) => {
+                str += &format!("type {:?}, {} bytes from peer {peer}", packet.first(), packet.len());
+                if not_asked {
+                    str += ", not asked for a block";
+                }
             }
             Some(TestInstr::ExpectStpPacket { packet, peer }) => {
                 str += &format!("type {:?}, {} exact bytes to peer {peer}", packet.first(), packet.len())
@@ -1010,6 +1015,9 @@ pub const TF_POW_STP_PEER: u64 = 1;
 pub const TF_POW_TEMPLATE: u64 = 2;
 pub const TF_POW_CHECK: u64 = 3;
 pub const TF_POW_STP_CLAIMED: u64 = 4;
+
+/// `TFInstr::RECV_STP_PACKET`'s `val[1]`: the node must not ask the peer for a block.
+pub const TF_STP_NOT_ASKED: u64 = 1;
 
 /// What a synthetic STP peer advertises for the bytes it serves under `TF_POW_STP_CLAIMED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1401,6 +1409,11 @@ impl TF {
             HttpNotificationTarget::Transaction(hash) => (1, hash.0),
         };
         self.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &hash, [action, kind])
+    }
+
+    /// As `push_instr_recv_stp_packet`, and the node must not ask the peer for a block after it.
+    pub fn push_instr_recv_stp_packet_not_asked(&mut self, packet: &[u8], peer: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::RECV_STP_PACKET, flags, packet, [peer, TF_STP_NOT_ASKED])
     }
 
     pub fn push_instr_recv_tx_stp(&mut self, tx: &Transaction, peer: u64, flags: u32) {
@@ -2184,6 +2197,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         TFInstr::RECV_STP_PACKET => Some(TestInstr::RecvStpPacket {
             packet: instr.data_slice(bytes).to_vec(),
             peer: instr.val[0],
+            not_asked: instr.val[1] & TF_STP_NOT_ASKED != 0,
         }),
         TFInstr::EXPECT_STP_PACKET => Some(TestInstr::ExpectStpPacket {
             packet: instr.data_slice(bytes).to_vec(),
@@ -2320,7 +2334,7 @@ pub(crate) enum TestInstr {
     /// Raw bytes: the peer serves exactly what the file holds, parseable or not.
     /// With a claim, the peer advertises it instead of what the bytes parse to.
     RecvPoW { block: Vec<u8>, peer: u64, claim: Option<StpClaim> },
-    RecvStpPacket { packet: Vec<u8>, peer: u64 },
+    RecvStpPacket { packet: Vec<u8>, peer: u64, not_asked: bool },
     ExpectStpPacket { packet: Vec<u8>, peer: u64 },
     RecvTxStp { tx: Transaction, peer: u64 },
     MineFromTemplate { slot: u64 },
@@ -3080,10 +3094,10 @@ pub(crate) async fn handle_instr(
             }
         },
 
-        TestInstr::RecvStpPacket { packet, peer } => match take_stp_peer(peer) {
+        TestInstr::RecvStpPacket { packet, peer, not_asked } => match take_stp_peer(peer) {
             Err(err) => test_check_outcome(false, false, &format!("RECV_STP_PACKET: {err}")),
             Ok(mut stp) => {
-                let (survived, message) = deliver_stp_packet(&mut stp, packet).await;
+                let (survived, message) = deliver_stp_packet(&mut stp, packet, not_asked).await;
                 put_stp_peer(stp);
                 test_check(flags, survived, &message);
             }
@@ -4816,7 +4830,7 @@ fn drain_stp_peer(stp: &mut HarnessStpPeer) {
     }
 }
 
-async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>) -> (bool, String) {
+async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>, not_asked: bool) -> (bool, String) {
     use zebra_state::new_network::SyntheticPeerEvent;
     let index = stp.index;
     drain_stp_peer(stp);
@@ -4825,8 +4839,12 @@ async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>) -> (bool,
     }
     stp.link.send(packet);
 
-    for _ in 0..1 + STP_PACKET_SETTLE_PASSES {
+    let sent_at = std::time::Instant::now();
+    let mut passes = 0;
+    // A request can trail the packet by a download pass, which has a floor in real time.
+    while passes < 1 + STP_PACKET_SETTLE_PASSES || (not_asked && sent_at.elapsed() < NOT_FETCHED_GRACE) {
         sync_settle().await;
+        passes += 1;
     }
     loop {
         match stp.link.events.try_recv() {
@@ -4836,6 +4854,12 @@ async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>) -> (bool,
             }
             Ok(_) => {}
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                while not_asked {
+                    let Ok(sent) = stp.link.outbound.try_recv() else { break };
+                    if let Some((height, hash, _)) = zebra_state::new_network::parse_block_request(&sent) {
+                        return (false, format!("RECV_STP_PACKET: the node asked peer {index} for block {hash} @ {height}"));
+                    }
+                }
                 return (true, format!("RECV_STP_PACKET: peer {index} still connected {STP_PACKET_SETTLE_PASSES} sync passes after the one that read it"));
             }
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
@@ -5408,8 +5432,9 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                     | TestInstr::AdvanceTime { .. }
             );
             // The staking replay is the harness's computation, which a loaded machine slows past the
-            // clock driver's grace.
-            TEST_INSTR_KEEPS_CLOCK.store(matches!(instr, TestInstr::ExpectStakingReplayMatches(_)), std::sync::atomic::Ordering::Release);
+            // clock driver's grace. A check that the node does not ask must not wait out the reason.
+            let keeps_clock = matches!(instr, TestInstr::ExpectStakingReplayMatches(_) | TestInstr::RecvStpPacket { not_asked: true, .. });
+            TEST_INSTR_KEEPS_CLOCK.store(keeps_clock, std::sync::atomic::Ordering::Release);
             let failed_before = TEST_FAILED_INSTR_IDXS.lock().unwrap().len();
             *TEST_LAST_CHECK.lock().unwrap() = None;
             let start = std::time::Instant::now();
