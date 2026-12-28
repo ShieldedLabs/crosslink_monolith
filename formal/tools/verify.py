@@ -85,7 +85,7 @@ TENDERLINK = {
         ("extensive", "Four node restart scenarios and six faults", "--node-only"),
         ("extensive", "Native feedback recorder on, off and open-failure", "--native-recording-only"),
         ("extensive", "Finite archive and live recovery under retained offers and recurring service", "--lean-only"),
-        ("extensive", "Native archive to live engine handover", "--native-handover-only"),
+        ("extensive", "Native archive to live engine handover over authenticated STP", "--native-handover-only"),
         ("extensive", "Native continuation after receiver reopen and archive append", "--native-continuation-only"),
     ),
     "P-072": (
@@ -830,7 +830,7 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         "--native-only", "--native-recording-only", "--native-continuation-only", "--native-handover-only"):
                     completion = {
                         "--native-only": "Matched",
-                        "--native-handover-only": "Archive-to-live handover verified",
+                        "--native-handover-only": "Native live delivery verified",
                         "--native-recording-only": "Native recorder controls:",
                         "--native-continuation-only": "Native continuation recorder controls:",
                     }[flag]

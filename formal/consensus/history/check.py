@@ -139,8 +139,8 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.native_handover_only:
         sys.path.insert(0, str(HERE.parent / "catchup"))
-        from native_handover import run
-        run(options.output)
+        from native_handover import WIRE_CASE, run
+        run(options.output, WIRE_CASE)
         raise SystemExit(0)
     if options.native_continuation_only:
         sys.path.insert(0, str(HERE.parent / "catchup"))
@@ -170,5 +170,5 @@ if __name__ == "__main__":
         recording_controls()
         from native_continuation import recording_controls as continuation_recordings
         continuation_recordings(options.output)
-        from native_handover import run as handover
-        handover()
+        from native_handover import WIRE_CASE, run as handover
+        handover(case=WIRE_CASE)
