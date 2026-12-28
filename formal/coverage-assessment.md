@@ -342,6 +342,18 @@ containing all wallet fields remain open. Run `python3 -B
 formal/consensus/wallet/notification.py --output DIRECTORY`, or use FC-S018's
 medium tier. A preserved capture can be checked with `--capture DIRECTORY`.
 
+The `--transaction` schedules exercise the existing transaction notification
+method for a mined target. Actual state-service observations include the selected
+tip, marker, mined position, confirmation count and classification. They replay
+against the shared wallet WL1/WL2 rules and span each real FIN publication. The
+exact final HTTP JSON is checked separately. A temporary early-return fault in
+the RPC method is rejected after the below-target marker. The RPC source is
+restored byte-for-byte before the positive rerun. The two-marker transaction's
+HTTP and writer outcomes also match with the wallet recorder on, off and unable
+to open. These fixed linear histories leave unified responses, arbitrary
+reorganizations and remote delivery open. Use `--transaction --recording-controls`
+for the recorder comparison.
+
 ### Native archived-decision service
 
 The native STP fixture receives the exact signed height-1 decision, retains the

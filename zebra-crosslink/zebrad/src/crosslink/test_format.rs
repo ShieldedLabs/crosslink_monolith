@@ -772,7 +772,8 @@ impl TFInstr {
     /// settles the receive loop. This does not observe STP authentication or sockets.
     pub const EXPECT_STP_PACKET: TFInstrKind = 48;
     /// Start an authenticated HTTP notification (0), require it to remain pending (1),
-    /// or require its exact final response (2). Data is the requested block hash.
+    /// or require its exact final response (2). Data is the requested hash;
+    /// val[1] selects a block (0, including legacy files) or transaction (1).
     pub const HTTP_NOTIFY: TFInstrKind = 49;
     /// Request one archived decision through an authenticated native STP session.
     /// val[0] is the height, and data is the complete expected reply packet.
@@ -877,7 +878,7 @@ impl TFInstr {
             Some(TestInstr::CheckPoS(block)) => str += &block.blake3_hash().to_string(),
             Some(TestInstr::SetTime(unix_time)) => str += &unix_time.to_string(),
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
-            Some(TestInstr::HttpNotify { action, hash }) => str += &format!("{action} {hash}"),
+            Some(TestInstr::HttpNotify { action, target }) => str += &format!("{action} {target}"),
             Some(TestInstr::NativeBftRequest { height, expected }) => str += &format!("{height} {} bytes", expected.len()),
             Some(TestInstr::NativeRepair { action, length, tip }) => str += &format!("{action} {length} {tip}"),
             Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => match snapshot {
@@ -1390,6 +1391,15 @@ impl TF {
     /// Assert one exact reply of this packet type in the peer's queued output.
     pub fn push_instr_expect_stp_packet(&mut self, packet: &[u8], peer: u64, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_STP_PACKET, flags, packet, [peer, 0])
+    }
+
+    /// Start (0), inspect pending (1), or finish (2) an authenticated notification.
+    pub fn push_instr_http_notify(&mut self, action: u64, target: HttpNotificationTarget) {
+        let (kind, hash) = match target {
+            HttpNotificationTarget::Block(hash) => (0, hash.0),
+            HttpNotificationTarget::Transaction(hash) => (1, hash.0),
+        };
+        self.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &hash, [action, kind])
     }
 
     pub fn push_instr_recv_tx_stp(&mut self, tx: &Transaction, peer: u64, flags: u32) {
@@ -2084,9 +2094,15 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             action: instr.val[0], length: instr.val[1],
             tip: TFCHash(instr.data_slice(bytes).try_into().ok()?),
         }),
-        TFInstr::HTTP_NOTIFY => Some(TestInstr::HttpNotify {
-            action: instr.val[0], hash: ZebBlockHash(instr.data_slice(bytes).try_into().ok()?),
-        }),
+        TFInstr::HTTP_NOTIFY => {
+            let hash = instr.data_slice(bytes).try_into().ok()?;
+            let target = match instr.val[1] {
+                0 => HttpNotificationTarget::Block(ZebBlockHash(hash)),
+                1 => HttpNotificationTarget::Transaction(zebra_chain::transaction::Hash(hash)),
+                _ => return None,
+            };
+            Some(TestInstr::HttpNotify { action: instr.val[0], target })
+        },
         TFInstr::SET_TIME => Some(TestInstr::SetTime(instr.val[0])),
         TFInstr::CALL_RPC => {
             let text = std::str::from_utf8(instr.data_slice(bytes)).ok()?;
@@ -2234,6 +2250,40 @@ pub(crate) enum StakingSnapshot {
     BestTip(ZebBlockHash),
 }
 
+/// A notification identity includes the RPC's target kind and typed hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpNotificationTarget {
+    /// A block identified by its block hash.
+    Block(ZebBlockHash),
+    /// A mined transaction identified by its transaction hash.
+    Transaction(zebra_chain::transaction::Hash),
+}
+
+impl HttpNotificationTarget {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Block(_) => "notify_tfl_block_becomes_final_by_hash",
+            Self::Transaction(_) => "notify_tfl_tx_becomes_final_by_hash",
+        }
+    }
+
+    fn hash(self) -> String {
+        match self {
+            Self::Block(hash) => hash.to_string(),
+            Self::Transaction(hash) => hash.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for HttpNotificationTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Block(hash) => write!(f, "{hash}"),
+            Self::Transaction(hash) => write!(f, "transaction {hash}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum FinWatch {
     Subscribe,
@@ -2282,7 +2332,7 @@ pub(crate) enum TestInstr {
     CheckPoS(TFC),
     SetTime(u64),
     CallRpc { method: String, params: String },
-    HttpNotify { action: u64, hash: ZebBlockHash },
+    HttpNotify { action: u64, target: HttpNotificationTarget },
     NativeBftRequest { height: u64, expected: Vec<u8> },
     NativeRepair { action: u64, length: u64, tip: TFCHash },
     ExpectStakingReplayMatches(Option<StakingSnapshot>),
@@ -2481,8 +2531,8 @@ pub(crate) async fn handle_instr(
                 Err(message) => test_check(flags, false, &message),
             }
         }
-        TestInstr::HttpNotify { action, hash } => {
-            let result = observe_http_notification(action, hash).await;
+        TestInstr::HttpNotify { action, target } => {
+            let result = observe_http_notification(action, target).await;
             match result {
                 Ok(message) => test_check(flags, true, &message),
                 Err(message) => test_check(flags, false, &message),
@@ -3584,12 +3634,12 @@ async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result
 /// Loopback endpoint and cookie directory supplied by the HTTP fixture before boot.
 pub static TEST_HTTP_RPC_CONFIG: Mutex<Option<(std::net::SocketAddr, PathBuf)>> = Mutex::new(None);
 struct PendingHttpNotification {
-    hash: ZebBlockHash,
+    target: HttpNotificationTarget,
     task: tokio::task::JoinHandle<Result<String, String>>,
 }
 static TEST_HTTP_NOTIFICATION: Mutex<Option<PendingHttpNotification>> = Mutex::new(None);
 
-async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<String, String> {
+async fn observe_http_notification(action: u64, target: HttpNotificationTarget) -> Result<String, String> {
     if action == 0 {
         let (address, directory) = TEST_HTTP_RPC_CONFIG.lock().unwrap().clone()
             .ok_or("HTTP notification endpoint is unset")?;
@@ -3613,7 +3663,7 @@ async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<St
             .basic_auth(user, Some(password))
             .header("Content-Type", "application/json")
             .body(serde_json::json!({"jsonrpc":"2.0", "id":1,
-                "method":"notify_tfl_block_becomes_final_by_hash", "params":[hash.to_string()]}).to_string());
+                "method":target.method(), "params":[target.hash()]}).to_string());
         let task = tokio::spawn(async move {
             let response = request.send().await.map_err(|e| e.to_string())?;
             if response.status() != reqwest::StatusCode::OK {
@@ -3621,12 +3671,12 @@ async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<St
             }
             response.text().await.map_err(|e| e.to_string())
         });
-        *TEST_HTTP_NOTIFICATION.lock().unwrap() = Some(PendingHttpNotification { hash, task });
-        return Ok(format!("HTTP_NOTIFY started {hash}"));
+        *TEST_HTTP_NOTIFICATION.lock().unwrap() = Some(PendingHttpNotification { target, task });
+        return Ok(format!("HTTP_NOTIFY started {target}"));
     }
     let mut pending = TEST_HTTP_NOTIFICATION.lock().unwrap().take()
         .ok_or("HTTP notification was not started")?;
-    if pending.hash != hash {
+    if pending.target != target {
         pending.task.abort();
         return Err("HTTP notification identity changed".into());
     }
@@ -3636,7 +3686,7 @@ async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<St
             return Err("HTTP notification completed before finality publication".into());
         }
         *TEST_HTTP_NOTIFICATION.lock().unwrap() = Some(pending);
-        return Ok(format!("HTTP_NOTIFY pending {hash}"));
+        return Ok(format!("HTTP_NOTIFY pending {target}"));
     }
     if action != 2 {
         pending.task.abort();
@@ -3653,7 +3703,7 @@ async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<St
     if json != serde_json::json!({"jsonrpc":"2.0", "id":1, "result":"Finalized"}) {
         return Err(format!("HTTP notification returned an unexpected response: {json}"));
     }
-    Ok(format!("HTTP_NOTIFY finalized {hash} {json}"))
+    Ok(format!("HTTP_NOTIFY finalized {target} {json}"))
 }
 
 type FinMarker = Option<(zebra_chain::block::Height, ZebBlockHash)>;
@@ -5633,6 +5683,30 @@ mod tests {
         assert_eq!(instr.kind, 48);
         assert_eq!(TFInstr::str_from_kind(instr.kind), "EXPECT_STP_PACKET");
         assert!(matches!(tf_read_instr(&bytes, instr), Some(TestInstr::ExpectStpPacket { packet, peer: 7 }) if packet == expected));
+    }
+
+    #[test]
+    fn http_notify_preserves_block_bytes_and_distinguishes_transaction_identity() {
+        let block = HttpNotificationTarget::Block(ZebBlockHash([9; 32]));
+        let transaction = HttpNotificationTarget::Transaction(zebra_chain::transaction::Hash([9; 32]));
+        assert_ne!(block, transaction);
+        for (target, kind) in [(block, 0), (transaction, 1)] {
+            let mut tf = TF::new(&HARNESS_PARAMETERS);
+            tf.push_instr_http_notify(0, target);
+            let instr = tf.instrs.last().unwrap();
+            assert_eq!(instr.val, [0, kind]);
+            let bytes = tf.write_to_bytes();
+            let tf = TF::read_from_bytes(&bytes).unwrap();
+            assert!(matches!(tf_read_instr(&bytes, tf.instrs.last().unwrap()),
+                Some(TestInstr::HttpNotify { action: 0, target: actual }) if actual == target));
+        }
+        assert_eq!(block.method(), "notify_tfl_block_becomes_final_by_hash");
+        assert_eq!(transaction.method(), "notify_tfl_tx_becomes_final_by_hash");
+        let mut legacy = TF::new(&HARNESS_PARAMETERS);
+        legacy.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &[9; 32], [0, 0]);
+        let mut typed = TF::new(&HARNESS_PARAMETERS);
+        typed.push_instr_http_notify(0, block);
+        assert_eq!(legacy.write_to_bytes(), typed.write_to_bytes());
     }
 
     const SHORT: StakingParameters = StakingParameters { period: 10, day_window: 5, action_delay: 6 };

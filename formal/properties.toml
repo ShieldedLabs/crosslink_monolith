@@ -1692,10 +1692,13 @@ writer's marker ancestry. The harness independently checks when each marker adva
 limitation = """
 One serial scene preserves all responses after recorder open or write failure.
 A separate loopback RPC fixture overlaps a selected-chain switch while fin is unset.
-A separate state-read fixture spans a same-chain finality advance. An authenticated
-HTTP notification is checked across one real finality publication, with independent
-pending and final status observations and synced storage replay. Broader concurrent
-schedules remain unchecked."""
+A separate state-read fixture spans a same-chain finality advance. Authenticated
+block and mined-transaction HTTP notifications are checked across one or two real
+finality publications, with independent pending and final responses and synced
+storage replay. Transaction reads compare the selected tip, marker, mined position,
+depth and classification with the wallet model. A two-marker transaction case
+preserves actual HTTP outcomes and writer captures across three wallet recorder
+modes. Broader concurrent schedules and unified response fields remain unchecked."""
 
 [property.rule]
 id = "S1"
@@ -1758,6 +1761,30 @@ inspect = ["Read service#status_view",
            "Status overlap fixture#block_status_read_retries_across_a_finality_advance",
            "Status probe#observe", "Reader#sample_status_view"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C04"
+kind = "manual"
+claim = """
+Authenticated block and mined-transaction notifications remain pending through
+TFC decisions and below-target markers, then return the exact final status after
+synced publication. Transaction state-service observations bind the selected tip,
+marker, mined position, confirmation count and classification to one possible
+writer view under WL1 and WL2. The final HTTP response is independently observed.
+Unified wallet response fields remain a separate obligation."""
+inspect = ["HTTP notification audit#project", "HTTP notification audit#controls",
+           "Scenario#wallet_http_notification_scene", "HTTP client#observe_http_notification",
+           "Reader#mined_finality"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C05"
+kind = "manual"
+claim = """
+The two-marker transaction notification keeps identical actual HTTP and harness
+outcomes, writer history, status observations and synced storage events with
+wallet recording enabled, disabled or unable to open. State-service transaction
+fields are replayed only from the enabled capture."""
+inspect = ["HTTP notification audit#recording_controls", "HTTP notification audit#compare_recordings"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
@@ -1770,6 +1797,11 @@ inspect = ["Read service#status_view",
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+"HTTP notification audit" = "formal/consensus/wallet/notification.py"
+"HTTP client" = "zebra-crosslink/zebrad/src/crosslink/test_format.rs"
+"Wallet replay model" = "formal/consensus/wallet/traces/WalletReplay.tla"
+"Wallet rules" = "formal/consensus/spec/Wallet.tla"
 
 [[property]]
 id = "FC-S019"
@@ -5356,8 +5388,14 @@ a TFC decision, and checks the exact final response after a citing PoW block
 publishes FIN. A second schedule requires an earlier marker to wake the request
 for a fresh pending read before a later marker finalizes its target. Independent
 status reads replay against S1, and both actual synced write, cache and watch
-sequences replay against L2. This selected path does not
-establish a unified coherent response, arbitrary schedules or remote delivery."""
+sequences replay against L2. Two further mined-transaction schedules check the
+existing transaction notification method across one and two FIN publications.
+Its actual state-service tip, marker, mined position, depth and classification
+replay against WL1 and WL2; the final HTTP response is checked independently.
+The two-marker transaction preserves actual HTTP and writer outcomes across
+three wallet recorder modes. A deliberate RPC early-return fault is rejected
+before the target transaction becomes final. Unified coherent responses,
+arbitrary schedules and remote delivery remain open."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
@@ -5377,7 +5415,12 @@ source = "formal/consensus/spec/Wallet.tla"
 review_with = ["FC-S001", "FC-S018"]
 limitation = """
 Agreed design. Existing checks cover a coherent best tip and fin, including a transaction
-status regression. Linearizability across all response fields remains to be verified."""
+status regression. A pending authenticated transaction notification now supplies
+actual state-service observations across one and two finality publications,
+including its selected tip, marker, mined position, depth and classification.
+Those observations match a single reconstructed writer view in the shared wallet
+model. Arbitrary reorganization schedules and linearizability across every field
+of a unified response remain to be verified."""
 
 [candidate.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

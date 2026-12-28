@@ -977,11 +977,18 @@ def run_status_checks(directory, run, out, rows, tier):
     run("Medium", "Block status while the finality marker advances",
         cargo("test", "-p", "zebra-state", "--lib", overlap, "--", "--exact", "--show-output"),
         require=lambda log: rust_tests_passed(log, {overlap}, allow_selection=True))
-    for updates in (1, 2):
-        run("Medium", f"Authenticated HTTP notification across {updates} finality publications",
-            PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--updates", str(updates),
-                      "--output", out / f"wallet-http-{updates}"],
-            ROOT, require=f"Matched {2 + 2 * updates} HTTP observations")
+    for transaction in (False, True):
+        for updates in (1, 2):
+            name = "transaction" if transaction else "block"
+            select = ["--transaction"] if transaction else []
+            run("Medium", f"Authenticated HTTP {name} notification across {updates} finality publications",
+                PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--updates", str(updates),
+                          *select, "--output", out / f"wallet-http-{name}-{updates}"],
+                ROOT, require=f"Matched {2 + 2 * updates} HTTP observations")
+    run("Medium", "Transaction notification recorder on, off and open-failure",
+        PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--transaction",
+                  "--recording-controls", "--output", out / "wallet-http-transaction-modes"],
+        ROOT, require="Wallet recorder modes preserve identical actual pending/final HTTP outcomes")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
