@@ -31,10 +31,11 @@ python3 -B formal/tools/plan_reruns.py --full --property P-121
 ```
 
 Omit `--property` to consider every registered suite. Repeat it to define a
-larger batch. The planner uses the existing shared source fingerprint and
-executable rule dependencies. Changes to that fingerprint cause conservative
-invalidation across suites. Use `--exact-revision` to require freshly verified
-evidence for the current commit.
+larger batch. P-121 and FC-S018 use fingerprints of the complete tracked source
+tree except the other suite's explicitly listed private TLC files. Shared and
+unclassified changes enter both fingerprints. Other suites retain the shared
+fingerprint. Use `--exact-revision` to require evidence from the current commit.
+
 
 ## P-121 scenario family
 
@@ -52,3 +53,16 @@ python3 -B formal/consensus/tfc_validation/check.py --parent-family all --captur
 
 Use a fresh output directory per capture. Replay evaluates the retained observations
 with the current reader and model. It makes no new observation of the Rust node.
+
+## Wallet notification family
+
+The one- and two-publication block and transaction cases and the mined-height
+reorganisation case share a capture and replay adapter. It verifies HTTP
+observations alongside wallet reads and durable publication, and challenges the
+reader and model with representative faults. Run the family or replay a
+registered FC-S018 run directory.
+
+```sh
+python3 -B formal/consensus/wallet/notification.py --family all --output /tmp/wallet-captures
+python3 -B formal/consensus/wallet/notification.py --family all --capture /tmp/wallet-captures
+```

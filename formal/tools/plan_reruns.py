@@ -1,9 +1,8 @@
-"""Plan serial reruns for incomplete evidence at an explicitly selected source identity.
+"""Plan or run serial property checks against a selected clean source revision.
 
-Planning reads reports and the registry; it never starts a verification suite. The pilot scopes two properties to their tracked inputs. Other suites retain
-the shared fingerprint. Mismatched reports are selected. ZIP rule dependencies add downstream suites;
-design-review links are deliberately not executable dependencies. Matching checked
-inputs permit reuse across commits; exact-revision validation remains opt-in here.
+The pilot scopes two properties to their tracked inputs. Other suites retain
+the shared fingerprint. ZIP rule dependencies add downstream suites when their
+evidence needs refreshing. Matching checked inputs permit reuse across commits.
 """
 
 import argparse
@@ -73,6 +72,7 @@ def plan(properties, reports_dir, head, digest, tier="all", *, exact_revision=Fa
         properties, reports_dir, head, digest, tier, exact_revision=exact_revision,
         suite_digests=suite_digests)
     graph = dependency_graph(properties)
+    scoped_valid = {key for key, origin in provenance.items() if "suite_digest" in origin}
     # Registry/review order keeps prerequisite suites ahead of their dependents.
     order = [entry["id"] for entry in verify.rule_order(properties)]
     order += [key for key in properties if key not in order]
@@ -85,6 +85,11 @@ def plan(properties, reports_dir, head, digest, tier="all", *, exact_revision=Fa
         while todo:
             parent = todo.pop()
             for dependent in sorted(graph[parent]):
+                # A coarse upstream freshness gap does not invalidate a clean
+                # scoped report that covered the full shared input tree itself.
+                if (dependent in scoped_valid and
+                        problems[key] in (["missing report"], ["mismatched input digest"])):
+                    continue
                 if dependent not in visited:
                     visited.add(dependent)
                     reasons[dependent].append(key)
@@ -190,7 +195,10 @@ def main(argv=None):
         directory = safe_reports_dir(args.reports_dir)
         result = plan(properties, directory, head, digest, args.tier,
                       exact_revision=args.exact_revision,
-                      suite_digests=verify.suite_fingerprints(head) if not args.exact_revision else None)
+                      suite_digests=(verify.suite_fingerprints(head)
+                                     if not args.exact_revision and
+                                     verify.SUITE_MODEL_EXCLUSIONS.keys() & properties.keys()
+                                     else None))
         if source_identity() != (head, digest):
             raise ValueError("checkout changed while planning; retry with a fresh source identity")
         if executing:

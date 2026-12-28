@@ -49,6 +49,20 @@ class PlannerTests(unittest.TestCase):
         with patch.object(verify, "planned_checks", return_value=self.rows):
             return plan_reruns.plan(self.properties, self.reports, "a" * 40, "b" * 64, **options)
 
+    def test_scoped_report_ignores_coarse_freshness_gap_but_not_failure(self):
+        self.properties["FC-S018"] = {"id": "FC-S018", "depends_on": ["F1"]}
+        current = "c" * 64
+        self.report("FC-S018", head="d" * 40, digest="historical", suite_digest=current)
+        self.report("FC-S001", digest="stale")
+        result = self.plan(suite_digests={"FC-S018": current})
+        self.assertNotIn("FC-S018", result["selected"])
+        self.assertEqual(result["reused_reports"]["FC-S018"]["tested_head"], "d" * 40)
+
+        self.report("FC-S001", passed=False)
+        result = self.plan(suite_digests={"FC-S018": current})
+        self.assertIn("FC-S018", result["selected"])
+        self.assertIn("FC-S018", self.plan(suite_digests={"FC-S018": "e" * 64})["selected"])
+
     def test_complete_selects_nothing(self):
         result = self.plan()
         self.assertEqual(result["selected"], [])

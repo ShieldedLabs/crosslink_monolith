@@ -357,9 +357,10 @@ def run_case(updates, transaction, reorg, *, source=None, output=None):
         case = REORG_CASE if reorg else (TRANSACTION_CASES if transaction else CASES)[updates]
         capture = scene(case, *CHANNELS, capture_log=True, run_id="wallet_http")
     if output:
-        output.mkdir(parents=True, exist_ok=False)
+        output.mkdir(parents=True, exist_ok=True)
         for key, text in capture.items():
-            (output / (key + ".txt")).write_text(text, encoding="utf-8")
+            with (output / (key + ".txt")).open("x", encoding="utf-8") as path:
+                path.write(text)
     audit(capture, updates, transaction, reorg=reorg)
 
 
