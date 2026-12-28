@@ -1104,6 +1104,10 @@ def run_status_checks(directory, run, out, rows, tier):
         PYTHON + [ROOT / "formal/consensus/wallet/verbose_transaction.py",
                   "--capture", out / "wallet-http-transaction-reorg"], ROOT,
         require="Matched three verbose transaction responses and rejected three mixed-branch controls")
+    run("Medium", "Verbose RPC while the selected transaction branch changes",
+        PYTHON + [ROOT / "formal/consensus/wallet/verbose_transaction.py",
+                  "--switch-output", out / "wallet-rpc-switch"], ROOT,
+        require="Matched both RPC responses across one in-flight view switch and rejected the mixed result")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
