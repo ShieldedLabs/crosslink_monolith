@@ -4765,8 +4765,13 @@ A bounded signed 0x42 fixture sends two consecutive decisions through synthetic 
 into the production NewNet receive loop. Trailing-byte and truncated messages leave the
 exact applied genesis tip unchanged. A separate peer's complete unsolicited message
 advances both heights, and an abort/reopen preserves the final tip. This covers syntactic
-message refusal and this next-height schedule. Other message paths, transport
-authentication and general recovery remain open."""
+message refusal and this next-height schedule. A separate native STP sender fixture
+receives the exact signed height-1 decision on one authenticated session, again
+on that session after the engine advances to height 4, and on a fresh session
+after abort/reopen. Actual received bytes match an independently constructed
+fixture. This supplies bounded native sender evidence with valid stored decisions
+available. Continuous live-to-history ownership, other message paths, general
+transport correspondence, fairness under load and general recovery remain open."""
 prerequisites = ["P-088", "P-089", "P-091", "SYNC-S001"]
 review_with = ["P-067", "P-107", "FC-S011"]
 
@@ -4777,6 +4782,7 @@ review_with = ["P-067", "P-107", "FC-S011"]
 "Decided-chain wire tests" = "zebra-crosslink/zebra-state/src/new_network/bft_sync.rs"
 "Decided-chain receive fixture" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Decided-chain receive path" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Native archived decision audit" = "formal/consensus/catchup/native_archive.py"
 "Networking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-networking.md"
 
 [[candidate.obligations]]

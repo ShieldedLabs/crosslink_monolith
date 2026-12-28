@@ -341,3 +341,17 @@ consensus evidence. Remote delivery, arbitrary schedules and a coherent response
 containing all wallet fields remain open. Run `python3 -B
 formal/consensus/wallet/notification.py --output DIRECTORY`, or use FC-S018's
 medium tier. A preserved capture can be checked with `--capture DIRECTORY`.
+
+### Native archived-decision service
+
+The native STP fixture receives the exact signed height-1 decision, retains the
+same authenticated session while the engine advances to height 4, and receives
+the same bytes after abort/reopen on a fresh session with the same test identities.
+The external audit compares all received bytes with the fixture, checks engine
+heights and the exact applied tip across restart, and rejects changed replies
+and stale-session attribution. The first connection can wake the engine and
+retire height 1 before that request finishes. This establishes the selected
+native sender service through engine advancement and reopen. Continuous live
+to historical ownership, receiver composition, moving targets and fair service
+under load remain open. Replay or collect the evidence using `python3 -B
+formal/consensus/catchup/native_archive.py --capture DIRECTORY` or `--output DIRECTORY`.

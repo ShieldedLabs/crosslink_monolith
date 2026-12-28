@@ -529,6 +529,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::SET_TIME as usize] = "SET_TIME";
     strs[TFInstr::CALL_RPC as usize] = "CALL_RPC";
     strs[TFInstr::HTTP_NOTIFY as usize] = "HTTP_NOTIFY";
+    strs[TFInstr::NATIVE_BFT_REQUEST as usize] = "NATIVE_BFT_REQUEST";
     strs[TFInstr::EXPECT_STAKING_REPLAY_MATCHES as usize] = "EXPECT_STAKING_REPLAY_MATCHES";
     strs[TFInstr::BFT_RECV_PACKET as usize] = "BFT_RECV_PACKET";
     strs[TFInstr::BFT_RECV_VOTE as usize] = "BFT_RECV_VOTE";
@@ -555,7 +556,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 50);
+    const_assert!(TFInstr::COUNT == 51);
     strs
 };
 
@@ -772,7 +773,10 @@ impl TFInstr {
     /// Start an authenticated HTTP notification (0), require it to remain pending (1),
     /// or require its exact final response (2). Data is the requested block hash.
     pub const HTTP_NOTIFY: TFInstrKind = 49;
-    pub const COUNT: TFInstrKind = 50;
+    /// Request one archived decision through an authenticated native STP session.
+    /// val[0] is the height, and data is the complete expected reply packet.
+    pub const NATIVE_BFT_REQUEST: TFInstrKind = 50;
+    pub const COUNT: TFInstrKind = 51;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -869,6 +873,7 @@ impl TFInstr {
             Some(TestInstr::SetTime(unix_time)) => str += &unix_time.to_string(),
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
             Some(TestInstr::HttpNotify { action, hash }) => str += &format!("{action} {hash}"),
+            Some(TestInstr::NativeBftRequest { height, expected }) => str += &format!("{height} {} bytes", expected.len()),
             Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => match snapshot {
                 Some(StakingSnapshot::Finalized(hash)) => str += &hash.to_string(),
                 Some(StakingSnapshot::BestTip(hash)) => str += &format!("best tip {hash}"),
@@ -1949,7 +1954,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 50);
+    const_assert!(TFInstr::COUNT == 51);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2066,6 +2071,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             };
             Some(TestInstr::CheckPoS(block))
         }
+        TFInstr::NATIVE_BFT_REQUEST => Some(TestInstr::NativeBftRequest {
+            height: instr.val[0], expected: instr.data_slice(bytes).to_vec(),
+        }),
         TFInstr::HTTP_NOTIFY => Some(TestInstr::HttpNotify {
             action: instr.val[0], hash: ZebBlockHash(instr.data_slice(bytes).try_into().ok()?),
         }),
@@ -2265,6 +2273,7 @@ pub(crate) enum TestInstr {
     SetTime(u64),
     CallRpc { method: String, params: String },
     HttpNotify { action: u64, hash: ZebBlockHash },
+    NativeBftRequest { height: u64, expected: Vec<u8> },
     ExpectStakingReplayMatches(Option<StakingSnapshot>),
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
@@ -2445,6 +2454,13 @@ pub(crate) async fn handle_instr(
                 }
                 Ok(Err(msg)) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict: {msg}")),
                 Err(_) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict within {NODE_ANSWER_WAIT:?}")),
+            }
+        }
+
+        TestInstr::NativeBftRequest { height, expected } => {
+            match native_bft_request(internal_handle, height, &expected).await {
+                Ok(message) => test_check(flags, true, &message),
+                Err(message) => test_check(flags, false, &message),
             }
         }
 
@@ -3344,6 +3360,144 @@ const NOT_FETCHED_PASSES: u64 = 10;
 /// so there is no verdict to wait for, only a kill to rule out; a STATUS naming a new tip brings
 /// the download pass forward to within DL_INIT_WOKEN_MIN_MS, so a request would come well within.
 const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
+
+/// The test node's native STP port; the fixture uses a fixed public test identity.
+pub static TEST_NATIVE_STP_PORT: Mutex<Option<u16>> = Mutex::new(None);
+pub const TEST_NATIVE_STP_SEED: &str = "crosslink native decision server";
+struct NativeBftPeer {
+    handle: tenderlink::transport::NetworkThreadHandle,
+    server: tenderlink::STPAddress,
+    session: Option<[u8; 64]>,
+}
+static TEST_NATIVE_BFT_PEER: Mutex<Option<NativeBftPeer>> = Mutex::new(None);
+
+async fn native_bft_request(
+    node: &NodeHandle,
+    height: u64,
+    expected: &[u8],
+) -> Result<String, String> {
+    use tenderlink::transport::{
+        application_id, NetworkThreadHandle, NetworkThreadPush, TransportLimits,
+    };
+    let magic = tenderlink::CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+    let body = expected
+        .get(1..)
+        .ok_or("native BFT reply fixture is empty")?;
+    let decisions = zebra_state::new_network::bft_sync::read_bft_decisions(body)
+        .ok_or("native BFT reply fixture is malformed")?;
+    if decisions.len() != 1 || decisions[0].height != BftHeight64(height) {
+        return Err("native BFT reply fixture names a different height".into());
+    }
+    let mut peer = match TEST_NATIVE_BFT_PEER.lock().unwrap().take() {
+        Some(peer) => peer,
+        None => {
+            let port = TEST_NATIVE_STP_PORT
+                .lock()
+                .unwrap()
+                .ok_or("native STP port is unset")?;
+            let server_key = tenderlink::new_keypair_from_connect_magic1_with_seed(
+                magic,
+                *blake3::hash(TEST_NATIVE_STP_SEED.as_bytes()).as_bytes(),
+            )
+            .ok_or("native server identity is unavailable")?;
+            let key = tenderlink::new_keypair_from_connect_magic1_with_seed(
+                magic,
+                *blake3::hash(b"crosslink native decision client").as_bytes(),
+            )
+            .ok_or("native client identity is unavailable")?;
+            let socket = std::net::UdpSocket::bind("[::1]:0").map_err(|e| e.to_string())?;
+            let client_port = socket.local_addr().map_err(|e| e.to_string())?.port();
+            drop(socket);
+            NativeBftPeer {
+                handle: NetworkThreadHandle::new(
+                    vec![key],
+                    client_port,
+                    None,
+                    (1_000_000, 512 * 1024, 8 << 20),
+                    TransportLimits {
+                        application_id: application_id(node.network.magic().0),
+                        ..TransportLimits::default()
+                    },
+                ),
+                server: tenderlink::STPAddress::from(
+                    std::net::Ipv6Addr::LOCALHOST,
+                    port,
+                    &server_key,
+                ),
+                session: None,
+            }
+        }
+    };
+    let key = peer.server.connection_key();
+    let mut push = NetworkThreadPush {
+        initiate_connections: vec![peer.server.clone()],
+        ..Default::default()
+    };
+    let connect_by = std::time::Instant::now() + NODE_ANSWER_WAIT;
+    loop {
+        let received = peer.handle.service(std::mem::take(&mut push));
+        if let Some((address, epoch)) = received
+            .current_connections
+            .iter()
+            .find(|(address, _)| address.connection_key() == key)
+        {
+            if let Some(previous) = peer.session {
+                if previous != *epoch {
+                    return Err("native session changed during engine advance".into());
+                }
+            }
+            peer.session = Some(*epoch);
+            push.wanted_connections = vec![(address.clone(), *epoch)];
+            break;
+        }
+        if std::time::Instant::now() >= connect_by {
+            return Err("native BFT connection timed out".into());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let session = peer
+        .session
+        .expect("the native connection supplied its epoch");
+    let request = zebra_state::new_network::bft_sync::bft_req_packet(height, 1);
+    push.send_unreliable.push((key, request));
+    let reply_by = std::time::Instant::now() + NODE_ANSWER_WAIT;
+    let mut packets = Vec::new();
+    loop {
+        let received = peer.handle.service(std::mem::take(&mut push));
+        push.wanted_connections = received.current_connections;
+        if !push
+            .wanted_connections
+            .iter()
+            .any(|(address, epoch)| address.connection_key() == key && *epoch == session)
+        {
+            return Err("native session changed before receiving the reply".into());
+        }
+        for (sender, bytes) in received.received_unreliable_messages {
+            if sender != key {
+                return Err("native reply came from a different peer".into());
+            }
+            if bytes.first() == expected.first() {
+                packets.push(bytes);
+            }
+        }
+        if !packets.is_empty() {
+            break;
+        }
+        if std::time::Instant::now() >= reply_by {
+            return Err("native BFT decision reply timed out".into());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    if !exact_stp_packet(expected, &packets) {
+        return Err("native BFT reply differs from the independent decision fixture".into());
+    }
+    let received = hex::encode(&packets[0]);
+    *TEST_NATIVE_BFT_PEER.lock().unwrap() = Some(peer);
+    Ok(format!(
+        "NATIVE_BFT_REQUEST height {height}, session {}, reply {received}",
+        hex::encode(session)
+    ))
+}
 
 /// Loopback endpoint and cookie directory supplied by the HTTP fixture before boot.
 pub static TEST_HTTP_RPC_CONFIG: Mutex<Option<(std::net::SocketAddr, PathBuf)>> = Mutex::new(None);

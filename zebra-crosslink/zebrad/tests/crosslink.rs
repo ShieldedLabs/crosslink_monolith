@@ -175,6 +175,11 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
                 base.state.debug_skip_non_finalized_state_backup_task = true;
                 watch_the_driver();
             }
+            if let Some(port) = *TEST_NATIVE_STP_PORT.lock().unwrap() {
+                base.state.network_local_port = port;
+                base.state.network_bind_ip = Some(std::net::Ipv6Addr::LOCALHOST.into());
+                base.state.network_identity_seed_string = Some(TEST_NATIVE_STP_SEED.to_string());
+            }
             // getblocktemplate refuses to build a coinbase without one (LOAD_POW from the template). The
             // test miner's key, so scenarios can spend what the node's templates pay out.
             base.mining.miner_address = Some(
@@ -6982,6 +6987,46 @@ fn crosslink_live_precommit_is_completed_by_historical_peer_decisions() {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(4, 0, None, 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// One native peer obtains the same archived decision as the engine advances.
+/// Reopening the node requires a fresh authenticated session with the same identities.
+#[test]
+fn crosslink_native_decision_service_crosses_retirement_and_reopen() {
+    set_test_name(function_name!());
+    use zebra_state::new_network::bft_sync;
+    let socket = std::net::UdpSocket::bind("[::1]:0").unwrap();
+    *TEST_NATIVE_STP_PORT.lock().unwrap() = Some(socket.local_addr().unwrap().port());
+    drop(socket);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let decisions = bft_rounds_decisions(&scene, 20, 3);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, None, 0);
+    push_scene_decision(&mut tf, &decisions[0], 0);
+    let (height, block, pointer) = &decisions[0];
+    let reply = bft_sync::bft_decisions_packet(std::iter::once((BftHeight64(*height), block, pointer)));
+    println!("NativeRepair Decision {height} {} {}", block.blake3_hash(), hex::encode(&reply));
+    tf.push_instr_ex(TFInstr::NATIVE_BFT_REQUEST, 0, &reply, [*height, 0]);
+    // Native connection events can wake catch-up before the request completes.
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(2, 0, None, 0);
+    for decision in &decisions[1..] {
+        push_scene_decision(&mut tf, decision, 0);
+    }
+    let tip = decisions[2].1.blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_ex(TFInstr::NATIVE_BFT_REQUEST, 0, &reply, [*height, 0]);
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_ex(TFInstr::NATIVE_BFT_REQUEST, 0, &reply, [*height, 0]);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
     tf.push_instr_expect_node_alive(0);
     test_bytes(tf.write_to_bytes());
 }
