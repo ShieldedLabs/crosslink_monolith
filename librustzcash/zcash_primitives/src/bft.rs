@@ -1660,6 +1660,20 @@ pub struct ScanFinalizer {
     pub converted_by_key: bool,
 }
 
+/// A finalizer that some of a key's bonds were staked to. An operator usually bonds to its own
+/// finalizer first, since a finalizer with no stake earns nothing, so `first_bond` points to its
+/// operator more strongly than staking to it does. Neither is proof.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScanStakedTo {
+    pub pub_key: PubKeyID,
+    /// The key's bonds that targeted this finalizer, when created, converted or by a retarget.
+    pub bonds_c: usize,
+    /// Those bonds' stake when created.
+    pub bonds_initial_value: u64,
+    /// The first bond ever created to this finalizer is one of the key's.
+    pub first_bond: bool,
+}
+
 /// What `wallet_basic_send` can draw on right now, and where to send it.
 ///
 /// A note is spendable once it has `SPENDABLE_CONFIRMATIONS` (3) confirmations, counted inclusively
@@ -1771,6 +1785,10 @@ pub struct ScanInfo {
     /// The sum of `bank + converted` over `finalizers`: what they earned up to the last height.
     #[serde(default)]
     pub finalizers_value: u64,
+    /// The finalizers this key's bonds were staked to, at creation or by a retarget, largest stake
+    /// first. Evidence for who ran which finalizer; nothing here counts toward `total_value`.
+    #[serde(default)]
+    pub staked_to: Vec<ScanStakedTo>,
 
     /// `coinbases_value + bonds_value + finalizers_value`; burned bonds are not included.
     pub total_value: u64,
@@ -1791,6 +1809,7 @@ impl Debug for ScanInfo {
             .field("max_height_seen", &self.max_height_seen)
             .field("finalizers", &self.finalizers)
             .field("finalizers_value", &self.finalizers_value)
+            .field("staked_to", &self.staked_to)
             .field("total_value", &self.total_value)
             .finish_non_exhaustive()
     }

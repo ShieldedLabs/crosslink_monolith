@@ -514,6 +514,10 @@ async fn total_issuance_from_key(
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
     // Bank value each finalizer converted into bonds so far, across the whole chain.
     let mut converted_per_finalizer = HashMap::<PubKeyID, u64>::new();
+    // Every finalizer each bond on the chain was staked to, at creation or by a retarget, and the
+    // first bond created to each finalizer: the evidence `ScanInfo::staked_to` reports.
+    let mut targets_per_bond = HashMap::<BondKey, Vec<PubKeyID>>::new();
+    let mut first_bond_per_finalizer = HashMap::<PubKeyID, BondKey>::new();
 
     let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
     let mut scan_ctxs = Vec::<wallet::scanner::ScanCtx>::with_capacity(ufvks.len());
@@ -638,8 +642,21 @@ async fn total_issuance_from_key(
                 if let Err(err) = replayed {
                     return Err(format!("failed to replay the staking action of tx {tx_i} at height {height}: {err}"));
                 }
-                if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerRewardToDelegationBond {
-                    *converted_per_finalizer.entry(staking_action.target_finalizer_pk()).or_insert(0) += staking_action.amount_zats();
+                use zcash_primitives::transaction::StakingActionKind;
+                let target = staking_action.target_finalizer_pk();
+                match staking_action.kind() {
+                    StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
+                        *converted_per_finalizer.entry(target).or_insert(0) += staking_action.amount_zats();
+                        targets_per_bond.entry(staking_action.bond_key()).or_default().push(target);
+                    }
+                    StakingActionKind::CreateNewDelegationBond => {
+                        first_bond_per_finalizer.entry(target).or_insert(staking_action.bond_key());
+                        targets_per_bond.entry(staking_action.bond_key()).or_default().push(target);
+                    }
+                    StakingActionKind::RetargetDelegationBond => {
+                        targets_per_bond.entry(staking_action.bond_key()).or_default().push(target);
+                    }
+                    _ => {}
                 }
             }
 
@@ -683,6 +700,30 @@ async fn total_issuance_from_key(
     }
 
     for scan_info in &mut scan_infos {
+        let mut staked_to = Vec::<ScanStakedTo>::new();
+        for bond in &scan_info.bonds {
+            let current = staking.delegation_bonds.get(&bond.pk).map(|(bond_state, _)| bond_state.target_finalizer);
+            let targets = targets_per_bond.get(&bond.pk).map_or(&[][..], |targets| targets.as_slice());
+            if targets.last().copied() != current {
+                return Err(format!("bond {:?} is staked to {current:?} but the scan recorded {:?} for it last", bond.pk, targets.last()));
+            }
+            for (target_i, &target) in targets.iter().enumerate() {
+                if targets[..target_i].contains(&target) { continue; }
+                let i = match staked_to.iter().position(|entry| entry.pub_key == target) {
+                    Some(i) => i,
+                    None => {
+                        staked_to.push(ScanStakedTo { pub_key: target, ..ScanStakedTo::default() });
+                        staked_to.len() - 1
+                    }
+                };
+                staked_to[i].bonds_c += 1;
+                staked_to[i].bonds_initial_value += bond.initial_val;
+                staked_to[i].first_bond |= first_bond_per_finalizer.get(&target) == Some(&bond.pk);
+            }
+        }
+        staked_to.sort_by_key(|entry| std::cmp::Reverse((entry.bonds_initial_value, entry.pub_key)));
+        scan_info.staked_to = staked_to;
+
         let mut bonds_value = 0;
         let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
         for bond in std::mem::take(&mut scan_info.bonds) {
