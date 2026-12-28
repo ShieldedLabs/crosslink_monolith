@@ -15,7 +15,10 @@ from harness_observations import ordered_observations
 from replay import replay, storage_rows, transitions
 from status import status_rows
 
-CASE = "wallet_notification_via_http_tracks_finality_publication"
+CASES = {
+    1: "wallet_notification_via_http_tracks_finality_publication",
+    2: "wallet_notification_via_http_waits_through_an_earlier_marker",
+}
 HASH = r"[0-9a-f]{64}"
 CHANNELS = ("FORK_TRACE", "BLOCK_STATUS_TRACE", "FIN_TRACE", "WALLET_TRACE")
 
@@ -25,18 +28,25 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def project(capture):
+def project(capture, updates=1):
     log, timing = capture["log"], capture["timing"]
     manifest = re.findall(rf"^WalletNotify Candidate ({HASH})$", log, re.M)
     require(len(manifest) == 1, "missing notification identity")
     query = manifest[0]
-    instructions, restarts = ordered_observations(timing, log, "crosslink_" + CASE)
+    output, _, commits = check_admissions(capture["FORK_TRACE"], log)
+    snapshots = re.findall(rf"LOAD_POS \({HASH}, snapshot: ({HASH}), hdrs:", output)
+    require(len(snapshots) == updates and len(set(snapshots)) == updates and snapshots[-1] == query,
+            "wrong intermediate or final snapshot identity")
+    heights = {child: height for height, child, _ in commits}
+    markers = [heights[snapshot] + ":" + snapshot for snapshot in snapshots]
+    instructions, restarts = ordered_observations(timing, log, "crosslink_" + CASES[updates])
     require(not restarts, "unexpected notification restart")
     calls = [row for row in instructions if row["kind"] == "HTTP_NOTIFY"]
-    require(len(calls) == 4, "missing or duplicate HTTP observation")
-    expected = [f"HTTP_NOTIFY {phase} {query}" for phase in ("started", "pending", "pending")]
-    require([row["message"] for row in calls[:3]] == expected,
-            "notification did not remain pending through the decision")
+    phases = ["started", "pending"] + ["pending"] * (2 * updates - 1)
+    require(len(calls) == 2 + 2 * updates, "missing or duplicate HTTP observation")
+    require([row["message"] for row in calls[:-1]]
+            == [f"HTTP_NOTIFY {phase} {query}" for phase in phases],
+            "notification did not remain pending through the earlier events")
     prefix = f"HTTP_NOTIFY finalized {query} "
     require((calls[-1]["message"] or "").startswith(prefix), "missing final HTTP response")
     reply = json.loads(calls[-1]["message"][len(prefix):])
@@ -45,45 +55,55 @@ def project(capture):
     require(all(row["accepted"] is True and row["should_fail"] is False for row in calls),
             "HTTP harness check failed")
     decisions = [row for row in instructions if row["kind"] == "LOAD_POS"]
-    require(len(decisions) == 1 and decisions[0]["accepted"] is True, "missing accepted decision")
-    require(calls[1]["index"] < decisions[0]["index"] < calls[2]["index"],
-            "decision is outside the two pending observations")
+    require(len(decisions) == updates and all(row["accepted"] is True for row in decisions),
+            "missing accepted decision")
     watches = [row for row in instructions if row["kind"] == "FIN_WATCH"]
-    require(len(watches) == 3 and all(row["accepted"] is True for row in watches),
+    require(len(watches) == 1 + 2 * updates and all(row["accepted"] is True for row in watches),
             "missing finality watch observations")
-    require(watches[0]["index"] < calls[0]["index"] < watches[1]["index"]
-            < calls[2]["index"] < watches[2]["index"] < calls[3]["index"],
-            "HTTP and finality watch observations are out of order")
-    _, _, commits = check_admissions(capture["FORK_TRACE"], log)
+    require(watches[0]["message"] == "fin watch: subscribed marker -"
+            and watches[0]["index"] < calls[0]["index"], "missing initial watch subscription")
+    for i, marker in enumerate(markers):
+        unchanged, changed = watches[1 + 2 * i:3 + 2 * i]
+        previous = "-" if i == 0 else markers[i - 1]
+        require(unchanged["message"] == "fin watch: changed false, marker " + previous
+                and changed["message"] == "fin watch: changed true, marker " + marker,
+                "watch differs from the independently supplied snapshot")
+        order = [calls[1 + 2 * i]["index"], decisions[i]["index"], unchanged["index"],
+                 calls[2 + 2 * i]["index"], changed["index"], calls[3 + 2 * i]["index"]]
+        require(order == sorted(set(order)), "decision, pending response and publication are out of order")
     writer = transitions(capture["FORK_TRACE"], "S1")
-    require(writer[-2]["fin"] == "-" and writer[-1]["fin"] == query,
-            "expected the final admitted block to publish the requested marker")
+    changes = [row["fin"] for i, row in enumerate(writer) if i and row["fin"] != writer[i - 1]["fin"]]
+    require(changes == snapshots, "writer published the wrong finality markers")
     reads = status_rows(writer, capture["BLOCK_STATUS_TRACE"])
-    require([(row["query"], row["answer"]) for row in reads]
-            == [(query, "NotYetFinalized"), (query, "NotYetFinalized"), (query, "Finalized")],
-            "status reads differ from the requested pending and final states")
+    answers = ["NotYetFinalized"] * (updates + 1) + ["Finalized"]
+    require([(row["query"], row["answer"]) for row in reads] == [(query, answer) for answer in answers],
+            "status reads differ from the pending and final states")
     require(query in reads[-1]["finalized"], "HTTP result lacks finalized ancestry")
     wallet = capture["WALLET_TRACE"].splitlines()
     require(wallet and wallet[0] == "Wallet 1", "missing wallet observation header")
     wallet_reads = [(i, row.split()) for i, row in enumerate(wallet) if row.startswith("Block ")]
-    require(len(wallet_reads) == 3 and all(row[1] == query for _, row in wallet_reads),
-            "wallet reads name a different notification")
-    require([row[-1] for _, row in wallet_reads] == ["NotYetFinalized", "NotYetFinalized", "Finalized"],
+    require(len(wallet_reads) == len(answers) and all(row[1] == query for _, row in wallet_reads)
+            and [row[-1] for _, row in wallet_reads] == answers,
             "wallet observations differ from the HTTP notification states")
     wallet_commits = [(i, row.split()) for i, row in enumerate(wallet) if row.startswith("Commit ")]
     require([(row[1], row[2]) for _, row in wallet_commits]
             == [(child, parent) for _, child, parent in commits], "wallet and writer admissions differ")
-    require(wallet_reads[1][0] < wallet_commits[-1][0] < wallet_reads[2][0],
-            "the HTTP status reads do not span the finality publication")
+    # Each marker wakes the request for a new real status read. Intermediate markers
+    # leave it pending, and the target marker permits the final response.
+    for i in range(updates):
+        commit = wallet_commits[-updates + i][0]
+        require(wallet_reads[1 + i][0] < commit < wallet_reads[2 + i][0],
+                "HTTP status reads do not span each finality publication")
     durable = storage_rows(capture["FIN_TRACE"])
-    require([row["event"] for row in durable] == ["Load", "Synced", "Cache", "Notify"]
-            and durable[0]["marker"] == "-"
-            and all(row["marker"].endswith(":" + query) for row in durable[1:]),
-            "missing exact write, cache and notification sequence")
+    expected = [("Load", "-")]
+    for marker in markers:
+        expected.extend((event, marker) for event in ("Synced", "Cache", "Notify"))
+    require([(row["event"], row["marker"]) for row in durable] == expected,
+            "missing exact synced write, cache and notification sequence")
     return query, calls, reads
 
 
-def controls(capture):
+def controls(capture, updates=1):
     changes = [
         ("wrong final HTTP answer", "timing", json.dumps('"result":"Finalized"')[1:-1],
          json.dumps('"result":"NotYetFinalized"')[1:-1]),
@@ -95,7 +115,7 @@ def controls(capture):
         bad = dict(capture)
         bad[key] = bad[key].replace(before, after)
         try:
-            project(bad)
+            project(bad, updates)
         except ValueError:
             print(label + ": rejected")
         else:
@@ -104,6 +124,7 @@ def controls(capture):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--updates", type=int, choices=CASES, default=1)
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -111,16 +132,16 @@ def main():
         capture = {key: (args.capture / (key + ".txt")).read_text()
                    for key in (*CHANNELS, "log", "timing")}
     else:
-        capture = scene(CASE, *CHANNELS, capture_log=True, run_id="wallet_http")
+        capture = scene(CASES[args.updates], *CHANNELS, capture_log=True, run_id="wallet_http")
     if args.output:
         args.output.mkdir(parents=True, exist_ok=True)
         for key, text in capture.items():
             (args.output / (key + ".txt")).write_text(text)
-    query, calls, reads = project(capture)
+    query, calls, reads = project(capture, args.updates)
     expect(replay(capture["FORK_TRACE"], "S1", status=capture["BLOCK_STATUS_TRACE"]),
            "HTTP notification state reads", states=len(reads))
     expect(replay(capture["FIN_TRACE"], "L2"), "durable publication before HTTP completion")
-    controls(capture)
+    controls(capture, args.updates)
     print(f"Matched {len(calls)} HTTP observations for {query} across real finality publication")
 
 

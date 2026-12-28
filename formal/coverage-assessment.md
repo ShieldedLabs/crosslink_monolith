@@ -329,7 +329,14 @@ publishes the requested finality marker. An unauthenticated control receives
 HTTP 401. Paired harness outcomes and writer, wallet, status and storage
 observations check the same identity and publication boundary. S1 checks the
 three status reads and L2 checks the synced write, cache and watch sequence.
-The fixture uses loopback HTTP, a fixed linear history and supplied valid
+A second schedule includes an earlier marker that leaves the target pending,
+then a later marker that finalizes it. Its four actual status reads and two
+synced publication sequences have the same independent comparisons. Select it
+with `--updates 2`; both schedules run in the FC-S018 medium tier. A disposable
+RPC fault that returns Finalized after the first watch update is rejected at the
+pending-response assertion. The production RPC source is restored before the
+positive rerun.
+The fixtures use loopback HTTP, fixed linear histories and supplied valid
 consensus evidence. Remote delivery, arbitrary schedules and a coherent response
 containing all wallet fields remain open. Run `python3 -B
 formal/consensus/wallet/notification.py --output DIRECTORY`, or use FC-S018's

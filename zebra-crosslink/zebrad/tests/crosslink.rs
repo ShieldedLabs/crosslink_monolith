@@ -1822,6 +1822,18 @@ fn crosslink_wallet_views_across_reorg() {
 #[test]
 fn crosslink_wallet_notification_via_http_tracks_finality_publication() {
     set_test_name(function_name!());
+    wallet_http_notification_scene(1);
+}
+
+/// An earlier finality marker wakes the request without finalizing its target.
+#[test]
+fn crosslink_wallet_notification_via_http_waits_through_an_earlier_marker() {
+    set_test_name(function_name!());
+    wallet_http_notification_scene(2);
+}
+
+fn wallet_http_notification_scene(updates: usize) {
+    assert!((1..=2).contains(&updates));
     let directory = tempfile::Builder::new().prefix("wallet-notify-http-").tempdir().unwrap().keep();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -1829,22 +1841,27 @@ fn crosslink_wallet_notification_via_http_tracks_finality_publication() {
     *TEST_HTTP_RPC_CONFIG.lock().unwrap() = Some((address, directory));
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
-    let snapshot = pow[1].hash();
-    println!("WalletNotify Candidate {snapshot}");
-    tf.push_instr_expect_pow_block_finality(&snapshot, Some(TFLBlockFinality::NotYetFinalized), 0);
+    let target = pow[updates].hash();
+    println!("WalletNotify Candidate {target}");
+    tf.push_instr_expect_pow_block_finality(&target, Some(TFLBlockFinality::NotYetFinalized), 0);
     tf.push_instr_subscribe_fin_watch();
     for action in [0, 1] {
-        tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &snapshot.0, [action, 0]);
+        tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &target.0, [action, 0]);
     }
-    let bft = next_signed_pos(&mut 0, &mut FatPointerToTFC::null(), &pow[2..5]);
-    push_decided_pos(&mut tf, &bft, 0);
-    tf.push_instr_check_fin_watch(None);
-    tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &snapshot.0, [1, 0]);
-    gen.next_block(&miner);
-    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &bft.0.fat_ptr), 0);
-    tf.push_instr_expect_finalized_tip(Some(&snapshot), 0);
-    tf.push_instr_check_fin_watch(Some(&snapshot));
-    tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &snapshot.0, [2, 0]);
+    let (height, pointer) = (&mut 0, &mut FatPointerToTFC::null());
+    for index in 1..=updates {
+        let snapshot = pow[index].hash();
+        let bft = next_signed_pos(height, pointer, &pow[index + 1..index + 4]);
+        push_decided_pos(&mut tf, &bft, 0);
+        tf.push_instr_check_fin_watch(None);
+        tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &target.0, [1, 0]);
+        gen.next_block(&miner);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &bft.0.fat_ptr), 0);
+        tf.push_instr_expect_finalized_tip(Some(&snapshot), 0);
+        tf.push_instr_check_fin_watch(Some(&snapshot));
+        let action = if index == updates { 2 } else { 1 };
+        tf.push_instr_ex(TFInstr::HTTP_NOTIFY, 0, &target.0, [action, 0]);
+    }
     test_bytes(tf.write_to_bytes());
 }
 

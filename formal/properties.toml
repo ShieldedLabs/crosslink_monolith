@@ -5305,8 +5305,10 @@ waiting on the watch while the block remains unfinalized and querying again afte
 Status responses in that method test are supplied by the fixture. A separate node
 fixture sends an authenticated loopback HTTP notification, keeps it pending across
 a TFC decision, and checks the exact final response after a citing PoW block
-publishes FIN. Independent status reads replay against S1, and the actual synced
-write, cache and watch sequence replay against L2. This selected path does not
+publishes FIN. A second schedule requires an earlier marker to wake the request
+for a fresh pending read before a later marker finalizes its target. Independent
+status reads replay against S1, and both actual synced write, cache and watch
+sequences replay against L2. This selected path does not
 establish a unified coherent response, arbitrary schedules or remote delivery."""
 
 [candidate.artifacts]
