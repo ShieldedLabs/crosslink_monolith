@@ -27,6 +27,7 @@ TRANSACTION_CASES = {
     1: "wallet_transaction_notification_via_http_tracks_finality_publication",
     2: "wallet_transaction_notification_via_http_waits_through_an_earlier_marker",
 }
+REORG_CASE = "wallet_transaction_notification_via_http_rechecks_height_after_reorg"
 HASH = r"[0-9a-f]{64}"
 CHANNELS = ("FORK_TRACE", "BLOCK_STATUS_TRACE", "FIN_TRACE", "WALLET_TRACE")
 
@@ -36,7 +37,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def project(capture, updates=1, transaction=False, *, with_wallet=True):
+def project(capture, updates=1, transaction=False, *, with_wallet=True, reorg=False):
     log, timing = capture["log"], capture["timing"]
     manifest = re.findall(rf"^WalletNotify Candidate ({HASH})$", log, re.M)
     require(len(manifest) == 1, "missing notification identity")
@@ -46,13 +47,19 @@ def project(capture, updates=1, transaction=False, *, with_wallet=True):
         tx = re.findall(rf"^WalletNotify Transaction ({HASH}) ({HASH})$", log, re.M)
         require(len(tx) == 1 and tx[0][1] == target, "missing transaction notification identity")
         query = tx[0][0]
+    old = None
+    if reorg:
+        require(transaction and updates == 2, "reorg notification requires a transaction and two markers")
+        prior = re.findall(rf"^WalletNotify Reorg ({HASH})$", log, re.M)
+        require(len(prior) == 1 and prior[0] != target, "missing old transaction containing block")
+        old = prior[0]
     output, fork_rows, commits = check_admissions(capture["FORK_TRACE"], log)
     snapshots = re.findall(rf"LOAD_POS \({HASH}, snapshot: ({HASH}), hdrs:", output)
     require(len(snapshots) == updates and len(set(snapshots)) == updates and snapshots[-1] == target,
             "wrong intermediate or final snapshot identity")
     heights = {child: height for height, child, _ in commits}
     markers = [heights[snapshot] + ":" + snapshot for snapshot in snapshots]
-    instructions, restarts = ordered_observations(timing, log, "crosslink_" + (TRANSACTION_CASES if transaction else CASES)[updates])
+    instructions, restarts = ordered_observations(timing, log, "crosslink_" + (REORG_CASE if reorg else (TRANSACTION_CASES if transaction else CASES)[updates]))
     require(not restarts, "unexpected notification restart")
     calls = [row for row in instructions if row["kind"] == "HTTP_NOTIFY"]
     phases = ["started", "pending"] + ["pending"] * (2 * updates - 1)
@@ -91,7 +98,8 @@ def project(capture, updates=1, transaction=False, *, with_wallet=True):
     reads = status_rows(writer, capture["BLOCK_STATUS_TRACE"])
     answers = (["NotYetFinalized"] if transaction else
                ["NotYetFinalized"] * (updates + 1) + ["Finalized"])
-    require([(row["query"], row["answer"]) for row in reads] == [(target, answer) for answer in answers],
+    block_query = old if reorg else target
+    require([(row["query"], row["answer"]) for row in reads] == [(block_query, answer) for answer in answers],
             "status reads differ from the pending and final states")
     require(target in writer[-1]["finalized"], "HTTP result lacks finalized ancestry")
     durable = storage_rows(capture["FIN_TRACE"])
@@ -106,7 +114,7 @@ def project(capture, updates=1, transaction=False, *, with_wallet=True):
     wallet = capture["WALLET_TRACE"].splitlines()
     require(wallet and wallet[0] == "Wallet 1", "missing wallet observation header")
     wallet_reads = [(i, row.split()) for i, row in enumerate(wallet) if row.startswith("Block ")]
-    require(len(wallet_reads) == len(answers) and all(row[1] == target for _, row in wallet_reads)
+    require(len(wallet_reads) == len(answers) and all(row[1] == block_query for _, row in wallet_reads)
             and [row[-1] for _, row in wallet_reads] == answers,
             "wallet observations differ from the HTTP notification states")
     wallet_commits = [(i, row.split()) for i, row in enumerate(wallet) if row.startswith("Commit ")]
@@ -115,7 +123,7 @@ def project(capture, updates=1, transaction=False, *, with_wallet=True):
     # Each marker wakes the request for a new real status read. Intermediate markers
     # leave it pending, and the target marker permits the final response.
     if transaction:
-        reads = transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commits)
+        reads = transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commits, old=old)
     else:
         for i in range(updates):
             commit = wallet_commits[-updates + i][0]
@@ -124,7 +132,7 @@ def project(capture, updates=1, transaction=False, *, with_wallet=True):
     return query, calls, reads
 
 
-def transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commits):
+def transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commits, *, old=None):
     """Replay actual inner Tx returns; these rows are not completed HTTP replies."""
     initial = fork_rows[0]
     require(initial[4] == "-", "transaction notification started with finality")
@@ -157,7 +165,8 @@ def transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commit
             view = dict(best=list(reversed(best)), fin="-" if writer[7] == "-" else writer[8])
         elif fields[0] == "Tx":
             observed = lookup(fields, heights)
-            require(observed["query"] == query and locations.get(query) == [target],
+            expected_blocks = ([old] if not rows else [old, target]) if old else [target]
+            require(observed["query"] == query and locations.get(query) == expected_blocks,
                     "transaction read lacks its independently named containing block")
             # WalletReplay has a reply field shared with serial RPC replay. Here
             # both fields name the same actual state-service return. The final
@@ -170,6 +179,13 @@ def transaction_rows(capture, query, target, snapshots, fork_rows, wallet_commit
             and [row["answer"] for row in rows] == ["Confirmed"] * len(snapshots) + ["Final"]
             and [row["marker"] for row in rows] == ["-", *snapshots],
             "transaction reads differ from pending and final marker states")
+    if old:
+        require(heights[old] < heights[target]
+                and heights[old] <= heights[snapshots[0]] < heights[target],
+                "earlier new-branch marker does not separate the old and new mined heights")
+        require(old in rows[0]["during"][0]["best"] and target not in rows[0]["during"][0]["best"]
+                and all(target in row["during"][0]["best"] and old not in row["during"][0]["best"]
+                        for row in rows[1:]), "transaction did not change its selected containing branch")
     for i in range(len(snapshots)):
         require(read_lines[i] < wallet_commits[-len(snapshots) + i][0] < read_lines[i + 1],
                 "transaction reads do not span each finality publication")
@@ -182,7 +198,7 @@ def wallet_replay(rows):
                spec / "Wallet.tla", spec / "Finality.tla", records=list(map(tla, rows)))
 
 
-def transaction_controls(capture, updates, rows):
+def transaction_controls(capture, updates, rows, *, reorg=False):
     changes = []
     lines = capture["WALLET_TRACE"].splitlines(keepends=True)
     index = next(i for i, line in enumerate(lines) if line.startswith("Tx "))
@@ -199,7 +215,7 @@ def transaction_controls(capture, updates, rows):
     changes.append(("transaction absent from its observed source block", changed))
     for label, changed in changes:
         try:
-            project(dict(capture, WALLET_TRACE="".join(changed)), updates, True)
+            project(dict(capture, WALLET_TRACE="".join(changed)), updates, True, reorg=reorg)
         except ValueError:
             print(label + ": rejected")
         else:
@@ -210,9 +226,26 @@ def transaction_controls(capture, updates, rows):
         expect(wallet_replay([dict(first, **changes)]), label, violation="ObservedWL1")
     expect(wallet_replay([dict(rows[-1], marker="-")]),
            "Transaction final return with an old marker", violation="ObservedWL2")
+    if reorg:
+        remapped = rows[1]
+        bad = dict(capture, log=re.sub(rf"^WalletNotify Reorg {HASH}$",
+                                      "WalletNotify Reorg " + remapped["marker"],
+                                      capture["log"], flags=re.M))
+        try:
+            project(bad, updates, True, reorg=True)
+        except ValueError:
+            print("new-branch marker substituted for old containing block: rejected")
+        else:
+            raise ValueError("accepted misleading old containing branch")
+        expect(wallet_replay([dict(remapped, position=rows[0]["position"])]),
+               "Reorg lookup retains old mined height", violation="ObservedWL1")
+        expect(wallet_replay([dict(remapped, blocks=rows[0]["blocks"])]),
+               "Reorg lookup retains only old containing branch", violation="ObservedWL1")
+        expect(wallet_replay([dict(remapped, answer="Final", reply="Final")]),
+               "Earlier marker falsely finalizes re-mined transaction", violation="ObservedWL3")
 
 
-def controls(capture, updates=1, transaction=False):
+def controls(capture, updates=1, transaction=False, *, reorg=False):
     changes = [
         ("wrong final HTTP answer", "timing", json.dumps('"result":"Finalized"')[1:-1],
          json.dumps('"result":"NotYetFinalized"')[1:-1]),
@@ -226,22 +259,22 @@ def controls(capture, updates=1, transaction=False):
         bad = dict(capture)
         bad[key] = bad[key].replace(before, after)
         try:
-            project(bad, updates, transaction)
+            project(bad, updates, transaction, reorg=reorg)
         except ValueError:
             print(label + ": rejected")
         else:
             raise ValueError("accepted control: " + label)
 
 
-def audit(capture, updates=1, transaction=False):
-    query, calls, reads = project(capture, updates, transaction)
+def audit(capture, updates=1, transaction=False, *, reorg=False):
+    query, calls, reads = project(capture, updates, transaction, reorg=reorg)
     expect(replay(capture["FORK_TRACE"], "S1", status=capture["BLOCK_STATUS_TRACE"]),
            "HTTP notification state reads", states=1 if transaction else len(reads))
     expect(replay(capture["FIN_TRACE"], "L2"), "durable publication before HTTP completion")
     if transaction:
         expect(wallet_replay(reads), "HTTP transaction state-service classifications", states=len(reads))
-        transaction_controls(capture, updates, reads)
-    controls(capture, updates, transaction)
+        transaction_controls(capture, updates, reads, reorg=reorg)
+    controls(capture, updates, transaction, reorg=reorg)
     print(f"Matched {len(calls)} HTTP observations for {query} across real finality publication")
 
 
@@ -312,10 +345,13 @@ def main():
                         help="finality publications (default: 1; recorder controls: 2)")
     parser.add_argument("--transaction", action="store_true")
     parser.add_argument("--recording-controls", action="store_true")
+    parser.add_argument("--reorg", action="store_true")
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    args.updates = args.updates or (2 if args.recording_controls else 1)
+    args.updates = args.updates or (2 if args.recording_controls or args.reorg else 1)
+    if args.reorg and (not args.transaction or args.updates != 2 or args.recording_controls):
+        parser.error("--reorg requires --transaction, two updates, and ordinary capture mode")
     if args.recording_controls:
         if not args.transaction or args.capture:
             parser.error("--recording-controls requires --transaction and fresh captures")
@@ -325,12 +361,12 @@ def main():
         capture = {key: (args.capture / (key + ".txt")).read_text()
                    for key in (*CHANNELS, "log", "timing")}
     else:
-        capture = scene((TRANSACTION_CASES if args.transaction else CASES)[args.updates], *CHANNELS, capture_log=True, run_id="wallet_http")
+        capture = scene(REORG_CASE if args.reorg else (TRANSACTION_CASES if args.transaction else CASES)[args.updates], *CHANNELS, capture_log=True, run_id="wallet_http")
     if args.output:
         args.output.mkdir(parents=True, exist_ok=True)
         for key, text in capture.items():
             (args.output / (key + ".txt")).write_text(text)
-    audit(capture, args.updates, args.transaction)
+    audit(capture, args.updates, args.transaction, reorg=args.reorg)
 
 
 if __name__ == "__main__":

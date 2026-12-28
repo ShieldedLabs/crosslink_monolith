@@ -1855,16 +1855,87 @@ fn crosslink_wallet_transaction_notification_via_http_waits_through_an_earlier_m
     wallet_http_notification_scene(2, WalletNotifyKind::Transaction);
 }
 
+/// Recheck a mined transaction's selected containing height after a reorg. The
+/// first marker covers its former height but not its later containing block.
+#[test]
+fn crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reorg() {
+    set_test_name(function_name!());
+    configure_wallet_http_notification("wallet-notify-reorg-http-");
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut left = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let mut right = left.clone();
+    let tx = transparent_spend(left.next_upgrade(), &key, left.mature_coinbase_for(&key).unwrap());
+    let original = left.next_block_with_txs(&miner, &[tx.clone()]);
+    tf.push_instr_load_pow(&original, 0);
+    for _ in 0..3 {
+        tf.push_instr_load_pow(&left.next_block(&miner), 0);
+    }
+    tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
+    tf.push_instr_expect_pow_block_finality(&original.hash(), Some(TFLBlockFinality::NotYetFinalized), 0);
+    tf.push_instr_subscribe_fin_watch();
+    let target = HttpNotificationTarget::Transaction(tx.hash());
+    tf.push_instr_http_notify(0, target);
+    tf.push_instr_http_notify(1, target);
+
+    let fork_miner = diagram_fork_miner();
+    let first_marker = right.next_block(&fork_miner);
+    tf.push_instr_load_pow(&first_marker, 0);
+    let containing = right.next_block_with_txs(&fork_miner, &[tx.clone()]);
+    tf.push_instr_load_pow(&containing, 0);
+    let mut tail = vec![first_marker.clone(), containing.clone()];
+    for _ in 0..2 {
+        tail.push(right.next_block(&fork_miner));
+        tf.push_instr_load_pow(&right.tip, 0);
+    }
+    // At equal work the old selected branch remains; the next block overtakes it.
+    tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
+    tail.push(right.next_block(&fork_miner));
+    tf.push_instr_load_pow(&right.tip, 0);
+    tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
+    let height = |block: &Arc<Block>| block.coinbase_height().unwrap().0;
+    assert_eq!(height(&original), height(&first_marker));
+    assert_eq!(height(&containing), height(&original) + 1);
+    assert!(height(&right.tip) > height(&left.tip));
+    assert!(original.transactions.iter().any(|t| t.hash() == tx.hash()));
+    assert!(containing.transactions.iter().any(|t| t.hash() == tx.hash()));
+    println!("WalletNotify Candidate {}", containing.hash());
+    println!("WalletNotify Transaction {} {}", tx.hash(), containing.hash());
+    println!("WalletNotify Reorg {}", original.hash());
+
+    let (bft_height, pointer) = (&mut 0, &mut FatPointerToTFC::null());
+    for index in 0..2 {
+        let snapshot = tail[index].hash();
+        let decision = next_signed_pos(bft_height, pointer, &tail[index + 1..index + 4]);
+        push_decided_pos(&mut tf, &decision, 0);
+        tf.push_instr_check_fin_watch(None);
+        tf.push_instr_http_notify(1, target);
+        right.next_block(&fork_miner);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut right, &decision.0.fat_ptr), 0);
+        tf.push_instr_expect_finalized_tip(Some(&snapshot), 0);
+        tf.push_instr_check_fin_watch(Some(&snapshot));
+        tf.push_instr_http_notify(if index == 0 { 1 } else { 2 }, target);
+    }
+    tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
 #[derive(Clone, Copy)]
 enum WalletNotifyKind { Block, Transaction }
 
-fn wallet_http_notification_scene(updates: usize, kind: WalletNotifyKind) {
-    assert!((1..=2).contains(&updates));
-    let directory = tempfile::Builder::new().prefix("wallet-notify-http-").tempdir().unwrap().keep();
+fn configure_wallet_http_notification(prefix: &str) {
+    let directory = tempfile::Builder::new().prefix(prefix).tempdir().unwrap().keep();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
     *TEST_HTTP_RPC_CONFIG.lock().unwrap() = Some((address, directory));
+}
+
+fn wallet_http_notification_scene(updates: usize, kind: WalletNotifyKind) {
+    assert!((1..=2).contains(&updates));
+    configure_wallet_http_notification("wallet-notify-http-");
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
     let block = pow[updates].hash();

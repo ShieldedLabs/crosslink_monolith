@@ -354,6 +354,21 @@ to open. These fixed linear histories leave unified responses, arbitrary
 reorganizations and remote delivery open. Use `--transaction --recording-controls`
 for the recorder comparison.
 
+The `--transaction --reorg` schedule starts a notification while an ordinary
+transaction is mined on the selected branch. A pre-finality reorganization
+moves the same transaction to a greater height on the new selected branch.
+The first new-branch FIN covers its old height but remains below its current
+containing block, so the request must remain pending. The next FIN finalizes
+the current block and completes the authenticated HTTP request. Actual inner
+transaction reads replay against the shared Wallet model, while HTTP outcomes,
+watch updates and synced publications are checked independently. Controls
+reject retaining the old mined position or branch and premature finality.
+A deliberate state-service fault that caches the first mined height without
+branch invalidation makes the real HTTP pending assertion fail at the first
+marker. Production source is restored byte-for-byte before positive verification.
+This fixed schedule keeps the transaction mined throughout; it leaves unknown
+or mempool targets, arbitrary interleavings and remote delivery open.
+
 ### Native archived-decision service
 
 The native STP fixture receives the exact signed height-1 decision, retains the

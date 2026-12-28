@@ -1698,7 +1698,10 @@ finality publications, with independent pending and final responses and synced
 storage replay. Transaction reads compare the selected tip, marker, mined position,
 depth and classification with the wallet model. A two-marker transaction case
 preserves actual HTTP outcomes and writer captures across three wallet recorder
-modes. Broader concurrent schedules and unified response fields remain unchecked."""
+modes. A separate pre-finality reorganization moves the same transaction to a
+higher block on the new selected branch. A marker covering its old height must
+leave the notification pending until the current containing block is final.
+Broader concurrent schedules and unified response fields remain unchecked."""
 
 [property.rule]
 id = "S1"
@@ -1784,6 +1787,23 @@ outcomes, writer history, status observations and synced storage events with
 wallet recording enabled, disabled or unable to open. State-service transaction
 fields are replayed only from the enabled capture."""
 inspect = ["HTTP notification audit#recording_controls", "HTTP notification audit#compare_recordings"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C06"
+kind = "manual"
+claim = """
+An authenticated transaction notification spans a pre-finality selected-chain
+reorganization. The same transaction has one occurrence per branch and moves
+to a greater height. A new-branch marker covering the old height remains below
+the current containing block and leaves the request pending; a later marker
+finalizes it. Actual selected tips, containing positions, depths and statuses
+match the shared Wallet model. HTTP outcomes and durable publications are
+checked independently. This fixed schedule does not cover an unmined interval
+or arbitrary concurrent reorganizations."""
+inspect = ["HTTP notification audit#project", "HTTP notification audit#transaction_rows",
+           "HTTP notification audit#transaction_controls",
+           "Scenario#crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reorg",
+           "Wallet rules", "Wallet replay model"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
@@ -5394,8 +5414,12 @@ Its actual state-service tip, marker, mined position, depth and classification
 replay against WL1 and WL2; the final HTTP response is checked independently.
 The two-marker transaction preserves actual HTTP and writer outcomes across
 three wallet recorder modes. A deliberate RPC early-return fault is rejected
-before the target transaction becomes final. Unified coherent responses,
-arbitrary schedules and remote delivery remain open."""
+before the target transaction becomes final. A separate notification spans a
+pre-finality reorganization that moves its transaction to a higher containing
+block. A marker covering the old mined height must not complete the request;
+a later marker covering its current block does. Actual transaction fields
+replay against the shared Wallet model. Unified coherent responses, unmined
+intervals, arbitrary schedules and remote delivery remain open."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
@@ -5419,8 +5443,11 @@ status regression. A pending authenticated transaction notification now supplies
 actual state-service observations across one and two finality publications,
 including its selected tip, marker, mined position, depth and classification.
 Those observations match a single reconstructed writer view in the shared wallet
-model. Arbitrary reorganization schedules and linearizability across every field
-of a unified response remain to be verified."""
+model. A fixed pre-finality reorganization also moves the same transaction to
+a greater mined height while its HTTP notification waits. The post-reorganization
+reads must classify its current containing block under the new selected tip.
+Arbitrary reorganization schedules and linearizability across every field of a
+unified response remain to be verified."""
 
 [candidate.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

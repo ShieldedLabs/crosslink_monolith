@@ -989,6 +989,10 @@ def run_status_checks(directory, run, out, rows, tier):
         PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--transaction",
                   "--recording-controls", "--output", out / "wallet-http-transaction-modes"],
         ROOT, require="Wallet recorder modes preserve identical actual pending/final HTTP outcomes")
+    run("Medium", "Transaction notification after its mined height changes across a reorganization",
+        PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--transaction", "--reorg",
+                  "--output", out / "wallet-http-transaction-reorg"],
+        ROOT, require="Matched 6 HTTP observations")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
