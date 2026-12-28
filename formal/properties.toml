@@ -4221,6 +4221,17 @@ outcomes and exact reconstructed prefixes agree across these modes. Native
 request/reply and session-order claims use the enabled capture only."""
 inspect = ["ContinuationChecks#recording_controls", "ContinuationChecks#behavioral_outcomes"]
 
+[[property.correspondence.native.claims]]
+id = "SYNC-S001-C12"
+kind = "manual"
+claim = """
+After the third archived decision is admitted, one authenticated STP peer
+relays a scripted signed proposal and three precommits. Four receiver-side
+receipts match the fixture's frame types, lengths and digests on one session
+before the engine admits the fourth decision. Availability of these signed
+inputs and the receiver's opportunity to service them are fixture premises."""
+inspect = ["Wire handover#native_live_frames", "Wire handover#project", "Wire handover#controls"]
+
 [property.correspondence.handover_model]
 title = "Ordered application across the archive and live boundary"
 origin = "Bounded model"
@@ -4266,6 +4277,7 @@ claim = "The receiver admits heights 1 through 3 from the archive and height 4 f
 inspect = ["Handover#check_handover"]
 
 [property.artifacts]
+"Wire handover" = "formal/consensus/catchup/native_handover.py"
 "Handover" = "formal/consensus/history/handover.py"
 "Handover proof" = "formal/consensus/history/Handover.lean"
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
