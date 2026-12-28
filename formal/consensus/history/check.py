@@ -131,10 +131,25 @@ if __name__ == "__main__":
     group.add_argument("--model-only", action="store_true")
     group.add_argument("--storage-only", action="store_true")
     group.add_argument("--node-only", action="store_true")
+    group.add_argument("--native-only", action="store_true")
+    group.add_argument("--native-recording-only", action="store_true")
     options = parser.parse_args()
+    if options.native_only or options.native_recording_only:
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_composition import run, recording_controls
+        if options.native_recording_only:
+            recording_controls()
+        else:
+            run()
+        raise SystemExit(0)
     if not (options.storage_only or options.node_only):
         expect(tlc(HERE / "History.tla", HERE / "History.cfg", SPEC), "recovery", states=21)
     if not (options.model_only or options.node_only):
         storage()
     if not (options.model_only or options.storage_only):
         nodes()
+    if not (options.model_only or options.storage_only or options.node_only):
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_composition import run, recording_controls
+        run()
+        recording_controls()

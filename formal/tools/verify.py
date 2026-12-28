@@ -73,7 +73,9 @@ TENDERLINK = {
     "SYNC-S001": (
         ("fast", "Partial and complete replay with and without a B4 stop", "--model-only"),
         ("medium", "Decision repair, reuse and rejection on disk", "--storage-only"),
+        ("medium", "Native fixed-target archive transfer and receiver reconstruction", "--native-only"),
         ("extensive", "Four node restart scenarios and six faults", "--node-only"),
+        ("extensive", "Native feedback recorder on, off and open-failure", "--native-recording-only"),
     ),
     "P-072": (
         ("fast", "Slot assignments and delayed decisions", "--model-only"),
@@ -250,7 +252,7 @@ def prerequisites(tier, property_id="NET-S001"):
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
-    if property_id in ("P-066", "P-067") or (property_id == "SYNC-S001" and tier == "medium"):
+    if property_id in ("P-066", "P-067"):
         return errors
     if property_id in TENDERLINK:
         probe(["cargo", "--version"], ROOT / "tenderlink")

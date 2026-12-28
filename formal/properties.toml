@@ -4098,6 +4098,34 @@ inspect = ["Checks#storage",
            "Tests#snapshot_arrival_does_not_release_a_bad_stored_certificate",
            "Runner#feed_stored", "Runner#resume_if_reconstructed"]
 
+[property.correspondence.native]
+title = "Native archive receipt and durable receiver reconstruction"
+origin = "Node observations"
+model = "HistoryReplay.tla"
+configs = ["HistoryReplay.cfg"]
+
+[[property.correspondence.native.claims]]
+id = "SYNC-S001-C04"
+kind = "consistency"
+invariant = "ObservedRecovery"
+claim = """
+After one authenticated native transfer to a fixed target, the receiver restores
+its exact four-decision prefix, snapshots and voting rosters. Paired native
+application offers and actual receipts match independent fixture packets, and
+fetched admissions follow those receipts. Recovery replay begins after the
+received target is locally durable. Archive and snapshot availability are supplied."""
+inspect = ["NativeChecks#project", "NativeChecks#prefix_rows", "NativeChecks#replay",
+           "NativeNode#run", "NativeDriver#observe_native_repair", "NativeTransport#sync"]
+
+[[property.correspondence.native.claims]]
+id = "SYNC-S001-C05"
+kind = "manual"
+claim = """
+Identical sender and receiver fixture bytes produce the same passing harness
+outcomes and exact reconstructed prefixes with native feedback on, off, or
+unable to open. Native packet receipt claims use the on-mode capture only."""
+inspect = ["NativeChecks#recording_controls", "NativeChecks#behavioral_outcomes", "NativeNode#spawn"]
+
 [property.artifacts]
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
 "Runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
@@ -4109,6 +4137,11 @@ inspect = ["Checks#storage",
 "Checks" = "formal/consensus/history/check.py"
 "Admission" = "formal/fork_choice/traces/participation.py"
 "Roster" = "formal/consensus/s2_roster/traces/roster.py"
+
+"NativeChecks" = "formal/consensus/catchup/native_composition.py"
+"NativeNode" = "zebra-crosslink/zebrad/tests/crosslink/native_repair.rs"
+"NativeDriver" = "zebra-crosslink/zebrad/src/crosslink/test_format.rs"
+"NativeTransport" = "zebra-crosslink/zebra-state/src/new_network.rs"
 
 [[candidate]]
 id = "P-002"
@@ -4665,9 +4698,10 @@ at heights 1 through 3. A message omitting height 1 leaves the applied tip and
 engine unchanged; the complete message, replay and abort/reopen agree on the
 final tip and height-4 engine. A separate sender fixture serves the exact
 archived height-1 decision with the engine at height 4, before and after reopen.
-Both fixtures use synthetic peers at the production NewNet loop. They supply
-complete archive entries. Continuous sender ownership across retirement and
-transport delivery remain open."""
+Both fixtures use synthetic peers at the production NewNet loop and supply
+complete archive entries. A further two-node fixture reconstructs a fixed prefix
+through authenticated native STP and retains it after receiver abort/reopen.
+Continuous sender ownership across retirement and general service remain open."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
 
@@ -4769,8 +4803,13 @@ message refusal and this next-height schedule. A separate native STP sender fixt
 receives the exact signed height-1 decision on one authenticated session, again
 on that session after the engine advances to height 4, and on a fresh session
 after abort/reopen. Actual received bytes match an independently constructed
-fixture. This supplies bounded native sender evidence with valid stored decisions
-available. Continuous live-to-history ownership, other message paths, general
+fixture. A further two-node fixture starts from an archived height-3 target and
+a receiver holding only genesis, transfers the three exact decisions through
+native STP, then restores the receiver's exact prefix after abort/reopen. Paired
+packet digests, fetched admissions, snapshots and voting rosters bind the paths.
+The same fixture inputs preserve harness and durable-prefix outcomes with the
+feedback recorder on, off or unable to open. Archive and PoW snapshot availability
+are supplied. Continuous live-to-history ownership, other message paths, general
 transport correspondence, fairness under load and general recovery remain open."""
 prerequisites = ["P-088", "P-089", "P-091", "SYNC-S001"]
 review_with = ["P-067", "P-107", "FC-S011"]
@@ -4783,6 +4822,9 @@ review_with = ["P-067", "P-107", "FC-S011"]
 "Decided-chain receive fixture" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 "Decided-chain receive path" = "zebra-crosslink/zebra-state/src/new_network.rs"
 "Native archived decision audit" = "formal/consensus/catchup/native_archive.py"
+"Native fixed-target composition audit" = "formal/consensus/catchup/native_composition.py"
+"Native composition scope and commands" = "formal/consensus/catchup/NATIVE.md"
+"Two-node fixed-target fixture" = "zebra-crosslink/zebrad/tests/crosslink/native_repair.rs"
 "Networking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-networking.md"
 
 [[candidate.obligations]]

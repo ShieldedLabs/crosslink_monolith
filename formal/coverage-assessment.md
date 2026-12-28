@@ -352,8 +352,15 @@ heights and the exact applied tip across restart, and rejects changed replies
 and stale-session attribution. The first connection can wake the engine and
 retire height 1 before that request finishes. This establishes the selected
 native sender service through engine advancement and reopen. Continuous live
-to historical ownership, receiver composition, moving targets and fair service
-under load remain open. Replay or collect the evidence using `python3 -B
+to historical ownership, moving targets and fair service under load remain open.
+A separate [two-node fixed-target check](consensus/catchup/NATIVE.md) composes the
+native archive sender and historical receiver. The donor reopens its archive
+before connecting to a receiver holding only genesis. Paired packet observations
+and fetched admissions establish the transfer of heights 1 through 3. The exact
+prefix, snapshots and voting rosters survive receiver abort/reopen, followed by
+a fresh native status receipt. Recorder controls retain identical fixture inputs
+and canonical harness and prefix outcomes in three modes. PoW snapshots and a
+complete valid archive are supplied. Replay or collect the evidence using `python3 -B
 formal/consensus/catchup/native_archive.py --capture DIRECTORY` or `--output DIRECTORY`.
 
 ### Unsupported-version verdict ordering

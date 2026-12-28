@@ -530,6 +530,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::CALL_RPC as usize] = "CALL_RPC";
     strs[TFInstr::HTTP_NOTIFY as usize] = "HTTP_NOTIFY";
     strs[TFInstr::NATIVE_BFT_REQUEST as usize] = "NATIVE_BFT_REQUEST";
+    strs[TFInstr::NATIVE_REPAIR as usize] = "NATIVE_REPAIR";
     strs[TFInstr::EXPECT_STAKING_REPLAY_MATCHES as usize] = "EXPECT_STAKING_REPLAY_MATCHES";
     strs[TFInstr::BFT_RECV_PACKET as usize] = "BFT_RECV_PACKET";
     strs[TFInstr::BFT_RECV_VOTE as usize] = "BFT_RECV_VOTE";
@@ -556,7 +557,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 51);
+    const_assert!(TFInstr::COUNT == 52);
     strs
 };
 
@@ -776,7 +777,11 @@ impl TFInstr {
     /// Request one archived decision through an authenticated native STP session.
     /// val[0] is the height, and data is the complete expected reply packet.
     pub const NATIVE_BFT_REQUEST: TFInstrKind = 50;
-    pub const COUNT: TFInstrKind = 51;
+    /// Coordinate native repair: lagging readiness (0), target wait (1),
+    /// sender service barrier (2), native peer after reopen (3), or seal (4).
+    /// val[1] is the exact chain length; data is the expected TFC tip.
+    pub const NATIVE_REPAIR: TFInstrKind = 51;
+    pub const COUNT: TFInstrKind = 52;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -874,6 +879,7 @@ impl TFInstr {
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
             Some(TestInstr::HttpNotify { action, hash }) => str += &format!("{action} {hash}"),
             Some(TestInstr::NativeBftRequest { height, expected }) => str += &format!("{height} {} bytes", expected.len()),
+            Some(TestInstr::NativeRepair { action, length, tip }) => str += &format!("{action} {length} {tip}"),
             Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => match snapshot {
                 Some(StakingSnapshot::Finalized(hash)) => str += &hash.to_string(),
                 Some(StakingSnapshot::BestTip(hash)) => str += &format!("best tip {hash}"),
@@ -1954,7 +1960,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 51);
+    const_assert!(TFInstr::COUNT == 52);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2073,6 +2079,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         }
         TFInstr::NATIVE_BFT_REQUEST => Some(TestInstr::NativeBftRequest {
             height: instr.val[0], expected: instr.data_slice(bytes).to_vec(),
+        }),
+        TFInstr::NATIVE_REPAIR => Some(TestInstr::NativeRepair {
+            action: instr.val[0], length: instr.val[1],
+            tip: TFCHash(instr.data_slice(bytes).try_into().ok()?),
         }),
         TFInstr::HTTP_NOTIFY => Some(TestInstr::HttpNotify {
             action: instr.val[0], hash: ZebBlockHash(instr.data_slice(bytes).try_into().ok()?),
@@ -2274,6 +2284,7 @@ pub(crate) enum TestInstr {
     CallRpc { method: String, params: String },
     HttpNotify { action: u64, hash: ZebBlockHash },
     NativeBftRequest { height: u64, expected: Vec<u8> },
+    NativeRepair { action: u64, length: u64, tip: TFCHash },
     ExpectStakingReplayMatches(Option<StakingSnapshot>),
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
@@ -2464,6 +2475,12 @@ pub(crate) async fn handle_instr(
             }
         }
 
+        TestInstr::NativeRepair { action, length, tip } => {
+            match observe_native_repair(action, length, tip).await {
+                Ok(message) => test_check(flags, true, &message),
+                Err(message) => test_check(flags, false, &message),
+            }
+        }
         TestInstr::HttpNotify { action, hash } => {
             let result = observe_http_notification(action, hash).await;
             match result {
@@ -3497,6 +3514,71 @@ async fn native_bft_request(
         "NATIVE_BFT_REQUEST height {height}, session {}, reply {received}",
         hex::encode(session)
     ))
+}
+
+/// Outer coordinator directory for the two-node native repair fixture.
+pub const NATIVE_REPAIR_DIR_ENV: &str = "CROSSLINK_NATIVE_REPAIR_DIR";
+pub const NATIVE_REPAIR_ROLE_ENV: &str = "CROSSLINK_NATIVE_REPAIR_ROLE";
+
+async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result<String, String> {
+    let directory = std::env::var_os(NATIVE_REPAIR_DIR_ENV).map(PathBuf::from)
+        .ok_or("native repair coordinator directory is unset")?;
+    let role = std::env::var(NATIVE_REPAIR_ROLE_ENV).map_err(|e| e.to_string())?;
+    if action > 4 || !matches!(role.as_str(), "sender" | "receiver") {
+        return Err("invalid native repair role or action".into());
+    }
+    let expected_peer = if action == 3 {
+        let config: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.join("nodes.json")).map_err(|e| e.to_string())?
+        ).map_err(|e| e.to_string())?;
+        Some(config["sender_port"].as_u64().ok_or("missing sender port")?)
+    } else { None };
+    let deadline = std::time::Instant::now() + Duration::from_secs(if action == 2 { 120 } else { 30 });
+    loop {
+        let actual = {
+            let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
+            (u64::try_from(chain.blocks.len()).expect("the chain fits in u64"),
+             chain.tip.as_ref().map(|tip| tip.block_hash))
+        };
+        let exact = actual == (length, Some(tip));
+        if actual.0 > length || (actual.0 == length && !exact) {
+            return Err(format!("NATIVE_REPAIR wrong target: expected {length} {tip}, actual {actual:?}"));
+        }
+        if action == 4 {
+            if !exact { return Err("NATIVE_REPAIR seal differs from target".into()); }
+            zebra_state::new_network::finish_test_trace(true).await;
+            break;
+        }
+        if action == 0 {
+            if !exact { return Err("NATIVE_REPAIR readiness was not at the lagging tip".into()); }
+            std::fs::write(directory.join("receiver.ready"), tip.to_string()).map_err(|e| e.to_string())?;
+            break;
+        }
+        if action == 2 {
+            if !exact { return Err("NATIVE_REPAIR sender archive differs".into()); }
+            if !directory.join("sender.ready").exists() {
+                std::fs::write(directory.join("sender.ready"), tip.to_string()).map_err(|e| e.to_string())?;
+            }
+            if directory.join("release").exists() { break; }
+        } else if action == 1 && exact {
+            break;
+        } else if action == 3 && exact && zebra_state::new_network::POW_PEERS.borrow().iter()
+            .any(|peer| peer.ip().is_loopback() && Some(u64::from(peer.port())) == expected_peer)
+        {
+            // The ordinary status heartbeat is four seconds on the supplied clock.
+            zebra_debug_time::advance_instant(Duration::from_secs(5));
+            sync_settle().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("NATIVE_REPAIR action {action} timed out at {actual:?}"));
+        }
+        // Both nodes need ordinary heartbeat and retry time while this fixture waits.
+        zebra_debug_time::advance_instant(Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(format!("NATIVE_REPAIR {}", serde_json::json!({"action":action,"role":role,"length":length,"tfc":tip.to_string()})))
 }
 
 /// Loopback endpoint and cookie directory supplied by the HTTP fixture before boot.

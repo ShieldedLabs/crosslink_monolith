@@ -102,6 +102,55 @@ const PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES:   u8 = 0x4E;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
 const_assert!(PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
+/// Process-local identities for observed native history sessions. Raw transport
+/// identities and packet bodies remain private, and disconnected entries are dropped.
+#[derive(Default)]
+struct NativeHistoryObservations {
+    sessions: HashMap<ConnectionKey, ([u8; 64], u64)>,
+    next: u64,
+}
+
+impl NativeHistoryObservations {
+    fn record<'a>(
+        &mut self,
+        event: &'static str,
+        connections: &[(STPAddress, [u8; 64])],
+        packets: impl IntoIterator<Item = &'a (ConnectionKey, Vec<u8>)>,
+    ) {
+        use sha2::{Digest, Sha256};
+
+        if !network_trace::finality::feedback_enabled() {
+            return;
+        }
+        self.sessions.retain(|key, (epoch, _)| connections.iter().any(|(address, current)| {
+            address.connection_key() == *key && *current == *epoch
+        }));
+        for (key, packet) in packets {
+            let Some(&kind) = packet.first() else { continue };
+            if !matches!(kind, PACKET_TYPE_BFT_STATUS | PACKET_TYPE_BFT_REQ | PACKET_TYPE_BFT_DECISIONS) {
+                continue;
+            }
+            let Some((_, epoch)) = connections.iter().find(|(address, _)| address.connection_key() == *key) else {
+                continue;
+            };
+            let session = match self.sessions.get(key) {
+                Some((_, ordinal)) => *ordinal,
+                None => {
+                    let Some(next) = self.next.checked_add(1) else { return };
+                    self.next = next;
+                    self.sessions.insert(*key, (*epoch, next));
+                    next
+                }
+            };
+            // All JSON fields are numbers or a fixed-size hexadecimal digest.
+            network_trace::finality::feedback(|| format!(
+                "{event} {{\"session\":{session},\"type\":{kind},\"bytes\":{},\"digest\":\"{}\"}}",
+                packet.len(), hex::encode(Sha256::digest(packet)),
+            ));
+        }
+    }
+}
+
 // Indexed by the whole type byte, so every byte has an entry.
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
 const PACKET_TYPE_NAMES: [&str; 256] = {
@@ -2521,6 +2570,7 @@ pub fn sync(
     tracing::info!(name: "network.listening", address = ?local_address);
 
     let mut current_connections = Vec::<(STPAddress, [u8; 64])>::new();
+    let mut native_history_observations = NativeHistoryObservations::default();
     let mut initiate_connections = Vec::<STPAddress>::new();
     let mut packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
     // Whole-block responses travel on the transport's bulk channel, so this node's status and
@@ -3794,6 +3844,12 @@ pub fn sync(
             });
         }
 
+        // Offers identify application submission to service, not transport acceptance
+        // or wire delivery. Synthetic packets have already left both queues above.
+        native_history_observations.record(
+            "NativeOffer", &current_connections,
+            packets_to_send.iter().chain(bulk_packets_to_send.iter()),
+        );
         let mut previous_sessions = None;
         let mut packets_received = match service_connections(&mut network_thread_handle, NetworkThreadPush {
             initiate_connections,
@@ -3803,6 +3859,12 @@ pub fn sync(
             ..Default::default()
         }) {
             Some(resp) => {
+                // Bind only actual service output to the returned current epochs,
+                // before any synthetic session or packet is restored below.
+                native_history_observations.record(
+                    "NativeReceive", &resp.current_connections,
+                    resp.received_unreliable_messages.iter(),
+                );
                 previous_sessions = Some(std::mem::replace(&mut current_connections, resp.current_connections));
                 resp.received_unreliable_messages
             }

@@ -8431,6 +8431,7 @@ dependencies = [
  "serde",
  "serde-big-array",
  "serde_with",
+ "sha2 0.10.9",
  "spandoc",
  "static_assertions",
  "tempfile",

@@ -2,6 +2,9 @@
 
 #![cfg(test)]
 
+#[path = "crosslink/native_repair.rs"]
+mod native_repair;
+
 use chrono::{DateTime, Utc};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -147,7 +150,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             let secret = zebrad::crosslink::test_finalizer_secret(if observer {
                 observer_seed.as_bytes()
             } else {
-                zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes()
+                native_repair::observer_seed().unwrap_or(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes())
             });
             if !seed_file.exists() {
                 std::fs::create_dir_all(seed_file.parent().unwrap()).unwrap();
@@ -180,6 +183,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
                 base.state.network_bind_ip = Some(std::net::Ipv6Addr::LOCALHOST.into());
                 base.state.network_identity_seed_string = Some(TEST_NATIVE_STP_SEED.to_string());
             }
+            native_repair::configure(&mut base);
             // getblocktemplate refuses to build a coinbase without one (LOAD_POW from the template). The
             // test miner's key, so scenarios can spend what the node's templates pay out.
             base.mining.miner_address = Some(
@@ -7089,6 +7093,12 @@ fn crosslink_live_precommit_is_completed_by_historical_peer_decisions() {
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_expect_node_alive(0);
     test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_native_archive_repairs_a_lagging_node() {
+    set_test_name(function_name!());
+    native_repair::run();
 }
 
 /// One native peer obtains the same archived decision as the engine advances.
