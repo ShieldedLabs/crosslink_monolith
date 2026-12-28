@@ -1692,7 +1692,10 @@ writer's marker ancestry. The harness independently checks when each marker adva
 limitation = """
 One serial scene preserves all responses after recorder open or write failure.
 A separate loopback RPC fixture overlaps a selected-chain switch while fin is unset.
-Concurrent advances of fin remain unchecked."""
+A separate state-read fixture spans a same-chain finality advance. An authenticated
+HTTP notification is checked across one real finality publication, with independent
+pending and final status observations and synced storage replay. Broader concurrent
+schedules remain unchecked."""
 
 [property.rule]
 id = "S1"
@@ -5299,13 +5302,18 @@ Standalone capture replay needs the paired harness log and timings for this comp
 A separate loopback test matches ordinary authenticated HTTP replies to state reads at genesis.
 The block notification method has a bounded test for subscribing before the first status query,
 waiting on the watch while the block remains unfinalized and querying again after each update.
-Status responses are supplied by the fixture. HTTP notification during real FIN publication
-remains open."""
+Status responses in that method test are supplied by the fixture. A separate node
+fixture sends an authenticated loopback HTTP notification, keeps it pending across
+a TFC decision, and checks the exact final response after a citing PoW block
+publishes FIN. Independent status reads replay against S1, and the actual synced
+write, cache and watch sequence replay against L2. This selected path does not
+establish a unified coherent response, arbitrary schedules or remote delivery."""
 
 [candidate.artifacts]
 "Wallet probe audit" = "formal/consensus/wallet/check.py"
 "Wallet loopback audit" = "formal/consensus/wallet/loopback.py"
 "Wallet notification test" = "zebra-crosslink/zebra-rpc/src/methods/tests/raw_rpc.rs"
+"HTTP notification audit" = "formal/consensus/wallet/notification.py"
 
 [[candidate]]
 id = "P-118"

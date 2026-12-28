@@ -320,3 +320,17 @@ of the same valid TFC hash when the signatures are supplied. The harness accepts
 the existing canonical digest representation through an explicit CHECK_POS input
 mode. Full proof of work, other validity rules and network certificate delivery
 remain outside this check.
+
+### HTTP notification across finality publication
+
+The selected WL1/FC-S018 fixture keeps a cookie-authenticated HTTP request
+pending across a TFC decision and completes it after a citing PoW block
+publishes the requested finality marker. An unauthenticated control receives
+HTTP 401. Paired harness outcomes and writer, wallet, status and storage
+observations check the same identity and publication boundary. S1 checks the
+three status reads and L2 checks the synced write, cache and watch sequence.
+The fixture uses loopback HTTP, a fixed linear history and supplied valid
+consensus evidence. Remote delivery, arbitrary schedules and a coherent response
+containing all wallet fields remain open. Run `python3 -B
+formal/consensus/wallet/notification.py --output DIRECTORY`, or use FC-S018's
+medium tier. A preserved capture can be checked with `--capture DIRECTORY`.

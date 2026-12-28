@@ -528,6 +528,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::CHECK_POS as usize] = "CHECK_POS";
     strs[TFInstr::SET_TIME as usize] = "SET_TIME";
     strs[TFInstr::CALL_RPC as usize] = "CALL_RPC";
+    strs[TFInstr::HTTP_NOTIFY as usize] = "HTTP_NOTIFY";
     strs[TFInstr::EXPECT_STAKING_REPLAY_MATCHES as usize] = "EXPECT_STAKING_REPLAY_MATCHES";
     strs[TFInstr::BFT_RECV_PACKET as usize] = "BFT_RECV_PACKET";
     strs[TFInstr::BFT_RECV_VOTE as usize] = "BFT_RECV_VOTE";
@@ -554,7 +555,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 49);
+    const_assert!(TFInstr::COUNT == 50);
     strs
 };
 
@@ -768,7 +769,10 @@ impl TFInstr {
     /// Observe immediately after RECV_STP_PACKET, which clears earlier output and
     /// settles the receive loop. This does not observe STP authentication or sockets.
     pub const EXPECT_STP_PACKET: TFInstrKind = 48;
-    pub const COUNT: TFInstrKind = 49;
+    /// Start an authenticated HTTP notification (0), require it to remain pending (1),
+    /// or require its exact final response (2). Data is the requested block hash.
+    pub const HTTP_NOTIFY: TFInstrKind = 49;
+    pub const COUNT: TFInstrKind = 50;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -864,6 +868,7 @@ impl TFInstr {
             Some(TestInstr::CheckPoS(block)) => str += &block.blake3_hash().to_string(),
             Some(TestInstr::SetTime(unix_time)) => str += &unix_time.to_string(),
             Some(TestInstr::CallRpc { method, params }) => str += &format!("{method} {params}"),
+            Some(TestInstr::HttpNotify { action, hash }) => str += &format!("{action} {hash}"),
             Some(TestInstr::ExpectStakingReplayMatches(snapshot)) => match snapshot {
                 Some(StakingSnapshot::Finalized(hash)) => str += &hash.to_string(),
                 Some(StakingSnapshot::BestTip(hash)) => str += &format!("best tip {hash}"),
@@ -1944,7 +1949,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 49);
+    const_assert!(TFInstr::COUNT == 50);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2061,6 +2066,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             };
             Some(TestInstr::CheckPoS(block))
         }
+        TFInstr::HTTP_NOTIFY => Some(TestInstr::HttpNotify {
+            action: instr.val[0], hash: ZebBlockHash(instr.data_slice(bytes).try_into().ok()?),
+        }),
         TFInstr::SET_TIME => Some(TestInstr::SetTime(instr.val[0])),
         TFInstr::CALL_RPC => {
             let text = std::str::from_utf8(instr.data_slice(bytes)).ok()?;
@@ -2256,6 +2264,7 @@ pub(crate) enum TestInstr {
     CheckPoS(TFC),
     SetTime(u64),
     CallRpc { method: String, params: String },
+    HttpNotify { action: u64, hash: ZebBlockHash },
     ExpectStakingReplayMatches(Option<StakingSnapshot>),
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
@@ -2436,6 +2445,14 @@ pub(crate) async fn handle_instr(
                 }
                 Ok(Err(msg)) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict: {msg}")),
                 Err(_) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict within {NODE_ANSWER_WAIT:?}")),
+            }
+        }
+
+        TestInstr::HttpNotify { action, hash } => {
+            let result = observe_http_notification(action, hash).await;
+            match result {
+                Ok(message) => test_check(flags, true, &message),
+                Err(message) => test_check(flags, false, &message),
             }
         }
 
@@ -3327,6 +3344,81 @@ const NOT_FETCHED_PASSES: u64 = 10;
 /// so there is no verdict to wait for, only a kill to rule out; a STATUS naming a new tip brings
 /// the download pass forward to within DL_INIT_WOKEN_MIN_MS, so a request would come well within.
 const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
+
+/// Loopback endpoint and cookie directory supplied by the HTTP fixture before boot.
+pub static TEST_HTTP_RPC_CONFIG: Mutex<Option<(std::net::SocketAddr, PathBuf)>> = Mutex::new(None);
+struct PendingHttpNotification {
+    hash: ZebBlockHash,
+    task: tokio::task::JoinHandle<Result<String, String>>,
+}
+static TEST_HTTP_NOTIFICATION: Mutex<Option<PendingHttpNotification>> = Mutex::new(None);
+
+async fn observe_http_notification(action: u64, hash: ZebBlockHash) -> Result<String, String> {
+    if action == 0 {
+        let (address, directory) = TEST_HTTP_RPC_CONFIG.lock().unwrap().clone()
+            .ok_or("HTTP notification endpoint is unset")?;
+        if TEST_HTTP_NOTIFICATION.lock().unwrap().is_some() {
+            return Err("HTTP notification already pending".into());
+        }
+        let cookie = std::fs::read_to_string(directory.join(".cookie"))
+            .map_err(|_| "HTTP notification cookie is unavailable")?;
+        let (user, password) = cookie.trim().split_once(':').ok_or("invalid test cookie")?;
+        let client = reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())?;
+        let unauthenticated = tokio::time::timeout(NODE_ANSWER_WAIT,
+            client.post(format!("http://{address}/"))
+                .header("Content-Type", "application/json")
+                .body(r#"{"jsonrpc":"2.0","id":0,"method":"getbestblockhash","params":[]}"#)
+                .send()).await.map_err(|_| "HTTP authentication check timed out")?
+                .map_err(|e| e.to_string())?;
+        if unauthenticated.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Err("HTTP endpoint accepted an unauthenticated request".into());
+        }
+        let request = client.post(format!("http://{address}/"))
+            .basic_auth(user, Some(password))
+            .header("Content-Type", "application/json")
+            .body(serde_json::json!({"jsonrpc":"2.0", "id":1,
+                "method":"notify_tfl_block_becomes_final_by_hash", "params":[hash.to_string()]}).to_string());
+        let task = tokio::spawn(async move {
+            let response = request.send().await.map_err(|e| e.to_string())?;
+            if response.status() != reqwest::StatusCode::OK {
+                return Err(format!("HTTP notification status {}", response.status()));
+            }
+            response.text().await.map_err(|e| e.to_string())
+        });
+        *TEST_HTTP_NOTIFICATION.lock().unwrap() = Some(PendingHttpNotification { hash, task });
+        return Ok(format!("HTTP_NOTIFY started {hash}"));
+    }
+    let mut pending = TEST_HTTP_NOTIFICATION.lock().unwrap().take()
+        .ok_or("HTTP notification was not started")?;
+    if pending.hash != hash {
+        pending.task.abort();
+        return Err("HTTP notification identity changed".into());
+    }
+    if action == 1 {
+        let completed = tokio::time::timeout(Duration::from_millis(100), &mut pending.task).await.is_ok();
+        if completed {
+            return Err("HTTP notification completed before finality publication".into());
+        }
+        *TEST_HTTP_NOTIFICATION.lock().unwrap() = Some(pending);
+        return Ok(format!("HTTP_NOTIFY pending {hash}"));
+    }
+    if action != 2 {
+        pending.task.abort();
+        return Err("unknown HTTP notification action".into());
+    }
+    let response = match tokio::time::timeout(NODE_ANSWER_WAIT, &mut pending.task).await {
+        Ok(result) => result.map_err(|e| e.to_string())??,
+        Err(_) => {
+            pending.task.abort();
+            return Err("HTTP notification did not complete after publication".into());
+        }
+    };
+    let json: serde_json::Value = serde_json::from_str(&response).map_err(|e| e.to_string())?;
+    if json != serde_json::json!({"jsonrpc":"2.0", "id":1, "result":"Finalized"}) {
+        return Err(format!("HTTP notification returned an unexpected response: {json}"));
+    }
+    Ok(format!("HTTP_NOTIFY finalized {hash} {json}"))
+}
 
 type FinMarker = Option<(zebra_chain::block::Height, ZebBlockHash)>;
 static TEST_FIN_WATCH: Mutex<Option<tokio::sync::watch::Receiver<FinMarker>>> = Mutex::new(None);

@@ -972,6 +972,9 @@ def run_status_checks(directory, run, out, rows, tier):
     run("Medium", "Block status while the finality marker advances",
         cargo("test", "-p", "zebra-state", "--lib", overlap, "--", "--exact", "--show-output"),
         require=lambda log: rust_tests_passed(log, {overlap}, allow_selection=True))
+    run("Medium", "Authenticated HTTP notification across durable finality publication",
+        PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--output", out / "wallet-http"],
+        ROOT, require="Matched 4 HTTP observations")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
