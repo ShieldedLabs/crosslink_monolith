@@ -3062,6 +3062,99 @@ impl PoWCache {
 // #############-------------------
 //              ###################
 
+/// The block's hash, or None (with a warning) if it is not 32 bytes: the server may be somebody else's.
+fn block_hash(block: &CompactBlock) -> Option<[u8;32]> {
+    let hash = <[u8;32]>::try_from(&block.hash[..]).ok();
+    if hash.is_none() {
+        tracing::warn!(name: "wallet.invalid_block_hash", height = block.height, length = block.hash.len());
+    }
+    hash
+}
+
+/// Reads the blocks of the range asked for, both ends included, and no more, however many the
+/// server sends. A stream that fails part way still gives the blocks before the failure.
+async fn read_block_range(stream: &mut tonic::Streaming<CompactBlock>, (first_h, last_h): (u64, u64)) -> Vec<CompactBlock> {
+    let mut blocks = Vec::new();
+    while (blocks.len() as u64) < last_h + 1 - first_h {
+        match next_stream_message(stream).await { // TODO: bulk await these?
+            Ok(Some(block)) if block.height <= last_h => blocks.push(block),
+            Ok(_) => break,
+            Err(err) => {
+                if err.code() != tonic::Code::OutOfRange {
+                    tracing::warn!(name: "wallet.block_fetch_failed", error = %err);
+                }
+                break; // we can still update with the blocks we got, we don't need to fully reset
+            }
+        }
+    }
+    blocks
+}
+
+/// Where to look next for the block a reorg left from, after a range from `req_start_h` did not
+/// join the cached chain. None once the search has been to the start of the chain.
+fn rewound_start_h(req_start_h: u64, distance: u64) -> Option<u64> {
+    (req_start_h > 0).then(|| req_start_h.saturating_sub(distance))
+}
+
+/// Adds a downloaded range to the cache, up to the first block that is malformed or does not follow
+/// the one before it. That block and the rest are dropped from the range; the next pass asks for
+/// them again. The blocks left have 32-byte block hashes and txids, and heights that fit 32 bits.
+fn cache_valid_blocks(pow_cache: &mut PoWCache, new_blocks: &mut Vec<CompactBlock>) {
+    for block_i in 0..new_blocks.len() {
+        // TODO: more data validation?
+        let block = &new_blocks[block_i];
+        let new_tip_h = block.height;
+        let hash = block_hash(block);
+        let prev_hash = <[u8;32]>::try_from(&block.prev_hash[..]);
+        let mut data_is_invalid = false;
+        if prev_hash.is_err() {
+            tracing::warn!(name: "wallet.invalid_parent_hash", height = new_tip_h, length = block.prev_hash.len());
+            data_is_invalid = true;
+        }
+        if <u32>::try_from(new_tip_h).is_err() {
+            tracing::warn!(name: "wallet.invalid_height", "block height cannot be stored in 32 bits: {}", new_tip_h);
+            data_is_invalid = true;
+        }
+        // The first block may replace cached ones, after a reorg.
+        let lowest_h = if block_i == 0 { 1 } else { pow_cache.next_tip_h };
+        if new_tip_h < lowest_h || new_tip_h > pow_cache.next_tip_h {
+            tracing::warn!(name: "wallet.invalid_height", "block height {} is not the next one, {}", new_tip_h, pow_cache.next_tip_h);
+            data_is_invalid = true;
+        }
+        // TODO: are TxIds LE or BE?
+        if let Some(tx) = block.vtx.iter().find(|tx| tx.txid.len() != 32) {
+            tracing::warn!(name: "wallet.invalid_transaction_hash", height = new_tip_h, length = tx.txid.len());
+            data_is_invalid = true;
+        }
+
+        let (Some(hash), Ok(prev_hash), false) = (hash, prev_hash, data_is_invalid) else {
+            new_blocks.truncate(block_i);
+            return;
+        };
+        if pow_cache.hash_at_h(new_tip_h - 1) != Some(prev_hash) {
+            // NOTE: there appears to be no guarantee of atomicity within range, e.g.:
+            // request       v--------v
+            // original #######################
+            // reorg    ###--------------------------
+            // switch at       |
+            // invalid res   ##--------
+            // valid 1       ##########
+            // valid 2       ----------
+            tracing::debug!(name: "wallet.reorg_detected", "reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration");
+            new_blocks.truncate(block_i);
+            return;
+        }
+        pow_cache.push_new_tip(new_tip_h, hash);
+    }
+}
+
+/// The height from which a transparent scan that failed part way has to be read again: the one
+/// after the last transaction it delivered. A height outside the range asked for, such as a side
+/// chain transaction's u64::MAX, says nothing about how far the scan got.
+fn failed_scan_h(delivered: &[RawTransaction], last_h: u64) -> u64 {
+    delivered.iter().rev().find(|tx| tx.height <= last_h).map_or(0, |tx| tx.height + 1)
+}
+
 /// PUSH NOTE/TXS IN HEIGHT ORDER
 // ALT: dump non mempool
 // ALT: linear search backwards
@@ -4591,7 +4684,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
     let genesis_hash = loop {
         match lightwallet_rpc(client.get_block(BlockId { height: 0, hash: Vec::new() })).await {
-            Ok(block) => { break <[u8;32]>::try_from(&block.into_inner().hash[..]).unwrap() },
+            Ok(block) => if let Some(hash) = block_hash(&block.into_inner()) { break hash },
             Err(err) => { tracing::warn!(name: "wallet.genesis_fetch_failed", error = %err) },
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
@@ -4901,25 +4994,8 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
 
             // COMPACT BLOCKS - DOWNLOAD
-            let mut new_blocks: Vec<CompactBlock> = Vec::new();
-            match block_range_res {
-                Ok(blocks) => {
-                    let mut block_stream = blocks.into_inner();
-                    loop {
-                        match next_stream_message(&mut block_stream).await { // TODO: bulk await these?
-                            Ok(Some(block)) => {
-                                new_blocks.push(block)
-                            }
-                            Ok(None) => break,
-                            Err(err) => {
-                                if err.code() != tonic::Code::OutOfRange {
-                                    tracing::warn!(name: "wallet.block_fetch_failed", error = %err);
-                                }
-                                break; // we can still update with the blocks we got, we don't need to fully reset
-                            }
-                        }
-                    }
-                }
+            let mut new_blocks: Vec<CompactBlock> = match block_range_res {
+                Ok(blocks) => read_block_range(&mut blocks.into_inner(), req_rng).await,
                 Err(err) => {
                     tracing::warn!(name: "wallet.block_range_failed", error = %err);
                     continue 'outer_sync;
@@ -4927,10 +5003,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             };
 
             // COMPACT BLOCKS - VALIDATE & CACHE
+            let nothing_to_sync = (Vec::new(), Vec::new(), None, req_rng, ChainState::empty(LRZBlockHeight::from_u32(0), zcash_primitives::block::BlockHash([0; 32])));
             let mut sync_from_i = None;
             if new_blocks.len() > 0 {
                 // TODO: max of this & finalised height
-                let mut first_new_block_i = 0;
                 {
                     let i = 0;
                     // NOTE: here we always truncate back to the first block in a range that overlaps ours
@@ -4944,7 +5020,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         continue 'outer_sync;
                     };
 
-                    let expected_prev_hash = pow_cache.hash_at_h(new_blocks[i].height-1);
+                    let expected_prev_hash = new_blocks[i].height.checked_sub(1).and_then(|h| pow_cache.hash_at_h(h));
                     if i == 0 {
                         let mut needs_resync = false;
                         if prev_hash != prev_tip_chain_state.block_hash().0 {
@@ -4957,7 +5033,11 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         }
                         if needs_resync {
                             tracing::debug!(name: "wallet.reorg_detected", "Restarting scan after a chain discontinuity");
-                            req_start_h = req_start_h.saturating_sub(REWIND_DISTANCE);
+                            let Some(lower_start_h) = rewound_start_h(req_start_h, REWIND_DISTANCE) else {
+                                tracing::warn!(name: "wallet.no_common_block", "The server's blocks do not join the wallet's chain at any height");
+                                break 'sync_find_continuation_point nothing_to_sync;
+                            };
+                            req_start_h = lower_start_h;
                             continue 'sync_find_continuation_point;
                         }
                     }
@@ -4971,61 +5051,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 }
 
 
-                for block_i in first_new_block_i..new_blocks.len() {
-                    // TODO: more data validation?
-                    let mut data_is_invalid = false;
-                    let hash = if let Ok(hash) = <[u8;32]>::try_from(&new_blocks[block_i].hash[..]) {
-                        hash
-                    } else {
-                        tracing::warn!(name: "wallet.invalid_block_hash", height = new_blocks[block_i].height, length = new_blocks[block_i].hash.len());
-                        data_is_invalid = true;
-                        [0;32]
-                    };
-                    if <u32>::try_from(new_blocks[block_i].height).is_err() {
-                        tracing::warn!(name: "wallet.invalid_height", "block height cannot be stored in 32 bits: {}", new_blocks[block_i].height);
-                        data_is_invalid = true;
-                    }
-                    for tx in &new_blocks[block_i].vtx {
-                        if <[u8;32]>::try_from(&new_blocks[block_i].hash[..]).is_err() {
-                            // TODO: are TxIds LE or BE?
-                            tracing::warn!(name: "wallet.invalid_transaction_hash", height = new_blocks[block_i].height, length = tx.txid.len());
-                            data_is_invalid = true;
-                            break;
-                        }
-                    }
-                    let new_tip_h = new_blocks[block_i].height;
-                    let cached_prev_hash = pow_cache.hash_at_h(new_tip_h-1);
-                    let pre_new_tip_hash = <[u8;32]>::try_from(&new_blocks[block_i].prev_hash[..]).unwrap();
-                    // println!("pushing {} at {new_tip_h}, prev hash {pre_new_tip_hash:?} vs cached prev {cached_prev_hash:?}", zcash_primitives::block::BlockHash(hash));
-                    if let Some(cached_prev_hash) = cached_prev_hash {
-                        if (cached_prev_hash != pre_new_tip_hash) {
-                            // NOTE: there appears to be no guarantee of atomicity within range, e.g.:
-                            // request       v--------v
-                            // original #######################
-                            // reorg    ###--------------------------
-                            // switch at       |
-                            // invalid res   ##--------
-                            // valid 1       ##########
-                            // valid 2       ----------
-                            tracing::debug!(name: "wallet.reorg_detected", "reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration");
-                            data_is_invalid = true;
-                        }
-                    }
-
-                    if data_is_invalid {
-                        new_blocks.truncate(block_i);
-                        break;
-                    }
-
-                    pow_cache.push_new_tip(new_tip_h, hash);
-                    // TODO: if this changes we need to skip to the equivalent on the transparent txs
-                    sync_from_i = Some(first_new_block_i);
-                }
+                cache_valid_blocks(&mut pow_cache, &mut new_blocks);
+                // TODO: if this changes we need to skip to the equivalent on the transparent txs
+                sync_from_i = (!new_blocks.is_empty()).then_some(0);
             }
 
             if sync_from_i.is_none() {
                 // println!("nothing to sync");
-                break (Vec::new(), Vec::new(), None, req_rng, ChainState::empty(LRZBlockHeight::from_u32(0), zcash_primitives::block::BlockHash([0; 32])));
+                break nothing_to_sync;
             }
             tracing::debug!(name: "wallet.blocks_downloaded", from_height = new_blocks.first().unwrap().height, to_height = new_blocks.last().unwrap().height);
 
@@ -5074,7 +5107,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                         if err.code() != tonic::Code::OutOfRange {
                                             tracing::warn!(name: "wallet.transaction_fetch_failed", error = %err);
                                             // NOTE: this is overly conservative
-                                            t_failed_at_h = Some(new_raw_t_txs.last().map_or(0, |tx| tx.height+1));
+                                            t_failed_at_h = Some(failed_scan_h(&new_raw_t_txs, t_req_rng.1));
                                         }
                                         break; // we can still update with the txs we got, we don't need to fully reset
                                     }
@@ -7585,4 +7618,137 @@ mod tests {
         assert_eq!(t_addr.encode(&TEST_NETWORK), "tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts");
     }
 
+    /// A cache holding blocks 0 to 2, and the four blocks after them, one transaction in each.
+    fn downloaded_range() -> (PoWCache, Vec<CompactBlock>) {
+        let hash = |h: u64| [h as u8 + 1; 32];
+        let mut cache = PoWCache::new(0, hash(0));
+        for h in 1..=2 {
+            cache.push_new_tip(h, hash(h));
+        }
+        let blocks = (3..=6).map(|height| CompactBlock {
+            height,
+            hash: hash(height).to_vec(),
+            prev_hash: hash(height - 1).to_vec(),
+            vtx: vec![CompactTx { txid: vec![height as u8; 32], ..CompactTx::default() }],
+            ..CompactBlock::default()
+        }).collect();
+        (cache, blocks)
+    }
+
+    /// A light-client server is somebody else's: a block with malformed fields, or one that does not
+    /// follow the block before it, ends the range there and never panics.
+    #[test]
+    fn a_malformed_compact_block_ends_the_range_before_it() {
+        let faults: [(&str, fn(&mut CompactBlock)); 9] = [
+            ("short block hash", |b| b.hash.truncate(31)),
+            ("no parent hash", |b| b.prev_hash.clear()),
+            ("long parent hash", |b| b.prev_hash.push(0)),
+            ("short txid", |b| b.vtx[0].txid.truncate(31)),
+            ("no txid", |b| b.vtx[0].txid.clear()),
+            ("height skips one", |b| b.height += 1),
+            ("height past 32 bits", |b| b.height = u64::MAX),
+            ("height repeats", |b| { b.height -= 1; b.prev_hash = vec![b.height as u8; 32]; }),
+            ("height zero", |b| b.height = 0),
+        ];
+        for (fault, apply) in faults {
+            for at in 0..4 {
+                if at == 0 && fault == "height repeats" { continue; } // the first block may replace one
+                let (mut cache, mut blocks) = downloaded_range();
+                apply(&mut blocks[at]);
+                let kept = blocks[..at].to_vec();
+                cache_valid_blocks(&mut cache, &mut blocks);
+                assert_eq!(blocks, kept, "{fault} at {at}");
+                assert_eq!(cache.next_tip_h, 3 + at as u64, "{fault} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_compact_block_ends_the_range_before_it_control() {
+        let (mut cache, mut blocks) = downloaded_range();
+        let all = blocks.clone();
+        cache_valid_blocks(&mut cache, &mut blocks);
+        assert_eq!(blocks, all);
+        assert_eq!((cache.next_tip_h, cache.tip_hash()), (7, [7; 32]));
+
+        // A range that starts below the tip replaces what it overlaps.
+        let mut other = all[1..3].to_vec();
+        other[0].hash = vec![0x44; 32];
+        other[1].prev_hash = vec![0x44; 32];
+        let kept = other.clone();
+        cache_valid_blocks(&mut cache, &mut other);
+        assert_eq!(other, kept);
+        assert_eq!((cache.next_tip_h, cache.hash_at_h(4)), (6, Some([0x44; 32])));
+
+        // A reorg between two of its blocks ends it there.
+        let (mut cache, mut blocks) = downloaded_range();
+        blocks[2].prev_hash = vec![0x55; 32];
+        cache_valid_blocks(&mut cache, &mut blocks);
+        assert_eq!(blocks, all[..2]);
+    }
+
+    /// Gives a block at each of these heights in turn, one for every message.
+    struct HeightDecoder(std::vec::IntoIter<u64>);
+
+    impl tonic::codec::Decoder for HeightDecoder {
+        type Item = CompactBlock;
+        type Error = tonic::Status;
+
+        fn decode(&mut self, _: &mut tonic::codec::DecodeBuf<'_>) -> Result<Option<CompactBlock>, tonic::Status> {
+            Ok(self.0.next().map(|height| CompactBlock { height, ..CompactBlock::default() }))
+        }
+    }
+
+    /// The heights the wallet keeps of a stream of blocks at `heights`, when it asked for `req_rng`.
+    async fn heights_read(heights: Vec<u64>, req_rng: (u64, u64)) -> Vec<u64> {
+        let empty_messages = tonic::codegen::Bytes::from(vec![0; 5 * heights.len()]); // five bytes of framing each
+        let mut stream = tonic::Streaming::new_response(HeightDecoder(heights.into_iter()),
+            http_body_util::Full::new(empty_messages), tonic::codegen::http::StatusCode::OK, None, None);
+        read_block_range(&mut stream, req_rng).await.iter().map(|block| block.height).collect()
+    }
+
+    /// A light-client server decides what it sends: a genesis hash of another length is asked for
+    /// again, no more blocks are read than were asked for, and a chain that joins the wallet's at no
+    /// height ends the search for where it left.
+    #[tokio::test]
+    async fn an_answer_past_the_question_is_not_followed() {
+        for length in [0, 31, 33] {
+            assert_eq!(block_hash(&CompactBlock { hash: vec![7; length], ..CompactBlock::default() }), None);
+        }
+        assert_eq!(heights_read((11..5000).collect(), (11, 20)).await, Vec::from_iter(11..=20));
+        assert_eq!(heights_read(vec![12; 5000], (11, 20)).await, [12; 10]);
+        assert_eq!(heights_read(vec![11, 12, u64::MAX, 13], (11, 20)).await, [11, 12]);
+        assert_eq!(rewound_start_h(0, 100), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_the_question_is_not_followed_control() {
+        assert_eq!(block_hash(&CompactBlock { hash: vec![7; 32], ..CompactBlock::default() }), Some([7; 32]));
+        assert_eq!(heights_read((11..=20).collect(), (11, 20)).await, Vec::from_iter(11..=20));
+        assert_eq!(heights_read(vec![11, 12, 13], (11, 20)).await, [11, 12, 13]);
+        assert!(heights_read(vec![], (11, 20)).await.is_empty());
+        // A reorg is looked for further and further back, down to genesis.
+        assert_eq!([250, 100, 40].map(|h| rewound_start_h(h, 100)), [Some(150), Some(0), Some(0)]);
+    }
+
+    fn delivered_at(heights: &[u64]) -> Vec<RawTransaction> {
+        heights.iter().map(|&height| RawTransaction { data: Vec::new(), height }).collect()
+    }
+
+    /// A transparent scan that fails after a transaction with a height no chain has, or with the side
+    /// chain marker, goes on from the last transaction in the range.
+    #[test]
+    fn a_failed_scan_ignores_heights_outside_the_range() {
+        for outside in [101, u64::from(u32::MAX), u64::from(u32::MAX) + 2, u64::MAX - 1, u64::MAX] {
+            assert_eq!(failed_scan_h(&delivered_at(&[40, 50, outside]), 100), 51);
+            assert_eq!(failed_scan_h(&delivered_at(&[outside]), 100), 0);
+        }
+    }
+
+    #[test]
+    fn a_failed_scan_ignores_heights_outside_the_range_control() {
+        assert_eq!(failed_scan_h(&[], 100), 0);
+        assert_eq!(failed_scan_h(&delivered_at(&[40, 50]), 100), 51);
+        assert_eq!(failed_scan_h(&delivered_at(&[100]), 100), 101);
+    }
 }
