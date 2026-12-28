@@ -1,4 +1,4 @@
-//! Two real nodes share a fixed historical target through ordinary native STP.
+//! Two real nodes transfer fixed historical targets through ordinary native STP.
 
 use super::*;
 use sha2::{Digest, Sha256};
@@ -10,12 +10,14 @@ use std::{
 use zcash_primitives::bft::TFCHash;
 
 const CASE: &str = "crosslink_native_archive_repairs_a_lagging_node";
+const CONTINUATION_CASE: &str = "crosslink_native_archive_continues_after_receiver_restart";
 const SENDER_SEED: &str = "crosslink native repair sender";
 const RECEIVER_SEED: &str = "crosslink native repair receiver";
 const OBSERVER_SEED: &[u8] = b"native repair non-voting donor";
 
 fn role() -> Option<String> {
-    if *zebrad::crosslink::TEST_NAME.lock().unwrap() != CASE {
+    let name = *zebrad::crosslink::TEST_NAME.lock().unwrap();
+    if name != CASE && name != CONTINUATION_CASE {
         return None;
     }
     std::env::var(NATIVE_REPAIR_ROLE_ENV).ok()
@@ -86,13 +88,13 @@ impl Life {
     }
 }
 
-fn spawn(root: &std::path::Path, role: &str, life: u32) -> Life {
+fn spawn(root: &std::path::Path, role: &str, life: u32, case: &str) -> Life {
     let output = root.join(format!("{role}{life}"));
     fs::create_dir_all(&output).unwrap();
     let log = fs::File::create(output.join("log.txt")).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([CASE, "--exact", "--nocapture", "--test-threads=1"])
+        .args([case, "--exact", "--nocapture", "--test-threads=1"])
         .env(NATIVE_REPAIR_DIR_ENV, root)
         .env(NATIVE_REPAIR_ROLE_ENV, role)
         .env(TEST_LIFE_DIR_ENV, root.join(format!("{role}-state")))
@@ -154,6 +156,19 @@ fn observe(tf: &mut TF, action: u64, length: u64, tip: TFCHash) {
 }
 
 pub(super) fn run() {
+    run_case(false);
+}
+
+pub(super) fn run_continuation() {
+    run_case(true);
+}
+
+fn run_case(continuation: bool) {
+    let case = if continuation {
+        CONTINUATION_CASE
+    } else {
+        CASE
+    };
     if let Some(role) = role() {
         assert!(matches!(role.as_str(), "sender" | "receiver"));
         let root = PathBuf::from(std::env::var_os(NATIVE_REPAIR_DIR_ENV).unwrap());
@@ -197,31 +212,49 @@ pub(super) fn run() {
         "the serving donor has no authority on the fixture roster"
     );
     let genesis = scene.genesis();
-    let decisions = bft_rounds_decisions(&scene, 20, 3);
+    let decisions = bft_rounds_decisions(&scene, 20, if continuation { 4 } else { 3 });
+    let first_tip = decisions[2].1.blake3_hash();
     let tip = decisions.last().unwrap().1.blake3_hash();
+    let target_length: usize = if continuation { 5 } else { 4 };
+    let target_length_u64 = u64::try_from(target_length).expect("fixture length fits in u64");
     let mut sender = TF::read_from_bytes(&receiver.write_to_bytes()).unwrap();
     sender.push_instr_expect_pos_chain_tip(1, genesis.blake3_hash(), 0);
-    for decision in &decisions {
+    for decision in decisions.iter().take(3) {
         push_scene_decision(&mut sender, decision, 0);
     }
-    sender.push_instr_expect_pos_chain_tip(4, tip, 0);
-    observe(&mut sender, 4, 4, tip);
+    sender.push_instr_expect_pos_chain_tip(4, first_tip, 0);
+    observe(&mut sender, 4, 4, first_tip);
     sender.push_instr_restart(false);
-    sender.push_instr_expect_pos_chain_tip(4, tip, 0);
-    observe(&mut sender, 2, 4, tip);
-    sender.push_instr_expect_pos_chain_tip(4, tip, 0);
+    sender.push_instr_expect_pos_chain_tip(4, first_tip, 0);
+    if continuation {
+        observe(&mut sender, 5, 4, first_tip);
+        push_scene_decision(&mut sender, &decisions[3], 0);
+        sender.push_instr_expect_pos_chain_tip(target_length, tip, 0);
+    }
+    observe(&mut sender, 2, target_length_u64, tip);
+    sender.push_instr_expect_pos_chain_tip(target_length, tip, 0);
     sender.push_instr_expect_node_alive(0);
     receiver.push_instr_expect_pos_chain_tip(1, genesis.blake3_hash(), 0);
     observe(&mut receiver, 0, 1, genesis.blake3_hash());
-    observe(&mut receiver, 1, 4, tip);
-    receiver.push_instr_expect_pos_chain_tip(4, tip, 0);
+    observe(&mut receiver, 1, 4, first_tip);
+    receiver.push_instr_expect_pos_chain_tip(4, first_tip, 0);
     receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     receiver.push_instr_expect_bft_step(4, 0, None, 0);
-    observe(&mut receiver, 4, 4, tip);
+    observe(&mut receiver, 4, 4, first_tip);
     receiver.push_instr_restart(true);
-    receiver.push_instr_expect_pos_chain_tip(4, tip, 0);
-    observe(&mut receiver, 3, 4, tip);
-    receiver.push_instr_expect_pos_chain_tip(4, tip, 0);
+    receiver.push_instr_expect_pos_chain_tip(4, first_tip, 0);
+    if continuation {
+        observe(&mut receiver, 6, 4, first_tip);
+        observe(&mut receiver, 1, target_length_u64, tip);
+        receiver.push_instr_expect_pos_chain_tip(target_length, tip, 0);
+        receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        receiver.push_instr_expect_bft_step(target_length_u64, 0, None, 0);
+        observe(&mut receiver, 4, target_length_u64, tip);
+        receiver.push_instr_restart(true);
+        receiver.push_instr_expect_pos_chain_tip(target_length, tip, 0);
+    }
+    observe(&mut receiver, 3, target_length_u64, tip);
+    receiver.push_instr_expect_pos_chain_tip(target_length, tip, 0);
     receiver.push_instr_expect_node_alive(0);
     let mut expected = vec![
         serde_json::json!({"height":0,"tfc":genesis.blake3_hash().to_string(),"snapshot":genesis.snapshot_block_hash().to_string()}),
@@ -238,7 +271,11 @@ pub(super) fn run() {
             packets.push(serde_json::json!({"type":0x42,"bytes":packet.len(),"digest":format!("{:x}", Sha256::digest(&packet)),"hex":hex::encode(packet)}));
         }
     }
-    let manifest = serde_json::json!({"digest_algorithm":"sha256","decisions":expected,"target":{"length":4,"tfc":tip.to_string()},"initial":{"length":1,"tfc":genesis.blake3_hash().to_string()},"packets":packets,"roles":{"sender0":CASE,"sender1":CASE,"receiver0":CASE,"receiver1":CASE}});
+    let mut manifest = serde_json::json!({"digest_algorithm":"sha256","decisions":expected,"target":{"length":target_length,"tfc":tip.to_string()},"initial":{"length":1,"tfc":genesis.blake3_hash().to_string()},"packets":packets,"roles":{"sender0":case,"sender1":case,"receiver0":case,"receiver1":case}});
+    if continuation {
+        manifest["phase_target"] = serde_json::json!({"length":4,"tfc":first_tip.to_string()});
+        manifest["roles"]["receiver2"] = serde_json::json!(case);
+    }
     fs::write(
         root.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -251,7 +288,7 @@ pub(super) fn run() {
         fs::create_dir_all(&state).unwrap();
         fs::write(state.join(TEST_LIFE_INPUT_FILE), bytes).unwrap();
     }
-    let mut prepare = spawn(&root, "sender", 0);
+    let mut prepare = spawn(&root, "sender", 0, case);
     let prepared = prepare.wait();
     assert_eq!(
         read_life_carry(&root.join("sender-state")).restarts,
@@ -259,10 +296,18 @@ pub(super) fn run() {
         "sender did not prepare the archive: {prepared:?}; evidence {}",
         root.display()
     );
-    let mut receiver0 = spawn(&root, "receiver", 0);
+    let mut receiver0 = spawn(&root, "receiver", 0, case);
     ready(&root, "receiver.ready", &mut receiver0);
-    let mut sender1 = spawn(&root, "sender", 1);
-    ready(&root, "sender.ready", &mut sender1);
+    let mut sender1 = spawn(&root, "sender", 1, case);
+    ready(
+        &root,
+        if continuation {
+            "sender.phase1.ready"
+        } else {
+            "sender.ready"
+        },
+        &mut sender1,
+    );
     let received = receiver0.wait();
     assert_eq!(
         read_life_carry(&root.join("receiver-state")).restarts,
@@ -270,12 +315,31 @@ pub(super) fn run() {
         "receiver did not persist target: {received:?}; evidence {}",
         root.display()
     );
-    let mut receiver1 = spawn(&root, "receiver", 1);
-    assert!(
-        receiver1.wait().success(),
-        "receiver reopen failed; evidence {}",
-        root.display()
-    );
+    let mut receiver1 = spawn(&root, "receiver", 1, case);
+    if continuation {
+        ready(&root, "receiver.phase2.ready", &mut receiver1);
+        fs::write(root.join("append.go"), b"append decision 4").unwrap();
+        ready(&root, "sender.ready", &mut sender1);
+        let received = receiver1.wait();
+        assert_eq!(
+            read_life_carry(&root.join("receiver-state")).restarts,
+            2,
+            "receiver did not persist continuation: {received:?}; evidence {}",
+            root.display()
+        );
+        let mut receiver2 = spawn(&root, "receiver", 2, case);
+        assert!(
+            receiver2.wait().success(),
+            "receiver continuation reopen failed; evidence {}",
+            root.display()
+        );
+    } else {
+        assert!(
+            receiver1.wait().success(),
+            "receiver reopen failed; evidence {}",
+            root.display()
+        );
+    }
     fs::write(root.join("release"), b"done").unwrap();
     assert!(
         sender1.wait().success(),

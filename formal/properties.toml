@@ -4097,6 +4097,8 @@ eligibility, inject damaged public records and check replacement from peers."""
 limitation = """
 The checks assume reliable synced writes and exclude total rollback, loss of signing
 state and changes of network configuration. P-090 separately covers eventual catch-up.
+Native fixtures cover a fixed archived prefix and one scheduled continuation after
+receiver restart. Moving targets and fair service under sustained load remain open.
 The test fixtures set no production memory or startup budget."""
 
 [property.human_review]
@@ -4178,6 +4180,32 @@ outcomes and exact reconstructed prefixes with native feedback on, off, or
 unable to open. Native packet receipt claims use the on-mode capture only."""
 inspect = ["NativeChecks#recording_controls", "NativeChecks#behavioral_outcomes", "NativeNode#spawn"]
 
+[[property.correspondence.native.claims]]
+id = "SYNC-S001-C06"
+kind = "manual"
+claim = """
+After native repair through height 3 and receiver abort/reopen, receiver status
+reaches the donor on a replacement authenticated session before its append of
+height 4. A donor status offered before the append reaches the receiver before
+its archive request. Match that request, donor receipt, exact reply,
+receiver receipt and fetched admission on that replacement session. The exact
+expanded prefix, snapshots and rosters survive a second receiver abort/reopen.
+This is one scheduled extension with supplied connectivity and clocks; it does
+not establish unrestricted moving-target progress or service fairness."""
+inspect = ["ContinuationChecks#project", "ContinuationChecks#durable_projection",
+           "ContinuationChecks#decision_admissions", "ContinuationChecks#replay",
+           "NativeNode#run_continuation", "NativeDriver#observe_native_repair"]
+
+[[property.correspondence.native.claims]]
+id = "SYNC-S001-C07"
+kind = "manual"
+claim = """
+The continuation uses the same fixture bytes and independent coordinator gate
+policy with native feedback enabled, disabled or unable to open. Passing harness
+outcomes and exact reconstructed prefixes agree across these modes. Native
+request/reply and session-order claims use the enabled capture only."""
+inspect = ["ContinuationChecks#recording_controls", "ContinuationChecks#behavioral_outcomes"]
+
 [property.artifacts]
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
 "Runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
@@ -4194,6 +4222,7 @@ inspect = ["NativeChecks#recording_controls", "NativeChecks#behavioral_outcomes"
 "NativeNode" = "zebra-crosslink/zebrad/tests/crosslink/native_repair.rs"
 "NativeDriver" = "zebra-crosslink/zebrad/src/crosslink/test_format.rs"
 "NativeTransport" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"ContinuationChecks" = "formal/consensus/catchup/native_continuation.py"
 
 [[candidate]]
 id = "P-002"

@@ -7239,6 +7239,14 @@ fn crosslink_native_archive_repairs_a_lagging_node() {
     native_repair::run();
 }
 
+/// Continue ordinary native archive fetching on the replacement session after
+/// restoring the first fixed prefix, then restore the extended prefix once more.
+#[test]
+fn crosslink_native_archive_continues_after_receiver_restart() {
+    set_test_name(function_name!());
+    native_repair::run_continuation();
+}
+
 /// One native peer obtains the same archived decision as the engine advances.
 /// Reopening the node requires a fresh authenticated session with the same identities.
 #[test]

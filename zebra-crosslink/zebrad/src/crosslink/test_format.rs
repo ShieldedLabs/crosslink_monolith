@@ -779,7 +779,8 @@ impl TFInstr {
     /// val[0] is the height, and data is the complete expected reply packet.
     pub const NATIVE_BFT_REQUEST: TFInstrKind = 50;
     /// Coordinate native repair: lagging readiness (0), target wait (1),
-    /// sender service barrier (2), native peer after reopen (3), or seal (4).
+    /// sender service barrier (2), native peer after reopen (3), seal (4),
+    /// sender hold before append (5), or receiver continuation readiness (6).
     /// val[1] is the exact chain length; data is the expected TFC tip.
     pub const NATIVE_REPAIR: TFInstrKind = 51;
     pub const COUNT: TFInstrKind = 52;
@@ -3574,16 +3575,16 @@ async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result
     let directory = std::env::var_os(NATIVE_REPAIR_DIR_ENV).map(PathBuf::from)
         .ok_or("native repair coordinator directory is unset")?;
     let role = std::env::var(NATIVE_REPAIR_ROLE_ENV).map_err(|e| e.to_string())?;
-    if action > 4 || !matches!(role.as_str(), "sender" | "receiver") {
+    if action > 6 || !matches!(role.as_str(), "sender" | "receiver") {
         return Err("invalid native repair role or action".into());
     }
-    let expected_peer = if action == 3 {
+    let expected_peer = if matches!(action, 3 | 6) {
         let config: serde_json::Value = serde_json::from_slice(
             &std::fs::read(directory.join("nodes.json")).map_err(|e| e.to_string())?
         ).map_err(|e| e.to_string())?;
         Some(config["sender_port"].as_u64().ok_or("missing sender port")?)
     } else { None };
-    let deadline = std::time::Instant::now() + Duration::from_secs(if action == 2 { 120 } else { 30 });
+    let deadline = std::time::Instant::now() + Duration::from_secs(if matches!(action, 2 | 5) { 120 } else { 30 });
     loop {
         let actual = {
             let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
@@ -3604,21 +3605,48 @@ async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result
             std::fs::write(directory.join("receiver.ready"), tip.to_string()).map_err(|e| e.to_string())?;
             break;
         }
-        if action == 2 {
+        if matches!(action, 2 | 5) {
             if !exact { return Err("NATIVE_REPAIR sender archive differs".into()); }
-            if !directory.join("sender.ready").exists() {
-                std::fs::write(directory.join("sender.ready"), tip.to_string()).map_err(|e| e.to_string())?;
+            let (ready, release) = if action == 5 {
+                ("sender.phase1.ready", "append.go")
+            } else {
+                ("sender.ready", "release")
+            };
+            if !directory.join(ready).exists() {
+                std::fs::write(directory.join(ready), tip.to_string()).map_err(|e| e.to_string())?;
             }
-            if directory.join("release").exists() { break; }
+            if directory.join(release).exists() { break; }
         } else if action == 1 && exact {
             break;
-        } else if action == 3 && exact && zebra_state::new_network::POW_PEERS.borrow().iter()
+        } else if matches!(action, 3 | 6) && exact && zebra_state::new_network::POW_PEERS.borrow().iter()
             .any(|peer| peer.ip().is_loopback() && Some(u64::from(peer.port())) == expected_peer)
         {
-            // The ordinary status heartbeat is four seconds on the supplied clock.
-            zebra_debug_time::advance_instant(Duration::from_secs(5));
-            sync_settle().await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if action == 6 {
+                // Let capability setup and ordinary status heartbeats progress
+                // together: a single clock jump can precede that setup.
+                for _ in 0..100 {
+                    zebra_debug_time::advance_instant(Duration::from_millis(100));
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                sync_settle().await;
+                let current = {
+                    let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
+                    (u64::try_from(chain.blocks.len()).expect("the chain fits in u64"),
+                     chain.tip.as_ref().map(|tip| tip.block_hash))
+                };
+                if current != (length, Some(tip)) {
+                    return Err(format!("NATIVE_REPAIR continuation readiness changed target: {current:?}"));
+                }
+                // Independent of recorder state. The companion audit must prove
+                // the actual fresh-session status receipt preceded donor append.
+                std::fs::write(directory.join("receiver.phase2.ready"), tip.to_string())
+                    .map_err(|e| e.to_string())?;
+            } else {
+                // Preserve the fixed-target fixture's existing reopen schedule.
+                zebra_debug_time::advance_instant(Duration::from_secs(5));
+                sync_settle().await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             break;
         }
         if std::time::Instant::now() >= deadline {

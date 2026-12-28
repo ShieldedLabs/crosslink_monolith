@@ -77,6 +77,7 @@ TENDERLINK = {
         ("medium", "Native fixed-target archive transfer and receiver reconstruction", "--native-only"),
         ("extensive", "Four node restart scenarios and six faults", "--node-only"),
         ("extensive", "Native feedback recorder on, off and open-failure", "--native-recording-only"),
+        ("extensive", "Native continuation after receiver reopen and archive append", "--native-continuation-only"),
     ),
     "P-072": (
         ("fast", "Slot assignments and delayed decisions", "--model-only"),
@@ -749,6 +750,16 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                         audit = ["--audit"] if property_id == "FC-S021" or scene == CITATION_SCENES[0] else []
                         run(level.capitalize(), label_prefix + scene,
                             PYTHON + [script, flag, "--scene", scene, *audit])
+                elif property_id == "SYNC-S001" and flag in (
+                        "--native-only", "--native-recording-only", "--native-continuation-only"):
+                    completion = {
+                        "--native-only": "Matched",
+                        "--native-recording-only": "Native recorder controls:",
+                        "--native-continuation-only": "Native continuation recorder controls:",
+                    }[flag]
+                    destination = out / flag.removeprefix("--").removesuffix("-only")
+                    run(level.capitalize(), label,
+                        PYTHON + [script, flag, "--output", destination], require=completion)
                 else:
                     run(level.capitalize(), label, PYTHON + [script, *select, flag])
     elif property_id in FORK_RULES:

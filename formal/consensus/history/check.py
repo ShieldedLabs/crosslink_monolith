@@ -133,14 +133,21 @@ if __name__ == "__main__":
     group.add_argument("--node-only", action="store_true")
     group.add_argument("--native-only", action="store_true")
     group.add_argument("--native-recording-only", action="store_true")
+    group.add_argument("--native-continuation-only", action="store_true")
+    parser.add_argument("--output", type=Path)
     options = parser.parse_args()
+    if options.native_continuation_only:
+        sys.path.insert(0, str(HERE.parent / "catchup"))
+        from native_continuation import recording_controls
+        recording_controls(options.output)
+        raise SystemExit(0)
     if options.native_only or options.native_recording_only:
         sys.path.insert(0, str(HERE.parent / "catchup"))
         from native_composition import run, recording_controls
         if options.native_recording_only:
-            recording_controls()
+            recording_controls(options.output)
         else:
-            run()
+            run(options.output)
         raise SystemExit(0)
     if not (options.storage_only or options.node_only):
         expect(tlc(HERE / "History.tla", HERE / "History.cfg", SPEC), "recovery", states=21)
@@ -153,3 +160,5 @@ if __name__ == "__main__":
         from native_composition import run, recording_controls
         run()
         recording_controls()
+        from native_continuation import recording_controls as continuation_recordings
+        continuation_recordings(options.output)

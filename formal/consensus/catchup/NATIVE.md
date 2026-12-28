@@ -58,3 +58,42 @@ PoW snapshots are available, local synced writes work, and the receiver retains
 its private signing records. The trace records one finite execution. Moving
 targets, fair service under sustained load, continuous live-to-history ownership,
 remote availability and recovery of lost private signing state remain open.
+
+## One append after receiver recovery
+
+`native_continuation.py` checks a separate five-lifetime fixture. The receiver
+fetches decisions 1–3, aborts and restores that prefix. After a fresh connection,
+the same donor process imports decision 4; the receiver requests and fetches it,
+then aborts and restores the extended prefix. The original fixed-target fixture
+and checker retain their existing scope.
+
+The enabled capture must show the receiver's length-4 status actually received
+on the new donor-local session before the donor's append. It also pairs a donor
+status offered before the append with the receiver's receipt before its request;
+that receipt is not ordered against the append across processes. A matching
+height-4 request, donor receipt, independent SHA256 reply bytes, receiver receipt
+and `Fetched` admission establish the second transfer. A third donor-local
+session supplies length-5 status after the final receiver restart. No comparison
+equates session numbers or ordinals from different processes. Peer and clock
+barriers orchestrate the fixture independently of recording; they do not prove
+packet delivery.
+
+Every applied/restored snapshot identity is checked against the independent
+five-decision manifest. Corresponding roster contexts are compared across nodes
+and restarts, and the existing roster model replays their observed inputs.
+The history model checks the two completed restorations and stops treating
+the first restored prefix as fixed once decision 4 arrives. Reader controls
+include late fresh status, premature requests/admissions, stale sessions,
+incorrect bytes, substituted imports and wrong restored prefixes. Semantic
+controls reject a changed restored identity or voting while suspended.
+
+```sh
+python -B formal/consensus/catchup/native_continuation.py --output /fresh/capture
+python -B formal/consensus/catchup/native_continuation.py /existing/capture
+python -B formal/consensus/catchup/native_continuation.py --recording-controls --output /fresh/modes
+```
+
+Recorder modes compare identical supplied fixture bytes, passing harness
+outcomes and exact durable contexts. Only the enabled mode supplies native
+receipt evidence. This finite one-append schedule does not establish general
+moving-target catch-up, service fairness or continuous ownership handover.

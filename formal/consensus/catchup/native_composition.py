@@ -363,11 +363,11 @@ def controls(manifest, captures):
     reject("incomplete receiver capture", manifest, changed)
 
 
-def load(root, *, feedback_required=True):
+def load(root, *, feedback_required=True, roles=ROLES):
     manifest = json.loads((root / "manifest.json").read_text())
     captures = {role: {key: (root / role / (key + ".txt")).read_text() for key in
                       ("log", "timing", *(channel for channel in CHANNELS
-                           if feedback_required or channel != "BFT_FEEDBACK_TRACE"))} for role in ROLES}
+                           if feedback_required or channel != "BFT_FEEDBACK_TRACE"))} for role in roles}
     return manifest, captures
 
 
@@ -382,7 +382,7 @@ def check(root, *, no_tlc=False):
     return result
 
 
-def collect(output, *, recording="on"):
+def collect(output, *, recording="on", test=TEST):
     """Run the isolated two-node coordinator and preserve its complete output."""
     require(recording in ("on", "off", "open-failure"), "unknown recording mode")
     root = Path(output).resolve()
@@ -397,7 +397,7 @@ def collect(output, *, recording="on"):
     log = root / "coordinator.log"
     with log.open("w", encoding="utf-8") as stream:
         result = subprocess.run(
-            cargo("test", "-p", "zebrad", "--test", "crosslink", TEST,
+            cargo("test", "-p", "zebrad", "--test", "crosslink", test,
                   "--", "--exact", "--nocapture"),
             cwd=ROOT / "zebra-crosslink", env=env, text=True, stdout=stream,
             stderr=subprocess.STDOUT, timeout=1800,

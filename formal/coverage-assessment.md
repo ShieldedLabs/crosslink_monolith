@@ -402,6 +402,20 @@ and canonical harness and prefix outcomes in three modes. PoW snapshots and a
 complete valid archive are supplied. Replay or collect the evidence using `python3 -B
 formal/consensus/catchup/native_archive.py --capture DIRECTORY` or `--output DIRECTORY`.
 
+A separate native continuation keeps the first transfer, restores the receiver
+through height 3, and appends height 4 at the donor only after fresh receiver
+status reaches it. The donor's pre-append status reaches the receiver before
+its next archive request. Matched requests, receipts, exact replies and fetched
+admissions connect the next transfer to the replacement session. The expanded
+prefix survives another abort/reopen. TFC and snapshot identities come from the
+fixture; voting rosters are compared across nodes and restarts and replayed
+against the shared model. Independent clock/peer gates are the same with feedback
+on, off and unable to open; transport evidence comes from the enabled capture.
+This is one scheduled continuation, with snapshot availability and connectivity
+supplied. General moving-target progress, continuous handover and load fairness
+remain open. The existing SYNC-S001 runner selects it with
+`--native-continuation-only` and retains captures under `--output DIRECTORY`.
+
 ### Unsupported-version verdict ordering
 
 The parent-context refinement exposed an unsupported TFC version receiving
