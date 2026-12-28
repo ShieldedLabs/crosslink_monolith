@@ -1765,7 +1765,7 @@ pub struct TFLRecencyStatus {
     pub finalizer_statuses: Vec<(PubKeyID, FinalizerRecencyStatus)>,
     /// A decided BFT height this node holds back, and BFT with it, until the PoW block its next
     /// roster comes from is back: that block was dropped from the non-finalized state after this
-    /// node validated the proposal.
+    /// node validated the proposal. Or one its database would not take, until it does.
     #[serde(default)]
     pub parked_decision_height: Option<BftHeight64>,
     /// How many times this node has run its restore of the decided BFT chain since it started:

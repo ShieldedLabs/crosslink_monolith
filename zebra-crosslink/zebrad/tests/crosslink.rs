@@ -8510,6 +8510,49 @@ fn crosslink_bft_decision_whose_row_fails_to_write_is_not_applied_control() {
     decision_row_write_failure_scene(function_name!(), false);
 }
 
+/// This node's tenderlink decides height 1, and no peer has it. With `failures`, its row cannot be
+/// written that many times. The engine hands a decision over once, so the node must try again by
+/// itself, once a second, until the row is written; then the decision is applied, BFT goes on to
+/// height 2, and a restart restores it from disk.
+fn own_decision_row_write_failure_scene(test_name: &'static str, failures: u64) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let decided = bft_rounds_decisions(&scene, 20, 1);
+    let (_, block, fat_ptr) = &decided[0];
+    let decision = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block: block.clone(), fat_ptr: fat_ptr.clone() });
+
+    tf.push_instr_bft_fail_decision_writes(failures, 0);
+    tf.push_instr_bft_push_candidate(&decision, 0);
+    for _ in 0..failures {
+        // However many ticks have passed, the clock has not moved. It moves while the decision is
+        // still parked, so ADVANCE_TIME finds the engine waiting on the node.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+        tf.push_instr_advance_time(1000, SHOULD_FAIL);
+    }
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(2, 0, None, 0);
+
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_own_decision_whose_row_fails_to_write_is_tried_again() {
+    own_decision_row_write_failure_scene(function_name!(), 2);
+}
+
+#[test]
+fn crosslink_bft_own_decision_whose_row_fails_to_write_is_tried_again_control() {
+    own_decision_row_write_failure_scene(function_name!(), 0);
+}
+
 /// A decision this node's tenderlink hands over that this node's block rules refuse is not stored,
 /// and the node keeps running: tenderlink waits at that height until it is decided from peers.
 /// (Before step 3 of the decided-tip plan the node panicked here.) The candidate's previous-block

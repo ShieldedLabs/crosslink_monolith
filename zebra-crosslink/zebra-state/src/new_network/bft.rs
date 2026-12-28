@@ -1722,7 +1722,7 @@ const CHECK_NAMES_BLOCK: Admission = 1 << 0;
 /// At a height already decided: the same block is decided already; another is checked as a
 /// conflicting quorum (`check_decided_height`).
 const CHECK_DECIDED_HEIGHT: Admission = 1 << 1;
-/// A decision waiting for its snapshot (parked) holds the next height.
+/// A parked decision, one waiting for its snapshot or its row, holds the next height.
 const CHECK_PARKED: Admission = 1 << 2;
 /// Genesis is derived from the chain, never fetched, unless BFT is supplied.
 const CHECK_GENESIS_NOT_FETCHED: Admission = 1 << 3;
@@ -1845,8 +1845,11 @@ pub(super) struct BftRunner {
     /// A decision whose re-validation failed for a missing block (a reason that may pass later): its snapshot was here when
     /// tenderlink validated the proposal and has been dropped from the non-finalized state since.
     /// The decision is final either way, so it is retried at the start of every tick until the
-    /// snapshot is back, and answered only then.
+    /// snapshot is back, and answered only then. Also one of tenderlink's whose row could not be
+    /// written, retried at `row_retry_at`.
     pub(super) parked_decision: Option<ParkedDecision>,
+    /// When to try again to write the parked decision's row; `None` unless that is what failed last.
+    row_retry_at: Option<std::time::Instant>,
     /// Set while `tick` retries the parked decision, so only the first park is a warning.
     next_diagnostic: std::time::Instant,
     /// Set by the sync loop while peers hold many more decided heights than this node. It fetches
@@ -2415,6 +2418,11 @@ const ASSUME_TIP_PUBLISHED_AFTER_ROW: () = ();
 /// `BFT_STATUS`) is missing from disk.
 const ASSUME_ROW_BEFORE_APPLY: () = ();
 
+/// How long a decision whose row could not be written waits before `tick` tries again. A try checks
+/// every signature and makes a synced write on the sync thread, whose ticks can be milliseconds
+/// apart.
+const ROW_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Decision row writes still to fail, for the test format's `BFT_FAIL_DECISION_WRITES`.
 static FAILING_DECISION_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2917,6 +2925,7 @@ impl BftRunner {
             launch,
             pending_bootstrap: None,
             parked_decision: None,
+            row_retry_at: None,
             next_diagnostic: std::time::Instant::now(),
             catching_up: false,
             spawn_deferred: false,
@@ -3161,7 +3170,7 @@ impl BftRunner {
             }
         }
 
-        if self.stored_from.is_none() {
+        if self.stored_from.is_none() && self.row_retry_at.is_none_or(|at| super::clock() >= at) {
             if let Some(ParkedDecision { source, block, fat_pointer, reply }) = self.parked_decision.take() {
                 // With BFT dropped, the refusal answers the reply as it would have been answered.
                 let result = self.store_decision(source, &block, &fat_pointer, reply, read_state, block_writer);
@@ -3169,6 +3178,9 @@ impl BftRunner {
                 // During recovery no signer is running to offer it again.
                 if matches!(result, Err(Refusal { kind: RefusalKind::NotYet, .. })) && !bft_is_dropped() {
                     self.parked_decision = Some(ParkedDecision { source, block, fat_pointer, reply: None });
+                }
+                if self.parked_decision.is_none() {
+                    self.row_retry_at = None;
                 }
                 publish_parked_decision_height(self.parked_decision.as_ref().map(|parked| BftHeight64::from(parked.block.height)));
             }
@@ -3429,6 +3441,7 @@ impl BftRunner {
         }
         publish_parked_decision_height(Some(height));
         self.parked_decision = Some(decision);
+        self.row_retry_at = None;
         Stored::Parked
     }
 
@@ -3437,7 +3450,8 @@ impl BftRunner {
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
     /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
     /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
-    /// written refuses the decision with nothing applied; it is taken when it comes again.
+    /// written applies nothing: tenderlink's decision is parked and tried again every
+    /// `ROW_RETRY_INTERVAL`, any other is refused and taken when it comes again.
     /// A decision can advance the BFT-final snapshot (Rule B1 of the Trailing Finality ZIP).
     /// Local finality advances through the best chain under Rule L1.
     /// Only an import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
@@ -3578,10 +3592,10 @@ impl BftRunner {
                     }
                 }
             }
-            // A decision at the next height is final already and waits only for its snapshot;
+            // A parked decision at the next height is final already and waits only to be stored;
             // storing another one there would fork the chain under it.
             if does(CHECK_PARKED) && source != Source::Stored && self.parked_decision.is_some() {
-                break 'admit Err(Refusal::not_yet("a decided TFC is waiting for its snapshot".to_string()));
+                break 'admit Err(Refusal::not_yet("a decided TFC is waiting to be stored".to_string()));
             }
             // Judged by our bootstrap config, so not the sender's fault.
             if does(CHECK_GENESIS_NOT_FETCHED) && height == BftHeight64(0) && !self.rules.fetches_genesis() {
@@ -3789,6 +3803,8 @@ impl BftRunner {
             }
         };
 
+        let height = BftHeight64::from(block.height);
+
         // The row first, outside the chain lock, so readers never wait on a disk write. A stored
         // row is the one it was read from. A crash after the row lands, while the snapshot is still
         // only in the non-finalized state, leaves a row whose snapshot the next run may not hold;
@@ -3806,9 +3822,23 @@ impl BftRunner {
             };
             if let Err(err) = written {
                 metrics::counter!("state.crosslink.bft_decision_writes_failed").increment(1);
+                // The engine hands each decision over once, so its own is kept for `tick` to try
+                // again. Genesis is not the engine's: `bootstrap` derives it again. Kept in memory
+                // only: the disk that refused the row would refuse a pending one, and a node that
+                // stops before the row is written takes the height from peers.
+                if source == Source::Tenderlink && height > BftHeight64(0) {
+                    if self.row_retry_at.is_none() {
+                        tracing::error!("could not store BFT decision at height {height}: {err}; it is not applied, and is tried again every {ROW_RETRY_INTERVAL:?}");
+                    }
+                    self.row_retry_at = Some(super::clock() + ROW_RETRY_INTERVAL);
+                    publish_parked_decision_height(Some(height));
+                    self.parked_decision = Some(ParkedDecision {
+                        source, block: block.clone(), fat_pointer: fat_pointer.clone(), reply,
+                    });
+                    return Ok(Stored::Parked);
+                }
                 tracing::error!(
-                    "could not store BFT decision at height {}: {err}; it is not applied, and is taken when it comes again",
-                    block.height,
+                    "could not store BFT decision at height {height}: {err}; it is not applied, and is taken when it comes again",
                 );
                 let refusal = Refusal::not_yet(format!("BFT height {} could not be stored: {err}", block.height));
                 if let Some(reply) = reply {
@@ -5513,6 +5543,61 @@ mod tests {
             fixture.runner.tick(&fixture.read, &mut fixture.writer);
             assert_eq!(keys.hot_keys.newest(), 2, "a higher version published");
         });
+    }
+
+    /// Counts the errors logged on this thread.
+    struct ErrorCount(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for ErrorCount {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool { *metadata.level() == tracing::Level::ERROR }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) { self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A decision parked for its snapshot, whose row then fails to write `failures` times: the first
+    /// failure is logged, and the ticks try again once a second.
+    fn row_failure_after_a_snapshot_park(failures: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut fixture = HostFixture::new(1);
+        fixture.genesis();
+        let decision = fixture.decision(1, 1);
+        fixture.aggregate(1, None);
+        assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Parked)));
+        fixture.aggregate(1, Some(host_stakes(23)));
+
+        zebra_debug_time::advance_instant(std::time::Duration::ZERO); // the clock now stands still
+        let errors = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        tracing::subscriber::with_default(ErrorCount(errors.clone()), || {
+            fail_decision_writes(failures);
+            for left in (0..failures).rev() {
+                for _ in 0..5 {
+                    fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                }
+                assert_eq!((FAILING_DECISION_WRITES.load(SeqCst), decided_len()), (left, 1));
+                assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(1)));
+                zebra_debug_time::advance_instant(ROW_RETRY_INTERVAL);
+            }
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+        });
+        assert_eq!(decided_len(), 2);
+        assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
+        assert_eq!(errors.load(SeqCst) as u64, failures.min(1));
+    }
+
+    #[test]
+    fn host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second() {
+        isolated_host_test("host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second",
+            || row_failure_after_a_snapshot_park(3));
+    }
+
+    #[test]
+    fn host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second_control() {
+        isolated_host_test("host_row_failure_after_a_snapshot_park_is_logged_and_tried_each_second_control",
+            || row_failure_after_a_snapshot_park(0));
     }
 
     #[test]
