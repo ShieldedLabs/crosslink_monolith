@@ -1117,7 +1117,9 @@ impl Hub {
     fn route(&mut self, received: SessionMessages) -> [bool; Consumer::COUNT] {
         let mut got = [false; Consumer::COUNT];
         let mut claims_pruned = [false; Consumer::COUNT];
+        let mut indexes: [live_admission::InboxIndex<'_>; Consumer::COUNT] = Default::default();
         let limits = &self.handle.limits;
+        let peers = &self.handle.peers;
         for (peer, session, message) in received {
             let Some(&first) = message.first() else { continue };
             let consumer = Consumer::of_message(first);
@@ -1128,15 +1130,15 @@ impl Hub {
                 && self.handle.peers.get(&peer).is_some_and(|state| {
                     state.handshake_hash == session && state.tier == PeerTier::CurrentRoster
                 });
-            let peers = &self.handle.peers;
             let to = &mut self.consumers[consumer as usize];
+            let index = &mut indexes[consumer as usize];
             if let Some(policy) = self.handle.admission_policy {
                 if !claims_pruned[consumer as usize] {
                     to.ingress_claims.get_or_insert_with(|| live_admission::IngressClaims::new(policy))
                         .prune(peers, &to.inbox);
                     claims_pruned[consumer as usize] = true;
                 }
-                live_admission::reclaim_excess(peers, to, (peer, session, message.len()), policy, limits, &mut self.handle.stats);
+                live_admission::reclaim_excess(peers, to, index, (peer, session, message.len()), policy, limits, &mut self.handle.stats);
             }
             let claim_allows = to.ingress_claims.as_ref().is_none_or(|claims| {
                 claims.allows(peers, (peer, session, message.len()), to.inbox.len(), to.inbox_bytes, limits)
@@ -1183,7 +1185,7 @@ impl Hub {
             {
                 if to.attached {
                     if let Some(claims) = &mut to.ingress_claims {
-                        claims.refused(peers, &to.inbox, (peer, session, message.len()), limits);
+                        claims.refused(peers, &to.inbox, index, (peer, session, message.len()), limits);
                     }
                 }
                 self.handle.stats.inbox_dropped_messages += 1;
@@ -1193,6 +1195,7 @@ impl Hub {
             if let Some(claims) = &mut to.ingress_claims {
                 claims.accepted(peers, peer, session);
             }
+            index.pushed(peers, peer, session, message.len());
             to.inbox_bytes += message.len();
             to.inbox_by_peer.insert(peer, (peer_messages + 1, peer_bytes + message.len()));
             to.inbox.push_back((peer, session, message));
