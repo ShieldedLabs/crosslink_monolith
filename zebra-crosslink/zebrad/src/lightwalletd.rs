@@ -175,7 +175,10 @@ const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Transparent addresses one request may name.
 const MAX_ADDRESSES: usize = 256;
 /// UTXOs one GetAddressUtxos(Stream) answer may carry, whatever `max_entries` asks.
+#[cfg(not(test))]
 const MAX_UTXO_ENTRIES: usize = 10_000;
+#[cfg(test)]
+const MAX_UTXO_ENTRIES: usize = 4;
 /// Blocks one GetBlockRange(Nullifiers) request may span. The node's own wallet asks for
 /// 1,024 at a time.
 const MAX_BLOCK_RANGE: u32 = 10_000;
@@ -257,6 +260,18 @@ fn too_many_addresses(count: usize) -> Result<(), Grr> {
         return Err((GRPC_INVALID, format!("a request may name at most {MAX_ADDRESSES} addresses")));
     }
     Ok(())
+}
+
+/// The state request for the unspent outputs of `addresses` from `start_height`, in chain order: at
+/// most one more than `limit`, which is how an answer over the limit shows.
+fn utxos_request(addresses: HashSet<transparent::Address>, start_height: u64, limit: usize) -> ReadRequest {
+    // A start height above any block's selects nothing.
+    let start = u32::try_from(start_height).map_or(Height::MAX, |height| Height(height).min(Height::MAX));
+    ReadRequest::UtxosByAddresses {
+        addresses,
+        height_range: start..=Height::MAX,
+        max_entries: Some(limit.saturating_add(1)),
+    }
 }
 
 fn internal(e: impl std::fmt::Display) -> Grr {
@@ -1224,11 +1239,7 @@ fn spawn_server(
                                                     let utxos = match c
                                                         .read_state
                                                         .clone()
-                                                        .oneshot(ReadRequest::UtxosByAddresses {
-                                                            addresses: set,
-                                                            height_range: Height(0)..=Height::MAX,
-                                                            max_entries: None,
-                                                        })
+                                                        .oneshot(utxos_request(set, req.start_height, limit))
                                                         .await
                                                         .map_err(internal)?
                                                     {
@@ -1239,9 +1250,6 @@ fn spawn_server(
                                                     let mut replies = Vec::new();
                                                     for (address, txid, location, output) in utxos.utxos() {
                                                         let height = location.height().0 as u64;
-                                                        if height < req.start_height {
-                                                            continue;
-                                                        }
                                                         if replies.len() == limit {
                                                             if caller_limits {
                                                                 break;
@@ -2889,5 +2897,70 @@ mod tests {
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code(), Code::InvalidArgument);
         assert!(refused.message().contains("bad transaction bytes"), "{refused:?}");
+    }
+
+    /// GetAddressUtxos asks the state for the outputs from its start height, and for one more than
+    /// it may answer with, not for every output of its addresses.
+    #[test]
+    fn the_utxos_request_carries_the_start_height_and_the_limit() {
+        for (start_height, limit, start) in [
+            (0, MAX_UTXO_ENTRIES, Height(0)),
+            (7, 3, Height(7)),
+            (u64::from(Height::MAX.0), 1, Height::MAX),
+            (u64::from(u32::MAX), 1, Height::MAX),
+            (u64::MAX, 1, Height::MAX),
+        ] {
+            let ReadRequest::UtxosByAddresses { height_range, max_entries, .. } =
+                utxos_request(HashSet::new(), start_height, limit)
+            else {
+                panic!("not a request for UTXOs");
+            };
+            assert_eq!(height_range, start..=Height::MAX);
+            assert_eq!(max_entries, Some(limit + 1));
+        }
+    }
+
+    /// The answers for every start height and limit over an address with one output in each of blocks
+    /// 1 to 10: those at or above the start height, in chain order, cut at the limit the caller set,
+    /// and refused when there are more than MAX_UTXO_ENTRIES and the caller set none, or a higher one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_utxos_request_carries_the_start_height_and_the_limit_control() {
+        let network = Network::Mainnet;
+        let blocks: Vec<std::sync::Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+            .values()
+            .map(|bytes| std::sync::Arc::new(Block::zcash_deserialize(&bytes[..]).expect("a block")))
+            .collect();
+        let address = blocks[1].transactions[0].outputs()[1].address(&network).expect("a P2SH output").to_string();
+        let (_state, read_state, tip, _changes) = zebra_state::populated_state(blocks, &network).await;
+        let server = serve_state(true, None, network, read_state, tip);
+        let client = client(&server).await;
+        let cap = MAX_UTXO_ENTRIES;
+        for start_height in [0, 1, 5, 7, 8, 10, 11, 1 << 31, u64::from(u32::MAX) + 5, u64::MAX] {
+            for max_entries in [0, 1, 3, cap, cap + 1, 1000] {
+                let arg = GetAddressUtxosArg { addresses: vec![address.clone()], start_height, max_entries: max_entries as u32 };
+                let mut expected: Vec<u64> = (start_height.max(1)..=10).collect();
+                let caller_limits = (1..=cap).contains(&max_entries);
+                let refused = !caller_limits && expected.len() > cap;
+                if caller_limits {
+                    expected.truncate(max_entries);
+                }
+                let answer = client.clone().get_address_utxos(arg.clone()).await;
+                let mut stream = client.clone().get_address_utxos_stream(arg).await;
+                if refused {
+                    let status = answer.expect_err("over the limit");
+                    assert_eq!(status.code(), Code::ResourceExhausted, "{start_height} {max_entries}: {status:?}");
+                    assert_eq!(code_of_stream(stream).await, Code::ResourceExhausted);
+                    continue;
+                }
+                let utxos = answer.expect("answered").into_inner().address_utxos;
+                assert_eq!(utxos.iter().map(|utxo| utxo.height).collect::<Vec<_>>(), expected, "{start_height} {max_entries}");
+                let stream = stream.as_mut().expect("answered").get_mut();
+                let mut streamed = Vec::new();
+                while let Some(utxo) = stream.message().await.expect("no error") {
+                    streamed.push(utxo);
+                }
+                assert_eq!(streamed, utxos);
+            }
+        }
     }
 }
