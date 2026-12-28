@@ -2991,6 +2991,13 @@ fn crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate(
     tfc_parent_certificate_context_scene(TfcParentFault::ScheduledActivation);
 }
 
+/// TF2 takes the maximum when two slash forks share one BFT certificate height.
+#[test]
+fn crosslink_tfc_requires_greatest_scheduled_activation() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(TfcParentFault::LowerScheduledActivation);
+}
+
 /// Too few carried headers are intrinsically invalid before parent signatures arrive.
 #[test]
 fn crosslink_tfc_short_tail_precedes_missing_parent_certificate() {
@@ -3025,6 +3032,7 @@ enum TfcParentFault {
     UnsupportedVersion,
     UnscheduledSlashfork,
     ScheduledActivation,
+    LowerScheduledActivation,
     InheritedInclusionBound,
     ShortTail,
     LongTail,
@@ -3039,7 +3047,15 @@ fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
         bft_certificate_height: BftHeight64(2),
         terminated_finalizers: vec![PubKeyID([0x5a; 32])],
     };
-    let scheduled = matches!(&fault, TfcParentFault::ScheduledActivation);
+    let two_rules = matches!(&fault, TfcParentFault::LowerScheduledActivation);
+    let scheduled = two_rules || matches!(&fault, TfcParentFault::ScheduledActivation);
+    let mut schedule = vec![rule.clone()];
+    if two_rules {
+        let mut second = rule.clone();
+        second.pow_activation_height = BlockHeight64(3 * u64::from(zcash_primitives::transaction::STAKING_PERIOD));
+        second.terminated_finalizers = vec![PubKeyID([0x5b; 32])];
+        schedule.push(second);
+    }
     let contextual = matches!(&fault, TfcParentFault::InheritedInclusionBound);
     let header_linkage = matches!(&fault, TfcParentFault::HeaderLinkage);
     let header_count_kind = match &fault {
@@ -3048,17 +3064,18 @@ fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
         _ => None,
     };
     let mut tf = if scheduled {
-        let config = format!(
-            r#"[network]
-network = "Regtest"
-
+        let mut config = String::from("[network]\nnetwork = \"Regtest\"\n");
+        for entry in &schedule {
+            config.push_str(&format!(
+                r#"
 [[state.slashforks]]
 pow_activation_height = {}
 bft_certificate_height = {}
 terminated_finalizers = ["{}"]
 "#,
-            rule.pow_activation_height, rule.bft_certificate_height, rule.terminated_finalizers[0],
-        );
+                entry.pow_activation_height, entry.bft_certificate_height, entry.terminated_finalizers[0],
+            ));
+        }
         TF::new_with_node_config(&HARNESS_PARAMETERS, &config)
     } else {
         TF::new(&HARNESS_PARAMETERS)
@@ -3099,8 +3116,8 @@ terminated_finalizers = ["{}"]
         .0
         .block;
     if scheduled {
-        valid.slashforks.push(rule.clone());
-        valid.do_not_include_until_bc_height = rule.pow_activation_height;
+        valid.do_not_include_until_bc_height = schedule.last().unwrap().pow_activation_height;
+        valid.slashforks = schedule;
     }
     let mut intrinsic = valid.clone();
     match fault {
@@ -3114,6 +3131,11 @@ terminated_finalizers = ["{}"]
         }
         TfcParentFault::ScheduledActivation => {
             intrinsic.do_not_include_until_bc_height = BlockHeight64(0);
+        }
+        TfcParentFault::LowerScheduledActivation => {
+            // Only the chosen bound changes. Both candidates carry the complete schedule.
+            intrinsic.do_not_include_until_bc_height = rule.pow_activation_height;
+            assert!(intrinsic.do_not_include_until_bc_height < valid.do_not_include_until_bc_height);
         }
         TfcParentFault::InheritedInclusionBound => {
             assert!(valid.slashforks.is_empty());
@@ -3185,6 +3207,15 @@ terminated_finalizers = ["{}"]
     ));
     let faulty_role = if contextual { "contextual" } else { "intrinsic" };
     for (role, candidate) in [(faulty_role, &intrinsic), ("valid", &valid)] {
+        if two_rules {
+            let [low, high] = candidate.0.block.slashforks.as_slice() else {
+                panic!("fixture must carry two slash forks");
+            };
+            assert_eq!(low.bft_certificate_height, high.bft_certificate_height);
+            println!("P121 ScheduledBounds {} {} {} {}", candidate.0.block.blake3_hash(),
+                     low.pow_activation_height.0, high.pow_activation_height.0,
+                     candidate.0.block.do_not_include_until_bc_height.0);
+        }
         println!(
             "P121 ParentCandidate {role} {}",
             candidate.0.block.blake3_hash()

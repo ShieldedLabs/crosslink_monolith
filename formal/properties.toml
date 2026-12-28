@@ -5685,7 +5685,10 @@ claim = """
 Replay actual parent-context verdicts with independent fixture premises. A failure
 of an intrinsic header check, broken linkage, a short or long carried-header count, an unsupported
 version, an unscheduled rule or an
-incorrect scheduled activation requires final refusal despite missing parent signatures. A supported
+incorrect scheduled activation requires final refusal despite missing parent signatures.
+When two rules share a BFT height, the replay checks TF2 against the activation
+heights carried by each observed candidate. Only their greatest height is the
+correct bound. A supported
 valid proposal defers, then passes when the alternate certificate is supplied.
 With all PoW snapshots known and no scheduled slash fork, an incorrect inherited
 inclusion bound defers until parent signatures are supplied, then rejects; the
@@ -5695,6 +5698,7 @@ inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_requires_greatest_scheduled_activation",
            "Node fixtures#crosslink_tfc_short_tail_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_long_tail_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_broken_tail_linkage_precedes_missing_parent_certificate",

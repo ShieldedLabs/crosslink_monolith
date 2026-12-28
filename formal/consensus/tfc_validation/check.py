@@ -172,6 +172,7 @@ def validation_order():
 
 
 INCLUSION_CASE = "tfc_parent_inclusion_bound_waits_for_certificate"
+SCHEDULED_MAX_CASE = "tfc_requires_greatest_scheduled_activation"
 LINKAGE_CASE = "tfc_broken_tail_linkage_precedes_missing_parent_certificate"
 HEADER_COUNT_CASES = {"short": "tfc_short_tail_precedes_missing_parent_certificate",
                       "long": "tfc_long_tail_precedes_missing_parent_certificate"}
@@ -185,6 +186,7 @@ PARENT_FAMILIES = {
     "slashfork": {"unscheduled-slashfork": "tfc_unscheduled_slashfork_precedes_missing_parent_certificate"},
     "activation": {"wrong-activation": "tfc_wrong_scheduled_activation_precedes_missing_parent_certificate"},
     "inclusion": {"inherited-inclusion": INCLUSION_CASE},
+    "scheduled-maximum": {"lower-bound": SCHEDULED_MAX_CASE},
     "header-count": HEADER_COUNT_CASES,
     "linkage": {"broken-linkage": LINKAGE_CASE},
 }
@@ -244,6 +246,17 @@ def parent_project(capture, case, *, contextual=False):
         rows.append(dict(intrinsic=True if contextual else role != "intrinsic",
                          parentKnown=index >= 2 if contextual else index == 2,
                          known=True, contextual=role == "valid" if contextual else True, verdict=verdict))
+    if case == SCHEDULED_MAX_CASE:
+        metadata = re.findall(rf"^P121 ScheduledBounds ({HASH}) (\d+) (\d+) (\d+)$", capture["log"], re.M)
+        bounds = {key: tuple(map(int, values)) for key, *values in metadata}
+        require(len(metadata) == 2 and set(bounds) == set(candidates.values()),
+                "missing or duplicate scheduled-bound inputs")
+        low, high, _ = bounds[candidates["valid"]]
+        require(low < high and bounds[candidates["intrinsic"]] == (low, high, low)
+                and bounds[candidates["valid"]] == (low, high, high), "invalid two-rule schedule fixture")
+        for record, observed_row in zip(rows, observed):
+            first, last, bound = bounds[observed_row[0]]
+            record.update(activations=[first, last], bound=bound)
     return rows
 
 
@@ -290,6 +303,12 @@ def parent_controls(capture, case, rows, *, contextual=True):
     expect(parent_replay([fault]),
            "accept wrong inherited inclusion bound" if contextual else "defer intrinsically invalid candidate",
            violation="ObservedOrder")
+    if case == SCHEDULED_MAX_CASE:
+        valid = rows[2]
+        first, last = valid["activations"]
+        for chosen in (first, last + 1):
+            expect(parent_replay([dict(valid, bound=chosen)]),
+                   f"accepted scheduled bound {chosen} for {first}, {last}", violation="ObservedOrder")
 
 
 def header_count_manifest(capture, kind):

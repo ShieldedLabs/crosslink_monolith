@@ -86,6 +86,17 @@ Parent-relative activation checks use the parent state. Run the new schedules
 with `--slashfork-node-only` and `--activation-node-only`; both share the same
 four-row order replay and feedback parser as the header and version schedules.
 
+The two-rule case exercises TF2 of the Slash Forks ZIP with two rules at one
+BFT height and distinct activation heights. The earlier bound is rejected while
+the valid maximum defers and then passes as the alternate parent becomes known.
+The fixture reports each candidate's hash, two carried activation heights and
+chosen bound. TLC derives the maximum from those heights and checks it alongside
+the observed verdict. Two model controls substitute the first height and a value
+above both heights into the accepted row. Run
+`check.py --scheduled-maximum-node-only --output DIRECTORY` and replay with
+`--capture DIRECTORY`. Parent-bound monotonicity and other schedules retain
+their separate obligations.
+
 The inherited inclusion-bound schedule uses no scheduled slash fork and keeps
 all proof-of-work snapshots available. Both an intrinsically valid child with a
 wrong inherited bound and its valid counterpart defer while the alternate
