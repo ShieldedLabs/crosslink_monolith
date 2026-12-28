@@ -29,6 +29,7 @@ use crate::common::cached_state::DATABASE_FORMAT_CHECK_INTERVAL;
 /// Returns a config with:
 /// - a Zcash listener on an unused port on IPv4 localhost,
 /// - lightwallet_server and STP on free ports of their own,
+/// - RPC on an unused port on IPv4 localhost, with cookie auth off,
 /// - no initial peers,
 /// - an ephemeral state,
 /// - the minimum syncer lookahead limit, and
@@ -82,6 +83,11 @@ pub fn default_test_config(net: &Network) -> ZebradConfig {
     }
     .with(MinerAddressType::Transparent);
     take_own_node_resources(&mut config);
+    // A config file without `rpc.listen_addr` loads the built-in 127.0.0.1:8232, which a node
+    // running on the same machine may hold, and cookie auth writes to the default cache
+    // directory in the user's home. A test node needs neither.
+    config.rpc.listen_addr = Some(SocketAddr::from(([127, 0, 0, 1], 0)));
+    config.rpc.enable_cookie_auth = false;
     config
 }
 
@@ -211,7 +217,6 @@ pub fn rpc_port_config(
         // Default config, users who want to detect port conflicts configure this
         config.rpc.parallel_cpu_threads = 1;
     }
-    config.rpc.enable_cookie_auth = false;
 
     Ok(config)
 }

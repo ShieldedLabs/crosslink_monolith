@@ -21,7 +21,7 @@ use crate::common::{
     config::{
         default_test_config, os_assigned_rpc_port_config, read_listen_addr_from_logs, testdir,
     },
-    launch::{kill_and_assert_stopped, wait_for_mempool_activation, ZebradTestDirExt},
+    launch::{kill_and_assert_stopped, wait_for_mempool_activation, ZebradTestDirExt, LAUNCH_DELAY},
     regtest::MiningRpcMethods,
 };
 
@@ -1475,4 +1475,51 @@ async fn nu6_3_block_template_proposal() -> Result<()> {
     );
 
     Ok(())
+}
+
+/// A node started from `default_test_config` takes an RPC port of its own and writes no cookie.
+/// Without an explicit `rpc.listen_addr`, loading its config file fills in the built-in
+/// 127.0.0.1:8232, and cookie auth writes to the default cache directory in the user's home.
+#[tokio::test]
+async fn a_default_test_node_takes_its_own_rpc_port_and_writes_no_cookie() -> Result<()> {
+    default_test_node_rpc(false).await
+}
+
+/// As `a_default_test_node_takes_its_own_rpc_port_and_writes_no_cookie`, for a node whose
+/// cookie auth is on, in its own test folder: the cookie appears there, so the check above
+/// would see one.
+#[tokio::test]
+async fn a_default_test_node_takes_its_own_rpc_port_and_writes_no_cookie_control() -> Result<()> {
+    default_test_node_rpc(true).await
+}
+
+async fn default_test_node_rpc(cookie: bool) -> Result<()> {
+    let _init_guard = zebra_test::init();
+    let network = Network::new_regtest(Default::default());
+    let mut config = default_test_config(&network);
+    let dir = testdir()?;
+    let cookie_file = dir.path().join(".cookie");
+    if cookie {
+        config.rpc.enable_cookie_auth = true;
+        config.rpc.cookie_dir = dir.path().to_path_buf();
+    }
+    let mut child = dir
+        .with_config(&mut config)?
+        .spawn_child(args!["start"])?
+        .with_timeout(LAUNCH_DELAY)?;
+    if !cookie {
+        // The node says so before it opens the endpoint, and with cookie auth off it writes no
+        // cookie anywhere.
+        child.expect_stdout_line_matches("rpc.auth_disabled")?;
+    }
+    let rpc_address = read_listen_addr_from_logs(&mut child, OPENED_RPC_ENDPOINT_MSG)?;
+    assert_ne!(rpc_address.port(), 8232, "a test node takes a port of its own");
+    if cookie {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !cookie_file.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(cookie_file.exists(), "the node writes its cookie to the cookie_dir it was given");
+    }
+    kill_and_assert_stopped(child)
 }
