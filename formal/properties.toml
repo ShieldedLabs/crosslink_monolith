@@ -5385,8 +5385,10 @@ title = "Typed TFC validity during snapshot recovery"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/consensus/tfc_validation"
 requirement = """
-At the typed proposal boundary, refuse a header tail that fails intrinsic checks
-before requesting its unavailable snapshot or deferring for unresolved parent signatures. Defer an intrinsically valid tail
+At the typed proposal boundary, refuse intrinsic header failures, unsupported
+versions, carried slash forks that differ from the configured schedule, and
+incorrect required scheduled activation values before requesting an unavailable snapshot or deferring for unresolved
+parent signatures. Defer an intrinsically valid tail
 until its snapshot context is available, then apply contextual header checks."""
 review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
 assumptions = [
@@ -5403,16 +5405,16 @@ regressions and missing, misleading and incorrect-verdict controls exercise the
 checker. Separate recorded runs compare recorder on, off and failed-open modes."""
 limitation = """
 This slice fixes all validity inputs outside the selected header, supported-version,
-parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
+configured slash-schedule, parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
 witnesses a real request and delivery. A separate isolated host fixture observes
 the missing-request queue for malformed bytes and an intrinsic failure before
 the first canonical request. It supplies checked ledger and proof-of-work premises.
 Full canonical-encoding coverage, other TFC validity rules, general certificate validation
 and ingress,
 full proof of work and general liveness have separate obligations. The separate 16-case order model takes valid or unavailable parent
-context as a supplied status. Separate four-verdict runtime schedules exercise intrinsic tail or unsupported-version
-refusal and parent-certificate deferral, followed by acceptance when the alternate
-valid certificate signatures are supplied. Both captures replay the observed
+context as a supplied status. Four-verdict runtime schedules exercise intrinsic tail, unsupported-version,
+unscheduled-list and incorrect scheduled-activation refusal and parent-certificate deferral, followed by acceptance when the alternate
+valid certificate signatures are supplied. Each capture replays the observed
 verdicts through the parent-context model. Full proof of work remains outside the fixtures."""
 
 [property.human_review]
@@ -5526,13 +5528,15 @@ id = "P-121-C10"
 kind = "consistency"
 invariant = "ObservedOrder"
 claim = """
-Replay actual parent-context verdicts with independent fixture premises. Both an
-intrinsic tail failure and an unsupported version require final refusal despite
-missing parent signatures. A supported valid tail defers, then passes when the
-alternate certificate is supplied."""
+Replay actual parent-context verdicts with independent fixture premises. A failure
+of an intrinsic header check, an unsupported version, an unscheduled rule or an
+incorrect scheduled activation requires final refusal despite missing parent signatures. A supported
+valid proposal defers, then passes when the alternate certificate is supplied."""
 inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#tfc_parent_certificate_context_scene",
-           "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate"]
+           "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

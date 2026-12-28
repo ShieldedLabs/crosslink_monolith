@@ -218,11 +218,19 @@ def main():
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--parent-node-only", action="store_true")
     parser.add_argument("--version-node-only", action="store_true")
+    parser.add_argument("--slashfork-node-only", action="store_true")
+    parser.add_argument("--activation-node-only", action="store_true")
     parser.add_argument("--controls-only", action="store_true")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.activation_node_only:
+        parent_context("tfc_wrong_scheduled_activation_precedes_missing_parent_certificate")
+        return
+    if args.slashfork_node_only:
+        parent_context("tfc_unscheduled_slashfork_precedes_missing_parent_certificate")
+        return
     if args.version_node_only:
         parent_context("tfc_unsupported_version_precedes_missing_parent_certificate")
         return

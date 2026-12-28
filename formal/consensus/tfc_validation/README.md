@@ -76,3 +76,12 @@ input premises from the fixture schedule and actual verdicts from the Objective
 observations. Run the version schedule with `check.py --version-node-only`.
 The pre-fix regression returned `CertificateUnproven` for the unsupported version.
 The explicit supported-version check corrects that verdict ordering.
+
+The slash fork schedules exercise an unexpected carried rule with no configured
+rule at that height, and a wrong activation value with the exact configured rule
+carried. Both failures are permanent before parent signatures arrive. Their
+supported counterparts retain the deferral and acceptance schedule. The existing
+list comparison and scheduled activation equality run before parent validation.
+Parent-relative activation checks use the parent state. Run the new schedules
+with `--slashfork-node-only` and `--activation-node-only`; both share the same
+four-row order replay and feedback parser as the header and version schedules.

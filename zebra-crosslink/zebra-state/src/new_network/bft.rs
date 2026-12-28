@@ -2073,6 +2073,54 @@ impl BftRules {
             return fail;
         }
 
+        // The proposal must carry exactly the slashforks this node has scheduled at this BFT
+        // height -- byte-for-byte, in canonical (ascending pow_activation_height) order, and
+        // none at all when none are scheduled -- and set its do_not_include_until_bc_height to
+        // the greatest activation height among them (pointing at this block commits to every
+        // certificate in it, so the strictest one governs).
+        //
+        // This runs before the generic do_not_include_until_bc_height monotonicity check below
+        // so that a regression *caused by the slashfork activation* is reported as its own
+        // distinct error rather than the generic one.
+        let scheduled_slashforks: Vec<&SlashForkConfig> = self
+            .slashforks
+            .rules()
+            .iter()
+            .filter(|hf| hf.bft_certificate_height == bft_height)
+            .collect();
+        {
+            let serialize = |hf: &SlashForkConfig| {
+                let mut bytes = Vec::new();
+                hf.zcash_serialize(&mut bytes).expect("serializing to a Vec is infallible");
+                bytes
+            };
+            let proposal_matches = new_block.slashforks.len() == scheduled_slashforks.len()
+                && new_block
+                    .slashforks
+                    .iter()
+                    .zip(scheduled_slashforks.iter())
+                    .all(|(carried, scheduled)| serialize(carried) == serialize(scheduled));
+            if !proposal_matches {
+                tracing::warn!(
+                    "TFC at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
+                    bft_height, scheduled_slashforks.len(),
+                );
+                return fail;
+            }
+        }
+
+        // Rules are sorted by PoW activation, so the last scheduled rule fixes
+        // the required bound. Reject a mismatch before waiting for parent signatures.
+        if let Some(last_scheduled) = scheduled_slashforks.last() {
+            if new_block.do_not_include_until_bc_height != last_scheduled.pow_activation_height {
+                tracing::warn!(
+                    "BFT slashfork block at height {} must set do_not_include_until_bc_height to the greatest carried pow_activation_height {}, but it is {}",
+                    bft_height, last_scheduled.pow_activation_height, new_block.do_not_include_until_bc_height,
+                );
+                return fail;
+            }
+        }
+
         // Tail Confirmation (Trailing Finality ZIP): `headers_bc` is a sigma-header proof-of-work
         // tail on the snapshot. The rule is objective -- it says nothing about this validator's
         // own best chain -- and has four parts: the count, the linkage, the snapshot being a
@@ -2149,53 +2197,8 @@ impl BftRules {
             return fail;
         }
 
-        // The proposal must carry exactly the slashforks this node has scheduled at this BFT
-        // height -- byte-for-byte, in canonical (ascending pow_activation_height) order, and
-        // none at all when none are scheduled -- and set its do_not_include_until_bc_height to
-        // the greatest activation height among them (pointing at this block commits to every
-        // certificate in it, so the strictest one governs).
-        //
-        // This runs before the generic do_not_include_until_bc_height monotonicity check below
-        // so that a regression *caused by the slashfork activation* is reported as its own
-        // distinct error rather than the generic one.
-        let scheduled_slashforks: Vec<&SlashForkConfig> = self
-            .slashforks
-            .rules()
-            .iter()
-            .filter(|hf| hf.bft_certificate_height == bft_height)
-            .collect();
-        {
-            let serialize = |hf: &SlashForkConfig| {
-                let mut bytes = Vec::new();
-                hf.zcash_serialize(&mut bytes).expect("serializing to a Vec is infallible");
-                bytes
-            };
-            let proposal_matches = new_block.slashforks.len() == scheduled_slashforks.len()
-                && new_block
-                    .slashforks
-                    .iter()
-                    .zip(scheduled_slashforks.iter())
-                    .all(|(carried, scheduled)| serialize(carried) == serialize(scheduled));
-            if !proposal_matches {
-                tracing::warn!(
-                    "TFC at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
-                    bft_height, scheduled_slashforks.len(),
-                );
-                return fail;
-            }
-        }
-
-        // Rules are pow-sorted, so the last scheduled rule has the greatest activation.
+        // A scheduled activation must also preserve the parent's bound.
         if let Some(last_scheduled) = scheduled_slashforks.last() {
-            if new_block.do_not_include_until_bc_height != last_scheduled.pow_activation_height {
-                tracing::warn!(
-                    "BFT slashfork block at height {} must set do_not_include_until_bc_height to the greatest carried pow_activation_height {}, but it is {}",
-                    bft_height, last_scheduled.pow_activation_height, new_block.do_not_include_until_bc_height,
-                );
-                return fail;
-            }
-            // Separate error: the slashfork's PoW activation height must not regress the
-            // monotonic do_not_include_until_bc_height relative to the parent.
             if last_scheduled.pow_activation_height < parent_do_not_include {
                 tracing::warn!(
                     "Slashfork pow_activation_height {} at BFT height {} is below the parent's do_not_include_until_bc_height {}; the slashfork activation regresses do_not_include_until_bc_height",

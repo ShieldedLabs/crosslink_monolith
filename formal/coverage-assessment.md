@@ -365,3 +365,15 @@ The validator checks the supported version before the context-dependent checks.
 The regression also retains a supported proposal that defers and then passes
 when its parent certificate is supplied. Both header and version schedules replay
 actual verdicts against the same parent-context model under fixed fixture inputs.
+
+### Slash schedule verdict ordering
+
+Two further parent-context regressions exposed a carried slash fork absent from
+the configured schedule and a wrong required activation for an otherwise exact
+scheduled rule being deferred as CertificateUnproven. Both comparisons use known
+local rules. Their existing predicates run before parent certificate validation.
+Parent-relative monotonicity retains its parent-state comparison. The shared
+fixture keeps a supported proposal in each schedule that defers and then passes
+with the alternate certificate. Both observed four-row schedules replay against
+the same order model. The original failed runs are preserved separately from
+the passing fix verification.
