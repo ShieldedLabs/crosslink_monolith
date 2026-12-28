@@ -1,5 +1,5 @@
 use crate::*;
-use crate::bft::{ ScanInfo, ScanBond };
+use crate::bft::{ ScanInfo, ScanBond, ScanFinalizer };
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -194,7 +194,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     let Some(staking_action) = tx.staking_action() else { return false };
     // Create and Convert both mint a bond (Convert is funded by the finalizer bank,
     // but the fee-paying notes are still ours)
-    let Some((_target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
+    let Some((target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
     let unique_pubkey = staking_action.unique_pubkey();
     if contains_my_t_spend {
         tracing::debug!(name: "wallet.staking_payment", pool = "transparent", public_key = %unique_pubkey);
@@ -237,6 +237,14 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
         create_txid: TxId::from_bytes(txid),
         create_height: height,
     });
+    // A conversion's bond is paid from the finalizer's bank and signed by the finalizer, so
+    // paying for one ties that finalizer to this key. The caller fills in its earnings.
+    if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerRewardToDelegationBond {
+        match info.finalizers.iter_mut().find(|finalizer| finalizer.pub_key == target) {
+            Some(finalizer) => finalizer.converted_by_key = true,
+            None => info.finalizers.push(ScanFinalizer { pub_key: target, converted_by_key: true, ..ScanFinalizer::default() }),
+        }
+    }
     true
 }
 

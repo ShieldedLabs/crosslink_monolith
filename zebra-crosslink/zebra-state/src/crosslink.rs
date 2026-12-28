@@ -31,8 +31,9 @@ pub enum TFLBlockFinality {
 pub enum TFLServiceRequest {
     /// faucet
     Faucet(String),
-    /// For crosslink testnet 1
-    TotalIssuanceFromKey(Vec<zcash_keys::keys::UnifiedFullViewingKey>, BlockHeight, BlockHeight),
+    /// The issuance scan: viewing keys, the finalizers named for each key (one list per key),
+    /// and the first and last heights.
+    TotalIssuanceFromKey(Vec<zcash_keys::keys::UnifiedFullViewingKey>, Vec<Vec<zcash_primitives::bft::PubKeyID>>, BlockHeight, BlockHeight),
     /// Get UFVK for wallet
     WalletUfvk,
     /// Send staking action from wallet

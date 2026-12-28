@@ -171,6 +171,8 @@ pub(super) const PARAM_UFVK_STRS_DESC: &str =
     "Unified full viewing keys to scan, as encoded strings.";
 pub(super) const PARAM_FIRST_HEIGHT_DESC: &str = "The first block height to scan, inclusive.";
 pub(super) const PARAM_LAST_HEIGHT_DESC: &str = "The last block height to scan, inclusive.";
+pub(super) const PARAM_FINALIZERS_DESC: &str =
+    "For each viewing key, in order, the zfinv1 addresses of the finalizers whose earnings count for it.";
 pub(super) const PARAM_INDEX_DESC: &str = "The index of the subtree to return.";
 pub(super) const PARAM_RAW_TRANSACTION_HEX_DESC: &str = "The hex-encoded raw transaction bytes.";
 #[allow(non_upper_case_globals)]
@@ -757,8 +759,12 @@ pub trait Rpc {
     /// - `ufvk_strs`: (array of strings, required) Unified full viewing keys to scan.
     /// - `first_height`: (numeric, required) The first block height to scan, inclusive. Must be 0 for now (#292).
     /// - `last_height`: (numeric, required) The last block height to scan, inclusive.
+    /// - `finalizers`: (array of arrays of strings, optional) For each viewing key, in order, the
+    ///   `zfinv1` addresses of the finalizers whose earnings count for it. Each address must
+    ///   verify as `getfinalizerrewardbalance`'s does. A finalizer whose bank a transaction paid
+    ///   for by the key converted counts for the key without being named.
     #[method(name = "get_total_issuance")]
-    async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32) -> Result<Vec<ScanInfo>>;
+    async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32, finalizers: Option<Vec<Vec<String>>>) -> Result<Vec<ScanInfo>>;
 
     /// Writes this node's best chain, from genesis to a height, to a chain prefix file, which
     /// `zebrad import-chain` loads into a fresh node to return it to that height.
@@ -2886,7 +2892,7 @@ where
         }
     }
 
-    async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32) -> Result<Vec<ScanInfo>> {
+    async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32, finalizers: Option<Vec<Vec<String>>>) -> Result<Vec<ScanInfo>> {
         // The staking replay starts with no bonds, so a later start meets actions on bonds it
         // never saw and panics (#292).
         if first_height != 0 {
@@ -2901,11 +2907,23 @@ where
                 .map_error(server::error::LegacyCode::InvalidAddressOrKey)?;
             ufvks.push(ufvk);
         }
+        let finalizers = finalizers.unwrap_or_else(|| vec![Vec::new(); ufvks.len()]);
+        if finalizers.len() != ufvks.len() {
+            return Err(ErrorObject::owned(
+                ErrorCode::InvalidParams.code(),
+                format!("finalizers has {} lists for {} viewing keys: give one list per key, empty for a key with none", finalizers.len(), ufvks.len()),
+                None::<()>,
+            ));
+        }
+        let finalizers = finalizers
+            .iter()
+            .map(|addresses| addresses.iter().map(|address| self.parse_finalizer_param(address, "finalizers")).collect::<Result<Vec<_>>>())
+            .collect::<Result<Vec<_>>>()?;
 
         let res = self
             .tfl_service
             .clone()
-            .oneshot(TFLServiceRequest::TotalIssuanceFromKey(ufvks, Height(first_height), Height(last_height)))
+            .oneshot(TFLServiceRequest::TotalIssuanceFromKey(ufvks, finalizers, Height(first_height), Height(last_height)))
             .await;
         if let Ok(TFLServiceResponse::TotalIssuanceFromKey(res)) = res {
             res.map_error(server::error::LegacyCode::InvalidAddressOrKey)

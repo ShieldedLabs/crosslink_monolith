@@ -492,6 +492,7 @@ async fn tfl_service_main_loop(internal_handle: TFLServiceHandle) -> Result<(), 
 async fn total_issuance_from_key(
     internal_handle: TFLServiceHandle,
     ufvks: Vec<zcash_keys::keys::UnifiedFullViewingKey>,
+    named_finalizers: Vec<Vec<PubKeyID>>,
     first_height: ZebBlockHeight,
     last_height: ZebBlockHeight,
 ) -> Result<Vec<ScanInfo>, String> {
@@ -511,11 +512,19 @@ async fn total_issuance_from_key(
     // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
     let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
+    // Bank value each finalizer converted into bonds so far, across the whole chain.
+    let mut converted_per_finalizer = HashMap::<PubKeyID, u64>::new();
 
     let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
     let mut scan_ctxs = Vec::<wallet::scanner::ScanCtx>::with_capacity(ufvks.len());
-    for ufvk in &ufvks {
-        scan_infos.push(ScanInfo { ufvk: ufvk.encode(&TEST_NETWORK), ..ScanInfo::default() });
+    for (ufvk, named) in ufvks.iter().zip(&named_finalizers) {
+        let mut finalizers = Vec::<zcash_primitives::bft::ScanFinalizer>::with_capacity(named.len());
+        for &pub_key in named {
+            if !finalizers.iter().any(|finalizer| finalizer.pub_key == pub_key) {
+                finalizers.push(zcash_primitives::bft::ScanFinalizer { pub_key, named: true, ..Default::default() });
+            }
+        }
+        scan_infos.push(ScanInfo { ufvk: ufvk.encode(&TEST_NETWORK), finalizers, ..ScanInfo::default() });
 
         let external_keys = wallet::PreparedKeys::from_ufvk_all(&ufvk);
         let internal_keys = wallet::PreparedKeys::from_ufvk_all_internal(&ufvk);
@@ -629,6 +638,9 @@ async fn total_issuance_from_key(
                 if let Err(err) = replayed {
                     return Err(format!("failed to replay the staking action of tx {tx_i} at height {height}: {err}"));
                 }
+                if staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerRewardToDelegationBond {
+                    *converted_per_finalizer.entry(staking_action.target_finalizer_pk()).or_insert(0) += staking_action.amount_zats();
+                }
             }
 
             if let Some((tx_lrz, txid_lrz)) = &parsed {
@@ -693,7 +705,15 @@ async fn total_issuance_from_key(
 
         scan_info.bonds = kept_bonds;
         scan_info.bonds_value = bonds_value;
-        scan_info.total_value = scan_info.coinbases_value + scan_info.bonds_value;
+
+        let mut finalizers_value = 0;
+        for finalizer in &mut scan_info.finalizers {
+            finalizer.bank = staking.finalizer_rewards.get(&finalizer.pub_key).copied().unwrap_or(0);
+            finalizer.converted = converted_per_finalizer.get(&finalizer.pub_key).copied().unwrap_or(0);
+            finalizers_value += finalizer.bank + finalizer.converted;
+        }
+        scan_info.finalizers_value = finalizers_value;
+        scan_info.total_value = scan_info.coinbases_value + scan_info.bonds_value + scan_info.finalizers_value;
     }
 
     tracing::debug!(elapsed = ?t_wall.elapsed(), "finished issuance scan");
@@ -815,9 +835,9 @@ async fn tfl_service_incoming_request(
         })),
 
         // workshop - mining & staking via PoW
-        TFLServiceRequest::TotalIssuanceFromKey(ufvk_str, first_height, last_height) => {
+        TFLServiceRequest::TotalIssuanceFromKey(ufvk_str, finalizers, first_height, last_height) => {
             Ok(TFLServiceResponse::TotalIssuanceFromKey({
-                total_issuance_from_key(internal_handle.clone(), ufvk_str, first_height, last_height).await
+                total_issuance_from_key(internal_handle.clone(), ufvk_str, finalizers, first_height, last_height).await
             }))
         }
 

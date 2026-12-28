@@ -1643,6 +1643,23 @@ pub struct ScanBond {
     pub create_txid: zcash_protocol::TxId,
 }
 
+/// A finalizer's earnings as the issuance scan counts them. Its reward bank receives both its
+/// commission and its own share of the bond pool (a bank is a virtual bond on the finalizer),
+/// and only a conversion into a bond takes value out of it, so `bank + converted` is everything
+/// the finalizer earned up to the last scanned height.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScanFinalizer {
+    pub pub_key: PubKeyID,
+    /// The bank at the last scanned height.
+    pub bank: u64,
+    /// The bank value converted into bonds up to the last scanned height.
+    pub converted: u64,
+    /// The request named this finalizer for the key.
+    pub named: bool,
+    /// A transaction this key paid for converted this finalizer's bank.
+    pub converted_by_key: bool,
+}
+
 /// What `wallet_basic_send` can draw on right now, and where to send it.
 ///
 /// A note is spendable once it has `SPENDABLE_CONFIRMATIONS` (3) confirmations, counted inclusively
@@ -1745,7 +1762,17 @@ pub struct ScanInfo {
     pub burned_bonds_value: u64,
 
     pub max_height_seen: u32,
-    /// `coinbases_value + bonds_value`; burned bonds are not included.
+
+    /// The finalizers whose earnings count for this key: those the request names for it, and
+    /// those whose reward bank a transaction this key paid for converted. Only the finalizer can
+    /// sign a conversion, so the second kind links the finalizer to the key on chain.
+    #[serde(default)]
+    pub finalizers: Vec<ScanFinalizer>,
+    /// The sum of `bank + converted` over `finalizers`: what they earned up to the last height.
+    #[serde(default)]
+    pub finalizers_value: u64,
+
+    /// `coinbases_value + bonds_value + finalizers_value`; burned bonds are not included.
     pub total_value: u64,
 }
 
@@ -1762,6 +1789,8 @@ impl Debug for ScanInfo {
             .field("burned_bonds_initial_value", &self.burned_bonds_initial_value)
             .field("burned_bonds_value", &self.burned_bonds_value)
             .field("max_height_seen", &self.max_height_seen)
+            .field("finalizers", &self.finalizers)
+            .field("finalizers_value", &self.finalizers_value)
             .field("total_value", &self.total_value)
             .finish_non_exhaustive()
     }
