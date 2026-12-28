@@ -5,13 +5,14 @@ signed precommits to the receiver's normal consensus message handler.
 """
 import argparse
 from copy import deepcopy
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
 
 from native_composition import (
     ROLES, collect, digest, exact_tip, feedback, fixture_packets, load,
-    marker_rows, packet_key, prefix_rows, require, role_instructions,
+    fingerprint, marker_rows, packet_key, prefix_rows, require, role_instructions,
 )
 from native_continuation import transfer
 from replay import snapshot_rows
@@ -174,15 +175,54 @@ def run(output=None, case=CASE):
     return check(collect(output, test=case), case)
 
 
+def compare_recorders(on, off, open_failure):
+    """Only the enabled recorder supplies packet evidence; all three must restore the same state."""
+    check(on, WIRE_CASE)
+    reference = None
+    for root, mode in ((on, "on"), (off, "off"), (open_failure, "open-failure")):
+        manifest, captures = load(root, feedback_required=mode == "on")
+        require(manifest["roles"] == dict.fromkeys(ROLES, WIRE_CASE), "unexpected fixture in recorder comparison")
+        harness(manifest, captures)
+        durable, outcomes, inputs = {}, {}, {}
+        for role in ("sender", "receiver"):
+            rows, _ = role_instructions(manifest, captures, role)
+            outcomes[role] = [[row[k] for k in ("index", "kind", "accepted", "should_fail")] for row in rows]
+            entries = manifest["decisions"][:4] if role == "sender" else manifest["decisions"]
+            durable[role], _, _ = prefix_rows(captures, role, entries)
+            inputs[role] = hashlib.sha256((root / f"{role}.zeccltf").read_bytes()).hexdigest()
+        for role in ROLES:
+            require((root / role / "BFT_FEEDBACK_TRACE.txt").is_file() == (mode == "on"),
+                    "unexpected per-lifetime feedback file")
+            require(("cannot start branch feedback trace" in captures[role]["log"]) == (mode == "open-failure"),
+                    "unexpected recorder diagnostic")
+        result = (inputs, fingerprint(outcomes), fingerprint(durable))
+        if reference is None:
+            reference = result
+        require(result == reference, "recorder changed supplied inputs, outcomes or restored voting context")
+    print("Native handover recorder comparison verified: identical fixture bytes, instruction outcomes "
+          "and restored decisions and rosters across all three modes")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--capture", type=Path)
     group.add_argument("--output", type=Path)
+    group.add_argument("--compare-recorders", nargs=3, type=Path, metavar=("ON", "OFF", "OPEN_FAILURE"),
+                       help="check three existing native live wire captures")
     parser.add_argument("--live-wire", action="store_true", help="require live STP frame receipts")
+    parser.add_argument("--recording-controls", action="store_true", help="collect and compare three live wire recorder modes")
     args = parser.parse_args()
     case = WIRE_CASE if args.live_wire else CASE
-    if args.capture:
+    if args.recording_controls:
+        if args.output is None:
+            parser.error("--recording-controls requires --output")
+        modes = [collect(args.output / mode, recording=mode, test=WIRE_CASE)
+                 for mode in ("on", "off", "open-failure")]
+        compare_recorders(*modes)
+    elif args.compare_recorders:
+        compare_recorders(*args.compare_recorders)
+    elif args.capture:
         check(args.capture, case)
     else:
         run(args.output, case)

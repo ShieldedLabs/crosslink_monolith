@@ -132,4 +132,6 @@ and protocol progress under competing traffic require separate evidence.
 ```sh
 python3 -B formal/consensus/catchup/native_handover.py --live-wire --output /fresh/capture
 python3 -B formal/consensus/catchup/native_handover.py --live-wire --capture /existing/capture
+python3 -B formal/consensus/catchup/native_handover.py --recording-controls --output /fresh/modes
+python3 -B formal/consensus/catchup/native_handover.py --compare-recorders /existing/on /existing/off /existing/open-failure
 ```
