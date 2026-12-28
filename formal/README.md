@@ -117,6 +117,32 @@ Set `CROSSLINK_TEST_TIMINGS` to a fresh JSONL path and
 `CROSSLINK_TEST_RUN_ID` to a run identity to retain the independent instruction
 outcomes, exact tip reads and completion record.
 
+### Live precommit completion through historical recovery (P-086)
+
+The node fixture
+`crosslink_live_precommit_is_completed_by_historical_peer_decisions`
+first observes a height-1 precommit for the exact live proposal. It leaves the
+live decision unavailable, then supplies valid historical decisions through
+synthetic peers entering NewNet. A message omitting height 1 leaves both the
+engine and applied tip unchanged. The complete three-height message advances
+the engine to height 4, and replay and abort/reopen preserve the exact tip.
+[Node fixture](../zebra-crosslink/zebrad/tests/crosslink.rs)
+
+This checks receiver-side continuation of one live obligation. Archival sender
+availability and complete evidence are supplied by the fixture. The
+[handover model](consensus/catchup/RepairDraft.tla) assumes atomic transfer from
+live to historical ownership. Establishing that premise for the sender and its
+outgoing repair remains open.
+
+From `zebra-crosslink/`, run
+
+```sh
+cargo test -p zebrad --test crosslink crosslink_live_precommit_is_completed_by_historical_peer_decisions -- --exact --nocapture
+```
+
+The harness timing capture records the observed precommit, engine positions,
+exact applied tips, replay outcomes and passing completion across the restart.
+
 ## Browse properties
 
 From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.

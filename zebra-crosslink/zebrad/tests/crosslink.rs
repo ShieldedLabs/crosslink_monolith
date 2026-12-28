@@ -6825,6 +6825,67 @@ fn crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided()
     test_bytes(tf.write_to_bytes());
 }
 
+/// Complete one live precommit obligation through the historical NewNet path.
+/// The synthetic finalizers withhold their live decision frame. A historical
+/// response missing that first height cannot skip it; the complete response can
+/// finish it and advance the host and engine together.
+#[test]
+fn crosslink_live_precommit_is_completed_by_historical_peer_decisions() {
+    set_test_name(function_name!());
+    use zebra_state::new_network::bft_sync;
+
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let decided = bft_rounds_decisions(&scene, 20, 3);
+    let value = bft_proposal_value(&decided[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+    for finalizer in scene.finalizers {
+        tf.push_instr_bft_recv_vote(finalizer, 0, 1, 0, &id, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
+    tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id), 0);
+    for _ in 0..2 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
+    let genesis = scene.genesis().blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(1, genesis, 0);
+
+    // Without a prior request, heights beyond the next are discarded. The
+    // later certificate alone does not replace the still missing height 1.
+    let missing_first = bft_sync::bft_decisions_packet(decided[1..].iter()
+        .map(|(height, block, pointer)| (BftHeight64(*height), block, pointer)));
+    tf.push_instr_recv_stp_packet(&missing_first, 7, 0);
+    tf.push_instr_expect_pos_chain_tip(1, genesis, 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(BftStep::Precommit), 0);
+
+    let complete = bft_sync::bft_decisions_packet(decided.iter()
+        .map(|(height, block, pointer)| (BftHeight64(*height), block, pointer)));
+    tf.push_instr_recv_stp_packet(&complete, 8, 0);
+    let tip = decided[2].1.blake3_hash();
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    // Replay cannot revive the old live obligation or move the applied tip.
+    tf.push_instr_recv_stp_packet(&complete, 8, 0);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_pos_chain_tip(4, tip, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// A tenderlink far behind the decisions the node stores takes them all on its next tick and
 /// starts a round only at the height after the newest: 300 heights arrive from a peer while the
 /// engine is at height 1, and one tick later it is at 301. A pull of at most 256 heights a tick

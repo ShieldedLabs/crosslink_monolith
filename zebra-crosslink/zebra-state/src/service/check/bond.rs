@@ -712,6 +712,41 @@ mod tests {
         zebra_chain::transaction::Hash([i as u8 + 1; 32])
     }
 
+    /// Observe contextual admission with independently specified fixture stake facts.
+    fn observe_hot_key(
+        case: &str,
+        (active_bond, bank_positive): (bool, bool),
+        actions: &[zcash_primitives::transaction::StakingAction],
+        height: Height,
+        chain: &Chain,
+        db: &ZebraDb,
+    ) -> Result<(), ValidateContextError> {
+        let (last, prefix) = actions.split_last().expect("case must end in a certificate");
+        let certificate = last.hot_key_certificate().expect("last action publishes a key");
+        let identity = PubKeyID(certificate.identity());
+        let mut state = InBlockBonds::default();
+        for (index, action) in prefix.iter().enumerate() {
+            state.apply(action, tx_hash(index), height, chain, db).expect("prefix is valid");
+        }
+        let before = state.published_hot_key(&identity, chain, db);
+        let outcome = state.apply(last, tx_hash(prefix.len()), height, chain, db);
+        let after = state.published_hot_key(&identity, chain, db);
+        if outcome.is_ok() {
+            assert_eq!(after, Some(certificate.published()), "{case}");
+        } else {
+            assert_eq!(after, before, "{case}");
+        }
+        let version = |key: Option<zcash_primitives::bft::hot_key::PublishedHotKey>| {
+            key.map_or_else(|| "-".to_owned(), |key| key.key_version.to_string())
+        };
+        println!(
+            "\nHotKeyContext {case} {} {} {} {} {} {}",
+            version(before), certificate.key_version, u8::from(active_bond),
+            u8::from(bank_positive), u8::from(outcome.is_ok()), version(after),
+        );
+        outcome
+    }
+
     /// A finalizer address of `network` whose stamp passes, ground for `K` = `seed` x 32, and the
     /// identity it names there.
     fn address_on(network: &Network, seed: u8) -> (FinalizerAddress, PubKeyID) {
@@ -1078,34 +1113,42 @@ mod tests {
             )
         };
         let chain_with_bond = |target: PubKeyID, status: BondStatus| chain_with_bond_and_bank(target, status, None);
-        let refusal = |chain: &Chain| InBlockBonds::default().apply(&publish, tx_hash(0), height, chain, &finalized_state.db).err();
+        let refusal = |case, stake, chain: &Chain| {
+            observe_hot_key(case, stake, std::slice::from_ref(&publish), height, chain, &finalized_state.db).err()
+        };
         let staked = |chain: &Chain| has_stake(&identity, chain, &finalized_state.db);
 
         let unbonded = chain_with_bond(PubKeyID([7; 32]), BondStatus::Active);
         assert!(!staked(&unbonded));
+        let wrong_target = refusal("wrong-target", (false, false), &unbonded);
         assert!(
-            matches!(refusal(&unbonded), Some(ValidateContextError::UnstakedHotKeyCertificate { identity: refused }) if refused == identity),
-            "a bond targeting another identity: {:?}", refusal(&unbonded),
+            matches!(wrong_target, Some(ValidateContextError::UnstakedHotKeyCertificate { identity: refused }) if refused == identity),
+            "a bond targeting another identity: {wrong_target:?}",
         );
-        assert!(refusal(&chain_with(BondStatus::Active)).is_some(), "no bond targeting it");
+        let empty = Chain::new(
+            &Network::Mainnet, Height(CREATED), NoteCommitmentTrees::default(),
+            Default::default(), ValueBalance::zero(), std::iter::empty(),
+            std::iter::empty(), std::iter::empty(),
+        );
+        assert!(refusal("no-stake", (false, false), &empty).is_some());
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &unbonded, &finalized_state.db), vec![0]);
 
         let unbonding = chain_with_bond(identity, BondStatus::Unbonding { unbonded_at: loc(CREATED) });
         assert!(!staked(&unbonding));
-        assert!(refusal(&unbonding).is_some(), "a bond that is unbonding");
+        assert!(refusal("unbonding", (false, false), &unbonding).is_some(), "a bond that is unbonding");
 
         let empty_bank = chain_with_bond_and_bank(PubKeyID([7; 32]), BondStatus::Active, Some(0));
         assert!(!staked(&empty_bank));
-        assert!(refusal(&empty_bank).is_some(), "an empty bank");
+        assert!(refusal("zero-bank", (false, false), &empty_bank).is_some(), "an empty bank");
 
         let bonded = chain_with_bond(identity, BondStatus::Active);
         assert!(staked(&bonded));
-        assert_eq!(refusal(&bonded).map(|err| err.to_string()), None, "an active bond");
+        assert_eq!(refusal("active-bond", (true, false), &bonded).map(|err| err.to_string()), None, "an active bond");
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &bonded, &finalized_state.db), Vec::<usize>::new());
 
         let banked = chain_with_bond_and_bank(identity, BondStatus::Unbonding { unbonded_at: loc(CREATED) }, Some(1));
         assert!(staked(&banked));
-        assert_eq!(refusal(&banked).map(|err| err.to_string()), None, "a non-empty bank and no active bond");
+        assert_eq!(refusal("positive-bank", (false, true), &banked).map(|err| err.to_string()), None, "a non-empty bank and no active bond");
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &banked, &finalized_state.db), Vec::<usize>::new());
     }
 
@@ -1152,6 +1195,20 @@ mod tests {
         let height = Height(CREATED + 1);
         assert_eq!(invalid_in_order(&[publish(1)], height, &chain, &finalized_state.db), vec![0], "below version 2 in force");
         assert_eq!(invalid_in_order(&[publish(3)], height, &chain, &finalized_state.db), Vec::<usize>::new(), "above it");
+        let check = |case, actions: &[StakingAction]| {
+            observe_hot_key(case, (true, false), actions, height, &chain, &finalized_state.db)
+        };
+        let v3 = publish(3);
+        for (case, actions, accepted) in [
+            ("finalized-lower", vec![publish(1)], false),
+            ("finalized-equal", vec![publish(2)], false),
+            ("finalized-higher", vec![v3.clone()], true),
+            ("earlier-version-lower", vec![v3.clone(), publish(2)], false),
+            ("earlier-version-equal", vec![v3.clone(), v3.clone()], false),
+            ("earlier-version-next", vec![v3, publish(4)], true),
+        ] {
+            assert_eq!(check(case, &actions).is_ok(), accepted, "{case}");
+        }
     }
 
     /// A reward conversion is authorized only by the hot key its finalizer last published: as the
@@ -1285,17 +1342,21 @@ mod tests {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
         };
         let unbonded = chain_with_bond(other_id);
+        let check = |case, stake, chain: &Chain, actions: &[StakingAction]| {
+            observe_hot_key(case, stake, actions, height, chain, &finalized_state.db).is_ok()
+        };
+        assert!(!check("before-create", (false, false), &unbonded, std::slice::from_ref(&publish)));
         assert_eq!(invalid(&unbonded, &[publish.clone(), create.clone()]), vec![0], "the certificate before its bond");
-        assert_eq!(invalid(&unbonded, &[create, publish.clone()]), Vec::<usize>::new(), "the bond, then the certificate");
+        assert!(check("after-create", (true, false), &unbonded, &[create, publish.clone()]));
 
         let redelegate = |from, to| StakingAction::Redelegate { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
         assert_eq!(invalid(&unbonded, &[redelegate(other, address), publish.clone()]), Vec::<usize>::new(), "redelegated to it, then the certificate");
 
         let bonded = chain_with_bond(identity);
         assert_eq!(invalid(&bonded, &[publish.clone()]), Vec::<usize>::new(), "bonded by the chain");
-        assert_eq!(invalid(&bonded, &[redelegate(address, other), publish.clone()]), vec![1], "redelegated away, then the certificate");
+        assert!(!check("after-redelegate-away", (false, false), &bonded, &[redelegate(address, other), publish.clone()]));
         let unbond = StakingAction::Unbond { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
-        assert_eq!(invalid(&bonded, &[unbond, publish]), vec![1], "unbonded, then the certificate");
+        assert!(!check("after-unbond", (false, false), &bonded, &[unbond, publish]));
 
         // The identity's bank alone: no bond targets it. It has published hot key version 0,
         // which authorizes conversions, so the certificate is of version 1.
@@ -1326,15 +1387,13 @@ mod tests {
         };
         assert_eq!(invalid(&banked, &[publish.clone()]), Vec::<usize>::new(), "a non-empty bank, then the certificate");
         assert_eq!(invalid(&banked, &[convert(BANK), publish.clone()]), Vec::<usize>::new(), "the bank converted to a bond, then the certificate");
-        assert_eq!(
-            invalid(&banked, &[convert(BANK / 10), redelegate_converted.clone(), publish.clone()]),
-            Vec::<usize>::new(),
-            "part of the bank converted and redelegated away, then the certificate",
-        );
-        assert_eq!(
-            invalid(&banked, &[convert(BANK), redelegate_converted, publish]),
-            vec![2],
-            "the whole bank converted and redelegated away, then the certificate",
-        );
+        assert!(check(
+            "after-partial-conversion-redelegate", (false, true), &banked,
+            &[convert(BANK / 10), redelegate_converted.clone(), publish.clone()],
+        ));
+        assert!(!check(
+            "after-full-conversion-redelegate", (false, false), &banked,
+            &[convert(BANK), redelegate_converted, publish],
+        ));
     }
 }

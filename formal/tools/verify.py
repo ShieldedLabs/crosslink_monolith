@@ -885,6 +885,14 @@ def run_objective_checks(directory, run, out, rows, tier, planning):
         if tier in ("medium", "all"):
             run("Medium", f"{label} node replay and mutations",
                 PYTHON + [folder / "check.py", "--node-only"])
+    hot_keys = ROOT / "formal/consensus/s2_ledger/hot_keys.py"
+    for group, label, flag in (
+        ("Fast", "Contextual hot-key publication rules", "--model-only"),
+        ("Medium", "Hot-key admission and installed versions after earlier actions", "--node-only"),
+        ("Extensive", "Contextual hot-key evidence controls", "--controls-only"),
+    ):
+        if tier in (group.lower(), "all"):
+            run(group, label, PYTHON + [hot_keys, flag])
     if tier in ("medium", "all"):
         run("Medium", "TLC S2 paired node replay and four output mutations",
             PYTHON + [directory / "traces/objective.py", "--capture", out / "pairs"],

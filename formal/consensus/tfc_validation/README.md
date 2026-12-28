@@ -37,6 +37,13 @@ work and uses intrinsic target checks and contextual time checks. Full canonical
 coverage, other TFC validity rules, parent certificate ordering, certified
 network decision ingress and general liveness remain open.
 
+The embedded Trailing Finality draft says that a TFC that fails a rule on its
+own bytes is invalid without waiting for chain data. The P-121 fixtures hold
+parent-certificate validity fixed. Their result establishes the verdict at the
+snapshot boundary. The overall verdict across other chain-dependent checks
+requires separate correspondence. That work should distinguish the required
+verdict from the draft's recommended execution order.
+
 The node fixture also passed with recording disabled and with a recorder path
 that fails to open. The candidate identities, all selected harness outcomes,
 rejection reasons and by-hash delivery agreed across those three runs.

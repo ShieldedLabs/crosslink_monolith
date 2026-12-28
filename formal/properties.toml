@@ -1897,6 +1897,17 @@ inspect = ["Staking transaction tests#staking_transparent_companions_are_rejecte
            "Staking transaction validator#check_common_consensus_rules",
            "Staking transaction validator#check_block_context_rules"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C11"
+kind = "manual"
+claim = """
+Compare contextual hot-key publication with PK2 and PK4 after earlier accepted
+actions. Match the effective version, admission result and resulting key for a
+fixed set of active-bond, bank and version cases. Certificate validity is a
+premise. Roster installation is checked separately by FC-S019-C09."""
+inspect = ["Hot-key admission spec", "Hot-key admission checks",
+           "Validation#observe_hot_key", "Validation#apply_hot_key_certificate"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
@@ -1906,6 +1917,8 @@ inspect = ["Staking transaction tests#staking_transparent_companions_are_rejecte
 "Pairing" = "formal/fork_choice/traces/objective.py"
 "Probe audit" = "formal/fork_choice/traces/consensus_probe_audit.py"
 "Hot-key audit" = "formal/fork_choice/traces/hot_key_roster_audit.py"
+"Hot-key admission spec" = "formal/consensus/spec/HotKey.tla"
+"Hot-key admission checks" = "formal/consensus/s2_ledger/hot_keys.py"
 "Roster spec" = "formal/consensus/spec/Roster.tla"
 "Roster checks" = "formal/consensus/s2_roster/check.py"
 "Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"
@@ -4602,8 +4615,22 @@ requirement = """
 A reachable honest node must eventually obtain and verify each decision. Nodes must announce
 decisions as untrusted hints and use periodic status to recover missed announcements. Nodes must
 bound recent live repair and hand it over to historical recovery without gaps."""
+limitation = """
+A bounded node fixture reaches a live height-1 precommit, waits without a live
+decision, then completes that obligation from verified historical peer decisions
+at heights 1 through 3. A message omitting height 1 leaves the applied tip and
+engine unchanged; the complete message, replay and abort/reopen agree on the
+final tip and height-4 engine. Synthetic peers enter the production NewNet loop.
+The fixture supplies archival sender availability and complete evidence. It does
+not measure outgoing live-repair ownership or establish a general gap-free handover."""
 source = "tenderlink/PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
+
+[candidate.artifacts]
+"Live decision service tests" = "tenderlink/src/engine/tests/guided_repair.rs"
+"Historical completion fixture" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Historical peer receive path" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Conditional handover model" = "formal/consensus/catchup/RepairDraft.tla"
 
 [[candidate]]
 id = "P-087"

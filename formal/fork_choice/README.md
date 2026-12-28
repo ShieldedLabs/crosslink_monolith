@@ -72,6 +72,7 @@ target's installed key version and which certificates the node accepts at those 
 | --- | --- |
 | [Rewards](../consensus/spec/Rewards.tla) | Every block pays. Check both pools and the opposite key tie rules. |
 | [Staking](../consensus/spec/Staking.tla) | Use the parent chain, earlier actions and a strict WD5 comparison. |
+| [Hot-key publication](../consensus/spec/HotKey.tla) | Compare the proposed version with the key in force after earlier actions, and require an active bond or a positive bank. |
 | [Slashing](../consensus/spec/Slashing.tla) | Count exposure at block end and moves away inside the window. |
 
 ```sh
@@ -82,6 +83,16 @@ python3 -B -m unittest discover -s formal/consensus/s2_ledger/traces
 Omit `--node` for just the bounded models and arithmetic checks. For manual replay, set
 `STAKING_TRACE` and `BFT_FINALITY_TRACE` to fresh paths before starting a single node from
 genesis. The files include transaction IDs, balances and key digests. Keep them private.
+
+The contextual hot-key checks in FC-S019 compare PK2 and PK4 with the test
+fixtures' before and after versions and admission outcomes. The model takes
+certificate validity and the effect of prior actions on stake as premises.
+The Rust fixtures exercise those prior actions and confirm the exact installed
+key or its preservation after refusal.
+
+```sh
+python3 -B formal/consensus/s2_ledger/hot_keys.py --model-only --node-only --controls-only
+```
 
 ```sh
 python3 -B formal/consensus/s2_ledger/check.py --replay "$STAKING_TRACE" "$BFT_FINALITY_TRACE"
