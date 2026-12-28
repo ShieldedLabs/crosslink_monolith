@@ -2113,6 +2113,16 @@ impl Network {
             self.handle.service(push)
         }).ok_or_else(|| io::Error::other("tenderlink shared transport stopped"))?;
         drop(permit);
+        // Observe the native input before the test harness appends synthetic peers.
+        if crate::PUBLISH_ENGINE_VIEW.load(Ordering::Relaxed) && network_trace::finality::feedback_enabled() {
+            for (sender, packet) in &self.pull.received_unreliable_messages {
+                if packet.first() != Some(&wire::FRAME_TAG) { continue; }
+                if let Some((_, epoch)) = self.pull.current_connections.iter().find(|(addr, _)| addr.connection_key() == *sender) {
+                    network_trace::finality::feedback(|| format!("NativeLiveReceive {} {} {}",
+                        blake3::hash(epoch).to_hex(), packet.len(), blake3::hash(packet).to_hex()));
+                }
+            }
+        }
         for peer in &self.synthetic {
             let key = peer.address.connection_key();
             self.pull.current_connections.push((peer.address.clone(), peer.handshake_hash));

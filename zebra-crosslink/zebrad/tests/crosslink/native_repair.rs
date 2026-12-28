@@ -18,7 +18,7 @@ const OBSERVER_SEED: &[u8] = b"native repair non-voting donor";
 
 fn role() -> Option<String> {
     let name = *zebrad::crosslink::TEST_NAME.lock().unwrap();
-    if ![CASE, CONTINUATION_CASE, HANDOVER_CASE].contains(&name) {
+    if ![CASE, CONTINUATION_CASE, HANDOVER_CASE, NATIVE_LIVE_HANDOVER_CASE].contains(&name) {
         return None;
     }
     std::env::var(NATIVE_REPAIR_ROLE_ENV).ok()
@@ -168,9 +168,13 @@ pub(super) fn run_handover() {
     run_case(HANDOVER_CASE);
 }
 
+pub(super) fn run_wire_handover() {
+    run_case(NATIVE_LIVE_HANDOVER_CASE);
+}
+
 fn run_case(case: &str) {
     let continuation = case == CONTINUATION_CASE;
-    let handover = case == HANDOVER_CASE;
+    let handover = matches!(case, HANDOVER_CASE | NATIVE_LIVE_HANDOVER_CASE);
     if let Some(role) = role() {
         assert!(matches!(role.as_str(), "sender" | "receiver"));
         let root = PathBuf::from(std::env::var_os(NATIVE_REPAIR_DIR_ENV).unwrap());

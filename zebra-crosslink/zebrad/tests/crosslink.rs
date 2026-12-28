@@ -7369,6 +7369,13 @@ fn crosslink_native_archive_hands_over_to_live_round() {
     native_repair::run_handover();
 }
 
+/// Feed the live proposal and all three precommits over one authenticated STP session.
+#[test]
+fn crosslink_native_archive_hands_over_to_live_wire() {
+    set_test_name(function_name!());
+    native_repair::run_wire_handover();
+}
+
 /// Continue ordinary native archive fetching on the replacement session after
 /// restoring the first fixed prefix, then restore the extended prefix once more.
 #[test]

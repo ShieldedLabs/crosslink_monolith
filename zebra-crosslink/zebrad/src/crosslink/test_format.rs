@@ -2593,7 +2593,7 @@ pub(crate) async fn handle_instr(
         }
 
         TestInstr::BftRecvPacket { packet, finalizer } => {
-            let (survived, message) = bft_deliver(finalizer, vec![packet]).await;
+            let (survived, message) = bft_deliver(internal_handle, finalizer, vec![packet]).await;
             test_check(flags, survived, &format!("BFT_RECV_PACKET: {message}"));
         }
 
@@ -2644,7 +2644,7 @@ pub(crate) async fn handle_instr(
             match packet {
                 Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_VOTE: {err}")),
                 Ok(packet) => {
-                    let (survived, message) = bft_deliver(finalizer, vec![packet]).await;
+                    let (survived, message) = bft_deliver(internal_handle, finalizer, vec![packet]).await;
                     test_check(flags, survived, &format!("BFT_RECV_VOTE: {message}"));
                 }
             }
@@ -2695,7 +2695,7 @@ pub(crate) async fn handle_instr(
                     match packet {
                         Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_PROPOSAL: {err}")),
                         Ok(packet) => {
-                            let (survived, message) = bft_deliver(finalizer, if whole { vec![packet] } else { Vec::new() }).await;
+                            let (survived, message) = bft_deliver(internal_handle, finalizer, if whole { vec![packet] } else { Vec::new() }).await;
                             test_check(flags, survived, &format!("BFT_RECV_PROPOSAL: {message}"));
                         }
                     }
@@ -3432,6 +3432,9 @@ const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
 /// The test node's native STP port; the fixture uses a fixed public test identity.
 pub static TEST_NATIVE_STP_PORT: Mutex<Option<u16>> = Mutex::new(None);
 pub const TEST_NATIVE_STP_SEED: &str = "crosslink native decision server";
+#[path = "native_live_fixture.rs"]
+mod native_live_fixture;
+
 struct NativeBftPeer {
     handle: tenderlink::transport::NetworkThreadHandle,
     server: tenderlink::STPAddress,
@@ -3570,6 +3573,8 @@ async fn native_bft_request(
 /// Outer coordinator directory for the two-node native repair fixture.
 pub const NATIVE_REPAIR_DIR_ENV: &str = "CROSSLINK_NATIVE_REPAIR_DIR";
 pub const NATIVE_REPAIR_ROLE_ENV: &str = "CROSSLINK_NATIVE_REPAIR_ROLE";
+/// The fixed archive fixture whose live inputs go through a real STP socket.
+pub const NATIVE_LIVE_HANDOVER_CASE: &str = "crosslink_native_archive_hands_over_to_live_wire";
 
 async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result<String, String> {
     let directory = std::env::var_os(NATIVE_REPAIR_DIR_ENV).map(PathBuf::from)
@@ -4332,6 +4337,7 @@ static TEST_BFT_STATUS_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomi
 /// the proposal of the round it is in. The engine takes the connections and statuses in before
 /// the clock moves: a tick that ran first would answer peers it does not have yet.
 fn bft_connect_and_ask() {
+    if native_live_fixture::enabled() { return; }
     let Ok(view) = bft_engine_view() else { return };
     let sequence = TEST_BFT_STATUS_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let Ok(status) = tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view.engine, view.engine.height, view.engine.round, sequence) else { return };
@@ -4352,7 +4358,13 @@ pub const SYNTHETIC_FINALIZERS_MAX_N: u16 = 64;
 
 /// Hands `packets` to the engine as synthetic finalizer `k` sent them, connecting it first, then
 /// waits for the engine to take them in. Answers whether the peer is still connected, and why not.
-async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
+async fn bft_deliver(node: &NodeHandle, k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
+    if native_live_fixture::enabled() {
+        return match native_live_fixture::deliver(node, k, packets).await {
+            Ok(message) => (true, message),
+            Err(error) => (false, error),
+        };
+    }
     if !bft_engine_running() {
         return (false, "BFT is not running (it starts at a FromChain bootstrap's finality height)".to_string());
     }

@@ -113,3 +113,23 @@ native socket.
 python3 -B formal/consensus/history/check.py --native-handover-only --output /fresh/capture
 python3 -B formal/consensus/catchup/native_handover.py --capture /existing/capture
 ```
+
+### Live frames over STP
+
+The wire variant uses the same signed proposal and three precommits. A loopback
+fixture peer establishes a fresh STP connection to the receiver, sends a
+session-bound roster hello, and waits for the receiver's height-4, round-0
+status. It then relays all four frames. Tenderlink records the session, length
+and BLAKE3 digest of each frame returned by its native transport before adding
+any synthetic inputs. The reader pairs these observations with the four fixture
+dispatches, checks their order between the last fetched height and the engine
+decision, and applies the same durable-prefix replay and fault controls.
+
+The live peer uses scripted signatures and a single session. This case checks
+delivery and admission at one boundary. Independent validators producing votes
+and protocol progress under competing traffic require separate evidence.
+
+```sh
+python3 -B formal/consensus/catchup/native_handover.py --live-wire --output /fresh/capture
+python3 -B formal/consensus/catchup/native_handover.py --live-wire --capture /existing/capture
+```
