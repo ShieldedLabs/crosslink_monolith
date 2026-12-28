@@ -1701,7 +1701,9 @@ preserves actual HTTP outcomes and writer captures across three wallet recorder
 modes. A separate pre-finality reorganization moves the same transaction to a
 higher block on the new selected branch. A marker covering its old height must
 leave the notification pending until the current containing block is final.
-Broader concurrent schedules and unified response fields remain unchecked."""
+Three verbose transaction responses across the reorganization also check the
+containing hash, mined height, active-chain flag and confirmations in one
+response. Broader concurrent schedules remain open."""
 
 [property.rule]
 id = "S1"
@@ -1773,7 +1775,7 @@ TFC decisions and below-target markers, then return the exact final status after
 synced publication. Transaction state-service observations bind the selected tip,
 marker, mined position, confirmation count and classification to one possible
 writer view under WL1 and WL2. The final HTTP response is independently observed.
-Unified wallet response fields remain a separate obligation."""
+The finality notification and verbose transaction RPC are distinct responses."""
 inspect = ["HTTP notification audit#project", "HTTP notification audit#controls",
            "Scenario#wallet_http_notification_scene", "HTTP client#observe_http_notification",
            "Reader#mined_finality"]
@@ -1805,6 +1807,16 @@ inspect = ["HTTP notification audit#project", "HTTP notification audit#transacti
            "Scenario#crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reorg",
            "Wallet rules", "Wallet replay model"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C07"
+kind = "manual"
+claim = """
+Before and after the mined-height reorganization, the real verbose
+getrawtransaction response matches one sampled best-chain view for its txid,
+block hash, height, active-chain flag and confirmations. Three mixed-field
+controls violate WL1. These quiescent calls span the reorganization between calls."""
+inspect = ["Verbose response#project_responses", "Verbose response#audit", "Wallet replay model"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
@@ -1818,6 +1830,7 @@ inspect = ["HTTP notification audit#project", "HTTP notification audit#transacti
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
+"Verbose response" = "formal/consensus/wallet/verbose_transaction.py"
 "HTTP notification audit" = "formal/consensus/wallet/notification.py"
 "HTTP client" = "zebra-crosslink/zebrad/src/crosslink/test_format.rs"
 "Wallet replay model" = "formal/consensus/wallet/traces/WalletReplay.tla"
@@ -4097,8 +4110,10 @@ eligibility, inject damaged public records and check replacement from peers."""
 limitation = """
 The checks assume reliable synced writes and exclude total rollback, loss of signing
 state and changes of network configuration. P-090 separately covers eventual catch-up.
-Native fixtures cover a fixed archived prefix and one scheduled continuation after
-receiver restart. Moving targets and fair service under sustained load remain open.
+Native fixtures cover a fixed archive, one post-restart extension, and three
+fetched decisions followed by an engine decision from fixture-delivered messages.
+The finite-target proof assumes eventual retained availability and recurring
+service. General moving-target and sustained-load service remain open.
 The test fixtures set no production memory or startup budget."""
 
 [property.human_review]
