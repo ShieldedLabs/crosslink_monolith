@@ -1881,11 +1881,40 @@ impl Service<ReadRequest> for ReadStateService {
                 latest_non_finalized_state.disable_metrics();
 
                 let hash = semantically_verified.hash;
+                let height = semantically_verified.height;
+                let fat_pointer = semantically_verified.block.fat_pointer_to_tfc.clone();
                 write::validate_and_commit_non_finalized(
                     &state.db,
                     &mut latest_non_finalized_state,
                     semantically_verified,
                 )?;
+
+                // The sync loop admits a block by these rules before the state validates it.
+                let verdict = state.any_chain_citation(best_tip_hash).and_then(|parent_fat_pointer| {
+                    crate::new_network::bft::admit_fat_pointer(
+                        &crate::new_network::bft::bft_chain().read().unwrap(),
+                        &state.network.crosslink_parameters(),
+                        &state,
+                        best_tip_hash,
+                        &parent_fat_pointer,
+                        &fat_pointer,
+                        height,
+                    )
+                });
+                match verdict {
+                    Some(CrosslinkVerdict::Accept { .. }) => {}
+                    Some(CrosslinkVerdict::Reject) => {
+                        return Err("proposal's fat pointer is older than its parent's, is too early, \
+                                    or does not carry a valid certificate"
+                            .into());
+                    }
+                    None => {
+                        return Err("proposal's fat pointer cannot be checked yet: \
+                                    this node lacks the TFC it names, that TFC's snapshot, \
+                                    or a proof of its certificate"
+                            .into());
+                    }
+                }
 
                 let contextual = latest_non_finalized_state
                     .find_chain(|chain| chain.non_finalized_tip_hash() == hash)

@@ -9684,7 +9684,38 @@ fn crosslink_live_bft_quorum_is_strict() {
 /// accepted when it carries the certificate.
 #[test]
 fn crosslink_fat_pointer_certificates_are_checked() {
-    set_test_name(function_name!());
+    fat_pointer_certificates_scene(function_name!(), CertificateBlocks::Loaded);
+}
+
+/// `getblocktemplate`'s proposal mode refuses a block with each of the malformed certificates, as the
+/// node refuses the block itself, and says why. The control proposes only the honest one, which it
+/// answers as valid.
+#[test]
+fn crosslink_block_proposal_with_a_malformed_certificate_is_refused() {
+    fat_pointer_certificates_scene(function_name!(), CertificateBlocks::Proposed { malformed: true });
+}
+
+#[test]
+fn crosslink_block_proposal_with_a_malformed_certificate_is_refused_control() {
+    fat_pointer_certificates_scene(function_name!(), CertificateBlocks::Proposed { malformed: false });
+}
+
+/// What `fat_pointer_certificates_scene` does with its PoW blocks before it loads the honest one.
+enum CertificateBlocks {
+    /// Loads the malformed ones.
+    Loaded,
+    /// Asks the node about the honest one as a block proposal, and first about the `malformed` ones.
+    Proposed { malformed: bool },
+}
+
+/// Asks `getblocktemplate` whether the node would accept `block`.
+fn push_block_proposal(tf: &mut TF, block: &Block, flags: u32) {
+    let data = hex::encode(block.zcash_serialize_to_vec().expect("a block serializes"));
+    tf.push_instr_call_rpc("getblocktemplate", &format!(r#"[{{"mode":"proposal","data":"{data}"}}]"#), flags);
+}
+
+fn fat_pointer_certificates_scene(test_name: &'static str, blocks: CertificateBlocks) {
+    set_test_name(test_name);
     let mut tf = TF::new(&TWELVE_SEATS_PARAMETERS);
     let mut scene = twelve_seats_scene(&mut tf, regtest_network(&TWELVE_SEATS_PARAMETERS), &[((1, 0), false)]);
     let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose");
@@ -9740,13 +9771,31 @@ fn crosslink_fat_pointer_certificates_are_checked() {
         ("another vote namespace", certificate_over(decided, &roster, &seeds[..9], &VoteNamespace([1; 32]))),
     ];
     let miner = scene.miner.clone();
-    for (_defect, certificate) in &malformed {
+    for (defect, certificate) in &malformed {
+        // Why a proposal with it is refused. The certificate history already refuses the first ones;
+        // the rest are refused for the certificate, not because it cannot be checked yet.
+        let reason = match *defect {
+            "no signatures" | "the wrong height" | "the commit bit clear" => "invalidpointerhistory",
+            _ => "or-does-not-carry-a-valid-certificate",
+        };
         let mut sibling = scene.gen.clone();
         sibling.next_block(&miner);
-        tf.push_instr_load_pow(&point_tip_at_bft(&mut sibling, certificate), SHOULD_FAIL);
+        let block = point_tip_at_bft(&mut sibling, certificate);
+        match blocks {
+            CertificateBlocks::Loaded => tf.push_instr_load_pow(&block, SHOULD_FAIL),
+            CertificateBlocks::Proposed { malformed: true } => {
+                push_block_proposal(&mut tf, &block, SHOULD_FAIL);
+                tf.push_instr_expect_rejection_reason(reason, 0);
+            }
+            CertificateBlocks::Proposed { malformed: false } => {}
+        }
     }
     scene.gen.next_block(&miner);
     let honest_block = point_tip_at_bft(&mut scene.gen, &honest);
+    if matches!(blocks, CertificateBlocks::Proposed { .. }) {
+        push_block_proposal(&mut tf, &honest_block, 0);
+        tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH, 0);
+    }
     tf.push_instr_load_pow(&honest_block, 0);
     tf.push_instr_expect_pow_chain_length(TWELVE_SEATS_LENGTH + 1, 0);
     tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);

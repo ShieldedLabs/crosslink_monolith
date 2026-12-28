@@ -659,8 +659,9 @@ impl TFInstr {
     /// Calls the node's RPC method named in the data, with the JSON params after it (the data
     /// is `method`, a newline, then the params array or object), through the same method table
     /// the RPC server serves. Accepted when the call returns a result, rejected when it returns
-    /// an error; the message carries the JSON either way, so EXPECT_REJECTION_REASON can pin an
-    /// error, such as a method that no longer exists.
+    /// an error or refuses a block proposal (`getblocktemplate`); the message carries the JSON
+    /// either way, so EXPECT_REJECTION_REASON can pin an error, such as a method that no longer
+    /// exists.
     pub const CALL_RPC: TFInstrKind = 26;
     /// Every bond and finalizer bank the node holds at its best tip is what replaying the best
     /// chain's staking actions and rewards from genesis gives, with the node's own slashfork
@@ -2578,7 +2579,9 @@ pub(crate) async fn handle_instr(
                             format!("Rpc {method} {args} {reply}")
                         });
                     }
-                    test_check(flags, true, &format!("CALL_RPC {method}: result {result}"));
+                    // A refused block proposal is answered with the reason, a string, not an error.
+                    let refused_proposal = method == "getblocktemplate" && result.starts_with('"');
+                    test_check(flags, !refused_proposal, &format!("CALL_RPC {method}: result {result}"));
                 }
                 Ok(Err(error)) => test_check(flags, false, &format!("CALL_RPC {method}: error {error}")),
                 Err(_) => test_check_outcome(false, false, &format!("CALL_RPC {method}: no verdict within {NODE_ANSWER_WAIT:?}")),
