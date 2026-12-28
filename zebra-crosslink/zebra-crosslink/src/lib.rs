@@ -590,7 +590,7 @@ async fn total_issuance_from_key(
                     zebra_chain::transparent::Input::PrevOut { outpoint, .. } => Some((outpoint.hash.0, outpoint.index)),
                     _ => None,
                 });
-                let outputs = tx.outputs().iter().map(|output| output.lock_script.as_raw_bytes());
+                let outputs = tx.outputs().iter().map(|output| (u64::from(output.value()), output.lock_script.as_raw_bytes()));
                 let scan_info = &mut scan_infos[ufvk_i];
                 let utxos = &mut utxos_per_ufvk[ufvk_i];
                 match timed(&PROF.transparent_ns, || wallet::scanner::scan_tx_transparent(scan_info, utxos, scan_ctx, height, is_coinbase, inputs, outputs, &mut txid)) {

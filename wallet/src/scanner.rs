@@ -134,8 +134,10 @@ pub fn parse_tx(tx_bytes: &[u8], height: u32) -> Result<(Transaction, [u8; 32]),
 }
 
 /// Transparent pass over one tx for one ufvk, on whatever the caller already has decoded:
-/// `inputs` yields (prevout txid, index), `outputs` yields lock-script bytes in vout order.
-/// `txid` is called only when an output is ours; the caller memoizes it across ufvks.
+/// `inputs` yields (prevout txid, index), `outputs` yields (value in zats, lock-script bytes) in
+/// vout order. `txid` is called only when an output is ours; the caller memoizes it across ufvks.
+/// A coinbase counts the value of its outputs to the P2PKH address: what the miner was paid,
+/// fees included, after the staking share the subsidy withholds from Crosslink's activation on.
 /// Returns (new_info, contains_my_t_spend).
 pub fn scan_tx_transparent<'a>(
     info: &mut ScanInfo,
@@ -144,7 +146,7 @@ pub fn scan_tx_transparent<'a>(
     height: u32,
     is_coinbase: bool,
     inputs: impl Iterator<Item = ([u8; 32], u32)>,
-    outputs: impl Iterator<Item = &'a [u8]>,
+    outputs: impl Iterator<Item = (u64, &'a [u8])>,
     txid: &mut impl FnMut() -> [u8; 32],
 ) -> Result<(bool, bool), String> {
     info.max_height_seen = info.max_height_seen.max(height);
@@ -158,11 +160,15 @@ pub fn scan_tx_transparent<'a>(
 
     // track received UTXOs so we can later determine if we spent that UTXO on a staking action
     let mut coinbase_to_us = false;
-    for (out_i, script) in outputs.enumerate() {
+    let mut coinbase_value = 0u64;
+    for (out_i, (value, script)) in outputs.enumerate() {
         PROF.vouts.fetch_add(1, Relaxed);
         let p2pkh = script == ctx.p2pkh_script.as_slice();
         if p2pkh || script == ctx.p2sh_script.as_slice() {
-            coinbase_to_us |= is_coinbase && p2pkh;
+            if is_coinbase && p2pkh {
+                coinbase_to_us = true;
+                coinbase_value += value;
+            }
             let outpoint = (TxId::from_bytes(txid()), out_i as u32);
             if ! utxos.insert(outpoint) {
                 return Err(format!("multiple receipts of the same UTXO: {:?}", outpoint));
@@ -174,7 +180,7 @@ pub fn scan_tx_transparent<'a>(
     if coinbase_to_us {
         new_info = true;
         info.coinbases_c += 1;
-        info.coinbases_value += 500_000_000; // hardcoded for @Crosslink @Testnet
+        info.coinbases_value += coinbase_value;
         debug_assert!(info.coinbase_max_height < height, "expected linear iteration");
         info.coinbase_max_height = height;
     }
@@ -232,4 +238,46 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
         create_height: height,
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ctx() -> ScanCtx {
+        let usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], zip32::AccountId::ZERO).unwrap();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let external_ovk = PreparedKeys::from_ufvk_all(&ufvk).orchard_ovk.unwrap();
+        let internal_ovk = PreparedKeys::from_ufvk_all_internal(&ufvk).orchard_ovk.unwrap();
+        let (t_addr, t_addr_p2sh, _ua) = addrs_from_ufvk(&ufvk, 0).unwrap();
+        ScanCtx::new(ufvk, t_addr, t_addr_p2sh, external_ovk, internal_ovk)
+    }
+
+    /// Scans one coinbase paying `miner_zats` to the key and `other_zats` to someone else.
+    fn scan_coinbase(ctx: &ScanCtx, miner_zats: u64, other_zats: u64) -> ScanInfo {
+        let mut info = ScanInfo::default();
+        let mut utxos = HashSet::new();
+        let other_script = lock_script(&TransparentAddress::PublicKeyHash([0xaa; 20]));
+        let outputs = [(miner_zats, ctx.p2pkh_script.as_slice()), (other_zats, other_script.as_slice())];
+        let (new_info, _) = scan_tx_transparent(&mut info, &mut utxos, ctx, 40_000, true, std::iter::empty(), outputs.into_iter(), &mut || [1; 32]).unwrap();
+        assert!(new_info);
+        info
+    }
+
+    /// From Crosslink's activation the subsidy withholds the staking share, so a coinbase pays
+    /// the miner 2.5 cTAZ plus fees: the scan counts that, not a full 5 cTAZ subsidy.
+    #[test]
+    fn coinbase_counts_what_the_miner_was_paid() {
+        let info = scan_coinbase(&test_ctx(), 250_015_000, 125_000_000);
+        assert_eq!(info.coinbases_c, 1);
+        assert_eq!(info.coinbases_value, 250_015_000);
+    }
+
+    /// Before activation a coinbase paid the miner the full 5 cTAZ, which the scan counted all along.
+    #[test]
+    fn coinbase_counts_what_the_miner_was_paid_control() {
+        let info = scan_coinbase(&test_ctx(), 500_000_000, 125_000_000);
+        assert_eq!(info.coinbases_c, 1);
+        assert_eq!(info.coinbases_value, 500_000_000);
+    }
 }
