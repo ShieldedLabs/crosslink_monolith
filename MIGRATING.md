@@ -533,7 +533,7 @@ Service: `cash.z.wallet.sdk.rpc.CompactTxStreamer`. The `.proto` messages and fi
 | 1 | 0 = no address, 1 = address follows | same |
 | if 1 | 64-byte Ed25519 signature | 48-byte address: K (32) ‖ r (16) |
 
-Limits are the same on both branches: 256 remote connections, 16 per address prefix, 256 addresses per request, 10,000 UTXOs, 10,000 blocks per range, 4 MiB per request.
+These limits are the same on both branches: 256 remote connections, 16 per address prefix, 256 addresses per request, 10,000 UTXOs, 10,000 blocks per range, 4 MiB per request. `dev` also limits the exclude list of `GetMempoolTx` to 20,000 entries.
 
 Deleted protocol files: `zebra-crosslink/zebra-crosslink/proto/consensus.proto`, `liveness.proto` and `sync.proto` (all main). The indexer's `indexer.proto` is the same on both branches.
 

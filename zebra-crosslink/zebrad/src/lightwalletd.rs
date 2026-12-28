@@ -171,6 +171,10 @@ const MAX_UTXO_ENTRIES: usize = 10_000;
 /// Blocks one GetBlockRange(Nullifiers) request may span. The node's own wallet asks for
 /// 1,024 at a time.
 const MAX_BLOCK_RANGE: u32 = 10_000;
+/// Entries a GetMempoolTx exclude list may have: the limit of Zebra's own server and of
+/// lightwalletd. An entry names one mempool transaction and the mempool holds 8,000 at most by
+/// default, so no wallet needs more.
+const MAX_EXCLUDE_ENTRIES: usize = 20_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Method {
@@ -1404,6 +1408,9 @@ fn spawn_server(
                                             Method::GetMempoolTx => {
                                                 // begin_mempool_tx
                                                 let req: Exclude = dec(one_msg(&body)?)?;
+                                                if req.txid.len() > MAX_EXCLUDE_ENTRIES {
+                                                    return Err((GRPC_INVALID, format!("too many exclude entries: the limit is {MAX_EXCLUDE_ENTRIES}")));
+                                                }
                                                 // lightwalletd semantics: exclude txids arrive in wire (internal) order
                                                 // and are prefix-matched against the display-order txid
                                                 let excludes: Vec<Vec<u8>> = req
@@ -2360,7 +2367,9 @@ mod tests {
     use super::*;
 
     use tonic::{metadata::MetadataValue, Code, Request};
-    use zcash_client_backend::proto::service::{compact_tx_streamer_client::CompactTxStreamerClient, Empty, FaucetRequest};
+    use zcash_client_backend::proto::service::{
+        compact_tx_streamer_client::CompactTxStreamerClient, Empty, FaucetRequest, GetMempoolTxRequest,
+    };
 
     type Client = CompactTxStreamerClient<tonic::transport::Channel>;
 
@@ -2385,7 +2394,7 @@ mod tests {
         }
     }
 
-    /// A server on loopback with no mempool and no TFL service, over an empty state.
+    /// A server on loopback with an empty mempool and no TFL service, over an empty state.
     /// Unless `loopback_trusted`, its loopback callers are treated as other hosts.
     async fn serve(loopback_trusted: bool) -> Server {
         serve_with_tls(loopback_trusted, None).await
@@ -2396,8 +2405,15 @@ mod tests {
         let network = Network::new_default_testnet();
         let (_state, read_state, tip, _changes) = zebra_state::init_test_services(&network).await;
         let mempool: MempoolSvc = tower::buffer::Buffer::new(
-            BoxService::new(tower::service_fn(|_: mempool::Request| async {
-                Err::<mempool::Response, BoxError>("no mempool in this test".into())
+            BoxService::new(tower::service_fn(|request: mempool::Request| async move {
+                match request {
+                    mempool::Request::FullTransactions => Ok::<_, BoxError>(mempool::Response::FullTransactions {
+                        transactions: Vec::new(),
+                        transaction_dependencies: Default::default(),
+                        last_seen_tip_hash: block::Hash([0; 32]),
+                    }),
+                    _ => Err("this test's mempool only lists its transactions".into()),
+                }
             })),
             8,
         );
@@ -2747,6 +2763,35 @@ mod tests {
         let over = u64::from(MAX_BLOCK_RANGE);
         assert_eq!(code_of_stream(client.clone().get_block_range(range(over)).await).await, Code::InvalidArgument);
         assert_eq!(code_of_stream(client.clone().get_block_range(range(over - 1)).await).await, Code::OutOfRange);
+    }
+
+    /// The code GetMempoolTx answers an exclude list of `count` entries with, and its message.
+    async fn exclude(count: usize) -> (Code, String) {
+        let server = serve(true).await;
+        let request = GetMempoolTxRequest { exclude_txid_suffixes: vec![vec![1, 2, 3, 4]; count], pool_types: Vec::new() };
+        let answer = client(&server).await.get_mempool_tx(request).await;
+        let end = match answer {
+            Err(status) => Err(status),
+            Ok(response) => response.into_inner().message().await,
+        };
+        match end {
+            Err(status) => (status.code(), status.message().to_owned()),
+            Ok(_) => (Code::Ok, String::new()),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_exclude_list_is_refused() {
+        let (code, message) = exclude(MAX_EXCLUDE_ENTRIES + 1).await;
+        assert_eq!(code, Code::InvalidArgument, "{message}");
+        assert!(message.contains("too many exclude entries"), "{message}");
+    }
+
+    /// A list at the limit is answered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_exclude_list_is_refused_control() {
+        let (code, message) = exclude(MAX_EXCLUDE_ENTRIES).await;
+        assert_eq!(code, Code::Ok, "{message}");
     }
 
     /// SendTransaction still refuses bytes that are not a transaction, now parsed off the
