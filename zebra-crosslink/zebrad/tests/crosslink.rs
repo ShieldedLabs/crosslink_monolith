@@ -2867,6 +2867,17 @@ fn crosslink_missing_bft_snapshot_is_fetched_by_hash() {
 #[test]
 fn crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate() {
     set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(false);
+}
+
+/// An unsupported version is an intrinsic failure even when parent signatures are absent.
+#[test]
+fn crosslink_tfc_unsupported_version_precedes_missing_parent_certificate() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(true);
+}
+
+fn tfc_parent_certificate_context_scene(unsupported_version: bool) {
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (_, _, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
     let (height, pointer) = (&mut 0, &mut FatPointerToTFC::null());
@@ -2885,7 +2896,11 @@ fn crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate() {
     unresolved.certificate = unresolved.certificate.without_signatures();
     let valid = create_pos_and_ptr_to_finalize_pow_at_round(2, unresolved, &pow[3..6], 0);
     let mut intrinsic = valid.0.block.clone();
-    intrinsic.headers.last_mut().expect("sigma headers").bits = 0x217f_ffff;
+    if unsupported_version {
+        intrinsic.version = TFC_VERSION + 1;
+    } else {
+        intrinsic.headers.last_mut().expect("sigma headers").bits = 0x217f_ffff;
+    }
     let intrinsic = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
         intrinsic, BftHeight64(2), 0, Certificate::EMPTY,
     ));

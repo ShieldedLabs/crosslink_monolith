@@ -43,8 +43,7 @@ def harness(log):
     return {r: (h, s) for r, h, s in candidates}
 
 
-def project(feedback, log, timing):
-    candidates = harness(log)
+def feedback_events(feedback):
     require(feedback.endswith("\n"), "incomplete feedback capture")
     lines = feedback.splitlines()
     require(len(lines) >= 3, "empty feedback capture")
@@ -56,6 +55,12 @@ def project(feedback, log, timing):
         events.append(fields[1:])
     require(events[-1] == ["End"], "missing completion marker")
     require(all(len(a) == 9 for a in events if a[0] == "Objective"), "malformed objective observation")
+    return events
+
+
+def project(feedback, log, timing):
+    candidates = harness(log)
+    events = feedback_events(feedback)
     subjects = {h for h, _ in candidates.values()}
     objective = [a[1:] for a in events if a[0] == "Objective" and a[1] in subjects]
     require(len(objective) == len(SCHEDULE), "missing or duplicated candidate observation")
@@ -165,17 +170,16 @@ def validation_order():
                "context-first abstract order control", violation="IntrinsicFinal")
 
 
-def parent_context():
+def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certificate"):
     os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
-    case = "tfc_intrinsic_refusal_precedes_missing_parent_certificate"
     capture = scene(case, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121-parent")
-    candidates = dict(re.findall(
-        rf"^P121 ParentCandidate (intrinsic|valid) ({HASH})$", capture["log"], re.M))
-    require(set(candidates) == {"intrinsic", "valid"}, "missing parent-context candidates")
-    events = capture["BFT_FEEDBACK_TRACE"].splitlines()
-    require(events[-1].split()[1:] == ["End"], "incomplete parent-context capture")
-    observed = [line.split()[2:] for line in events[1:] if line.split()[1] == "Objective"
-                and line.split()[2] in candidates.values()]
+    manifest = re.findall(rf"^P121 ParentCandidate (intrinsic|valid) ({HASH})$", capture["log"], re.M)
+    candidates = dict(manifest)
+    require(len(manifest) == 2 and set(candidates) == {"intrinsic", "valid"}
+            and len(set(candidates.values())) == 2, "missing or duplicate parent-context candidates")
+    events = feedback_events(capture["BFT_FEEDBACK_TRACE"])
+    observed = [event[1:] for event in events if event[0] == "Objective"
+                and event[1] in candidates.values()]
     expected = [("intrinsic", "Fail", "None"),
                 ("valid", "Fail", "CertificateUnproven"),
                 ("valid", "Pass", "None"),
@@ -193,6 +197,17 @@ def parent_context():
         verdict = "accepted" if status == "Pass" else "pending" if reason != "None" else "rejected"
         require((row["message"] or "").startswith("CHECK_POS: " + verdict),
                 "independent harness verdict disagrees")
+    # Only the third input supplies the alternate parent's full signatures.
+    # Premises come from the fixture schedule, and verdicts come from the probe.
+    rows = []
+    for index, (row, (role, _, _)) in enumerate(zip(observed, expected)):
+        status, reason = row[6:]
+        verdict = "Accept" if status == "Pass" else "Defer" if reason != "None" else "Reject"
+        rows.append(dict(intrinsic=role != "intrinsic", parentKnown=index == 2,
+                         known=True, contextual=True, verdict=verdict))
+    expect(tlc(HERE / "ValidationOrderReplay.tla", HERE / "ValidationOrderReplay.cfg",
+               HERE / "ValidationOrder.tla", HERE / "Validation.tla", records=list(map(tla, rows))),
+           "runtime parent-context order", states=len(rows))
     print("Four runtime parent-certificate verdicts match independent harness outcomes")
 
 
@@ -202,11 +217,15 @@ def main():
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--parent-node-only", action="store_true")
+    parser.add_argument("--version-node-only", action="store_true")
     parser.add_argument("--controls-only", action="store_true")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.version_node_only:
+        parent_context("tfc_unsupported_version_precedes_missing_parent_certificate")
+        return
     if args.parent_node_only:
         parent_context()
         return

@@ -5402,17 +5402,18 @@ The accepted by-hash snapshot delivery separates the two context states. Reader
 regressions and missing, misleading and incorrect-verdict controls exercise the
 checker. Separate recorded runs compare recorder on, off and failed-open modes."""
 limitation = """
-This slice fixes all validity inputs outside the selected header and snapshot
-checks. The request predicate represents a NeedsBlock result. The by-hash reply
+This slice fixes all validity inputs outside the selected header, supported-version,
+parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
 witnesses a real request and delivery. A separate isolated host fixture observes
 the missing-request queue for malformed bytes and an intrinsic failure before
 the first canonical request. It supplies checked ledger and proof-of-work premises.
 Full canonical-encoding coverage, other TFC validity rules, general certificate validation
 and ingress,
 full proof of work and general liveness have separate obligations. The separate 16-case order model takes valid or unavailable parent
-context as a supplied status. Four runtime verdicts additionally exercise intrinsic
+context as a supplied status. Separate four-verdict runtime schedules exercise intrinsic tail or unsupported-version
 refusal and parent-certificate deferral, followed by acceptance when the alternate
-valid certificate signatures are supplied. Full proof of work remains outside the fixture."""
+valid certificate signatures are supplied. Both captures replay the observed
+verdicts through the parent-context model. Full proof of work remains outside the fixtures."""
 
 [property.human_review]
 spec = "formal/consensus/tfc_validation/Validation.tla"
@@ -5513,6 +5514,25 @@ CertificateUnproven and passes with the alternate valid certificate supplied.
 Four Objective observations agree with completed independent harness verdicts."""
 inspect = ["Checks#parent_context",
            "Node fixtures#crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate"]
+
+[property.correspondence.parent_observations]
+title = "Runtime intrinsic order with missing parent signatures"
+origin = "Trailing Finality draft ZIP"
+model = "ValidationOrderReplay.tla"
+configs = ["ValidationOrderReplay.cfg"]
+
+[[property.correspondence.parent_observations.claims]]
+id = "P-121-C10"
+kind = "consistency"
+invariant = "ObservedOrder"
+claim = """
+Replay actual parent-context verdicts with independent fixture premises. Both an
+intrinsic tail failure and an unsupported version require final refusal despite
+missing parent signatures. A supported valid tail defers, then passes when the
+alternate certificate is supplied."""
+inspect = ["Checks#parent_context", "Validator#check_tfc",
+           "Node fixtures#tfc_parent_certificate_context_scene",
+           "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

@@ -355,3 +355,13 @@ native sender service through engine advancement and reopen. Continuous live
 to historical ownership, receiver composition, moving targets and fair service
 under load remain open. Replay or collect the evidence using `python3 -B
 formal/consensus/catchup/native_archive.py --capture DIRECTORY` or `--output DIRECTORY`.
+
+### Unsupported-version verdict ordering
+
+The parent-context refinement exposed an unsupported TFC version receiving
+`CertificateUnproven` while signatures were unavailable. The Version rule and
+the intrinsic-check ordering require final refusal from the proposal bytes.
+The validator checks the supported version before the context-dependent checks.
+The regression also retains a supported proposal that defers and then passes
+when its parent certificate is supplied. Both header and version schedules replay
+actual verdicts against the same parent-context model under fixed fixture inputs.

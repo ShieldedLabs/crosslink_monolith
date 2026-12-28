@@ -55,6 +55,7 @@ TENDERLINK = {
         ("medium", "Node verdicts around one snapshot delivery", "--node-only"),
         ("medium", "Raw host refusal and snapshot request boundary", "--host-only"),
         ("medium", "Intrinsic refusal before unresolved parent certificate", "--parent-node-only"),
+        ("medium", "Unsupported version before parent context", "--version-node-only"),
         ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
     ),
     "FC-S021": (

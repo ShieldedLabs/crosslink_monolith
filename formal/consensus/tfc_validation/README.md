@@ -66,3 +66,13 @@ compared with the completed harness verdicts by `--parent-node-only`. This slice
 covers parent-certificate deferral and intrinsic tail ordering with the fixture's
 other validity inputs supplied. Full proof of work and other intrinsic rules
 remain separate obligations.
+
+The unsupported-version schedule reuses the parent-certificate fixture with only
+the invalid candidate's version changed. An unsupported version is rejected
+before parent signatures or snapshot context can defer its verdict. The supported
+candidate still defers with missing signatures and passes when they are supplied.
+Both four-row runtime captures replay through `ValidationOrderReplay.tla`, using
+input premises from the fixture schedule and actual verdicts from the Objective
+observations. Run the version schedule with `check.py --version-node-only`.
+The pre-fix regression returned `CertificateUnproven` for the unsupported version.
+The explicit supported-version check corrects that verdict ordering.

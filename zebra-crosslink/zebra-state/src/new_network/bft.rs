@@ -2017,6 +2017,13 @@ impl BftRules {
     fn check_tfc(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
+        // Check the supported version before parent certificate or snapshot
+        // checks can defer the proposal.
+        if new_block.version != TFC_VERSION {
+            tracing::warn!(version = new_block.version, "unsupported TFC version");
+            return fail;
+        }
+
         // A block already decided at its height is valid there. Tenderlink asks this while it
         // catches up behind decisions the sync loop fetched from peers. The hash leaves the parent's
         // signatures out, so a block carrying others falls through to the checks that refuse it.
