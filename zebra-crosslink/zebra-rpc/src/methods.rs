@@ -1701,11 +1701,14 @@ where
         self
     }
 
-    fn peer_count(&self) -> usize {
-        match &self.pow_peers {
-            Some(peers) => peers.borrow().len(),
-            None => self.address_book.recently_live_peers(Utc::now()).len(),
+    async fn peer_count(&self) -> Result<usize> {
+        if let Some(peers) = &self.pow_peers {
+            return Ok(peers.borrow().len());
         }
+        read_address_book(&self.address_book, |address_book| {
+            address_book.recently_live_peers(Utc::now()).len()
+        })
+        .await
     }
 
     /// Answers `export_chain_prefix` and `get_total_issuance` with the node's tooling.
@@ -1938,7 +1941,7 @@ where
         let version = GetInfoResponse::version_from_string(&self.build_version)
             .expect("invalid version string");
 
-        let connections = self.peer_count();
+        let connections = self.peer_count().await?;
 
         let last_error_recorded = self.last_warn_error_log_rx.borrow().clone();
         let (last_error_log, _level, last_error_log_time) = last_error_recorded.unwrap_or((
@@ -4213,7 +4216,7 @@ where
         // Deprecated: zcashd always returns 0.
         let timeoffset = 0;
 
-        let connections = self.peer_count();
+        let connections = self.peer_count().await?;
 
         // TODO: make `limited`, `reachable`, and `proxy` dynamic if Zebra supports network filtering
         let networks = vec![
