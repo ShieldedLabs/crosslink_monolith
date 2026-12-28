@@ -546,6 +546,96 @@ def audit_reopened_precommit_expiry():
     print("Recovered Precommit countdown and quorum entry match across three recorder modes.")
 
 
+def match_threshold(text, witnesses):
+    """Bind the finite exact-2/3 schedule to direct table, timer and own-vote reads.
+
+    Repeated Stable rows remain counted. This checks local effects, not delivery,
+    durability, arbitrary weights or other interleavings.
+    """
+    require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete threshold capture")
+    observed = [line.split() for line in witnesses]
+    labels = ["initial", *(f"{kind}{i}" for kind in ("Prevote", "Precommit") for i in range(3)),
+              "elapsed10", "elapsed20"]
+    require(len(observed) == 9 and all(len(row) == 7 for row in observed)
+            and [row[0] for row in observed] == labels, "threshold witness schedule differs")
+    votes = []
+    for i, row in enumerate(observed):
+        if 1 <= i <= 6:
+            votes.append(f"4:0:{'V' if i <= 3 else 'C'}:{(i-1)%3}:-")
+        remaining = 30 if i < 7 else 20 if i == 7 else 10
+        require(row[1:] == ["4", "0", "Propose", f"4:0:{remaining},-,-,-",
+                            ",".join(votes) or "-", "4:0:E:3:-"],
+                "independent threshold table or timer differs")
+    # Supplied votes weigh 1+1+2 = 4 of 6 in each phase. No local V/C is added.
+    def state(row):
+        _, height, rnd, step, timers, table, own = row
+        return [height, rnd, "3", step, "1,1,2,2", "30,5,10,3,1,2", timers,
+                table, "0", "false", "-:-", "-:-", "-", own]
+
+    initial = state(observed[0])
+    before = [*initial]
+    before[3], before[6], before[13] = "PreRound", "-,-,-,-", "-"
+    rows = [line.split() for line in text.splitlines()[1:]]
+    require(len(rows) == 23 and len(rows[0]) == 23, "threshold record count differs")
+    first = rows[0]
+    require(first[:16] == ["Height", *before, "4"]
+            and re.fullmatch(r"[a-f0-9]{64}", first[16])
+            and first[17:] == [first[16], "0", "0", "false", "false", "false"],
+            "threshold initialization differs")
+    expected = [first, ["Enter", *initial, *before, "-"], ["Stable", *initial]]
+    for row in observed[1:7]:
+        expected.extend([["Stable", *state(row)]] * 2)
+    for prior, after in zip(observed[6:8], observed[7:9], strict=True):
+        old, new = state(prior), state(after)
+        expected.extend([["Stable", *old], ["Tick", *new, old[6], "10"],
+                         ["Stable", *new], ["Tick", *new, new[6], "0"]])
+    require(rows == expected, "threshold capture differs from independent table/timer effects")
+    return project(text)
+
+
+def audit_threshold():
+    captures = round_modes(["equal_two_thirds_does_not_arm_either_timer"])
+    prefix = "ROUND_THRESHOLD_AUDIT "
+    witnesses = [[line.split(prefix, 1)[1] for line in capture["log"].splitlines() if prefix in line]
+                 for capture in captures]
+    require(witnesses[0] == witnesses[1] == witnesses[2], "threshold effects differ across recorder modes")
+    text = captures[0]["ROUND_TRACE"]
+    data = match_threshold(text, witnesses[0])
+    lines = text.splitlines(keepends=True)
+    pos = next(i for i, row in enumerate(lines) if "4:0:V:0:-,4:0:V:1:-,4:0:V:2:- " in row)
+    swapped = lines.copy()
+    swapped[pos-1], swapped[pos] = swapped[pos], swapped[pos-1]
+    controls = {
+        "missing threshold state": lines[:pos] + lines[pos+1:],
+        "duplicated threshold state": lines[:pos] + [lines[pos]] + lines[pos:],
+        "reordered threshold state": swapped,
+        "wrong threshold signer": [row.replace("4:0:V:2:-", "4:0:V:3:-") for row in lines],
+        "invented quorum timer": [row.replace("4:0:30,-,-,-", "4:0:30,4:0:5,-,-") if i == pos else row
+                                 for i, row in enumerate(lines)],
+    }
+    for label, changed in controls.items():
+        try:
+            match_threshold("".join(changed), witnesses[0])
+        except ValueError:
+            print(label + ": detected")
+        else:
+            raise ValueError("accepted " + label)
+    for label, changed in {
+        "missing threshold witness": witnesses[0][:-1],
+        "duplicated threshold witness": witnesses[0] + [witnesses[0][-1]],
+        "wrong witness signer": [row.replace("4:0:C:2:-", "4:0:C:3:-") for row in witnesses[0]],
+    }.items():
+        try:
+            match_threshold(text, changed)
+        except ValueError:
+            print(label + ": detected")
+        else:
+            raise ValueError("accepted " + label)
+    for rule in (5, 9):
+        replay(rule, data[rule], "P110 exact two-thirds independent witnesses")
+    print("Exact two-thirds table and timer effects match across three recorder modes.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -557,6 +647,8 @@ def engines(rules):
         audit_deadlines()
     if rules & {9, 10}:
         audit_timeout_advance(rules & {9, 10})
+    if rules & {5, 9}:
+        audit_threshold()
     if 10 in rules:
         audit_reopened_precommit_expiry()
     if 1 in rules:

@@ -3026,12 +3026,15 @@ id = "TL-S005-C02"
 kind = "behaviour"
 invariant = "ObservedTL5"
 claim = """A missing proposal lets a prevote quorum start timers in both eligible steps.
-Check that a used slot cannot be rearmed, even at zero."""
+Check that a used slot cannot be rearmed, even at zero. In one weighted fixture,
+match the counted prevotes at exactly two thirds and confirm no quorum timer arms."""
 inspect = ["Probe#observe_timers",
            "Probe#observe_stable",
            "Core#arm",
            "Core#drive",
            "Zebra#crosslink_bft_prevote_timeout_in_both_steps",
+           "Clock tests#equal_two_thirds_does_not_arm_either_timer",
+           "Checks#audit_threshold",
            "Observations#project",
            "Checks#faults"]
 
@@ -3045,6 +3048,7 @@ inspect = ["Probe#observe_timers",
 "Power" = "formal/consensus/power.py"
 "Core" = "tenderlink/src/engine/core.rs"
 "Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Clock tests" = "tenderlink/src/engine/tests/rounds.rs"
 
 [[property]]
 id = "TL-S006"
@@ -3178,13 +3182,16 @@ id = "TL-S009-C02"
 kind = "behaviour"
 invariant = "ObservedTL9"
 claim = """A precommit quorum can arrive before any proposal. Check timer presence and duration
-while proposing and while precommitting."""
+while proposing and while precommitting. In one weighted fixture, match the
+counted precommits at exactly two thirds and confirm no quorum timer arms."""
 inspect = ["Probe#observe_timers",
            "Probe#observe_stable",
            "Core#arm",
            "Core#drive",
            "Clock tests#precommit_quorum_in_propose_advances_once",
+           "Clock tests#equal_two_thirds_does_not_arm_either_timer",
            "Checks#audit_timeout_advance",
+           "Checks#audit_threshold",
            "Zebra#crosslink_bft_precommits_advance_without_a_local_prevote",
            "Observations#project",
            "Checks#faults"]

@@ -129,14 +129,71 @@ fn default_timer_without_a_proposal() {
 fn equal_two_thirds_does_not_arm_either_timer() {
     let c = config([1, 1, 2, 2]);
     let (mut e, mut out) = engine(&c, 3, 4, 0);
+    // Independent reads for this finite threshold schedule: no production trace formatter.
+    // This checks local table/timer fidelity, not packet delivery or other rosters.
+    let audit = |label: &str, e: &Engine<MemoryStore>| {
+        let Ok(mode) = std::env::var("ROUND_AUDIT") else {
+            return;
+        };
+        assert_eq!(network_trace::rounds::enabled(), mode == "on");
+        let d = e.d();
+        let timers = d
+            .timers
+            .iter()
+            .map(|t| {
+                if t.active {
+                    format!("{}:{}:{}", t.height, t.round, t.remaining)
+                } else {
+                    "-".to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let render = |v: &Vote| {
+            let v = v.content;
+            assert_eq!(v.id, None);
+            let kind = match v.kind {
+                VoteKind::Enter => "E",
+                VoteKind::Prevote => "V",
+                VoteKind::Precommit => "C",
+            };
+            format!("{}:{}:{kind}:{}:-", v.height, v.round, v.signer)
+        };
+        let votes = e
+            .prevotes()
+            .iter()
+            .chain(e.precommits())
+            .flatten()
+            .map(render)
+            .collect::<Vec<_>>()
+            .join(",");
+        let own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit]
+            .into_iter()
+            .filter_map(|k| e.own_current(k))
+            .map(render)
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "ROUND_THRESHOLD_AUDIT {label} {} {} {:?} {timers} {} {own}",
+            d.height,
+            d.round,
+            d.step,
+            if votes.is_empty() { "-" } else { &votes }
+        );
+    };
+    audit("initial", &e);
     for k in [VoteKind::Prevote, VoteKind::Precommit] {
         for i in 0..3 {
             let v = vote(&c, i, 0, k, None);
             e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
                 .unwrap();
+            audit(&format!("{k:?}{i}"), &e);
         }
     }
-    e.elapse(20, &mut out).unwrap();
+    for elapsed in [10, 20] {
+        e.elapse(10, &mut out).unwrap();
+        audit(&format!("elapsed{elapsed}"), &e);
+    }
     assert_eq!(e.d().step, Step::Propose);
     assert!(!e.d().timers[1].active && !e.d().timers[3].active);
 }
