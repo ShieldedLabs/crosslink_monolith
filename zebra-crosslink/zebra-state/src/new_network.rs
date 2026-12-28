@@ -579,6 +579,8 @@ impl SliceRead for NearTipBranches {
         let mut branches: Vec<Vec<ShadowBlock>> = Vec::new();
 
         let mut hash_c = 0usize;
+        // The height of a block on each of the `hash_c` hashes read so far.
+        let mut child_heights: Vec<u32> = Vec::new();
         while buf.len() > 0 {
             let (parent_i, end_i) = {
                 let branch = dbg_verify(PacketHashBranch::read_from(buf))?;
@@ -603,23 +605,11 @@ impl SliceRead for NearTipBranches {
                 return None; // deciding this is malformed for now...
             } else if parent_i == hash_c {
                 hash_c += 1;
-                dbg_verify(u32::read_from(buf))?
+                let height = dbg_verify(u32::read_from(buf))?;
+                child_heights.push(height);
+                height
             } else {
-                // Get branch height from previous hash point (height from beginning of run + offset).
-                // @Todo(Perf) @Speed: store a Vec of [bgn_i, end_i) so we can binary search to find which branch parent_i is in.
-                'find_branch: {
-                    for branch in &branches {
-                        for block in branch {
-                            if block.parent_hash == parent_hash {
-                                break 'find_branch block.this_height;
-                            } else if block.this_hash == parent_hash {
-                                break 'find_branch dbg_verify(block.this_height.checked_add(1))?;
-                            }
-                        }
-                    }
-                    dbg_panic!("Could not locate the parent in the branches list! Parent hash: {parent_hash}, hash_c: {hash_c}");
-                    return None;
-                }
+                child_heights[parent_i]
             };
 
             if end_i <= hash_c { // zero-length branch or otherwise somehow precedes the current cursor
@@ -644,6 +634,7 @@ impl SliceRead for NearTipBranches {
 
                 let this_height = bgn_height + (i - hash_c) as u32;
                 branch_blocks.push(ShadowBlock { parent_hash, this_hash, this_height });
+                child_heights.push(this_height + 1);
                 parent_hash = this_hash;
             }
 
@@ -2154,11 +2145,14 @@ pub fn attach_synthetic_peer(index: u16) -> SyntheticPeer {
     SyntheticPeer { address, inbound: inbound_tx, outbound: outbound_rx, events: events_rx }
 }
 
+/// The largest STATUS packet `status_packet` makes. A node that gets a larger one drops its sender.
+pub const STATUS_PACKET_MAX_SIZE: usize = 1 + 1 + MAX_BLOCKS_TO_QUEUE_TO_COMMIT * 32 + PACKET_STATUS_MAX_SIZE;
+
 /// A STATUS packet: the queued hashes, then `chains` as a hash tree. The sync loop sends its own
 /// status with this, so a synthetic peer's status is encoded identically.
 pub fn status_packet(queued: &[Hash], chains: &NearTipChains, tip_height_override: Option<u32>) -> Vec<u8> {
     let queue_len = queued.len().min(MAX_BLOCKS_TO_QUEUE_TO_COMMIT);
-    let (mut buf, mut o) = ([0u8; 1 + 1 + MAX_BLOCKS_TO_QUEUE_TO_COMMIT * 32 + PACKET_STATUS_MAX_SIZE], 0);
+    let (mut buf, mut o) = ([0u8; STATUS_PACKET_MAX_SIZE], 0);
     o += PACKET_TYPE_STATUS.write_to(&mut buf[o..]);
     o += (queue_len as u8)  .write_to(&mut buf[o..]);
     for queued_hash in &queued[..queue_len] {
@@ -4161,6 +4155,12 @@ pub fn sync(
             } else if packet_type == PACKET_TYPE_STATUS {
                 // @Todo: rate limit consumption
 
+                let packet_len = 1 + msg.len();
+                if packet_len > STATUS_PACKET_MAX_SIZE {
+                    kill!("Sent a status of {packet_len} bytes, max is {STATUS_PACKET_MAX_SIZE}.");
+                    continue 'process_packets;
+                }
+
                 let Some(queue_len) = some_or_kill!(u8::read_from(&mut msg), "Failed to read block queue length") else {
                     continue 'process_packets;
                 };
@@ -5449,6 +5449,40 @@ mod tests {
         assert_eq!(check(&Network::Mainnet, &accept), Ok(()));
         // Without proof of work the header is left to the commit loop.
         assert_eq!(check(&regtest, &VerifyFns { check_header: |_, _, _, _, _| unreachable!(), ..bad_copy }), forged);
+    }
+
+    /// The height read for a block whose parent index names the fourth hash of a STATUS, at height 50.
+    /// The second hash is at height 10.
+    #[cfg(test)]
+    fn height_on_the_fourth_hash(second: Hash, fourth: Hash) -> u32 {
+        let (mut buf, mut o) = ([0u8; 256], 0);
+        o += PacketHashTreeHdr { tip_height: 51, finalized_height: 0, hashes_start_offset: 10 + 3 * 4 + 2 * 4 }.write_to(&mut buf[o..]);
+        for (parent_hash_idx, branch_end_idx, height) in [(0, 2, Some(10u32)), (2, 4, Some(50)), (3, 5, None)] {
+            o += PacketHashBranch { parent_hash_idx, branch_end_idx }.write_to(&mut buf[o..]);
+            if let Some(height) = height {
+                o += height.write_to(&mut buf[o..]);
+            }
+        }
+        for hash in [Hash([1; 32]), second, Hash([3; 32]), fourth, Hash([5; 32])] {
+            o += hash.0.write_to(&mut buf[o..]);
+        }
+        let tree = NearTipBranches::read_from(&mut &buf[..o]).expect("the tree is well formed");
+        let block = tree.branches[2][0];
+        assert_eq!((block.parent_hash, block.this_hash), (fourth, Hash([5; 32])));
+        block.this_height
+    }
+
+    /// The parent is looked up by the index the branch gives. A search for its hash through the
+    /// branches before it would find the second hash here.
+    #[test]
+    fn a_status_branch_finds_its_parent_by_index() {
+        assert_eq!(height_on_the_fourth_hash(Hash([2; 32]), Hash([2; 32])), 51);
+    }
+
+    /// As `a_status_branch_finds_its_parent_by_index`, with a hash only once in the packet.
+    #[test]
+    fn a_status_branch_finds_its_parent_by_index_control() {
+        assert_eq!(height_on_the_fourth_hash(Hash([2; 32]), Hash([4; 32])), 51);
     }
 
     #[test]

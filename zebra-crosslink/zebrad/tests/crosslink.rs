@@ -4541,6 +4541,11 @@ fn pow_chain_length(gen: &BlockGen) -> usize {
 
 /// The STATUS of a peer whose best chain holds `blocks` and then `made_up_n` blocks nobody has.
 fn stp_status_of(blocks: &[Arc<Block>], made_up_n: u32) -> Vec<u8> {
+    stp_status_with_queue(&[], blocks, made_up_n)
+}
+
+/// As `stp_status_of`, from a peer whose commit queue holds `queued`.
+fn stp_status_with_queue(queued: &[BlockHash], blocks: &[Arc<Block>], made_up_n: u32) -> Vec<u8> {
     use zebra_state::new_network::{status_packet, NearTipChains, ShadowBlock};
     let mut chain: Vec<ShadowBlock> = blocks
         .iter()
@@ -4558,7 +4563,46 @@ fn stp_status_of(blocks: &[Arc<Block>], made_up_n: u32) -> Vec<u8> {
     }
     let mut chains = NearTipChains::default();
     chains.push_chain_unchecked(chain);
-    status_packet(&[], &chains, None)
+    status_packet(queued, &chains, None)
+}
+
+/// A peer sends the largest STATUS a node makes, or, if `too_large`, the same with one more hash.
+fn largest_status_from_a_peer(too_large: bool) -> Vec<u8> {
+    use zebra_state::new_network::STATUS_PACKET_MAX_SIZE;
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let gen = BlockGen::init_at_genesis_plus_1(regtest_network(&HARNESS_PARAMETERS), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let queued: Vec<BlockHash> = (0..10).map(|i| BlockHash([i; 32])).collect();
+    let mut status = stp_status_with_queue(&queued, &[gen.tip.clone()], 1_000);
+    assert!(status.len() <= STATUS_PACKET_MAX_SIZE && status.len() + 32 > STATUS_PACKET_MAX_SIZE);
+    if too_large {
+        // The type, the queue's length and hashes, the tree's header, the only branch's parent.
+        let branch_end = 1 + 1 + 10 * 32 + 10 + 2..1 + 1 + 10 * 32 + 10 + 4;
+        let hashes_n = u16::from_le_bytes(status[branch_end.clone()].try_into().expect("two bytes"));
+        status[branch_end].copy_from_slice(&(hashes_n + 1).to_le_bytes());
+        status.extend_from_slice(&[0xdd; 32]);
+    }
+    tf.push_instr_recv_stp_packet(&status, 0, if too_large { SHOULD_FAIL } else { 0 });
+    if too_large {
+        tf.push_instr_expect_rejection_reason("Sent a status of", 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+/// A peer that sends a larger STATUS than any node makes is dropped before the packet is read.
+#[test]
+fn crosslink_status_larger_than_a_node_makes_drops_its_sender() {
+    set_test_name(function_name!());
+    test_bytes(largest_status_from_a_peer(true));
+}
+
+/// As `crosslink_status_larger_than_a_node_makes_drops_its_sender`, with the largest a node makes.
+#[test]
+fn crosslink_status_larger_than_a_node_makes_drops_its_sender_control() {
+    set_test_name(function_name!());
+    test_bytes(largest_status_from_a_peer(false));
 }
 
 /// `hostile_n` peers each serve a forged copy of an honest block, if `forge`, then another peer
