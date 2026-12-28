@@ -1178,3 +1178,134 @@ fn signing_recovery_boundaries() {
             .expect("write signing witness manifest");
     }
 }
+
+fn precommit_checkpoint() -> Vec<u8> {
+    let c = config([1, 2, 3, 1]);
+    let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
+    let mut e = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+    let mut out = Out::default();
+    e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
+    e.elapse(c.timeouts.propose, &mut out).unwrap();
+    for kind in [VoteKind::Prevote, VoteKind::Precommit] {
+        for seat in [1, 2] {
+            let peer = vote(&c, seat, 0, kind, None);
+            e.receive(ordinary(Some(&peer), None, &[]), None, &mut out)
+                .unwrap();
+        }
+    }
+    assert_eq!(e.d().step, Step::Precommit);
+    assert_eq!(e.d().timers[3].remaining, c.timeouts.precommit);
+    e.elapse(1, &mut out).unwrap();
+    e.checkpoint().unwrap();
+    e.into_storage().into_backend().bytes.unwrap()
+}
+
+#[test]
+fn reopened_precommit_expires_then_waits_for_current_quorum() {
+    let mode = std::env::var("ROUND_REOPEN_MODE").ok();
+    let Some((store, image)) = load_round_checkpoint(precommit_checkpoint, mode.as_deref()) else {
+        return;
+    };
+    let opened = round_checkpoint_state(&store);
+    let own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit]
+        .map(|kind| store.own(kind).unwrap().clone());
+    let mut out = Out::default();
+    let mut e = Engine::recover(store, keys()[0].clone(), &mut out).unwrap();
+    let c = e.c().clone();
+    let assert_waiting = |e: &Engine<DurableStore<Disk>>, out: &Out, remaining| {
+        assert_eq!(
+            (e.d().height, e.d().round, e.d().step),
+            (BftHeight64(4), 0, Step::Precommit)
+        );
+        assert_eq!(
+            e.d().timers[3],
+            Timer {
+                active: true,
+                height: BftHeight64(4),
+                round: 0,
+                remaining
+            }
+        );
+        let repeats = if remaining == 0 { 2 } else { 1 };
+        assert_eq!(
+            out.sent,
+            (0..repeats)
+                .flat_map(|_| own.iter().cloned())
+                .map(|vote| (Target::All, Some(vote), None, Message::Ordinary))
+                .collect::<Vec<_>>()
+        );
+        assert!(out.decisions.is_empty());
+        assert_eq!(e.own_current(VoteKind::Precommit), Some(&own[2]));
+    };
+    assert_waiting(&e, &out, 9);
+    assert!(e.pv[1..].iter().chain(&e.pc[1..]).all(Option::is_none));
+    let restored = round_checkpoint_state(&e.store);
+    assert_eq!(opened, restored);
+    e.elapse(8, &mut out).unwrap();
+    assert_waiting(&e, &out, 1);
+    let before_expiry = round_checkpoint_state(&e.store);
+    e.elapse(1, &mut out).unwrap();
+    assert_waiting(&e, &out, 0);
+    let expired = round_checkpoint_state(&e.store);
+    let peers = [1, 2].map(|seat| vote(&c, seat, 0, VoteKind::Precommit, None));
+    e.receive(ordinary(Some(&peers[0]), None, &[]), None, &mut out)
+        .unwrap();
+    assert_waiting(&e, &out, 0);
+    let insufficient = round_checkpoint_state(&e.store);
+    let sent_before_entry = out.sent.len();
+    e.receive(ordinary(Some(&peers[1]), None, &[]), None, &mut out)
+        .unwrap();
+    assert_eq!(
+        (e.d().height, e.d().round, e.d().step),
+        (BftHeight64(4), 1, Step::Propose)
+    );
+    let group = e.group(e.d().entry.expect("the round carries timeout evidence"));
+    assert_eq!(group.kind, CertKind::Timeout { round: 0 });
+    let proof = group.votes.iter().cloned().collect::<Vec<_>>();
+    assert_eq!(proof, [own[2].clone(), peers[0].clone(), peers[1].clone()]);
+    assert!(proof.iter().all(|vote| vote.verify(&c)));
+    let enter = e.own_current(VoteKind::Enter).unwrap().clone();
+    assert_eq!(
+        enter.content,
+        VoteContent {
+            height: BftHeight64(4),
+            round: 1,
+            kind: VoteKind::Enter,
+            id: None,
+            signer: 0
+        }
+    );
+    assert!(enter.verify(&c));
+    assert_eq!(
+        &out.sent[sent_before_entry..],
+        &[(Target::All, Some(enter.clone()), None, Message::Ordinary)]
+    );
+    let advanced = round_checkpoint_state(&e.store);
+    for peer in &peers {
+        e.receive(ordinary(Some(peer), None, &[]), None, &mut out)
+            .unwrap();
+    }
+    assert_eq!(e.d().round, 1);
+    assert_eq!(out.sent.len(), sent_before_entry + 1);
+    let persisted = DurableStore::open_buffered(e.into_storage().into_backend(), LIMITS).unwrap();
+    assert_eq!(round_checkpoint_state(&persisted), advanced);
+    assert_eq!(persisted.own(VoteKind::Enter), Some(&enter));
+    if mode.is_some() {
+        println!("ROUND_REOPEN opened {image} {opened}");
+        println!("ROUND_REOPEN restored {restored}");
+        println!("ROUND_REOPEN before_expiry {before_expiry}");
+        println!("ROUND_REOPEN expired {expired}");
+        println!("ROUND_REOPEN insufficient {insufficient}");
+        println!("ROUND_REOPEN advanced {advanced}");
+        let proof = proof
+            .iter()
+            .map(|vote| vote_identity(vote.content))
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("ROUND_REOPEN timeout Timeout:0/{proof}");
+        println!(
+            "ROUND_REOPEN enter 4:1:E:0:-:{}",
+            hex::encode(blake3::hash(enter.signature.as_bytes()).as_bytes())
+        );
+    }
+}

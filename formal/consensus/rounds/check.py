@@ -32,6 +32,7 @@ DEADLINES = ("default_timer_with_unanswered_install", "default_timer_without_a_p
 REOPEN = "reopened_propose_starts_round_capture_from_saved_timer"
 REOPEN_PREVOTE = "reopened_prevote_starts_round_capture_from_saved_timer"
 REOPEN_EXPIRY = "reopened_prevote_expires_at_saved_deadline"
+REOPEN_PRECOMMIT = "reopened_precommit_expires_then_waits_for_current_quorum"
 NODE = {
     "bft_round_decides_the_nodes_proposal": {0, 1},
     "bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided": {0, 1},
@@ -482,6 +483,69 @@ def audit_reopened_prevote_expiry():
     print("Matched the recovered Prevote timer expiry and nil precommit across three modes; rejected three controls.")
 
 
+
+def match_reopened_precommit_expiry(text, digest, witness):
+    require(len(witness) == 8, "missing recovered Precommit witness")
+    named = [line.split() for line in witness]
+    require([row[0] for row in named] == ["opened", "restored", "before_expiry", "expired", "insufficient", "advanced", "timeout", "enter"],
+            "reordered recovered Precommit witness")
+    own = "4:0:E:0:-,4:0:V:0:-,4:0:C:0:-"
+    before = ["4", "0", "0", "Precommit", "1,2,3,1", "4:0:0,-,4:0:4,4:0:9", own]
+    near = [*before[:5], "4:0:0,-,4:0:0,4:0:1", own]
+    zero = [*before[:5], "4:0:0,-,4:0:0,4:0:0", own]
+    advanced = ["4", "1", "0", "Propose", "1,2,3,1", "4:1:33,-,-,-", "4:1:E:0:-"]
+    proof = "Timeout:0/4:0:C:0:-,4:0:C:1:-,4:0:C:2:-"
+    require(named[0][1:] == [digest, *before] and named[1][1:] == before
+            and named[2][1:] == near and named[3][1:] == zero
+            and named[4][1:] == zero and named[5][1:] == [*advanced[:-1], "4:1:E:0:-,4:0:V:0:-,4:0:C:0:-"]
+            and named[6][1:] == [proof]
+            and re.fullmatch(r"4:1:E:0:-:[0-9a-f]{64}", named[7][1]),
+            "recovered countdown, stored vote or timeout proof differs from the independent fixture")
+    rows = [line.split() for line in text.splitlines()[1:]]
+    require(text.startswith("Round 1\n") and text.endswith("\n"), "incomplete recovered Precommit capture")
+    require([row[0] for row in rows] == [
+        "Stable", "Stable", "Tick", "Stable", "Tick", "Stable", "Stable", "Tick", "Stable",
+        "Tick", "Stable", "Stable", "Enter", "Stable", "Stable", "Stable", "Stable", "Stable", "Stable"],
+        "missing, repeated or reordered recovered Precommit observation")
+    ticks = [row for row in rows if row[0] == "Tick"]
+    require(len(ticks) == 4 and [row[-1] for row in ticks] == ["4", "4", "1", "0"], "missing or altered recovered Precommit ticks")
+    middle = "4:0:0,-,4:0:0,4:0:5"
+    require([row[-2] for row in ticks] == [before[5], middle, near[5], zero[5]]
+            and [row[7] for row in ticks] == [middle, near[5], zero[5], zero[5]], "recovered Precommit countdown changed")
+    match_reopened_state(rows[0], before, "4:0:V:0:-,4:0:C:0:-")
+    match_reopened_state(rows[-1], advanced, "-")
+    entries = [row for row in rows if row[0] == "Enter"]
+    require(len(entries) == 1 and entries[0][1:3] == ["4", "1"] and entries[0][-1] == proof,
+            "missing, repeated or misleading recovered timeout entry")
+    data = project(text)
+    require(len(data[1]) == 5 and len([row for row in data[10] if row["event"] == "Enter"]) == 1,
+            "recovered timer replay has unexpected transitions")
+    return data
+
+
+def audit_reopened_precommit_expiry():
+    trace, digest, observed = capture_reopened_timer(REOPEN_PRECOMMIT)
+    data = match_reopened_precommit_expiry(trace, digest, observed)
+    replay(1, data[1], "recovered Precommit elapsed time and entry")
+    replay(10, data[10], "recovered Precommit waits for quorum")
+    lines = trace.splitlines(keepends=True)
+    expiry = [i for i, line in enumerate(lines) if line.startswith("Tick ")][-2]
+    entry = next(i for i, line in enumerate(lines) if line.startswith("Enter "))
+    controls = (
+        ("omitted expiry tick", lines[:expiry] + lines[expiry+1:]),
+        ("premature expiry", [line.replace("4:0:1", "4:0:0", 1) if i == expiry else line for i, line in enumerate(lines)]),
+        ("wrong timeout proof", [line.replace("4:0:C:2:-", "4:0:C:3:-") if i == entry else line for i, line in enumerate(lines)]),
+    )
+    for label, changed in controls:
+        try:
+            match_reopened_precommit_expiry("".join(changed), digest, observed)
+        except ValueError:
+            print(label + ": detected")
+        else:
+            raise ValueError("accepted " + label)
+    print("Recovered Precommit countdown and quorum entry match across three recorder modes.")
+
+
 def engines(rules):
     data = project(engine_capture(CASES, "ROUND_TRACE")["ROUND_TRACE"])
     for n in sorted(rules):
@@ -493,6 +557,8 @@ def engines(rules):
         audit_deadlines()
     if rules & {9, 10}:
         audit_timeout_advance(rules & {9, 10})
+    if 10 in rules:
+        audit_reopened_precommit_expiry()
     if 1 in rules:
         audit_height_installation()
         audit_reopened_timer()

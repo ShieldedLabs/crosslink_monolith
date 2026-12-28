@@ -3257,13 +3257,17 @@ id = "TL-S010-C02"
 kind = "behaviour"
 invariant = "ObservedTL10"
 claim = """Inspect the retained certificate and the last countdown before leaving. Test a recovered
-expired timer before and after reacquiring votes."""
+expired timer before and after reacquiring votes. Reopen a partially elapsed Precommit
+countdown, observe expiry without enough votes, and match the one round advance, timeout
+proof and stored ENTER when that round's quorum is restored."""
 inspect = ["Probe#observe_entry",
            "Probe#observe_stable",
            "Engine#start",
            "Core#drive",
            "Engine tests#sticky_expired_pc_requires_actual_evidence_after_recovery",
            "Checks#audit_timeout_advance",
+           "Checks#audit_reopened_precommit_expiry",
+           "Checkpoint fixture#reopened_precommit_expires_then_waits_for_current_quorum",
            "Receive-time argument",
            "Observations#project",
            "Checks#faults"]
@@ -3277,6 +3281,7 @@ inspect = ["Probe#observe_entry",
 "Vote counting" = "formal/consensus/spec/Voting.tla"
 "Power" = "formal/consensus/power.py"
 "Engine tests" = "tenderlink/src/engine/tests.rs"
+"Checkpoint fixture" = "tenderlink/src/engine/tests/signing.rs"
 "Receive-time argument" = "tenderlink/formal/RX_TIMEOUT.md"
 "Engine" = "tenderlink/src/engine.rs"
 "Core" = "tenderlink/src/engine/core.rs"
