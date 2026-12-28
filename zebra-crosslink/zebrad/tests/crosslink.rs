@@ -1872,7 +1872,9 @@ fn crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reor
     for _ in 0..3 {
         tf.push_instr_load_pow(&left.next_block(&miner), 0);
     }
+    let verbose_tx = format!(r#"["{}",1]"#, tx.hash());
     tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
+    tf.push_instr_call_rpc("getrawtransaction", &verbose_tx, 0);
     tf.push_instr_expect_pow_block_finality(&original.hash(), Some(TFLBlockFinality::NotYetFinalized), 0);
     tf.push_instr_subscribe_fin_watch();
     let target = HttpNotificationTarget::Transaction(tx.hash());
@@ -1916,6 +1918,8 @@ fn crosslink_wallet_transaction_notification_via_http_rechecks_height_after_reor
         tf.push_instr_expect_finalized_tip(Some(&snapshot), 0);
         tf.push_instr_check_fin_watch(Some(&snapshot));
         tf.push_instr_http_notify(if index == 0 { 1 } else { 2 }, target);
+        tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
+        tf.push_instr_call_rpc("getrawtransaction", &verbose_tx, 0);
     }
     tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
     tf.push_instr_expect_node_alive(0);
