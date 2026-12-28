@@ -39,6 +39,129 @@ mod prop;
 
 const LAST_BLOCK_HEIGHT: u32 = 10;
 
+/// The ordinary read resamples when normal FIN publication overlaps its snapshot capture.
+#[test]
+fn block_status_read_retries_across_a_finality_advance() {
+    const NAME: &str = "service::tests::block_status_read_retries_across_a_finality_advance";
+    let Ok(mode) = env::var("ZEBRA_FIN_STATUS_TEST") else {
+        let directory = tempfile::tempdir().unwrap();
+        let mut witnesses = Vec::new();
+        for mode in ["on", "off", "open-failure"] {
+            let mut command = std::process::Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env("ZEBRA_FIN_STATUS_TEST", mode)
+                .env("TMPDIR", directory.path())
+                .env("RUST_MIN_STACK", "16777216")
+                .env_remove("BLOCK_STATUS_TRACE");
+            match mode {
+                "on" => {
+                    command.env("BLOCK_STATUS_TRACE", directory.path().join("status.trace"));
+                }
+                "open-failure" => {
+                    command.env("BLOCK_STATUS_TRACE", directory.path());
+                }
+                _ => {}
+            }
+            let output = command.output().expect("isolated block status test starts");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed;"),
+                "isolated block status test failed with recorder {mode}:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let witness = stdout
+                .lines()
+                .find(|line| line.starts_with("BLOCK_STATUS_OVERLAP "))
+                .expect("the isolated test completed the controlled read");
+            println!("\n{witness} recorder={mode}");
+            witnesses.push(witness.to_owned());
+        }
+        assert!(witnesses.windows(2).all(|pair| pair[0] == pair[1]));
+        return;
+    };
+    use crate::{crosslink::TFLBlockFinality, new_network::fin, ReadResponse};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex,
+    };
+
+    let _guard = zebra_test::init();
+    network_trace::status::start();
+    assert_eq!(network_trace::status::enabled(), mode == "on");
+    Runtime::new().unwrap().block_on(async {
+        let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
+            .values()
+            .take(3)
+            .map(|bytes| bytes.zcash_deserialize_into().unwrap())
+            .collect();
+        let old = (blocks[0].coinbase_height().unwrap(), blocks[0].hash());
+        let next = (blocks[1].coinbase_height().unwrap(), blocks[1].hash());
+        let (_state, mut read, _, _) = populated_state(blocks, &Network::Mainnet).await;
+        assert_eq!(fin::fin(), None);
+        fin::advance(&read.db, old.0, old.1).unwrap();
+        assert!(matches!(
+            read.clone()
+                .oneshot(ReadRequest::CrosslinkBlockFinality(next.1))
+                .await
+                .unwrap(),
+            ReadResponse::CrosslinkBlockFinality(TFLBlockFinality::NotYetFinalized)
+        ));
+        let mut watch = fin::fin_change_rx();
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (resume, paused) = mpsc::sync_channel(1);
+        let barrier = Arc::new(super::StatusViewTestPause {
+            samples: AtomicUsize::new(0),
+            entered,
+            resume: Mutex::new(paused),
+        });
+        read.status_view_test_pause = Some(barrier.clone());
+        let db = read.db.clone();
+        let query = tokio::spawn(read.oneshot(ReadRequest::CrosslinkBlockFinality(next.1)));
+        waiting
+            .recv_timeout(Duration::from_secs(5))
+            .expect("ordinary read reaches first snapshot sample");
+        fin::advance(&db, next.0, next.1).unwrap();
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(*watch.borrow_and_update(), Some(next));
+        resume.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            answer,
+            ReadResponse::CrosslinkBlockFinality(TFLBlockFinality::Finalized)
+        ));
+        let samples = barrier.samples.load(Ordering::SeqCst);
+        assert_eq!(samples, 2, "marker change forces a new snapshot sample");
+        assert_eq!(fin::fin(), Some(next));
+        assert_eq!(db.crosslink_fin(), Some(next));
+        if mode == "on" {
+            network_trace::status::seal()
+                .expect("recorder started")
+                .wait()
+                .unwrap();
+            let path = env::var_os("BLOCK_STATUS_TRACE").expect("trace path set by parent");
+            let trace = std::fs::read_to_string(path).unwrap();
+            assert_eq!(
+                trace,
+                format!(
+                    "BlockStatus 2\n1 {} {} NotYetFinalized\n2 {} {} Finalized\nEnd 2\n",
+                    next.1, old.1, next.1, next.1
+                )
+            );
+        } else {
+            assert!(network_trace::status::seal().is_none());
+        }
+        println!(
+            "\nBLOCK_STATUS_OVERLAP old={} next={} snapshots={samples}",
+            old.1, next.1
+        );
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn state_propagates_incomplete_block_body_errors() {
     use crate::{BlockReadError, DiskWriteBatch, TransactionLocation, WriteDisk};

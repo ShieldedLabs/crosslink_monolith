@@ -200,6 +200,17 @@ pub struct ReadStateService {
     ///
     /// The state only computes it while there are subscribers to this channel.
     mining_candidate: watch::Sender<Option<MiningCandidate>>,
+
+    #[cfg(test)]
+    status_view_test_pause: Option<Arc<StatusViewTestPause>>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct StatusViewTestPause {
+    samples: std::sync::atomic::AtomicUsize,
+    entered: std::sync::mpsc::SyncSender<()>,
+    resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 /// Early mining work on a block whose proof of work is valid, but which is still being verified.
@@ -537,6 +548,8 @@ impl ReadStateService {
             non_finalized_state_receiver,
             block_write_task,
             mining_candidate: watch::Sender::new(None),
+            #[cfg(test)]
+            status_view_test_pause: None,
         };
 
         tracing::debug!("created new read-only state service");
@@ -844,7 +857,17 @@ impl ReadStateService {
 
         fin::sample_status_view(
             fin::fin,
-            || self.latest_non_finalized_state(),
+            || {
+                #[cfg(test)]
+                if let Some(pause) = &self.status_view_test_pause {
+                    if pause.samples.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        pause.entered.send(()).expect("status read observer is present");
+                        pause.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5))
+                            .expect("status read observer resumes the sample");
+                    }
+                }
+                self.latest_non_finalized_state()
+            },
             |chain, marker| fin::marker_on_best(chain, &self.db, marker),
         )
         .ok_or_else(|| std::io::Error::other("could not sample a consistent Crosslink finality view"))

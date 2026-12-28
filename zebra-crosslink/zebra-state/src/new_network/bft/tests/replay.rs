@@ -130,6 +130,99 @@ fn a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided() {
     );
 }
 
+
+/// Snapshot arrival cannot authorize replay while the saved decision's certificate
+/// remains invalid. Repairing that exact pair then completes the verified prefix.
+#[test]
+fn snapshot_arrival_does_not_release_a_bad_stored_certificate() {
+    isolated_host_test(
+        "replay::snapshot_arrival_does_not_release_a_bad_stored_certificate",
+        || {
+            let _init = zebra_test::init();
+            let mut f = HostFixture::new(0);
+            f.genesis();
+            let genesis = DECIDED_TIP.borrow().clone().unwrap();
+            let (block, valid) = f.decision(1, 1);
+            let snapshot = Hash(block.snapshot_block_hash().0);
+            let bad = damaged(&valid);
+            f.writer
+                .finalized_state
+                .db
+                .write_bft_decision(block.height, &block, &bad)
+                .unwrap();
+            reload(&mut f);
+            assert_eq!(decided_len(), 1);
+            assert!(bft_is_suspended() && !bft_is_dropped());
+            assert!(!is_decided_missing_pow_block(snapshot));
+            assert_eq!(
+                DECIDED_TIP.borrow().as_ref().unwrap().block_hash,
+                genesis.block_hash
+            );
+
+            // Use the fixture's ordinary checked-block and aggregate seams. The
+            // decision still has the bad certificate after its context arrives.
+            f.writer
+                .commit_checkpoint_verified(host_pow_block(1).into())
+                .unwrap();
+            f.aggregate(1, Some(host_stakes(11)));
+            let sequence = f.writer.finalized_state.db.test_sequence_number();
+            reload(&mut f);
+            assert_eq!(decided_len(), 1);
+            assert!(bft_is_suspended() && !bft_is_dropped());
+            assert!(!is_decided_missing_pow_block(snapshot));
+            assert!(f.runner.stored_from.is_none());
+            assert_eq!(f.writer.finalized_state.db.test_sequence_number(), sequence);
+            assert_eq!(
+                DECIDED_TIP.borrow().as_ref().unwrap().block_hash,
+                genesis.block_hash
+            );
+            assert!(!has_tenderlink_task());
+
+            assert!(matches!(
+                f.store(Source::Fetched, &(block.clone(), valid.clone())),
+                Ok(Stored::Decided)
+            ));
+            assert_eq!(decided_len(), 2);
+            assert!(!bft_is_suspended() && !bft_is_dropped());
+            let repaired = DECIDED_TIP.borrow().clone().unwrap();
+            assert_eq!(repaired.height, BftHeight64(1));
+            assert_eq!(repaired.block_hash, block.blake3_hash());
+            assert_eq!(repaired.certificate, valid);
+            assert_eq!(
+                repaired.final_snapshot,
+                BftFinalSnapshot {
+                    hash: snapshot,
+                    height: Some(Height(1))
+                }
+            );
+            assert_eq!(repaired.next_roster.len(), 1);
+            assert_eq!(repaired.next_roster[0].pub_key, host_stakes(11)[0].0);
+            assert_eq!(repaired.next_roster[0].stake, 11);
+            let stored = f
+                .writer
+                .finalized_state
+                .db
+                .bft_decision(BftHeight(1))
+                .unwrap();
+            assert_eq!(stored.block.blake3_hash(), block.blake3_hash());
+            assert_eq!(stored.fat_pointer, valid);
+            let voters = BFT_CHAIN.read().unwrap().voting_rosters.clone();
+            let sequence = f.writer.finalized_state.db.test_sequence_number();
+            reload(&mut f);
+            let restored = DECIDED_TIP.borrow().clone().unwrap();
+            assert_eq!(decided_len(), 2);
+            assert!(!bft_is_suspended() && !bft_is_dropped());
+            assert_eq!(restored.block_hash, repaired.block_hash);
+            assert_eq!(restored.certificate, repaired.certificate);
+            assert_eq!(restored.final_snapshot, repaired.final_snapshot);
+            assert_eq!(restored.next_voting, repaired.next_voting);
+            assert_eq!(BFT_CHAIN.read().unwrap().voting_rosters, voters);
+            assert_eq!(f.writer.finalized_state.db.test_sequence_number(), sequence);
+            assert!(!has_tenderlink_task());
+        },
+    );
+}
+
 #[test]
 fn external_rejection_keeps_the_verified_prefix() {
     isolated_host_test(

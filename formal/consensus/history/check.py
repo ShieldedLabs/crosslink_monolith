@@ -21,6 +21,7 @@ CHANNELS = ("BFT_SNAPSHOT_TRACE", "BFT_ROSTER_TRACE", "BFT_FINALITY_TRACE")
 CASES = ("every_prefix_rebuilds_the_same_voting_context",
          "a_mismatched_stored_certificate_cannot_restart_voting",
          "a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided",
+         "snapshot_arrival_does_not_release_a_bad_stored_certificate",
          "external_rejection_keeps_the_verified_prefix")
 
 

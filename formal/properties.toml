@@ -1741,6 +1741,20 @@ inspect = ["Status replay#status_rows", "Status replay#status_contract",
            "Reader#block_finality_with_marker", "Reader#marker_on_best",
            "Scenario#crosslink_test_basic_finality"]
 
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C03"
+kind = "manual"
+claim = """
+Pause a block-status request after its first marker read while the writer
+publishes a newer marker on the same chain. Require a new snapshot sample,
+the exact final classification, and agreement of the durable, cached and
+watched marker. Match both response rows in the sealed trace and compare the
+service outcomes in three recorder modes. The scope is the local read service
+with a committed chain fixture."""
+inspect = ["Read service#status_view",
+           "Status overlap fixture#block_status_read_retries_across_a_finality_advance",
+           "Status probe#observe", "Reader#sample_status_view"]
+
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
@@ -1749,6 +1763,7 @@ inspect = ["Status replay#status_rows", "Status replay#status_contract",
 "Replay tests" = "formal/fork_choice/traces/test_status.py"
 "Reader" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
 "Read service" = "zebra-crosslink/zebra-state/src/service.rs"
+"Status overlap fixture" = "zebra-crosslink/zebra-state/src/service/tests.rs"
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
@@ -4067,6 +4082,19 @@ inspect = ["Checks#recoveries", "Admission#history", "Roster#roster_rows",
            "Tests#a_bad_certificate_cannot_mark_an_absent_snapshot_as_decided",
            "Tests#external_rejection_keeps_the_verified_prefix"]
 
+[[property.correspondence.writer.claims]]
+id = "SYNC-S001-C03"
+kind = "manual"
+claim = """
+Bring back a missing snapshot while the stored decision certificate is still
+invalid. Preserve the verified prefix and suspension until the exact valid
+fetched pair replaces the bad row. Match the resulting decision, snapshot and
+next roster after another reload without replay writes. This host fixture
+checks recovery eligibility with engine launch disabled."""
+inspect = ["Checks#storage",
+           "Tests#snapshot_arrival_does_not_release_a_bad_stored_certificate",
+           "Runner#feed_stored", "Runner#resume_if_reconstructed"]
+
 [property.artifacts]
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
 "Runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
@@ -4910,6 +4938,10 @@ The default node controller binds records and trial observations to public STP s
 Only requested verified block commits on the same handshake supply useful response
 evidence. Selection attribution uses exact endpoints, accepted-command provenance and
 original admission time, without a consumer-specific dial nonce or socket-send receipt.
+One controller fixture replaces three ordinary sessions. Supplied authentication and
+commit verdicts drive the native request guard. Retired observations do not earn current
+credit. Fresh requests across three windows clear isolation without chain progress.
+The fixture publishes observations into the peer records directly.
 Distinct groups, sources and transport keys do not establish independent operators.
 Realistic network validation and general service guarantees remain open.
 The ordinary source target is soft when alternatives are scarce. ASN diversity and whether stronger isolation evidence should suspend

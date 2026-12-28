@@ -196,7 +196,12 @@ A controlled query paused across a reorganization found that the previous reader
 could combine an old selected chain with a newer `fin` and report a sibling as final.
 The reader now samples `fin` around the selected-chain snapshot and retries until
 both agree. A deterministic Rust test checks the retry when the marker changes or
-the chain snapshot lags. Unresolved live races remain a human review item.
+the chain snapshot lags. A separate local read-service test pauses its first
+snapshot sample while the finality writer advances on the same committed chain.
+The query resamples and returns the new classification, and the sealed status
+trace agrees with the two responses. Recording enabled, disabled and failing
+to open give the same service result. Concurrent branch changes and the HTTP
+request boundary are outside this fixture.
 
 ## Finalized prefix
 

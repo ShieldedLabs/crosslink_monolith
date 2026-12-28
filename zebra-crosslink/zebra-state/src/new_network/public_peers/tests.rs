@@ -464,6 +464,147 @@ fn three_fresh_controller_windows_recover_without_chain_progress_evidence() {
 }
 
 #[test]
+fn fresh_requested_commits_restore_recovery_after_session_turnover() {
+    use super::super::block_observation::Request;
+
+    // Authentication snapshots and successful commit verdicts are supplied premises.
+    // Exercise the native Request guard and controller together, without asserting
+    // socket delivery, actual-send causality, or execution of the block validator.
+    let (mut c, mut m, transport, start) = fixture();
+    c.observe_snapshot(
+        &mut m,
+        &transport,
+        &HashMap::new(),
+        false,
+        vec![],
+        start,
+        1000,
+    );
+    let addresses = [address(2), address(3), address(4)];
+    for (i, a) in addresses.iter().enumerate() {
+        m.authenticated_session_success(a, Some([200 + (i % 2) as u8; 32]), 1000);
+        c.offers.insert(a.clone(), start);
+    }
+    let observe = |c: &mut Controller, m: &mut PeerManager, peers: &HashMap<ConnectionKey, Peer>,
+                   epoch: u8, admitted: Instant, secs: u64| {
+        let now = start + Duration::from_secs(secs);
+        let sessions = addresses.iter().enumerate()
+            .map(|(i, a)| snapshot(a.clone(), epoch + i as u8, admitted, true)).collect();
+        c.observe_snapshot(m, &transport, peers, false, sessions, now, 1000 + secs);
+        c.monitor.tick(now, false)
+    };
+    // Publish only a changed native observation, as the commit owner does. The
+    // controller consumes this Peer field; its production caller is not run here.
+    let publish = |p: &mut Peer, request: Request, session: [u8; 64], trusted, success| {
+        let before = p.latest_committed_request;
+        request.committed(
+            Some(session),
+            trusted,
+            success,
+            &mut p.latest_committed_request,
+        );
+        if p.latest_committed_request != before {
+            p.recovery_commit = Some((session, p.latest_committed_request.unwrap()));
+        }
+    };
+    let mut peers = HashMap::new();
+    let old_at = start + Duration::from_secs(1);
+    for (i, a) in addresses.iter().enumerate() {
+        let epoch = [2 + i as u8; 64];
+        let mut peer = Peer::default();
+        let request = Request::start(old_at, Some(epoch), false, false).unwrap();
+        publish(
+            &mut peer,
+            request.completed(epoch).unwrap(),
+            epoch,
+            false,
+            true,
+        );
+        assert_eq!(peer.recovery_commit, Some((epoch, old_at)));
+        peers.insert(a.connection_key(), peer);
+    }
+    assert_eq!(observe(&mut c, &mut m, &peers, 2, start, 1).isolation.useful_verified_links, 3);
+    // Let prior evidence expire through an empty window before replacing sessions.
+    // Legitimate earlier-window responses are not inherited replacement credit.
+    for secs in [20, 40] {
+        observe(&mut c, &mut m, &peers, 2, start, secs);
+    }
+    let before_turnover = c.monitor.tick(start + Duration::from_secs(40), false);
+    assert_eq!(before_turnover.isolation.consecutive_recovery_windows, 0);
+    assert_eq!(before_turnover.isolation.mode, isolation::Mode::Maximum);
+    let connected = start + Duration::from_secs(41);
+    for a in &addresses {
+        c.offers.insert(a.clone(), connected);
+    }
+    let replaced = observe(&mut c, &mut m, &peers, 9, connected, 41);
+    assert_eq!(replaced.isolation.live_links, 3);
+    assert_eq!(replaced.isolation.useful_verified_links, 0);
+    assert_eq!(replaced.isolation.evidence_count, 0);
+    assert_eq!(replaced.isolation.consecutive_recovery_windows, 0);
+    assert_eq!(replaced.isolation.mode, isolation::Mode::Maximum);
+    println!("RECOVERY_TURNOVER replaced live=3 useful=0 evidence=0 windows=0");
+
+    for window in 0..3 {
+        let secs = 41 + window * 20;
+        let at = start + Duration::from_secs(secs);
+        for (i, a) in addresses.iter().enumerate() {
+            let old_epoch = [2 + i as u8; 64];
+            let epoch = [9 + i as u8; 64];
+            let peer = peers.get_mut(&a.connection_key()).unwrap();
+            let before = (peer.latest_committed_request, peer.recovery_commit);
+            let retired = Request::start(at, Some(old_epoch), false, false).unwrap();
+            assert!(retired.completed(epoch).is_none());
+            publish(peer, retired, epoch, false, true);
+            assert_eq!(
+                (peer.latest_committed_request, peer.recovery_commit),
+                before
+            );
+            assert!(Request::start(at, Some(epoch), true, false).is_none());
+            let fresh = Request::start(at, Some(epoch), false, false)
+                .unwrap()
+                .completed(epoch)
+                .unwrap();
+            for (trusted, success) in [(true, true), (false, false)] {
+                publish(peer, fresh, epoch, trusted, success);
+                assert_eq!(
+                    (peer.latest_committed_request, peer.recovery_commit),
+                    before
+                );
+            }
+            publish(peer, fresh, epoch, false, true);
+            assert_eq!(peer.latest_committed_request, Some(at));
+            assert_eq!(peer.recovery_commit, Some((epoch, at)));
+        }
+        // The same observed requests can be sampled repeatedly without inventing
+        // more identities, new evidence, or completed recovery windows.
+        for _ in 0..2 {
+            let d = observe(&mut c, &mut m, &peers, 9, connected, secs);
+            assert_eq!(d.isolation.useful_verified_links, 3);
+            assert_eq!(d.isolation.evidence_count, 3);
+            assert_eq!(d.isolation.consecutive_recovery_windows, window as u8);
+        }
+        let end = 60 + window * 20;
+        let d = observe(&mut c, &mut m, &peers, 9, connected, end);
+        assert_eq!(d.isolation.consecutive_recovery_windows,
+                   if window == 2 { 0 } else { (window + 1) as u8 });
+        assert_eq!(
+            d.isolation.mode,
+            if window == 2 {
+                isolation::Mode::Healthy
+            } else {
+                isolation::Mode::Maximum
+            }
+        );
+        assert!(!d.isolation.chain_progress);
+        println!(
+            "RECOVERY_TURNOVER end={end} windows={} mode={:?} chain_progress=false",
+            d.isolation.consecutive_recovery_windows, d.isolation.mode
+        );
+    }
+    assert!(transport.recovery_sessions().is_empty());
+}
+
+#[test]
 fn disconnected_handshake_interrupts_good_behavior_without_new_misconduct() {
     let (mut c, mut m, transport, start) = fixture();
     let a = address(2);

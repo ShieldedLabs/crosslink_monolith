@@ -967,6 +967,10 @@ def run_status_checks(directory, run, out, rows, tier):
     run("Medium", "Block depth and transaction lookups while storage passes the sampled tip",
         cargo("test", "-p", "zebra-state", "--lib", regression, "--", "--exact"),
         require=f"test {regression} ... ok")
+    overlap = "service::tests::block_status_read_retries_across_a_finality_advance"
+    run("Medium", "Block status while the finality marker advances",
+        cargo("test", "-p", "zebra-state", "--lib", overlap, "--", "--exact", "--show-output"),
+        require=lambda log: rust_tests_passed(log, {overlap}, allow_selection=True))
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"
     name = "crosslink_test_basic_finality"
     command = cargo("test", "-p", "zebrad", "--test", "crosslink", name,
