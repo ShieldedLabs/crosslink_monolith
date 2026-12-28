@@ -3575,7 +3575,7 @@ async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result
     let directory = std::env::var_os(NATIVE_REPAIR_DIR_ENV).map(PathBuf::from)
         .ok_or("native repair coordinator directory is unset")?;
     let role = std::env::var(NATIVE_REPAIR_ROLE_ENV).map_err(|e| e.to_string())?;
-    if action > 6 || !matches!(role.as_str(), "sender" | "receiver") {
+    if action > 7 || !matches!(role.as_str(), "sender" | "receiver") {
         return Err("invalid native repair role or action".into());
     }
     let expected_peer = if matches!(action, 3 | 6) {
@@ -3594,6 +3594,18 @@ async fn observe_native_repair(action: u64, length: u64, tip: TFCHash) -> Result
         let exact = actual == (length, Some(tip));
         if actual.0 > length || (actual.0 == length && !exact) {
             return Err(format!("NATIVE_REPAIR wrong target: expected {length} {tip}, actual {actual:?}"));
+        }
+        if action == 7 {
+            if role != "receiver" || !exact { return Err("wrong handover boundary".into()); }
+            std::fs::write(directory.join("receiver.archive.ready"), tip.to_string())
+                .map_err(|e| e.to_string())?;
+            // Freeze the supplied consensus clock while the coordinator closes
+            // the archive donor. Its shutdown duration does not advance round 0.
+            while !directory.join("live.go").exists() {
+                if std::time::Instant::now() >= deadline { return Err("archive shutdown timed out".into()); }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            break;
         }
         if action == 4 {
             if !exact { return Err("NATIVE_REPAIR seal differs from target".into()); }

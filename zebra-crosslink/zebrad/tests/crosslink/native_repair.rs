@@ -10,6 +10,7 @@ use std::{
 use zcash_primitives::bft::TFCHash;
 
 const CASE: &str = "crosslink_native_archive_repairs_a_lagging_node";
+const HANDOVER_CASE: &str = "crosslink_native_archive_hands_over_to_live_round";
 const CONTINUATION_CASE: &str = "crosslink_native_archive_continues_after_receiver_restart";
 const SENDER_SEED: &str = "crosslink native repair sender";
 const RECEIVER_SEED: &str = "crosslink native repair receiver";
@@ -17,7 +18,7 @@ const OBSERVER_SEED: &[u8] = b"native repair non-voting donor";
 
 fn role() -> Option<String> {
     let name = *zebrad::crosslink::TEST_NAME.lock().unwrap();
-    if name != CASE && name != CONTINUATION_CASE {
+    if ![CASE, CONTINUATION_CASE, HANDOVER_CASE].contains(&name) {
         return None;
     }
     std::env::var(NATIVE_REPAIR_ROLE_ENV).ok()
@@ -156,19 +157,20 @@ fn observe(tf: &mut TF, action: u64, length: u64, tip: TFCHash) {
 }
 
 pub(super) fn run() {
-    run_case(false);
+    run_case(CASE);
 }
 
 pub(super) fn run_continuation() {
-    run_case(true);
+    run_case(CONTINUATION_CASE);
 }
 
-fn run_case(continuation: bool) {
-    let case = if continuation {
-        CONTINUATION_CASE
-    } else {
-        CASE
-    };
+pub(super) fn run_handover() {
+    run_case(HANDOVER_CASE);
+}
+
+fn run_case(case: &str) {
+    let continuation = case == CONTINUATION_CASE;
+    let handover = case == HANDOVER_CASE;
     if let Some(role) = role() {
         assert!(matches!(role.as_str(), "sender" | "receiver"));
         let root = PathBuf::from(std::env::var_os(NATIVE_REPAIR_DIR_ENV).unwrap());
@@ -212,10 +214,10 @@ fn run_case(continuation: bool) {
         "the serving donor has no authority on the fixture roster"
     );
     let genesis = scene.genesis();
-    let decisions = bft_rounds_decisions(&scene, 20, if continuation { 4 } else { 3 });
+    let decisions = bft_rounds_decisions(&scene, 20, if continuation || handover { 4 } else { 3 });
     let first_tip = decisions[2].1.blake3_hash();
     let tip = decisions.last().unwrap().1.blake3_hash();
-    let target_length: usize = if continuation { 5 } else { 4 };
+    let target_length: usize = decisions.len() + 1;
     let target_length_u64 = u64::try_from(target_length).expect("fixture length fits in u64");
     let mut sender = TF::read_from_bytes(&receiver.write_to_bytes()).unwrap();
     sender.push_instr_expect_pos_chain_tip(1, genesis.blake3_hash(), 0);
@@ -231,8 +233,9 @@ fn run_case(continuation: bool) {
         push_scene_decision(&mut sender, &decisions[3], 0);
         sender.push_instr_expect_pos_chain_tip(target_length, tip, 0);
     }
-    observe(&mut sender, 2, target_length_u64, tip);
-    sender.push_instr_expect_pos_chain_tip(target_length, tip, 0);
+    let (donor_length, donor_tip) = if handover { (4, first_tip) } else { (target_length, tip) };
+    observe(&mut sender, 2, donor_length as u64, donor_tip);
+    sender.push_instr_expect_pos_chain_tip(donor_length, donor_tip, 0);
     sender.push_instr_expect_node_alive(0);
     receiver.push_instr_expect_pos_chain_tip(1, genesis.blake3_hash(), 0);
     observe(&mut receiver, 0, 1, genesis.blake3_hash());
@@ -240,9 +243,26 @@ fn run_case(continuation: bool) {
     receiver.push_instr_expect_pos_chain_tip(4, first_tip, 0);
     receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     receiver.push_instr_expect_bft_step(4, 0, None, 0);
-    observe(&mut receiver, 4, 4, first_tip);
+    if handover {
+        // The donor closes at height 3 before the receiver enters the live
+        // exchange. Only the three supplied finalizers vote on height 4.
+        observe(&mut receiver, 7, 4, first_tip);
+        let proposer = u16::try_from(scene.proposer(4, 0)).expect("fixture requires a synthetic proposer");
+        let value = bft_proposal_value(&decisions[3].1);
+        let id = bft_value_id(&value);
+        receiver.push_instr_bft_recv_proposal(proposer, 4, 0, -1, 0, &value, 0);
+        receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        for finalizer in scene.finalizers {
+            receiver.push_instr_bft_recv_vote(finalizer, TF_BFT_PRECOMMIT, 4, 0, &id, 0);
+        }
+        receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        receiver.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        receiver.push_instr_expect_pos_chain_tip(5, tip, 0);
+    }
+    let (pre_restart_length, pre_restart_tip) = if handover { (5, tip) } else { (4, first_tip) };
+    observe(&mut receiver, 4, pre_restart_length, pre_restart_tip);
     receiver.push_instr_restart(true);
-    receiver.push_instr_expect_pos_chain_tip(4, first_tip, 0);
+    receiver.push_instr_expect_pos_chain_tip(pre_restart_length as usize, pre_restart_tip, 0);
     if continuation {
         observe(&mut receiver, 6, 4, first_tip);
         observe(&mut receiver, 1, target_length_u64, tip);
@@ -253,7 +273,9 @@ fn run_case(continuation: bool) {
         receiver.push_instr_restart(true);
         receiver.push_instr_expect_pos_chain_tip(target_length, tip, 0);
     }
-    observe(&mut receiver, 3, target_length_u64, tip);
+    if !handover {
+        observe(&mut receiver, 3, target_length_u64, tip);
+    }
     receiver.push_instr_expect_pos_chain_tip(target_length, tip, 0);
     receiver.push_instr_expect_node_alive(0);
     let mut expected = vec![
@@ -261,8 +283,9 @@ fn run_case(continuation: bool) {
     ];
     expected.extend(decisions.iter().map(|(height,block,_)| serde_json::json!({"height":height,"tfc":block.blake3_hash().to_string(),"snapshot":block.snapshot_block_hash().to_string()})));
     let mut packets = Vec::new();
-    for start in 0..decisions.len() {
-        for end in start + 1..=decisions.len() {
+    let archived = if handover { 3 } else { decisions.len() };
+    for start in 0..archived {
+        for end in start + 1..=archived {
             let packet = zebra_state::new_network::bft_sync::bft_decisions_packet(
                 decisions[start..end]
                     .iter()
@@ -308,6 +331,12 @@ fn run_case(continuation: bool) {
         },
         &mut sender1,
     );
+    if handover {
+        ready(&root, "receiver.archive.ready", &mut receiver0);
+        fs::write(root.join("release"), b"close archive donor").unwrap();
+        assert!(sender1.wait().success(), "fixed archive donor did not finish");
+        fs::write(root.join("live.go"), b"deliver live proposal and votes").unwrap();
+    }
     let received = receiver0.wait();
     assert_eq!(
         read_life_carry(&root.join("receiver-state")).restarts,
@@ -340,11 +369,13 @@ fn run_case(continuation: bool) {
             root.display()
         );
     }
-    fs::write(root.join("release"), b"done").unwrap();
-    assert!(
-        sender1.wait().success(),
-        "sender service failed; evidence {}",
-        root.display()
-    );
+    if !handover {
+        fs::write(root.join("release"), b"done").unwrap();
+        assert!(
+            sender1.wait().success(),
+            "sender service failed; evidence {}",
+            root.display()
+        );
+    }
     println!("NativeRepair Completed {}", root.display());
 }

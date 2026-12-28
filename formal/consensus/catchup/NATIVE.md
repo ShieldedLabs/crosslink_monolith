@@ -97,3 +97,19 @@ Recorder modes compare identical supplied fixture bytes, passing harness
 outcomes and exact durable contexts. Only the enabled mode supplies native
 receipt evidence. This finite one-append schedule does not establish general
 moving-target catch-up, service fairness or continuous ownership handover.
+
+## Native archive repair followed by a live round
+
+The receiver fetches heights 1–3 from a reopened donor over native STP. The
+coordinator closes the donor at height 3, then supplies one proposal and three
+signed live precommits through the receiver's Tenderlink message handler.
+The receiver admits height 4 from its engine in the same lifetime, aborts,
+and reopens its database. The replay checks the admission source, height and
+decision identity against the independently observed restored prefix. The
+live messages in this fixture use synthetic peers. Only the archive uses a
+native socket.
+
+```sh
+python3 -B formal/consensus/history/check.py --native-handover-only --output /fresh/capture
+python3 -B formal/consensus/catchup/native_handover.py --capture /existing/capture
+```

@@ -7361,6 +7361,14 @@ fn crosslink_native_archive_repairs_a_lagging_node() {
     native_repair::run();
 }
 
+/// Fetch three archived decisions, then decide the next height through live
+/// Tenderlink input and restore the resulting prefix after an abrupt restart.
+#[test]
+fn crosslink_native_archive_hands_over_to_live_round() {
+    set_test_name(function_name!());
+    native_repair::run_handover();
+}
+
 /// Continue ordinary native archive fetching on the replacement session after
 /// restoring the first fixed prefix, then restore the extended prefix once more.
 #[test]

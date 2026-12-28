@@ -140,7 +140,9 @@ def prefix_rows(captures, role, decisions):
             for channel in CHANNELS if channel != "BFT_FEEDBACK_TRACE"}
     snapshots = snapshot_rows(text["BFT_SNAPSHOT_TRACE"])
     voters = roster_rows(text["BFT_ROSTER_TRACE"], text["BFT_SNAPSHOT_TRACE"])
-    require(len(snapshots) == 8 and len(voters) == 8, "incomplete native role decision history")
+    expected = [(run, height) for run in (1, 2) for height in range(len(decisions))]
+    require([(row["run"], row["height"]) for row in snapshots] == expected
+            and len(voters) == len(expected), "incomplete native role decision history")
     prefixes = [[], []]
     for snapshot, roster in zip(snapshots, voters):
         run, height = snapshot["run"], snapshot["height"]
