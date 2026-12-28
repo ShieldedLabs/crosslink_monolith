@@ -5501,7 +5501,10 @@ At the typed proposal boundary, refuse intrinsic header failures, unsupported
 versions, carried slash forks that differ from the configured schedule, and
 incorrect required scheduled activation values before requesting an unavailable snapshot or deferring for unresolved
 parent signatures. Defer an intrinsically valid tail
-until its snapshot context is available, then apply contextual header checks."""
+until its snapshot context is available, then apply contextual header checks.
+With snapshot context available and no slash fork scheduled, defer a child with
+an incorrect inherited inclusion bound for unresolved parent signatures, then
+refuse it when the parent certificate is supplied."""
 review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
 assumptions = [
     "The snapshot fixture supplies valid parent context. The parent-certificate fixture varies signature availability for an alternate valid certificate over a decided parent, with its snapshot available. Other validity inputs are supplied.",
@@ -5517,7 +5520,7 @@ regressions and missing, misleading and incorrect-verdict controls exercise the
 checker. Separate recorded runs compare recorder on, off and failed-open modes."""
 limitation = """
 This slice fixes all validity inputs outside the selected header, supported-version,
-configured slash-schedule, parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
+configured slash-schedule, inherited inclusion bound, parent-signature and snapshot checks. The request predicate represents a NeedsBlock result. The by-hash reply
 witnesses a real request and delivery. A separate isolated host fixture observes
 the missing-request queue for malformed bytes and an intrinsic failure before
 the first canonical request. It supplies checked ledger and proof-of-work premises.
@@ -5527,7 +5530,11 @@ full proof of work and general liveness have separate obligations. The separate 
 context as a supplied status. Four-verdict runtime schedules exercise intrinsic tail, unsupported-version,
 unscheduled-list and incorrect scheduled-activation refusal and parent-certificate deferral, followed by acceptance when the alternate
 valid certificate signatures are supplied. Each capture replays the observed
-verdicts through the parent-context model. Full proof of work remains outside the fixtures."""
+verdicts through the parent-context model. A further four-verdict schedule keeps
+all snapshots known and defers an incorrect inherited inclusion bound until the
+alternate parent certificate is supplied, then rejects it. Its valid counterpart
+defers and passes. Other parent-relative checks and full proof of work remain
+outside the fixtures."""
 
 [property.human_review]
 spec = "formal/consensus/tfc_validation/Validation.tla"
@@ -5630,7 +5637,7 @@ inspect = ["Checks#parent_context",
            "Node fixtures#crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate"]
 
 [property.correspondence.parent_observations]
-title = "Runtime intrinsic order with missing parent signatures"
+title = "Runtime validation order with missing parent signatures"
 origin = "Trailing Finality draft ZIP"
 model = "ValidationOrderReplay.tla"
 configs = ["ValidationOrderReplay.cfg"]
@@ -5643,12 +5650,16 @@ claim = """
 Replay actual parent-context verdicts with independent fixture premises. A failure
 of an intrinsic header check, an unsupported version, an unscheduled rule or an
 incorrect scheduled activation requires final refusal despite missing parent signatures. A supported
-valid proposal defers, then passes when the alternate certificate is supplied."""
+valid proposal defers, then passes when the alternate certificate is supplied.
+With all PoW snapshots known and no scheduled slash fork, an incorrect inherited
+inclusion bound defers until parent signatures are supplied, then rejects; the
+valid counterpart passes with the same supplied parent context."""
 inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#tfc_parent_certificate_context_scene",
            "Node fixtures#crosslink_tfc_unsupported_version_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate",
-           "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate"]
+           "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

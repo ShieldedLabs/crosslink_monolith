@@ -321,6 +321,18 @@ the existing canonical digest representation through an explicit CHECK_POS input
 mode. Full proof of work, other validity rules and network certificate delivery
 remain outside this check.
 
+The inherited inclusion-bound schedule keeps all PoW snapshots available and
+configures no slash fork. Both an otherwise valid child with the wrong bound
+and its valid counterpart defer while an alternate parent certificate is supplied
+only by digest. Explicit full signatures let the valid child pass and make the
+wrong-bound child reject, without changing the decided chain. Four actual
+verdicts replay against the shared validation-order model. Reader controls
+challenge premature refusal, wrong acceptance, missing verdicts and misleading
+harness outcomes. Parent-relative checks with missing PoW snapshots remain open.
+A deliberate comparison change that permits the inherited bound to rise makes
+the final resolved-parent assertion fail. The production validator is restored
+byte-for-byte before clean-pin verification; this control adds no production defect.
+
 ### HTTP notification across finality publication
 
 The selected WL1/FC-S018 fixture keeps a cookie-authenticated HTTP request

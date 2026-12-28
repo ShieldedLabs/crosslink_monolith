@@ -2967,38 +2967,47 @@ fn crosslink_missing_bft_snapshot_is_fetched_by_hash() {
 #[test]
 fn crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate() {
     set_test_name(function_name!());
-    tfc_parent_certificate_context_scene(TfcIntrinsicFault::HeaderWork);
+    tfc_parent_certificate_context_scene(TfcParentFault::HeaderWork);
 }
 
 /// An unsupported version is an intrinsic failure even when parent signatures are absent.
 #[test]
 fn crosslink_tfc_unsupported_version_precedes_missing_parent_certificate() {
     set_test_name(function_name!());
-    tfc_parent_certificate_context_scene(TfcIntrinsicFault::UnsupportedVersion);
+    tfc_parent_certificate_context_scene(TfcParentFault::UnsupportedVersion);
 }
 
 /// An unscheduled slash-fork list is invalid before parent signatures are available.
 #[test]
 fn crosslink_tfc_unscheduled_slashfork_precedes_missing_parent_certificate() {
     set_test_name(function_name!());
-    tfc_parent_certificate_context_scene(TfcIntrinsicFault::UnscheduledSlashfork);
+    tfc_parent_certificate_context_scene(TfcParentFault::UnscheduledSlashfork);
 }
 
 /// A scheduled activation bound is known independently of parent signatures.
 #[test]
 fn crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate() {
     set_test_name(function_name!());
-    tfc_parent_certificate_context_scene(TfcIntrinsicFault::ScheduledActivation);
+    tfc_parent_certificate_context_scene(TfcParentFault::ScheduledActivation);
 }
 
-enum TfcIntrinsicFault {
+/// With no scheduled slash fork, the inherited inclusion bound needs the parent
+/// certificate. Missing signatures defer both candidates; full evidence separates them.
+#[test]
+fn crosslink_tfc_parent_inclusion_bound_waits_for_certificate() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(TfcParentFault::InheritedInclusionBound);
+}
+
+enum TfcParentFault {
     HeaderWork,
     UnsupportedVersion,
     UnscheduledSlashfork,
     ScheduledActivation,
+    InheritedInclusionBound,
 }
 
-fn tfc_parent_certificate_context_scene(fault: TfcIntrinsicFault) {
+fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
     let rule = zebra_chain::parameters::SlashForkConfig {
         pow_activation_height: BlockHeight64(
             2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD),
@@ -3006,7 +3015,8 @@ fn tfc_parent_certificate_context_scene(fault: TfcIntrinsicFault) {
         bft_certificate_height: BftHeight64(2),
         terminated_finalizers: vec![PubKeyID([0x5a; 32])],
     };
-    let scheduled = matches!(&fault, TfcIntrinsicFault::ScheduledActivation);
+    let scheduled = matches!(&fault, TfcParentFault::ScheduledActivation);
+    let contextual = matches!(&fault, TfcParentFault::InheritedInclusionBound);
     let mut tf = if scheduled {
         let config = format!(
             r#"[network]
@@ -3042,6 +3052,10 @@ terminated_finalizers = ["{}"]
     assert!(!alternate.is_same(&parent.0.fat_ptr));
     let mut unresolved = alternate.clone();
     unresolved.certificate = unresolved.certificate.without_signatures();
+    if contextual {
+        assert!(alternate.certificate.holds_signatures());
+        assert!(!unresolved.certificate.holds_signatures());
+    }
     let mut valid = create_pos_and_ptr_to_finalize_pow_at_round(2, unresolved, &pow[3..6], 0)
         .0
         .block;
@@ -3051,16 +3065,23 @@ terminated_finalizers = ["{}"]
     }
     let mut intrinsic = valid.clone();
     match fault {
-        TfcIntrinsicFault::HeaderWork => {
+        TfcParentFault::HeaderWork => {
             intrinsic.headers.last_mut().expect("sigma headers").bits = 0x217f_ffff;
         }
-        TfcIntrinsicFault::UnsupportedVersion => intrinsic.version = TFC_VERSION + 1,
-        TfcIntrinsicFault::UnscheduledSlashfork => {
+        TfcParentFault::UnsupportedVersion => intrinsic.version = TFC_VERSION + 1,
+        TfcParentFault::UnscheduledSlashfork => {
             intrinsic.do_not_include_until_bc_height = rule.pow_activation_height;
             intrinsic.slashforks.push(rule);
         }
-        TfcIntrinsicFault::ScheduledActivation => {
+        TfcParentFault::ScheduledActivation => {
             intrinsic.do_not_include_until_bc_height = BlockHeight64(0);
+        }
+        TfcParentFault::InheritedInclusionBound => {
+            assert!(valid.slashforks.is_empty());
+            assert_eq!(valid.do_not_include_until_bc_height, parent.0.block.do_not_include_until_bc_height);
+            intrinsic.do_not_include_until_bc_height = BlockHeight64(
+                parent.0.block.do_not_include_until_bc_height.0 + 1,
+            );
         }
     }
     let valid = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
@@ -3075,7 +3096,8 @@ terminated_finalizers = ["{}"]
         0,
         Certificate::EMPTY,
     ));
-    for (role, candidate) in [("intrinsic", &intrinsic), ("valid", &valid)] {
+    let faulty_role = if contextual { "contextual" } else { "intrinsic" };
+    for (role, candidate) in [(faulty_role, &intrinsic), ("valid", &valid)] {
         println!(
             "P121 ParentCandidate {role} {}",
             candidate.0.block.blake3_hash()
@@ -3090,13 +3112,16 @@ terminated_finalizers = ["{}"]
             .expect("fixture serializes");
         tf.push_instr_ex(TFInstr::CHECK_POS, flags, &bytes, [1, 0]);
     };
-    check_digest(&mut tf, &intrinsic, SHOULD_FAIL);
-    tf.push_instr_expect_rejection_reason("rejected", 0);
+    if contextual {
+        tf.push_instr_expect_pos_chain_tip(2, parent.0.block.blake3_hash(), 0);
+    }
+    check_digest(&mut tf, &intrinsic, if contextual { SHOULD_DEFER } else { SHOULD_FAIL });
+    tf.push_instr_expect_rejection_reason(if contextual { "CertificateUnproven" } else { "rejected" }, 0);
     check_digest(&mut tf, &valid, SHOULD_DEFER);
     tf.push_instr_expect_rejection_reason("CertificateUnproven", 0);
 
     let mut resolved = valid.0.block.clone();
-    resolved.previous_block_fat_ptr = alternate;
+    resolved.previous_block_fat_ptr = alternate.clone();
     let resolved = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
         resolved,
         BftHeight64(2),
@@ -3105,8 +3130,25 @@ terminated_finalizers = ["{}"]
     ));
     assert_eq!(valid.0.block.blake3_hash(), resolved.0.block.blake3_hash());
     tf.push_instr_check_pos(&resolved, 0);
-    check_digest(&mut tf, &intrinsic, SHOULD_FAIL);
+    if contextual {
+        // Supply the complete alternate parent explicitly; the final rejection
+        // must not depend on whether the preceding check populated a cache.
+        let mut resolved_fault = intrinsic.0.block.clone();
+        resolved_fault.previous_block_fat_ptr = alternate;
+        let resolved_fault = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
+            resolved_fault, BftHeight64(2), 0, Certificate::EMPTY,
+        ));
+        assert_eq!(intrinsic.0.block.blake3_hash(), resolved_fault.0.block.blake3_hash());
+        assert_ne!(valid.0.block.blake3_hash(), intrinsic.0.block.blake3_hash());
+        tf.push_instr_check_pos(&resolved_fault, SHOULD_FAIL);
+    } else {
+        check_digest(&mut tf, &intrinsic, SHOULD_FAIL);
+    }
     tf.push_instr_expect_rejection_reason("rejected", 0);
+    if contextual {
+        tf.push_instr_expect_pos_chain_tip(2, parent.0.block.blake3_hash(), 0);
+        tf.push_instr_expect_node_alive(0);
+    }
     test_bytes(tf.write_to_bytes());
 }
 

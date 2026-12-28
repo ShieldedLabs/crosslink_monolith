@@ -1,6 +1,7 @@
 """Check one typed TFC snapshot recovery scene against independent expectations."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -170,20 +171,23 @@ def validation_order():
                "context-first abstract order control", violation="IntrinsicFinal")
 
 
-def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certificate"):
-    os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
-    capture = scene(case, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121-parent")
-    manifest = re.findall(rf"^P121 ParentCandidate (intrinsic|valid) ({HASH})$", capture["log"], re.M)
+INCLUSION_CASE = "tfc_parent_inclusion_bound_waits_for_certificate"
+
+
+def parent_project(capture, case, *, contextual=False):
+    """Match supplied fixture premises with independent probe and harness verdicts."""
+    bad = "contextual" if contextual else "intrinsic"
+    manifest = re.findall(rf"^P121 ParentCandidate ({bad}|valid) ({HASH})$", capture["log"], re.M)
     candidates = dict(manifest)
-    require(len(manifest) == 2 and set(candidates) == {"intrinsic", "valid"}
+    require(len(manifest) == 2 and set(candidates) == {bad, "valid"}
             and len(set(candidates.values())) == 2, "missing or duplicate parent-context candidates")
     events = feedback_events(capture["BFT_FEEDBACK_TRACE"])
     observed = [event[1:] for event in events if event[0] == "Objective"
                 and event[1] in candidates.values()]
-    expected = [("intrinsic", "Fail", "None"),
+    expected = [(bad, "Fail", "CertificateUnproven" if contextual else "None"),
                 ("valid", "Fail", "CertificateUnproven"),
                 ("valid", "Pass", "None"),
-                ("intrinsic", "Fail", "None")]
+                (bad, "Fail", "None")]
     require(len(observed) == len(expected), "missing or duplicate parent-context verdict")
     for row, (role, status, reason) in zip(observed, expected):
         require(len(row) == 8 and row[0] == candidates[role], "wrong parent-context candidate")
@@ -194,21 +198,83 @@ def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certifica
     checks = [row for row in instructions if row["kind"] == "CHECK_POS"]
     require(not restarts and len(checks) == 4, "incomplete parent-context harness")
     for row, (_, status, reason) in zip(checks, expected):
-        verdict = "accepted" if status == "Pass" else "pending" if reason != "None" else "rejected"
-        require((row["message"] or "").startswith("CHECK_POS: " + verdict),
-                "independent harness verdict disagrees")
-    # Only the third input supplies the alternate parent's full signatures.
-    # Premises come from the fixture schedule, and verdicts come from the probe.
+        accepted = status == "Pass"
+        deferred = reason == "CertificateUnproven"
+        message = ("CHECK_POS: accepted" if accepted else
+                   "CHECK_POS: pending: CertificateUnproven" if deferred else "CHECK_POS: rejected: None")
+        require(row["accepted"] is accepted and row["should_fail"] is (not accepted and not deferred),
+                "independent harness flags disagree")
+        require(row["message"] == message, "independent harness verdict disagrees")
+    # Every snapshot is held by this fixture. Only explicit full-parent inputs
+    # supply the alternate certificate; the model does not verify signatures.
     rows = []
     for index, (row, (role, _, _)) in enumerate(zip(observed, expected)):
         status, reason = row[6:]
         verdict = "Accept" if status == "Pass" else "Defer" if reason != "None" else "Reject"
-        rows.append(dict(intrinsic=role != "intrinsic", parentKnown=index == 2,
-                         known=True, contextual=True, verdict=verdict))
-    expect(tlc(HERE / "ValidationOrderReplay.tla", HERE / "ValidationOrderReplay.cfg",
-               HERE / "ValidationOrder.tla", HERE / "Validation.tla", records=list(map(tla, rows))),
-           "runtime parent-context order", states=len(rows))
+        rows.append(dict(intrinsic=True if contextual else role != "intrinsic",
+                         parentKnown=index >= 2 if contextual else index == 2,
+                         known=True, contextual=role == "valid" if contextual else True, verdict=verdict))
+    return rows
+
+
+def parent_replay(rows):
+    return tlc(HERE / "ValidationOrderReplay.tla", HERE / "ValidationOrderReplay.cfg",
+               HERE / "ValidationOrder.tla", HERE / "Validation.tla", records=list(map(tla, rows)))
+
+
+def parent_controls(capture, case, rows):
+    lines = capture["BFT_FEEDBACK_TRACE"].splitlines()
+    candidates = {value for _, value in re.findall(
+        rf"^P121 ParentCandidate (contextual|valid) ({HASH})$", capture["log"], re.M)}
+    indices = [i for i, line in enumerate(lines) if " Objective " in line and line.split()[2] in candidates]
+    changes = []
+    changed = lines.copy()
+    changed[indices[-1]] = changed[indices[-1]].removesuffix("Fail None") + "Pass None"
+    changes.append(("wrong contextual acceptance", changed))
+    changed = lines.copy()
+    changed[indices[0]] = changed[indices[0]].replace("CertificateUnproven", "None")
+    changes.append(("contextual refusal before parent availability", changed))
+    changed = lines[:indices[0]] + lines[indices[0] + 1:]
+    changed[1:] = [str(i) + " " + line.split(" ", 1)[1] for i, line in enumerate(changed[1:], 1)]
+    changes.append(("missing parent-context verdict", changed))
+    for label, changed in changes:
+        try:
+            parent_project(dict(capture, BFT_FEEDBACK_TRACE="\n".join(changed) + "\n"), case, contextual=True)
+        except ValueError:
+            print(label + ": detected")
+        else:
+            raise ValueError("accepted " + label)
+    records = [json.loads(line) for line in capture["timing"].splitlines()]
+    check = next(row for row in records if row.get("kind") == "CHECK_POS")
+    check["message"] = "CHECK_POS: rejected: None"
+    changed = dict(capture, timing="".join(json.dumps(row) + "\n" for row in records))
+    try:
+        parent_project(changed, case, contextual=True)
+    except ValueError:
+        print("misleading independent parent-context harness: detected")
+    else:
+        raise ValueError("accepted misleading independent parent-context harness")
+    expect(parent_replay([dict(rows[-1], verdict="Accept")]),
+           "accept wrong inherited inclusion bound", violation="ObservedOrder")
+
+
+def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certificate", *,
+                   contextual=False, output=None, capture=None):
+    os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
+    if capture is None:
+        capture = scene(case, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121-parent")
+    if output:
+        output.mkdir(parents=True, exist_ok=True)
+        for key, text in capture.items():
+            path = output / (key + ".txt")
+            require(not path.exists(), "refusing to replace parent-context evidence")
+            path.write_text(text, encoding="utf-8")
+    rows = parent_project(capture, case, contextual=contextual)
+    expect(parent_replay(rows), "runtime parent-context order", states=len(rows))
+    if contextual:
+        parent_controls(capture, case, rows)
     print("Four runtime parent-certificate verdicts match independent harness outcomes")
+    return rows
 
 
 def main():
@@ -217,6 +283,9 @@ def main():
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--parent-node-only", action="store_true")
+    parser.add_argument("--inclusion-node-only", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--capture", type=Path)
     parser.add_argument("--version-node-only", action="store_true")
     parser.add_argument("--slashfork-node-only", action="store_true")
     parser.add_argument("--activation-node-only", action="store_true")
@@ -225,6 +294,11 @@ def main():
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.inclusion_node_only:
+        capture = ({key: (args.capture / (key + ".txt")).read_text()
+                    for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
+        parent_context(INCLUSION_CASE, contextual=True, output=args.output, capture=capture)
+        return
     if args.activation_node_only:
         parent_context("tfc_wrong_scheduled_activation_precedes_missing_parent_certificate")
         return

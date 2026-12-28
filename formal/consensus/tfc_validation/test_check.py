@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from check import SCHEDULE, harness, project, verdict
+from check import INCLUSION_CASE, SCHEDULE, harness, parent_project, project, verdict
 
 
 class Evidence(unittest.TestCase):
@@ -82,6 +82,58 @@ class Evidence(unittest.TestCase):
     def test_duplicate_candidate(self):
         with self.assertRaises(ValueError):
             harness(self.log + self.log.splitlines()[0] + "\n")
+
+
+class ParentInclusionEvidence(unittest.TestCase):
+    def capture(self):
+        candidates = {"contextual": "1" * 64, "valid": "2" * 64}
+        log = "".join(f"P121 ParentCandidate {role} {value}\n" for role, value in candidates.items())
+        feedback, timing = ["Feedback 1 p121_parent"], []
+        schedule = (("contextual", "Fail", "CertificateUnproven"),
+                    ("valid", "Fail", "CertificateUnproven"),
+                    ("valid", "Pass", "None"), ("contextual", "Fail", "None"))
+        for i, (role, status, reason) in enumerate(schedule):
+            feedback.append(f"{i+1} Objective {candidates[role]} {'a'*64} {'b'*64} - {'b'*64} - {status} {reason}")
+            accepted, deferred = status == "Pass", reason == "CertificateUnproven"
+            message = ("CHECK_POS: accepted" if accepted else
+                       "CHECK_POS: pending: CertificateUnproven" if deferred else "CHECK_POS: rejected: None")
+            timing.append(dict(type="instr", run="parent", test="crosslink_" + INCLUSION_CASE,
+                               index=i, kind="CHECK_POS", accepted=accepted, message=message,
+                               failed=False, should_fail=not accepted and not deferred))
+        feedback.append("5 End")
+        timing.append(dict(type="test", run="parent", test="crosslink_" + INCLUSION_CASE,
+                           passed=True, failed_count=0, instr_count=4))
+        return dict(log=log, BFT_FEEDBACK_TRACE="\n".join(feedback) + "\n",
+                    timing="".join(json.dumps(row) + "\n" for row in timing))
+
+    def test_contextual_schedule_and_supplied_premises(self):
+        rows = parent_project(self.capture(), INCLUSION_CASE, contextual=True)
+        self.assertEqual([row["verdict"] for row in rows], ["Defer", "Defer", "Accept", "Reject"])
+        self.assertEqual([row["parentKnown"] for row in rows], [False, False, True, True])
+        self.assertEqual([row["contextual"] for row in rows], [False, True, True, False])
+        self.assertTrue(all(row["intrinsic"] and row["known"] for row in rows))
+
+    def test_misleading_probe_and_harness(self):
+        faults = (("BFT_FEEDBACK_TRACE", "CertificateUnproven", "None"),
+                  ("BFT_FEEDBACK_TRACE", "Fail None", "Pass None"),
+                  ("timing", "pending: CertificateUnproven", "rejected: None"),
+                  ("timing", '"accepted": false', '"accepted": true'),
+                  ("timing", '"should_fail": false', '"should_fail": true'))
+        for key, before, after in faults:
+            with self.subTest(key=key, before=before):
+                capture = self.capture()
+                capture[key] = capture[key].replace(before, after, 1)
+                with self.assertRaises(ValueError):
+                    parent_project(capture, INCLUSION_CASE, contextual=True)
+
+    def test_missing_verdict(self):
+        capture = self.capture()
+        lines = capture["BFT_FEEDBACK_TRACE"].splitlines()
+        del lines[1]
+        lines[1:] = [str(i) + " " + line.split(" ", 1)[1] for i, line in enumerate(lines[1:], 1)]
+        capture["BFT_FEEDBACK_TRACE"] = "\n".join(lines) + "\n"
+        with self.assertRaises(ValueError):
+            parent_project(capture, INCLUSION_CASE, contextual=True)
 
 
 if __name__ == "__main__":

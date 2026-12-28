@@ -85,3 +85,17 @@ list comparison and scheduled activation equality run before parent validation.
 Parent-relative activation checks use the parent state. Run the new schedules
 with `--slashfork-node-only` and `--activation-node-only`; both share the same
 four-row order replay and feedback parser as the header and version schedules.
+
+The inherited inclusion-bound schedule uses no scheduled slash fork and keeps
+all proof-of-work snapshots available. Both an intrinsically valid child with a
+wrong inherited bound and its valid counterpart defer while the alternate
+parent certificate is unresolved. Supplying the full parent certificate permits
+the valid child and permanently refuses the wrong bound. Run
+`check.py --inclusion-node-only --output DIRECTORY`; replay retained files with
+`--inclusion-node-only --capture DIRECTORY`. Four actual verdicts replay through
+the existing order model with parent availability false, false, true, true and
+contextual eligibility false, true, true, false. Reader controls check missing
+or misleading probe/harness outcomes, and a semantic control rejects acceptance
+of the known-parent wrong bound. Parent validity and snapshot availability are
+supplied fixture premises; this slice does not cover an unknown snapshot or
+general inclusion-bound validity.

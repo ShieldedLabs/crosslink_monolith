@@ -58,6 +58,7 @@ TENDERLINK = {
         ("medium", "Unsupported version before parent context", "--version-node-only"),
         ("medium", "Unscheduled slash fork before parent context", "--slashfork-node-only"),
         ("medium", "Scheduled activation before parent context", "--activation-node-only"),
+        ("medium", "Inherited inclusion bound after parent certificate resolution", "--inclusion-node-only"),
         ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
     ),
     "FC-S021": (
