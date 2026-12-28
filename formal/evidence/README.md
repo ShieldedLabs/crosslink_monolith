@@ -39,7 +39,7 @@ fingerprint. Use `--exact-revision` to require evidence from the current commit.
 
 ## P-121 scenario family
 
-The parent-certificate adapter runs eight existing Rust fixtures across seven
+The parent-certificate adapter runs nine Rust fixtures across eight
 declared families. Each varies one fault against a valid candidate and exercises
 parent evidence arrival. The adapter checks the harness and feedback separately,
 replays projected rows in TLC and applies representative trace and model faults.
