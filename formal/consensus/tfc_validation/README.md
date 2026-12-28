@@ -115,3 +115,14 @@ incorrect deferral, missing verdicts and misleading harness evidence; the
 existing ObservedOrder invariant rejects deferring an intrinsically invalid
 count. These are exact-count checks with other header-validity premises supplied,
 not general tail or proof-of-work validation.
+
+The broken-linkage schedule changes only the last carried header's previous
+block reference, preserving the exact header count, first snapshot and parent
+history commitment. All snapshots remain available. Run
+`check.py --linkage-node-only --output DIRECTORY`, or replay with the same
+selector and `--capture DIRECTORY`. Fixture metadata requires the node's sigma
+headers and exactly one broken adjacency. It reuses the intrinsic four-verdict
+order, reader controls and ObservedOrder semantic control. This checks rejection
+before unresolved parent signatures for this one broken link; other linkage
+shapes and general header validity remain separate. Full proof of work remains
+disabled under the existing fixture premises.

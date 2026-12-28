@@ -5526,7 +5526,7 @@ title = "Typed TFC validity during snapshot recovery"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/consensus/tfc_validation"
 requirement = """
-At the typed proposal boundary, refuse an incorrect carried-header count,
+At the typed proposal boundary, refuse an incorrect carried-header count or broken linkage,
 intrinsic header failures, unsupported
 versions, carried slash forks that differ from the configured schedule, and
 incorrect required scheduled activation values before requesting an unavailable snapshot or deferring for unresolved
@@ -5563,7 +5563,9 @@ valid certificate signatures are supplied. Each capture replays the observed
 verdicts through the parent-context model. Two header-count schedules use linked
 tails with one fewer or one more header than the configured sigma. Both refuse
 the invalid candidate before unresolved parent signatures can defer validation;
-valid counterparts defer and then pass. A further four-verdict schedule keeps
+valid counterparts defer and then pass. Another canonical sigma-header tail changes
+only the last predecessor hash and requires intrinsic refusal before unresolved
+parent signatures can defer validation. A further four-verdict schedule keeps
 all snapshots known and defers an incorrect inherited inclusion bound until the
 alternate parent certificate is supplied, then rejects it. Its valid counterpart
 defers and passes. Other parent-relative checks and full proof of work remain
@@ -5681,7 +5683,7 @@ kind = "consistency"
 invariant = "ObservedOrder"
 claim = """
 Replay actual parent-context verdicts with independent fixture premises. A failure
-of an intrinsic header check, a short or long carried-header count, an unsupported
+of an intrinsic header check, broken linkage, a short or long carried-header count, an unsupported
 version, an unscheduled rule or an
 incorrect scheduled activation requires final refusal despite missing parent signatures. A supported
 valid proposal defers, then passes when the alternate certificate is supplied.
@@ -5695,6 +5697,7 @@ inspect = ["Checks#parent_context", "Validator#check_tfc",
            "Node fixtures#crosslink_tfc_wrong_scheduled_activation_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_short_tail_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_long_tail_precedes_missing_parent_certificate",
+           "Node fixtures#crosslink_tfc_broken_tail_linkage_precedes_missing_parent_certificate",
            "Node fixtures#crosslink_tfc_parent_inclusion_bound_waits_for_certificate"]
 
 [property.artifacts]

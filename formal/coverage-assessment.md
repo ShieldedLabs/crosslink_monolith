@@ -344,6 +344,16 @@ Separate lower- and upper-bound comparison faults produce the expected wrong
 deferral and fail the real harness. Production source is restored byte-for-byte
 after each control. Full proof of work and general header validity remain open.
 
+A linked-tail counterpart changes only the last predecessor hash. It preserves
+the configured header count, first snapshot and parent-history commitment, and
+canonical parsing succeeds. Validation must refuse that one broken adjacency
+before parent-signature deferral; the valid counterpart still defers and passes
+with supplied signatures. The fixture retains disabled full-PoW premises and
+establishes linkage-check ordering rather than full PoW validity.
+A deliberate skipped-link comparison causes the expected wrong parent deferral
+and fails the real harness. The production validator is restored byte-for-byte
+before clean-pin verification.
+
 ### HTTP notification across finality publication
 
 The selected WL1/FC-S018 fixture keeps a cookie-authenticated HTTP request

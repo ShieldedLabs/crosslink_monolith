@@ -172,6 +172,7 @@ def validation_order():
 
 
 INCLUSION_CASE = "tfc_parent_inclusion_bound_waits_for_certificate"
+LINKAGE_CASE = "tfc_broken_tail_linkage_precedes_missing_parent_certificate"
 HEADER_COUNT_CASES = {"short": "tfc_short_tail_precedes_missing_parent_certificate",
                       "long": "tfc_long_tail_precedes_missing_parent_certificate"}
 
@@ -260,7 +261,7 @@ def parent_controls(capture, case, rows, *, contextual=True):
         raise ValueError("accepted misleading independent parent-context harness")
     fault = dict(rows[-1], verdict="Accept") if contextual else dict(rows[0], verdict="Defer")
     expect(parent_replay([fault]),
-           "accept wrong inherited inclusion bound" if contextual else "defer intrinsically wrong header count",
+           "accept wrong inherited inclusion bound" if contextual else "defer intrinsically invalid candidate",
            violation="ObservedOrder")
 
 
@@ -276,6 +277,17 @@ def header_count_manifest(capture, kind):
     require(parameters and set(parameters) == {sigma}, "header-count fixture differs from actual node sigma")
 
 
+def linkage_manifest(capture):
+    metadata = re.findall(r"^P121 HeaderLinkage (\d+) (\d+) (\d+)$", capture["log"], re.M)
+    require(len(metadata) == 1, "missing broken-linkage fixture metadata")
+    sigma, count, broken = map(int, metadata[0])
+    require(sigma >= 2 and count == sigma and broken == 1, "fixture does not isolate one broken link")
+    parameters = [int(value) for row in map(json.loads, capture["timing"].splitlines())
+                  if row.get("kind") == "SET_PARAMS"
+                  for value in re.findall(r"bc_confirmation_depth_sigma: (\d+)", row.get("message") or "")]
+    require(parameters and set(parameters) == {sigma}, "linkage fixture differs from actual node sigma")
+
+
 def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certificate", *,
                    contextual=False, output=None, capture=None, audit_controls=False, count_kind=None):
     os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
@@ -289,6 +301,8 @@ def parent_context(case="tfc_intrinsic_refusal_precedes_missing_parent_certifica
             path.write_text(text, encoding="utf-8")
     if count_kind:
         header_count_manifest(capture, count_kind)
+    if case == LINKAGE_CASE:
+        linkage_manifest(capture)
     rows = parent_project(capture, case, contextual=contextual)
     expect(parent_replay(rows), "runtime parent-context order", states=len(rows))
     if contextual or audit_controls:
@@ -305,6 +319,7 @@ def main():
     parser.add_argument("--parent-node-only", action="store_true")
     parser.add_argument("--inclusion-node-only", action="store_true")
     parser.add_argument("--header-count-node-only", action="store_true")
+    parser.add_argument("--linkage-node-only", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--version-node-only", action="store_true")
@@ -315,6 +330,11 @@ def main():
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.linkage_node_only:
+        capture = ({key: (args.capture / (key + ".txt")).read_text()
+                    for key in ("BFT_FEEDBACK_TRACE", "log", "timing")} if args.capture else None)
+        parent_context(LINKAGE_CASE, output=args.output, capture=capture, audit_controls=True)
+        return
     if args.header_count_node_only:
         for name, case in HEADER_COUNT_CASES.items():
             capture = ({key: (args.capture / name / (key + ".txt")).read_text()

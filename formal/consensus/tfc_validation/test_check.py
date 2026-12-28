@@ -3,8 +3,8 @@
 import json
 import unittest
 
-from check import (HEADER_COUNT_CASES, INCLUSION_CASE, SCHEDULE, harness,
-                   header_count_manifest, parent_project, project, verdict)
+from check import (HEADER_COUNT_CASES, INCLUSION_CASE, LINKAGE_CASE, SCHEDULE, harness,
+                   header_count_manifest, linkage_manifest, parent_project, project, verdict)
 
 
 class Evidence(unittest.TestCase):
@@ -181,6 +181,29 @@ class HeaderCountEvidence(unittest.TestCase):
             capture[field] = capture[field].replace(before, after)
             with self.assertRaises(ValueError):
                 header_count_manifest(capture, "short")
+
+
+class LinkageEvidence(unittest.TestCase):
+    def test_intrinsic_linkage_schedule_and_false_deferral(self):
+        capture = HeaderCountEvidence().capture("short")
+        capture["log"] = "".join(line + "\n" for line in capture["log"].splitlines()
+                                  if not line.startswith("P121 HeaderCount "))
+        capture["log"] += "P121 HeaderLinkage 3 3 1\n"
+        records = [json.loads(line) for line in capture["timing"].splitlines()]
+        for row in records:
+            row["test"] = "crosslink_" + LINKAGE_CASE
+        capture["timing"] = "".join(json.dumps(row) + "\n" for row in records)
+        linkage_manifest(capture)
+        for metadata in ("3 2 1", "3 3 2", "4 4 1"):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                linkage_manifest(dict(capture, log=capture["log"].replace("3 3 1", metadata)))
+        rows = parent_project(capture, LINKAGE_CASE)
+        self.assertEqual([row["intrinsic"] for row in rows], [False, True, True, False])
+        self.assertEqual([row["verdict"] for row in rows], ["Reject", "Defer", "Accept", "Reject"])
+        self.assertTrue(all(row["known"] and row["contextual"] for row in rows))
+        capture["BFT_FEEDBACK_TRACE"] = capture["BFT_FEEDBACK_TRACE"].replace("Fail None", "Fail CertificateUnproven", 1)
+        with self.assertRaises(ValueError):
+            parent_project(capture, LINKAGE_CASE)
 
 
 if __name__ == "__main__":

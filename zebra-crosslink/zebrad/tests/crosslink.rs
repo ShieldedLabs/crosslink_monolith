@@ -3005,6 +3005,13 @@ fn crosslink_tfc_long_tail_precedes_missing_parent_certificate() {
     tfc_parent_certificate_context_scene(TfcParentFault::LongTail);
 }
 
+/// A broken last adjacency is intrinsic even when parent signatures are absent.
+#[test]
+fn crosslink_tfc_broken_tail_linkage_precedes_missing_parent_certificate() {
+    set_test_name(function_name!());
+    tfc_parent_certificate_context_scene(TfcParentFault::HeaderLinkage);
+}
+
 /// With no scheduled slash fork, the inherited inclusion bound needs the parent
 /// certificate. Missing signatures defer both candidates; full evidence separates them.
 #[test]
@@ -3021,6 +3028,7 @@ enum TfcParentFault {
     InheritedInclusionBound,
     ShortTail,
     LongTail,
+    HeaderLinkage,
 }
 
 fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
@@ -3033,6 +3041,7 @@ fn tfc_parent_certificate_context_scene(fault: TfcParentFault) {
     };
     let scheduled = matches!(&fault, TfcParentFault::ScheduledActivation);
     let contextual = matches!(&fault, TfcParentFault::InheritedInclusionBound);
+    let header_linkage = matches!(&fault, TfcParentFault::HeaderLinkage);
     let header_count_kind = match &fault {
         TfcParentFault::ShortTail => Some("short"),
         TfcParentFault::LongTail => Some("long"),
@@ -3082,7 +3091,7 @@ terminated_finalizers = ["{}"]
     assert!(!alternate.is_same(&parent.0.fat_ptr));
     let mut unresolved = alternate.clone();
     unresolved.certificate = unresolved.certificate.without_signatures();
-    if contextual || header_count_kind.is_some() {
+    if contextual || header_count_kind.is_some() || header_linkage {
         assert!(alternate.certificate.holds_signatures());
         assert!(!unresolved.certificate.holds_signatures());
     }
@@ -3119,14 +3128,31 @@ terminated_finalizers = ["{}"]
         TfcParentFault::LongTail => {
             intrinsic.headers.push(successor.expect("known linked successor"));
         }
+        TfcParentFault::HeaderLinkage => {
+            let different = zcash_primitives::block::BlockHash([0x5b; 32]);
+            let last = intrinsic.headers.last_mut().expect("valid sigma tail");
+            assert_ne!(last.prev_block, different);
+            last.prev_block = different;
+        }
     }
-    if let Some(kind) = header_count_kind {
+    if header_count_kind.is_some() || header_linkage {
         let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
         assert_eq!(valid.headers.len(), sigma);
-        assert_eq!(intrinsic.headers.len(), if kind == "short" { sigma - 1 } else { sigma + 1 });
+        let expected_count = match header_count_kind {
+            Some("short") => sigma - 1,
+            Some("long") => sigma + 1,
+            _ => sigma,
+        };
+        assert_eq!(intrinsic.headers.len(), expected_count);
         assert_eq!(intrinsic.snapshot_block_hash(), valid.snapshot_block_hash());
-        for pair in intrinsic.headers.windows(2) {
-            assert_eq!(pair[1].prev_block, zcash_primitives::block::BlockHash::from_header_data(&pair[0]));
+        let broken = intrinsic.headers.windows(2).filter(|pair| {
+            pair[1].prev_block != zcash_primitives::block::BlockHash::from_header_data(&pair[0])
+        }).count();
+        assert_eq!(broken, usize::from(header_linkage));
+        if header_linkage {
+            let mut restored = intrinsic.clone();
+            restored.headers.last_mut().unwrap().prev_block = valid.headers.last().unwrap().prev_block;
+            assert_eq!(restored, valid, "only the last predecessor hash changed");
         }
         assert_ne!(intrinsic.blake3_hash(), valid.blake3_hash());
         let mut with_full_parent = intrinsic.clone();
@@ -3139,7 +3165,11 @@ terminated_finalizers = ["{}"]
         assert_eq!(TFC::from_canonical_bytes_without_signatures(&digest_bytes), Some(intrinsic.clone()));
         let full_bytes = with_full_parent.zcash_serialize_to_vec().unwrap();
         assert_eq!(TFC::from_canonical_bytes(&full_bytes), Some(with_full_parent));
-        println!("P121 HeaderCount {kind} {sigma} {} {}", intrinsic.headers.len(), valid.headers.len());
+        if let Some(kind) = header_count_kind {
+            println!("P121 HeaderCount {kind} {sigma} {} {}", intrinsic.headers.len(), valid.headers.len());
+        } else {
+            println!("P121 HeaderLinkage {sigma} {} {broken}", intrinsic.headers.len());
+        }
     }
     let valid = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
         valid,
