@@ -4226,6 +4226,17 @@ temporal = "EventuallyComplete"
 claim = "Under weak fairness of each offer and application, the receiver reaches the fixed target. Each height has a unique valid decision and delivered offers stay available."
 inspect = ["Handover#model"]
 
+[[property.correspondence.handover_model.claims]]
+id = "SYNC-S001-C11"
+kind = "manual"
+claim = """
+Lean proves eventual completion of the abstract height transition for arbitrary
+finite targets and archive cuts, assuming each valid decision eventually stays
+available from the appropriate source and actual service turns recur. A missing
+boundary decision caps progress; without service the receiver stays at zero.
+The production schedule supplies a bounded example of these premises."""
+inspect = ["Handover proof"]
+
 [property.correspondence.handover_replay]
 title = "Fetched and engine decisions in one receiver lifetime"
 origin = "Node observations"
@@ -4241,6 +4252,7 @@ inspect = ["Handover#check_handover"]
 
 [property.artifacts]
 "Handover" = "formal/consensus/history/handover.py"
+"Handover proof" = "formal/consensus/history/Handover.lean"
 "Pass conditions" = "formal/consensus/spec/DecisionHistory.tla"
 "Runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Disk" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs"

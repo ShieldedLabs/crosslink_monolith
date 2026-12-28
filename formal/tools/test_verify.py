@@ -481,12 +481,12 @@ class FinalityTests(unittest.TestCase):
                 {c["invariant"] for c in writer["claims"] if c["kind"] != "manual"},
                 names,
             )
-            expected_tiers = (["fast", "medium", "medium", "extensive", "extensive", "extensive", "extensive"]
+            expected_tiers = (["fast", "medium", "medium", "extensive", "extensive", "extensive", "extensive", "extensive"]
                               if key == "SYNC-S001" else ["fast", "medium", "extensive"])
             self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], expected_tiers)
             for tier in ("fast", "medium", "extensive", "all"):
                 self.assertEqual(verify.needs_cargo(tier, key), tier != "fast")
-                self.assertFalse(verify.needs_lean(tier, key))
+                self.assertEqual(verify.needs_lean(tier, key), key == "SYNC-S001" and tier in ("all", "extensive"))
 
     def test_proof_tools_by_tier(self):
         for tier in ("fast", "medium", "extensive", "all"):

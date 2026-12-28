@@ -80,6 +80,7 @@ TENDERLINK = {
         ("medium", "Native fixed-target archive transfer and receiver reconstruction", "--native-only"),
         ("extensive", "Four node restart scenarios and six faults", "--node-only"),
         ("extensive", "Native feedback recorder on, off and open-failure", "--native-recording-only"),
+        ("extensive", "Finite archive and live recovery under retained offers and recurring service", "--lean-only"),
         ("extensive", "Native archive to live engine handover", "--native-handover-only"),
         ("extensive", "Native continuation after receiver reopen and archive append", "--native-continuation-only"),
     ),
@@ -716,7 +717,7 @@ def execute(tier, property_id="NET-S001"):
     if property_id in SUITE_MODEL_EXCLUSIONS and not report["dirty"]:
         report["suite_digest"] = suite_fingerprints(report["head"])[property_id]
     if needs_lean(tier, property_id):
-        report["lean"] = version("lean", "--version")
+        report["lean"] = version("lean", "--version", cwd=ROOT / "tenderlink/formal")
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1", FORMAL_EVIDENCE_DIR=str(out))
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
@@ -805,6 +806,9 @@ def run_checks(prop, tier, run, out, rows, report, planning=False):
                     run(level.capitalize(), label,
                         PYTHON + [script, flag, "--output", destination],
                         require="Four runtime parent-certificate verdicts match independent harness outcomes")
+                elif property_id == "SYNC-S001" and flag == "--lean-only":
+                    run(level.capitalize(), label, ["lean", ROOT / prop["directory"] / "Handover.lean"],
+                        ROOT / "tenderlink/formal")
                 elif property_id == "SYNC-S001" and flag in (
                         "--native-only", "--native-recording-only", "--native-continuation-only", "--native-handover-only"):
                     completion = {
