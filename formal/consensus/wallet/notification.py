@@ -339,16 +339,51 @@ def recording_controls(output=None, updates=2):
     return result
 
 
+# One selection for each registered case and for capture/replay of the full family.
+NOTIFICATION_FAMILY = {
+    "block-1": (1, False, False),
+    "block-2": (2, False, False),
+    "transaction-1": (1, True, False),
+    "transaction-2": (2, True, False),
+    "transaction-reorg": (2, True, True),
+}
+
+
+def run_case(updates, transaction, reorg, *, source=None, output=None):
+    if source:
+        capture = {key: (source / (key + ".txt")).read_text(encoding="utf-8")
+                   for key in (*CHANNELS, "log", "timing")}
+    else:
+        case = REORG_CASE if reorg else (TRANSACTION_CASES if transaction else CASES)[updates]
+        capture = scene(case, *CHANNELS, capture_log=True, run_id="wallet_http")
+    if output:
+        output.mkdir(parents=True, exist_ok=False)
+        for key, text in capture.items():
+            (output / (key + ".txt")).write_text(text, encoding="utf-8")
+    audit(capture, updates, transaction, reorg=reorg)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--updates", type=int, choices=CASES,
                         help="finality publications (default: 1; recorder controls: 2)")
+    parser.add_argument("--family", choices=(*NOTIFICATION_FAMILY, "all"))
     parser.add_argument("--transaction", action="store_true")
     parser.add_argument("--recording-controls", action="store_true")
     parser.add_argument("--reorg", action="store_true")
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.family:
+        if args.updates or args.transaction or args.reorg or args.recording_controls:
+            parser.error("--family selects cases without the individual fixture flags")
+        names = NOTIFICATION_FAMILY if args.family == "all" else (args.family,)
+        for name in names:
+            directory = "wallet-http-" + name
+            run_case(*NOTIFICATION_FAMILY[name],
+                     source=(args.capture / directory if args.capture and args.family == "all" else args.capture),
+                     output=(args.output / directory if args.output and args.family == "all" else args.output))
+        return
     args.updates = args.updates or (2 if args.recording_controls or args.reorg else 1)
     if args.reorg and (not args.transaction or args.updates != 2 or args.recording_controls):
         parser.error("--reorg requires --transaction, two updates, and ordinary capture mode")
@@ -357,16 +392,7 @@ def main():
             parser.error("--recording-controls requires --transaction and fresh captures")
         recording_controls(args.output, args.updates)
         return
-    if args.capture:
-        capture = {key: (args.capture / (key + ".txt")).read_text()
-                   for key in (*CHANNELS, "log", "timing")}
-    else:
-        capture = scene(REORG_CASE if args.reorg else (TRANSACTION_CASES if args.transaction else CASES)[args.updates], *CHANNELS, capture_log=True, run_id="wallet_http")
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=True)
-        for key, text in capture.items():
-            (args.output / (key + ".txt")).write_text(text)
-    audit(capture, args.updates, args.transaction, reorg=args.reorg)
+    run_case(args.updates, args.transaction, args.reorg, source=args.capture, output=args.output)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
 """Plan serial reruns for incomplete evidence at an explicitly selected source identity.
 
-Planning reads reports and the registry; it never starts a verification suite. A
-changed input fingerprint cannot safely be scoped to individual properties, so
-all mismatched reports are selected. ZIP rule dependencies add downstream suites;
+Planning reads reports and the registry; it never starts a verification suite. The pilot scopes two properties to their tracked inputs. Other suites retain
+the shared fingerprint. Mismatched reports are selected. ZIP rule dependencies add downstream suites;
 design-review links are deliberately not executable dependencies. Matching checked
 inputs permit reuse across commits; exact-revision validation remains opt-in here.
 """
@@ -65,13 +64,14 @@ def dependency_graph(properties):
     return graph
 
 
-def plan(properties, reports_dir, head, digest, tier="all", *, exact_revision=False):
+def plan(properties, reports_dir, head, digest, tier="all", *, exact_revision=False, suite_digests=None):
     """Return direct report problems, transitive downstream causes and ordered commands."""
     if set(properties) - RUNNABLE:
         raise ValueError(f"unrunnable registered properties: {sorted(set(properties) - RUNNABLE)}")
     safe_report_files(properties, reports_dir)
     problems, provenance = check_reports.inspect_reports(
-        properties, reports_dir, head, digest, tier, exact_revision=exact_revision)
+        properties, reports_dir, head, digest, tier, exact_revision=exact_revision,
+        suite_digests=suite_digests)
     graph = dependency_graph(properties)
     # Registry/review order keeps prerequisite suites ahead of their dependents.
     order = [entry["id"] for entry in verify.rule_order(properties)]
@@ -189,7 +189,8 @@ def main(argv=None):
         properties = verify.registry()
         directory = safe_reports_dir(args.reports_dir)
         result = plan(properties, directory, head, digest, args.tier,
-                      exact_revision=args.exact_revision)
+                      exact_revision=args.exact_revision,
+                      suite_digests=verify.suite_fingerprints(head) if not args.exact_revision else None)
         if source_identity() != (head, digest):
             raise ValueError("checkout changed while planning; retry with a fresh source identity")
         if executing:

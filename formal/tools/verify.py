@@ -660,6 +660,27 @@ def fingerprint():
     return digest.hexdigest()
 
 
+# These are private TLC inputs. Everything else, including unexpected paths
+# and shared models, participates in both fingerprints.
+SUITE_MODEL_EXCLUSIONS = {
+    "P-121": frozenset(f"formal/consensus/wallet/traces/WalletReplay.{ext}"
+                       for ext in ("tla", "cfg")),
+    "FC-S018": frozenset(f"formal/consensus/tfc_validation/{module}.{ext}"
+                         for module in ("Validation", "ValidationOrder",
+                                        "ValidationOrderReplay", "ValidationReplay")
+                         for ext in ("tla", "cfg")),
+}
+
+
+def suite_fingerprints(head):
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", head], cwd=ROOT)
+    rows = [(record, record.split(b"\t", 1)[1].decode("utf-8", "surrogateescape"))
+            for record in tree.split(b"\0") if record]
+    return {key: hashlib.sha256(b"\0".join(record for record, path in rows
+                                            if path not in excluded)).hexdigest()
+            for key, excluded in SUITE_MODEL_EXCLUSIONS.items()}
+
+
 def write_report(path, content):
     # Publish a complete latest report even with other invocations reading it.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
@@ -690,6 +711,8 @@ def execute(tier, property_id="NET-S001"):
                   rust_tools=rust_tool_contexts() if needs_cargo(tier, property_id) else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
+    if property_id in SUITE_MODEL_EXCLUSIONS and not report["dirty"]:
+        report["suite_digest"] = suite_fingerprints(report["head"])[property_id]
     if needs_lean(tier, property_id):
         report["lean"] = version("lean", "--version")
     # The checks read and write UTF-8, whatever the system's own text encoding is.
@@ -1041,17 +1064,16 @@ def run_status_checks(directory, run, out, rows, tier):
     for transaction in (False, True):
         for updates in (1, 2):
             name = "transaction" if transaction else "block"
-            select = ["--transaction"] if transaction else []
             run("Medium", f"Authenticated HTTP {name} notification across {updates} finality publications",
-                PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--updates", str(updates),
-                          *select, "--output", out / f"wallet-http-{name}-{updates}"],
+                PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--family", f"{name}-{updates}",
+                          "--output", out / f"wallet-http-{name}-{updates}"],
                 ROOT, require=f"Matched {2 + 2 * updates} HTTP observations")
     run("Medium", "Transaction notification recorder on, off and open-failure",
         PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--transaction",
                   "--recording-controls", "--output", out / "wallet-http-transaction-modes"],
         ROOT, require="Wallet recorder modes preserve identical actual pending/final HTTP outcomes")
     run("Medium", "Transaction notification after its mined height changes across a reorganization",
-        PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--transaction", "--reorg",
+        PYTHON + [ROOT / "formal/consensus/wallet/notification.py", "--family", "transaction-reorg",
                   "--output", out / "wallet-http-transaction-reorg"],
         ROOT, require="Matched 6 HTTP observations")
     trace, status, timings = out / "status.trace", out / "status.reads", out / "status.jsonl"

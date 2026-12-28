@@ -10,7 +10,7 @@ import sys
 import verify
 
 
-def inspect_reports(properties, reports_dir, head, digest, tier="all", *, exact_revision=True):
+def inspect_reports(properties, reports_dir, head, digest, tier="all", *, exact_revision=True, suite_digests=None):
     """Validate one snapshot per report and retain valid evidence's tested revision."""
     results, provenance = {}, {}
     for key, entry in properties.items():
@@ -66,11 +66,17 @@ def inspect_reports(properties, reports_dir, head, digest, tier="all", *, exact_
             problems.append("invalid tested revision")
         if report.get("dirty") is not False:
             problems.append("dirty run")
-        if report.get("digest") != digest:
+        scoped = (suite_digests or {}).get(key) if not exact_revision else None
+        if scoped is not None:
+            if report.get("suite_digest") != scoped:
+                problems.append("mismatched input digest")
+        elif report.get("digest") != digest:
             problems.append("mismatched input digest")
         results[key] = problems
         if not problems:
             provenance[key] = dict(tested_head=tested_head, digest=report.get("digest"))
+            if scoped is not None:
+                provenance[key]["suite_digest"] = scoped
     return results, provenance
 
 
