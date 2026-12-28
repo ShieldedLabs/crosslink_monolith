@@ -309,3 +309,14 @@ selected follow-up.
 | P-090 | P-099 |
 | P-091 | P-106 |
 | P-093 | P-094 |
+
+### Parent-certificate deferral follow-up
+
+P-121 now observes intrinsic tail refusal with unresolved parent signatures in
+an isolated node fixture. With snapshot context already available, an alternate
+certificate for the decided parent is initially supplied only by digest. Four
+Objective verdicts agree with completed harness outcomes, including acceptance
+of the same valid TFC hash when the signatures are supplied. The harness accepts
+the existing canonical digest representation through an explicit CHECK_POS input
+mode. Full proof of work, other validity rules and network certificate delivery
+remain outside this check.

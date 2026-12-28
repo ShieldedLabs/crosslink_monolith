@@ -54,6 +54,7 @@ TENDERLINK = {
         ("fast", "Typed header validity and snapshot context", "--model-only"),
         ("medium", "Node verdicts around one snapshot delivery", "--node-only"),
         ("medium", "Raw host refusal and snapshot request boundary", "--host-only"),
+        ("medium", "Intrinsic refusal before unresolved parent certificate", "--parent-node-only"),
         ("extensive", "Incomplete and misleading evidence controls", "--controls-only"),
     ),
     "FC-S021": (

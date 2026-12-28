@@ -165,16 +165,51 @@ def validation_order():
                "context-first abstract order control", violation="IntrinsicFinal")
 
 
+def parent_context():
+    os.environ.setdefault("BFT_FEEDBACK_NODE", "p121_parent")
+    case = "tfc_intrinsic_refusal_precedes_missing_parent_certificate"
+    capture = scene(case, "BFT_FEEDBACK_TRACE", capture_log=True, run_id="p121-parent")
+    candidates = dict(re.findall(
+        rf"^P121 ParentCandidate (intrinsic|valid) ({HASH})$", capture["log"], re.M))
+    require(set(candidates) == {"intrinsic", "valid"}, "missing parent-context candidates")
+    events = capture["BFT_FEEDBACK_TRACE"].splitlines()
+    require(events[-1].split()[1:] == ["End"], "incomplete parent-context capture")
+    observed = [line.split()[2:] for line in events[1:] if line.split()[1] == "Objective"
+                and line.split()[2] in candidates.values()]
+    expected = [("intrinsic", "Fail", "None"),
+                ("valid", "Fail", "CertificateUnproven"),
+                ("valid", "Pass", "None"),
+                ("intrinsic", "Fail", "None")]
+    require(len(observed) == len(expected), "missing or duplicate parent-context verdict")
+    for row, (role, status, reason) in zip(observed, expected):
+        require(len(row) == 8 and row[0] == candidates[role], "wrong parent-context candidate")
+        require(row[2:4] == row[4:6], "parent-context validation changed chain views")
+        require(row[6:] == [status, reason], "wrong parent-context verdict")
+    instructions, restarts = ordered_observations(
+        capture["timing"], capture["log"], "crosslink_" + case)
+    checks = [row for row in instructions if row["kind"] == "CHECK_POS"]
+    require(not restarts and len(checks) == 4, "incomplete parent-context harness")
+    for row, (_, status, reason) in zip(checks, expected):
+        verdict = "accepted" if status == "Pass" else "pending" if reason != "None" else "rejected"
+        require((row["message"] or "").startswith("CHECK_POS: " + verdict),
+                "independent harness verdict disagrees")
+    print("Four runtime parent-certificate verdicts match independent harness outcomes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", "--model-only", action="store_true")
     parser.add_argument("--node", "--node-only", action="store_true")
     parser.add_argument("--host-only", action="store_true")
+    parser.add_argument("--parent-node-only", action="store_true")
     parser.add_argument("--controls-only", action="store_true")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--timing", type=Path)
     args = parser.parse_args()
+    if args.parent_node_only:
+        parent_context()
+        return
     if args.host_only:
         host_boundary()
         return

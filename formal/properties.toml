@@ -5370,11 +5370,11 @@ origin = "Trailing Finality draft ZIP"
 directory = "formal/consensus/tfc_validation"
 requirement = """
 At the typed proposal boundary, refuse a header tail that fails intrinsic checks
-before requesting its unavailable snapshot. Defer an intrinsically valid tail
+before requesting its unavailable snapshot or deferring for unresolved parent signatures. Defer an intrinsically valid tail
 until its snapshot context is available, then apply contextual header checks."""
 review_with = ["FC-S006", "FC-S015", "FC-S021", "SYNC-S001", "P-003", "P-044"]
 assumptions = [
-    "Runtime fixtures use one height and side-branch snapshot with preceding parent certificate, version, namespace and slash-schedule checks supplied valid.",
+    "The snapshot fixture supplies valid parent context. The parent-certificate fixture varies signature availability for an alternate valid certificate over a decided parent, with its snapshot available. Other validity inputs are supplied.",
     "Regtest disables Equihash and target work while retaining intrinsic target bounds and contextual time checks.",
 ]
 proof = """
@@ -5391,11 +5391,12 @@ checks. The request predicate represents a NeedsBlock result. The by-hash reply
 witnesses a real request and delivery. A separate isolated host fixture observes
 the missing-request queue for malformed bytes and an intrinsic failure before
 the first canonical request. It supplies checked ledger and proof-of-work premises.
-Full canonical-encoding coverage, other TFC validity rules, certificate validation
-and ingress, parent certificate ordering,
+Full canonical-encoding coverage, other TFC validity rules, general certificate validation
+and ingress,
 full proof of work and general liveness have separate obligations. The separate 16-case order model takes valid or unavailable parent
-context as a supplied status. Runtime correspondence remains scoped to valid
-parent context."""
+context as a supplied status. Four runtime verdicts additionally exercise intrinsic
+refusal and parent-certificate deferral, followed by acceptance when the alternate
+valid certificate signatures are supplied. Full proof of work remains outside the fixture."""
 
 [property.human_review]
 spec = "formal/consensus/tfc_validation/Validation.tla"
@@ -5485,6 +5486,17 @@ kind = "consistency"
 invariant = "KnownParentReduction"
 claim = "The abstract known-parent subset has the existing snapshot-validation verdicts."
 inspect = ["Checks#validation_order"]
+
+[[property.correspondence.order.claims]]
+id = "P-121-C09"
+kind = "manual"
+claim = """
+With snapshot context available, the runtime refuses an intrinsic tail failure
+before deferring for unresolved parent signatures. A valid tail defers with
+CertificateUnproven and passes with the alternate valid certificate supplied.
+Four Objective observations agree with completed independent harness verdicts."""
+inspect = ["Checks#parent_context",
+           "Node fixtures#crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

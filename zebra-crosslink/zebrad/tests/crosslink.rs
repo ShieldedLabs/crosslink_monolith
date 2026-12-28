@@ -2805,6 +2805,54 @@ fn crosslink_missing_bft_snapshot_is_fetched_by_hash() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// Intrinsic refusal precedes an unresolved parent certificate. A second, valid
+/// certificate for the same parent becomes usable when its signatures arrive.
+#[test]
+fn crosslink_tfc_intrinsic_refusal_precedes_missing_parent_certificate() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (_, _, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (height, pointer) = (&mut 0, &mut FatPointerToTFC::null());
+    let genesis = next_signed_pos_at_round(height, pointer, &pow[1..4], 0);
+    push_decided_pos(&mut tf, &genesis, 0);
+    let parent = next_signed_pos_at_round(height, pointer, &pow[2..5], 0);
+    push_decided_pos(&mut tf, &parent, 0);
+
+    let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
+    let alternate = signed_fat_pointer(
+        &parent.0.block, 1, 1, &roster_of(&[seed.as_bytes()]),
+        &[seed.as_bytes()], &VoteNamespace::NIL,
+    );
+    assert!(!alternate.is_same(&parent.0.fat_ptr));
+    let mut unresolved = alternate.clone();
+    unresolved.certificate = unresolved.certificate.without_signatures();
+    let valid = create_pos_and_ptr_to_finalize_pow_at_round(2, unresolved, &pow[3..6], 0);
+    let mut intrinsic = valid.0.block.clone();
+    intrinsic.headers.last_mut().expect("sigma headers").bits = 0x217f_ffff;
+    let intrinsic = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(
+        intrinsic, BftHeight64(2), 0, Certificate::EMPTY,
+    ));
+    for (role, candidate) in [("intrinsic", &intrinsic), ("valid", &valid)] {
+        println!("P121 ParentCandidate {role} {}", candidate.0.block.blake3_hash());
+    }
+    let check_digest = |tf: &mut TF, candidate: &TFCAndFatPointerToItWrap, flags| {
+        let mut bytes = Vec::new();
+        candidate.0.block.write_without_signatures(&mut bytes).expect("fixture serializes");
+        tf.push_instr_ex(TFInstr::CHECK_POS, flags, &bytes, [1, 0]);
+    };
+    check_digest(&mut tf, &intrinsic, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("rejected", 0);
+    check_digest(&mut tf, &valid, SHOULD_DEFER);
+    tf.push_instr_expect_rejection_reason("CertificateUnproven", 0);
+
+    let resolved = create_pos_and_ptr_to_finalize_pow_at_round(2, alternate, &pow[3..6], 0);
+    assert_eq!(valid.0.block.blake3_hash(), resolved.0.block.blake3_hash());
+    tf.push_instr_check_pos(&resolved, 0);
+    check_digest(&mut tf, &intrinsic, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("rejected", 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// One withheld snapshot separates intrinsic validity from contextual validity. The fixture's
 /// Regtest mode disables Equihash and target work, while retaining difficulty and time checks.
 #[test]

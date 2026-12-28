@@ -16,8 +16,8 @@ from the separate node capture.
 rule, giving sixteen combinations. Intrinsic invalidity always requires a final
 refusal. An intrinsically valid tail with unavailable parent context defers, and
 the known-parent subset reduces to the existing snapshot rule. A context-first
-abstract evaluator is a negative control. These checks take parent status as an
-input. The runtime captures continue to use valid parent context.
+abstract evaluator is a negative control. These model checks take parent status as an input. The separate runtime
+parent-certificate fixture below exercises unavailable parent signatures.
 
 `check.py` joins six ordered Objective probe rows to the candidate manifest and
 the harness's completed CHECK_POS outcomes. It verifies exact candidate and
@@ -41,18 +41,28 @@ valid request, so deduplication cannot hide a spurious enqueue in that phase.
 The same canonical bytes agree with typed validation before and after snapshot
 arrival. This host fixture supplies checked ledger and proof-of-work premises. The fixture disables full proof of
 work and uses intrinsic target checks and contextual time checks. Full canonical-encoding
-coverage, other TFC validity rules, parent certificate ordering, certified
+coverage, other TFC validity rules, certified
 network decision ingress and general liveness remain open.
 
 The embedded Trailing Finality draft says that a TFC that fails a rule on its
 own bytes is invalid without waiting for chain data. The typed validator checks
 tail length, header linkage and each header's own work before the
-parent-certificate check can defer. The P-121 fixtures hold parent-certificate
-validity fixed and exercise the separate snapshot boundary. Runtime
-correspondence for parent-certificate deferral and the ordering of the other
-rules remains separate.
+parent-certificate check can defer. The snapshot fixture holds parent-certificate validity fixed. The separate
+parent-certificate fixture covers deferral and intrinsic tail ordering.
+Ordering of the other validity rules remains separate.
 
 The node fixture also passed with recording disabled and with a recorder path
 that fails to open. The candidate identities, all selected harness outcomes,
 rejection reasons and by-hash delivery agreed across those three runs.
 This comparison covers the fixed typed-validation input script.
+
+The parent-certificate fixture uses a bonded roster and two valid certificates
+for the same decided parent at different rounds. The proposal initially carries
+only the digest of the alternate certificate. Its intrinsically invalid sibling
+must be refused while the valid tail reports `CertificateUnproven`. Supplying
+the alternate certificate's signatures permits the same valid TFC hash to pass.
+The snapshot is already available throughout. Four Objective observations are
+compared with the completed harness verdicts by `--parent-node-only`. This slice
+covers parent-certificate deferral and intrinsic tail ordering with the fixture's
+other validity inputs supplied. Full proof of work and other intrinsic rules
+remain separate obligations.

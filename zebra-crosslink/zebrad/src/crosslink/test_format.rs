@@ -2054,8 +2054,12 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::ExpectPoolTotals([amount(0), amount(1), amount(2)]))
         }
         TFInstr::CHECK_POS => {
-            let block_and_fat_ptr = TFCAndFatPointerToItWrap::zcash_deserialize(instr.data_slice(bytes)).ok()?;
-            Some(TestInstr::CheckPoS(block_and_fat_ptr.0.block))
+            let block = match instr.val[0] {
+                0 => TFCAndFatPointerToItWrap::zcash_deserialize(instr.data_slice(bytes)).ok()?.0.block,
+                1 => TFC::from_canonical_bytes_without_signatures(instr.data_slice(bytes))?,
+                _ => return None,
+            };
+            Some(TestInstr::CheckPoS(block))
         }
         TFInstr::SET_TIME => Some(TestInstr::SetTime(instr.val[0])),
         TFInstr::CALL_RPC => {
