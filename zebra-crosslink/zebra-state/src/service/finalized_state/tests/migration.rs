@@ -52,7 +52,7 @@ use crate::{
         zebra_db::{
             bft::{
                 BFT_BLOCK_BY_HEIGHT, BFT_CONFLICTING_CERTIFICATES, BFT_FAT_POINTER_BY_HEIGHT,
-                BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT, CROSSLINK_BFT_DROPPED,
+                CERTIFICATE_SIGNATURES, CROSSLINK_BFT_DROPPED,
             },
             bond::{
                 BOND_BY_KEY, BOND_STATUS_BY_KEY, FINALIZER_ADDRESS_BY_KEY, FINALIZER_HOT_KEY_BY_ID,
@@ -821,7 +821,7 @@ const CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS: &[&str] = &[
     FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION,
     BFT_BLOCK_BY_HEIGHT,
     BFT_FAT_POINTER_BY_HEIGHT,
-    BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
+    CERTIFICATE_SIGNATURES,
     BFT_CONFLICTING_CERTIFICATES,
     CROSSLINK_BFT_DROPPED,
     CROSSLINK_FIN,
@@ -1074,7 +1074,7 @@ fn exercise_bft_columns(db: &ZebraDb) {
     let decision = db.bft_decision(BftHeight(2)).expect("the decision without signatures reads back");
     assert!(!decision.holds_signatures());
     assert_eq!(decision.block.blake3_hash(), without_signatures.blake3_hash());
-    assert_eq!(decision.block.previous_block_fat_ptr, with_signatures_pointer, "the parent's row has its signatures");
+    assert_eq!(decision.block.previous_block_fat_ptr, with_signatures_pointer, "the parent's signatures are stored");
     assert_eq!(
         db.bft_conflicting_certificates().len(),
         1,

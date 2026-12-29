@@ -44,7 +44,7 @@ pub use header::{
     Header, CROSSLINK_BLOCK_VERSION, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
-pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES, MAX_BLOCK_BYTES_WITHOUT_SIGNATURES};
+pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;

@@ -16,7 +16,7 @@
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
-use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, SIGNER_BITMAP_LEN, TFC};
+use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, FAT_POINTER_LEN, SIGNER_BITMAP_LEN, TFC};
 
 use super::{
     PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES,
@@ -77,11 +77,11 @@ pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64
     decisions_packet(PACKET_TYPE_BFT_DECISIONS, decisions, first_block, FatPointerToTFC::to_bytes)
 }
 
-/// [`bft_decisions_packet`] with each certificate, the first block's parent's too, as its signers
-/// and the digest of its signatures, whether or not the signatures are here.
+/// [`bft_decisions_packet`] with every certificate, the first block's parent's too, without its
+/// signatures, whether or not they are here: each fat pointer is its vote and signers.
 pub fn bft_decisions_without_signatures_packet<'a>(decisions: impl IntoIterator<Item = (BftHeight64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
     decisions_packet(PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES, decisions, block_bytes, |fat_pointer| {
-        fat_pointer.to_bytes_without_signatures().to_vec()
+        fat_pointer.vote_and_signers().to_vec()
     })
 }
 
@@ -186,10 +186,10 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
 }
 
 /// [`read_bft_decisions`] for a `BFT_DECISIONS_WITHOUT_SIGNATURES` body. Every certificate somebody
-/// signed comes out without its signatures.
+/// signed comes out without its signatures, each with their digest but the last decision's own.
 pub fn read_bft_decisions_without_signatures(body: &[u8]) -> Option<Vec<WireDecision>> {
     read_decisions(body, TFC::from_canonical_bytes, |bytes| {
-        FatPointerToTFC::from_bytes_without_signatures(bytes.try_into().ok()?)
+        Some(FatPointerToTFC::from_vote_and_signers(<&[u8; FAT_POINTER_LEN]>::try_from(bytes).ok()?))
     })
 }
 
@@ -207,12 +207,15 @@ fn read_decisions(
     for _ in 0..n {
         let height = BftHeight64(r.u64()?);
         let bytes = take_block(&mut r)?;
-        let block = match decisions.last() {
+        let block = match decisions.last_mut() {
             None => read_first_block(bytes)?,
             Some(before) => {
                 let mut block = TFC::from_canonical_bytes(bytes)?;
                 if !block.give_parent(&before.fat_pointer) {
                     return None;
+                }
+                if !before.fat_pointer.certificate.holds_signatures() {
+                    before.fat_pointer = block.previous_block_fat_ptr.clone();
                 }
                 let parent = &block.previous_block_fat_ptr.certificate;
                 // Tenderlink decides nothing larger, the parent's signatures counted.

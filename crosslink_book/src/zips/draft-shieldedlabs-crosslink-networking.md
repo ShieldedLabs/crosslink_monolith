@@ -216,11 +216,11 @@ ignores.
 | 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
 | 0x48 | Certificate proof | bulk | The proof, with what it proves. |
 | 0x49 | BFT request without signatures | control | Asks for a range of decided heights without signatures. |
-| 0x4A | BFT decisions without signatures | bulk | Decided heights, each certificate with a digest of its signatures. |
-| 0x4B | Signatures request | control | Asks for the signatures of certificates, by digest. |
+| 0x4A | BFT decisions without signatures | bulk | Decided heights, each fat pointer without its signatures. |
+| 0x4B | Signatures request | control | Asks for the signatures of certificates, by their votes and signers. |
 | 0x4C | Signatures | bulk | Certificates with their signatures. |
 | 0x4D | Block request without signatures | control | Asks for a block without its certificate's signatures. |
-| 0x4E | Block chunk without signatures | bulk | Such a block, or the rest of one, its certificate with a digest of its signatures. |
+| 0x4E | Block chunk without signatures | bulk | Such a block, or the rest of one. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 

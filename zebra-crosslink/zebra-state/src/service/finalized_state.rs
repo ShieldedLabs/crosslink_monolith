@@ -149,8 +149,8 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     // The decided BFT chain, by BFT height.
     "bft_block_by_height",
     "bft_fat_pointer_by_height",
-    // The fat pointers whose certificate is without its signatures.
-    "bft_fat_pointer_without_signatures_by_height",
+    // The signatures of the certificates of both chains.
+    "certificate_signatures",
     // The node-local finalized marker.
     "crosslink_fin",
     // The decided-chain block this node could not follow when it dropped BFT.

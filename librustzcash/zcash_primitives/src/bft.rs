@@ -244,9 +244,9 @@ pub struct TFC {
     // @Zooko: possibly not unique, may be bug-prone, maybe remove...
     pub height: BftHeight,
     /// The certificate of the previous TFC. This TFC's bytes, and so its hash, have the signers and
-    /// the digest of their signatures ([`FatPointerToTFC::to_bytes_without_signatures`]). The
-    /// signatures are here only if whoever read the TFC had them: a proposal carries them after the
-    /// TFC, and the database keeps them in the parent's own row.
+    /// the digest of their signatures ([`Certificate::write_digest`]). The signatures are here only
+    /// if whoever read the TFC had them: a proposal carries them after the TFC, and the database keeps
+    /// every certificate's in one column.
     pub previous_block_fat_ptr: FatPointerToTFC,
     /// The root of the BFT certificate history through the predecessor's certificate: the empty
     /// tree's at genesis.
@@ -279,7 +279,8 @@ impl TFC {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u32::<LittleEndian>(self.version)?;
         writer.write_u32::<LittleEndian>(self.height.0)?;
-        writer.write_all(&self.previous_block_fat_ptr.to_bytes_without_signatures())?;
+        writer.write_all(&self.previous_block_fat_ptr.vote_for_block_without_finalizer_public_key)?;
+        self.previous_block_fat_ptr.certificate.write_digest(&mut writer)?;
         writer.write_all(&self.fat_pointer_history_root)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
@@ -299,10 +300,9 @@ impl TFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
         let height = BftHeight(reader.read_u32::<LittleEndian>()?);
-        let mut parent = [0; FAT_POINTER_DIGEST_LEN];
+        let mut parent = [0; BFT_INFO_SIZE];
         reader.read_exact(&mut parent)?;
-        let previous_block_fat_ptr = FatPointerToTFC::from_bytes_without_signatures(&parent)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "a digest of signatures nobody made"))?;
+        let previous_block_fat_ptr = BftInfo(parent).with_certificate(Certificate::read_digest(&mut reader)?);
         let mut fat_pointer_history_root = [0; 32];
         reader.read_exact(&mut fat_pointer_history_root)?;
         let header_count = reader.read_u32::<LittleEndian>()?;
@@ -375,11 +375,11 @@ impl TFC {
         (block.to_proposal_bytes().ok()? == bytes).then_some(block)
     }
 
-    /// Puts `parent`, with its signatures if it has them, in the place of the parent's fat pointer.
-    /// False, changing nothing, if this TFC has another certificate for its parent.
+    /// Puts `parent` in the place of the parent's fat pointer if it has its signatures. False,
+    /// changing nothing, if this TFC has another certificate for its parent.
     pub fn give_parent(&mut self, parent: &FatPointerToTFC) -> bool {
         let is_it = self.previous_block_fat_ptr.is_same(parent);
-        if is_it {
+        if is_it && parent.certificate.holds_signatures() {
             self.previous_block_fat_ptr = parent.clone();
         }
         is_it
@@ -1240,26 +1240,22 @@ const _: () = assert!(CERTIFICATE_SEATS % 8 == 0, "the bitmap has no spare bits 
 /// ([`Certificate::fits_active_roster`]), and only positions the height's roster has where the
 /// roster is known.
 ///
-/// A certificate can also be without its signatures: it then has the bitmap and the signatures'
-/// digest ([`Self::without_signatures`]). It names the same signers and has the same
-/// [`Self::signatures_digest`], so every hash over it is the same, and it is never valid by
-/// signatures. [`Self::write`] refuses it; [`Self::write_digest`] writes it. `==` tells the two forms
-/// of one certificate apart; [`Self::is_same`] does not.
+/// A certificate can also be without its signatures: it then has the bitmap, and the signatures'
+/// digest where it came with one, as a TFC's parent does. It is never valid by signatures.
+/// [`Self::write`] refuses it. `==` tells the forms of one certificate apart; [`Self::is_same`] does
+/// not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "CertificateFields", into = "CertificateFields")]
 pub struct Certificate {
     signers: [u8; SIGNER_BITMAP_LEN],
     signatures: Vec<scheme::TaggedSignature>,
-    /// The digest of the signatures, of a certificate without them. Then somebody signed, and
-    /// `signatures` is empty.
-    missing: Option<[u8; 32]>,
+    /// The digest of the signatures, of a certificate without them, if it is known. Then somebody
+    /// signed, and `signatures` is empty.
+    digest: Option<[u8; 32]>,
 }
 
-/// The bytes of a certificate without its signatures: the bitmap and the digest.
-pub const CERTIFICATE_DIGEST_LEN: usize = SIGNER_BITMAP_LEN + 32;
-
 /// [`Certificate`]'s JSON: the bitmap as hex, and the signatures. One without its signatures has
-/// their digest as hex too, and does not read back.
+/// their digest as hex too if it is known. It does not read back.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CertificateFields {
     signers: std::string::String,
@@ -1273,7 +1269,7 @@ impl From<Certificate> for CertificateFields {
         Self {
             signers: hex::encode(certificate.signers),
             signatures: certificate.signatures,
-            signatures_digest: certificate.missing.map(hex::encode),
+            signatures_digest: certificate.digest.map(hex::encode),
         }
     }
 }
@@ -1292,7 +1288,7 @@ impl TryFrom<CertificateFields> for Certificate {
 
 impl Certificate {
     /// Nobody signed: the certificate of the null pointer and of the genesis TFC.
-    pub const EMPTY: Self = Self { signers: [0; SIGNER_BITMAP_LEN], signatures: Vec::new(), missing: None };
+    pub const EMPTY: Self = Self { signers: [0; SIGNER_BITMAP_LEN], signatures: Vec::new(), digest: None };
 
     /// The certificate in which the roster positions of `signed` signed, each with its signature;
     /// [`Self::EMPTY`] when `signed` is. `None` unless the positions strictly increase and are
@@ -1309,7 +1305,7 @@ impl Certificate {
             signatures.push(signature);
             next = position + 1;
         }
-        Some(Self { signers, signatures, missing: None })
+        Some(Self { signers, signatures, digest: None })
     }
 
     /// The certificate with this bitmap and these signatures, as they are encoded. `None` unless
@@ -1319,12 +1315,17 @@ impl Certificate {
         if set_bits != signatures.len() {
             return None;
         }
-        Some(Self { signers, signatures, missing: None })
+        Some(Self { signers, signatures, digest: None })
     }
 
     /// The signer bitmap: bit `i % 8` of byte `i / 8` is set when roster position `i` signed.
     pub fn signer_bitmap(&self) -> &[u8; SIGNER_BITMAP_LEN] {
         &self.signers
+    }
+
+    /// The certificate of these signers without their signatures, whose digest is not known.
+    pub fn from_signer_bitmap(signers: [u8; SIGNER_BITMAP_LEN]) -> Self {
+        Self { signers, signatures: Vec::new(), digest: None }
     }
 
     /// The signatures, in roster order; none if the certificate is without them.
@@ -1343,16 +1344,17 @@ impl Certificate {
     }
 
     /// BLAKE2b-256 of the tagged signatures alone, in roster order. The bitmap fixes their count,
-    /// and each signature's tag fixes its length.
-    pub fn signatures_digest(&self) -> [u8; 32] {
-        if let Some(digest) = self.missing {
-            return digest;
+    /// and each signature's tag fixes its length. `None` if the certificate is without them and came
+    /// without their digest.
+    pub fn signatures_digest(&self) -> Option<[u8; 32]> {
+        if !self.holds_signatures() {
+            return self.digest;
         }
         let mut state = blake2b_simd::Params::new().hash_length(32).personal(b"ZcashCLFatPtrSig").to_state();
         for signature in &self.signatures {
             state.update(signature.as_bytes());
         }
-        state.finalize().as_bytes().try_into().expect("hash_length is 32")
+        Some(state.finalize().as_bytes().try_into().expect("hash_length is 32"))
     }
 
     /// The roster positions that signed, lowest first.
@@ -1428,10 +1430,10 @@ impl Certificate {
     }
 
     /// This certificate with its signatures, read as [`Self::write_signatures`] wrote them. An error
-    /// if they do not have [`Self::signatures_digest`].
+    /// if this certificate's digest is known and is another than theirs.
     pub fn read_signatures<R: std::io::Read>(&self, reader: R) -> Result<Self, std::io::Error> {
         let read = Self::read_signatures_of(self.signers, reader)?;
-        if read.signatures_digest() != self.signatures_digest() {
+        if !read.is_same(self) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not the signatures the certificate has the digest of"));
         }
         Ok(read)
@@ -1450,7 +1452,7 @@ impl Certificate {
             reader.read_exact(&mut signature[1..])?;
             signatures.push(scheme::TaggedSignature::from_bytes(&signature).ok_or_else(|| invalid("not a tagged signature"))?);
         }
-        Ok(Self { signers, signatures, missing: None })
+        Ok(Self { signers, signatures, digest: None })
     }
 
     /// The certificate without its signatures of these signers, whose signatures have this
@@ -1458,30 +1460,40 @@ impl Certificate {
     /// [`Self::EMPTY`]'s, which is what it is otherwise.
     pub fn from_digest(signers: [u8; SIGNER_BITMAP_LEN], signatures_digest: [u8; 32]) -> Option<Self> {
         if signers == [0; SIGNER_BITMAP_LEN] {
-            return (signatures_digest == Self::EMPTY.signatures_digest()).then_some(Self::EMPTY);
+            return (Some(signatures_digest) == Self::EMPTY.signatures_digest()).then_some(Self::EMPTY);
         }
-        Some(Self { signers, signatures: Vec::new(), missing: Some(signatures_digest) })
+        Some(Self { signers, signatures: Vec::new(), digest: Some(signatures_digest) })
     }
 
     /// Whether every signer's signature is here.
     pub fn holds_signatures(&self) -> bool {
-        self.missing.is_none()
+        self.signatures.len() == self.len()
     }
 
+    /// This certificate with the digest of its signatures, if that is known, in their place.
     pub fn without_signatures(&self) -> Self {
-        Self::from_digest(self.signers, self.signatures_digest()).expect("a certificate has its own digest")
+        let digest = if self.is_empty() { None } else { self.signatures_digest() };
+        Self { signers: self.signers, signatures: Vec::new(), digest }
     }
 
-    /// Whether these are one certificate, by its signers and the digest of its signatures.
+    /// Whether these are one certificate: the same signers, and the same digest of their signatures
+    /// where both digests are known.
     pub fn is_same(&self, other: &Self) -> bool {
-        self == other || self.signers == other.signers && self.signatures_digest() == other.signatures_digest()
+        self.signers == other.signers
+            && match (self.signatures_digest(), other.signatures_digest()) {
+                (Some(digest), Some(other)) => digest == other,
+                _ => true,
+            }
     }
 
-    /// Writes the bitmap and the digest of the signatures, whether or not the signatures are here:
-    /// [`CERTIFICATE_DIGEST_LEN`] bytes.
+    /// Writes the bitmap and the digest of the signatures, whether or not the signatures are here. An
+    /// error, with nothing written, if the digest is not known.
     pub fn write_digest<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        let digest = self.signatures_digest().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "the certificate is without its signatures' digest")
+        })?;
         writer.write_all(&self.signers)?;
-        writer.write_all(&self.signatures_digest())
+        writer.write_all(&digest)
     }
 
     /// Reads what [`Self::write_digest`] wrote, as a certificate without its signatures.
@@ -1504,8 +1516,8 @@ impl std::fmt::Display for Certificate {
             }
             write!(f, "{{signer:{position} sig:{signature:?}}}")?;
         }
-        if let Some(digest) = self.missing {
-            write!(f, "{} signers, signatures digest {}", self.len(), hex::encode(digest))?;
+        if !self.holds_signatures() {
+            write!(f, "{} signers without their signatures", self.len())?;
         }
         write!(f, "]")
     }
@@ -1534,9 +1546,6 @@ impl std::fmt::Display for FatPointerToTFC {
 /// The bytes of a fat pointer's vote and signers.
 pub const FAT_POINTER_LEN: usize = BFT_INFO_SIZE + SIGNER_BITMAP_LEN;
 
-/// The bytes of a fat pointer whose certificate is without its signatures.
-pub const FAT_POINTER_DIGEST_LEN: usize = BFT_INFO_SIZE + CERTIFICATE_DIGEST_LEN;
-
 impl FatPointerToTFC {
     /// Panics if the certificate is without its signatures.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -1553,21 +1562,17 @@ impl FatPointerToTFC {
         out
     }
 
-    /// This pointer with its certificate as [`Certificate::write_digest`] writes it.
-    pub fn to_bytes_without_signatures(&self) -> [u8; FAT_POINTER_DIGEST_LEN] {
-        let mut out = [0; FAT_POINTER_DIGEST_LEN];
-        out[..BFT_INFO_SIZE].copy_from_slice(&self.vote_for_block_without_finalizer_public_key);
-        self.certificate.write_digest(&mut out[BFT_INFO_SIZE..]).expect("the certificate's digest form fits");
-        out
-    }
-
-    pub fn from_bytes_without_signatures(bytes: &[u8; FAT_POINTER_DIGEST_LEN]) -> Option<Self> {
+    /// The pointer with this [`Self::vote_and_signers`], without its signatures or their digest.
+    pub fn from_vote_and_signers(bytes: &[u8; FAT_POINTER_LEN]) -> Self {
         let mut bft_info = [0; BFT_INFO_SIZE];
+        let mut signers = [0; SIGNER_BITMAP_LEN];
         bft_info.copy_from_slice(&bytes[..BFT_INFO_SIZE]);
-        Some(BftInfo(bft_info).with_certificate(Certificate::read_digest(&bytes[BFT_INFO_SIZE..]).ok()?))
+        signers.copy_from_slice(&bytes[BFT_INFO_SIZE..]);
+        BftInfo(bft_info).with_certificate(Certificate::from_signer_bitmap(signers))
     }
 
-    /// Whether these are one fat pointer, by its vote, its signers and the digest of its signatures.
+    /// Whether these are one fat pointer: the same vote, and certificates that are
+    /// [the same](Certificate::is_same).
     pub fn is_same(&self, other: &Self) -> bool {
         self.vote_for_block_without_finalizer_public_key == other.vote_for_block_without_finalizer_public_key
             && self.certificate.is_same(&other.certificate)

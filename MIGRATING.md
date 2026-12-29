@@ -355,11 +355,11 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 |---|---|---|---|
 | Format, major version | 32 | 40 (`40.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key` | same directory |
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v40`) and names.
 
-A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. The signatures are in the parent's `bft_fat_pointer_by_height` row alone. The database can store a block or a fat pointer without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
+A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs with `state.certificate_verifier` set. Nothing deletes a `certificate_signatures` row.
 
 ### Files beside the seed
 
@@ -460,7 +460,7 @@ A roster member as JSON:
 
 The roster RPCs return every finalizer with stake at the newest TFC's snapshot, sorted largest first. The voting roster is the first 100 of those that have a usable published hot key and that no slash fork terminated. The JSON does not say which members have a hot key.
 
-A fat pointer as JSON. A node that took the certificate on a proof has no signatures: `signatures` is then empty, and `signatures_digest` holds 64 hex characters.
+A fat pointer as JSON. A node that took the certificate on a proof has no signatures: `signatures` is then empty. In a TFC's `previous_block_fat_ptr`, `signatures_digest` then holds 64 hex characters.
 
 ```json
 {
@@ -569,9 +569,9 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49 and 0x4B | same file |
 | Capability `1<<4` (`CAPABILITY_BLOCKS_WITHOUT_SIGNATURES`) | | sent: the node reads message 0x4D | same file |
 | Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
-| Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each certificate as its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
-| Messages `0x4B` and `0x4C` | | a request for signatures by BFT height and digest, and the certificates with them. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
-| Messages `0x4D` and `0x4E` | | the block request `0x03` and block chunk `0x02` with another type byte, for a block whose certificate is its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<4`. A node that holds a block only in that form does not answer `0x03` for it. | `zebra-crosslink/zebra-state/src/new_network.rs` |
+| Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each with its 60-byte fat pointer: hash, height, round, bitmap. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
+| Messages `0x4B` and `0x4C` | | a request for signatures by 60-byte fat pointer, and the fat pointers with their signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
+| Messages `0x4D` and `0x4E` | | the block request `0x03` and block chunk `0x02` with another type byte, for a block whose fat pointer ends with the 16-byte bitmap. The request goes only to peers with capability `1<<4`. A node that holds a block only in that form does not answer `0x03` for it. | `zebra-crosslink/zebra-state/src/new_network.rs` |
 | Message `0x42` | each decision is its height, TFC and fat pointer, then its proposal signatures | each decision is its height, its TFC and its fat pointer. The signatures of the first TFC's parent follow that TFC, inside its length; the parent of each later TFC is the fat pointer before it. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |

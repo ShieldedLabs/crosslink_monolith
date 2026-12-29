@@ -349,7 +349,7 @@ pub fn decided_blocks(chain: &BftChain, from: usize, count: usize) -> Vec<TFC> {
         let (Some(db), Ok(from), Ok(stored_n)) = (db.as_ref(), BftHeight::try_from(BftHeight64::from_index(from)), u32::try_from(stored_n)) else {
             return blocks;
         };
-        blocks.extend(db.bft_decisions(from, stored_n, usize::MAX).into_iter().map(|decision| decision.block));
+        blocks.extend(db.bft_decisions(from, stored_n, usize::MAX, true).into_iter().map(|decision| decision.block));
         if blocks.len() < stored_n as usize {
             return blocks;
         }
@@ -1352,12 +1352,13 @@ pub fn names_parents_tfc_by_another_certificate(parent: &FatPointerToTFC, child:
 }
 
 /// What the certificate `child` carries for its parent, the tip of `chain`, is worth. One without its
-/// signatures is as good as the certificate this node decided the tip by if it is the same one.
+/// signatures is as good as the certificate this node decided the tip by if it has the same vote and
+/// signers: they are known to have signed.
 fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHeight64, parent_voting: &VotingRoster) -> Verdict {
     let pointer = &child.previous_block_fat_ptr;
     if !pointer.certificate.holds_signatures()
         && names_quorum(pointer, parent_height, parent_voting)
-        && chain.tip.as_ref().is_some_and(|tip| tip.certificate.is_same(pointer))
+        && chain.tip.as_ref().is_some_and(|tip| tip.certificate.vote_and_signers() == pointer.vote_and_signers())
     {
         return Verdict::Valid;
     }
@@ -1365,8 +1366,7 @@ fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHei
 }
 
 /// What the certificate a PoW block carries is worth, where `pointer` names the TFC this node decided
-/// at `index`. One without its signatures is as good as the certificate that TFC was decided by if it
-/// has the same vote and signers: they are known to have signed.
+/// at `index`. One without its signatures is judged as in [`judge_parent_certificate`].
 fn judge_pow_certificate(chain: &BftChain, pointer: &FatPointerToTFC, index: usize) -> Verdict {
     let voting = chain.voting_rosters.get(index).expect("voting_rosters is indexed like blocks");
     let verdict = judge(pointer, BftHeight64::from_index(index), voting);
@@ -6355,14 +6355,21 @@ mod tests {
     }
 
     /// The database against a model of it: appending decisions whose TFC commits to the stored
-    /// certificate of its parent or to another quorum's, with signatures or without, writing one
-    /// again, and dropping the top. Every height keeps one certificate, the one its successor commits
-    /// to, and a successor without that certificate's signatures does not take them away.
+    /// certificate of its parent, to another quorum's or to other signatures of the same signers, with
+    /// signatures or without, writing one again, dropping the top, citing a certificate in a PoW block
+    /// and damaging a row of signatures. Every height keeps one certificate, the one its successor
+    /// commits to. Signatures once stored stay, a set the TFC has another digest of is never read as
+    /// its parent's, and a damaged row reads as missing until a decision writes it again.
     ///
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn each_height_keeps_the_certificate_its_successor_commits_to() {
         use rand::{Rng, RngExt, SeedableRng};
+        use crate::service::finalized_state::{
+            bft::CERTIFICATE_SIGNATURES,
+            disk_format::{bft::CertificateKey, RawBytes},
+            DiskWriteBatch, WriteDisk,
+        };
         use zcash_primitives::bft::scheme::TaggedSignature;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
@@ -6387,18 +6394,64 @@ mod tests {
             }
             FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64::from(block.height), rng.random_range(0..3), Certificate::from_signers(signed).unwrap())
         };
+        let sign_again = |pointer: &FatPointerToTFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            let positions: Vec<usize> = pointer.certificate.positions().collect();
+            let signed = positions.into_iter().map(|position| {
+                let mut signature = [0; 64];
+                rng.fill_bytes(&mut signature);
+                (position, TaggedSignature::ed25519(signature))
+            });
+            pointer.bft_info().with_certificate(Certificate::from_signers(signed).unwrap())
+        };
         let some_unsigned = |mut pointer: FatPointerToTFC, rng: &mut rand_chacha::ChaCha20Rng| {
             if rng.random_range(0..3) == 0 {
                 pointer.certificate = pointer.certificate.without_signatures();
             }
             pointer
         };
-        // The TFCs, and the certificate each height should have.
+        // The TFCs, the certificate of each height, and the signatures: `None` where the row is damaged.
         let (mut blocks, mut rows): (Vec<TFC>, Vec<FatPointerToTFC>) = Default::default();
-        let (mut replaced, mut kept_signed, mut rewritten, mut dropped) = (0, 0, 0, 0);
+        let mut signatures: HashMap<[u8; 60], Option<FatPointerToTFC>> = HashMap::new();
+        let keep = |signatures: &mut HashMap<[u8; 60], Option<FatPointerToTFC>>, pointer: &FatPointerToTFC, replace: bool| {
+            if pointer.certificate.holds_signatures() && !pointer.certificate.is_empty() {
+                if replace {
+                    signatures.insert(pointer.vote_and_signers(), Some(pointer.clone()));
+                } else {
+                    signatures.entry(pointer.vote_and_signers()).or_insert_with(|| Some(pointer.clone()));
+                }
+            }
+        };
+        let (mut replaced, mut other_set, mut rewritten, mut dropped, mut cited, mut damaged) = (0, 0, 0, 0, 0, 0);
         for step in 0..1500 {
             let context = format!("seed {seed} step {step}");
-            match rng.random_range(0..12) {
+            match rng.random_range(0..14) {
+                12 if !blocks.is_empty() => {
+                    let pointer = &rows[rng.random_range(rows.len().saturating_sub(4)..rows.len())];
+                    let pointer = if rng.random_bool(0.5) { sign_again(pointer, &mut rng) } else { certify(blocks.last().unwrap(), &mut rng) };
+                    let pointer = some_unsigned(pointer, &mut rng);
+                    let mut batch = DiskWriteBatch::new();
+                    batch.insert_certificate_signatures(db.db(), &pointer, false);
+                    db.write_batch(batch).unwrap();
+                    keep(&mut signatures, &pointer, false);
+                    cited += 1;
+                }
+                13 if !blocks.is_empty() => {
+                    let key = rows[rng.random_range(rows.len().saturating_sub(4)..rows.len())].vote_and_signers();
+                    if let Some(Some(pointer)) = signatures.get(&key) {
+                        let mut bytes = Vec::new();
+                        pointer.certificate.write_signatures(&mut bytes).unwrap();
+                        match rng.random_range(0..3) {
+                            0 => bytes.truncate(rng.random_range(0..bytes.len())),
+                            1 => bytes.push(rng.random()),
+                            _ => bytes[0] = 0xff,
+                        }
+                        let mut batch = DiskWriteBatch::new();
+                        batch.zs_insert(&db.db().cf_handle(CERTIFICATE_SIGNATURES).unwrap(), CertificateKey(key), RawBytes::new_raw_bytes(bytes));
+                        db.write_batch(batch).unwrap();
+                        signatures.insert(key, None);
+                        damaged += 1;
+                    }
+                }
                 0 if !blocks.is_empty() => {
                     let from = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
                     db.drop_bft_decisions_from(BftHeight(from as u32)).unwrap();
@@ -6408,10 +6461,11 @@ mod tests {
                 }
                 1 | 2 if !blocks.is_empty() => {
                     let at = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
-                    rows[at] = some_unsigned(rows[at].clone(), &mut rng);
-                    db.write_bft_decision(blocks[at].height, &blocks[at], &rows[at]).unwrap();
-                    if at > 0 && blocks[at].previous_block_fat_ptr.certificate.holds_signatures() {
-                        rows[at - 1] = blocks[at].previous_block_fat_ptr.clone();
+                    let own = some_unsigned(rows[at].clone(), &mut rng);
+                    db.write_bft_decision(blocks[at].height, &blocks[at], &own).unwrap();
+                    keep(&mut signatures, &own, true);
+                    if at > 0 {
+                        keep(&mut signatures, &blocks[at].previous_block_fat_ptr, true);
                     }
                     rewritten += 1;
                 }
@@ -6419,21 +6473,25 @@ mod tests {
                     let mut block = TFC { height: BftHeight(blocks.len() as u32), previous_block_fat_ptr: FatPointerToTFC::null(), ..test_block(TFC_VERSION) };
                     rng.fill_bytes(&mut block.headers[0].nonce);
                     if let (Some(parent), Some(row)) = (blocks.last(), rows.last_mut()) {
-                        let carried = if rng.random_bool(0.5) { row.clone() } else { certify(parent, &mut rng) };
+                        let carried = match rng.random_range(0..4) {
+                            0 | 1 => row.clone(),
+                            2 => sign_again(row, &mut rng),
+                            _ => certify(parent, &mut rng),
+                        };
                         let carried = some_unsigned(carried, &mut rng);
-                        if !row.is_same(&carried) {
-                            replaced += 1;
-                            *row = carried.clone();
-                        } else if carried.certificate.holds_signatures() {
-                            *row = carried.clone();
-                        } else if row.certificate.holds_signatures() {
-                            kept_signed += 1;
-                        }
+                        replaced += usize::from(row.vote_and_signers() != carried.vote_and_signers());
+                        *row = carried.clone();
                         block.previous_block_fat_ptr = carried;
                     }
                     let own = certify(&block, &mut rng);
-                    let own = some_unsigned(own, &mut rng);
-                    db.write_bft_decision(block.height, &block, &own).unwrap();
+                    db.write_bft_decision(block.height, &block, &some_unsigned(own.clone(), &mut rng)).unwrap();
+                    if let Some(read) = db.certificate_with_signatures(&own.vote_and_signers()) {
+                        assert_eq!(read, own, "{context}");
+                        keep(&mut signatures, &own, true);
+                    }
+                    if !blocks.is_empty() {
+                        keep(&mut signatures, &block.previous_block_fat_ptr, true);
+                    }
                     blocks.push(block);
                     rows.push(own);
                 }
@@ -6442,30 +6500,41 @@ mod tests {
             for at in blocks.len().saturating_sub(6)..blocks.len() {
                 let (height, hash) = (blocks[at].height, blocks[at].blake3_hash());
                 let read = db.bft_decision(height).unwrap();
-                assert_eq!(read.fat_pointer, rows[at], "{context}: height {at}");
+                let key = rows[at].vote_and_signers();
+                let held = signatures.get(&key).cloned().flatten();
+                if !rows[at].certificate.is_empty() {
+                    assert_eq!(db.certificate_with_signatures(&key), held, "{context}: height {at}");
+                }
+                assert_eq!(read.fat_pointer, held.unwrap_or(FatPointerToTFC::from_vote_and_signers(&key)), "{context}: height {at}");
+
                 let mut expected = blocks[at].clone();
-                if at > 0 {
-                    expected.previous_block_fat_ptr = rows[at - 1].clone();
+                let parent = &mut expected.previous_block_fat_ptr;
+                let held = signatures.get(&parent.vote_and_signers()).cloned().flatten();
+                other_set += usize::from(held.as_ref().is_some_and(|held| !held.is_same(parent)));
+                match held.filter(|held| held.is_same(parent)) {
+                    Some(held) => *parent = held,
+                    None => parent.certificate = parent.certificate.without_signatures(),
                 }
                 assert_eq!(read.block, expected, "{context}: height {at}");
                 assert_eq!(read.block.blake3_hash(), hash);
-                let certificate = &rows[at].certificate;
-                assert_eq!(
-                    db.bft_certificate_with_signatures(height, certificate.signatures_digest()).as_ref(),
-                    Some(certificate).filter(|certificate| certificate.holds_signatures()),
-                );
+
+                let without = db.bft_decisions(height, 1, usize::MAX, false).pop().unwrap();
+                assert_eq!(without.fat_pointer, FatPointerToTFC::from_vote_and_signers(&key));
+                assert_eq!(without.block.blake3_hash(), hash);
+
                 assert!(db.bft_repair_matches(height, hash, &rows[at]), "{context}: height {at}");
-                let other = certify(&blocks[at], &mut rng);
-                let is_tip = at + 1 == blocks.len();
-                assert_eq!(db.bft_repair_matches(height, hash, &other), is_tip || other.is_same(&rows[at]), "{context}: height {at}");
+                let successor = blocks.get(at + 1).map(|next| &next.previous_block_fat_ptr);
+                for other in [certify(&blocks[at], &mut rng), sign_again(&rows[at], &mut rng)] {
+                    let matches = successor.is_none_or(|parent| parent.is_same(&other));
+                    assert_eq!(db.bft_repair_matches(height, hash, &other), matches, "{context}: height {at}");
+                }
             }
             assert!(db.bft_decision(BftHeight(blocks.len() as u32)).is_none());
             assert!(!db.bft_history_from(BftHeight(blocks.len() as u32)), "{context}");
         }
         assert_eq!(db.bft_chain().len(), blocks.len());
-        for count in [replaced, kept_signed, rewritten, dropped] {
-            assert!(count > 40, "seed {seed}: each case comes up often: {count}");
-        }
+        let counts = [replaced, other_set, rewritten, dropped, cited, damaged];
+        assert!(counts.iter().all(|count| *count > 20), "seed {seed}: each case comes up often: {counts:?}");
     }
 
     fn hash(n: u8) -> Hash {

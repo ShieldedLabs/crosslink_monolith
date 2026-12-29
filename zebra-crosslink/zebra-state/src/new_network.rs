@@ -795,9 +795,6 @@ const BFT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// proves whole runs of heights once they are decided, and a node at the tip has to propose and
 /// build blocks with certificates that have signatures.
 const BFT_HEIGHTS_ASKED_IN_FULL: u64 = 16;
-/// Bytes of stored decisions read at most to answer one request for decisions without signatures,
-/// whose answer is far smaller than what is read for it.
-const BFT_WITHOUT_SIGNATURES_READ_BUDGET: usize = 16 << 20;
 /// A peer's advertised BFT length counts towards holding tenderlink back only if it answered a
 /// BFT_REQ of ours this recently: a length nobody serves holds nothing.
 const BFT_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
@@ -813,7 +810,7 @@ fn heights_from(from: u64) -> impl Iterator<Item = zcash_primitives::bft::BftHei
 /// with the certificate stored for it, which below the tip is the one the next TFC commits to and
 /// proofs cover.
 fn decisions_without_signatures(db: &crate::service::finalized_state::ZebraDb, from: zcash_primitives::bft::BftHeight, count: u32) -> Option<Vec<u8>> {
-    let decisions = db.bft_decisions(from, count, BFT_WITHOUT_SIGNATURES_READ_BUDGET);
+    let decisions = db.bft_decisions(from, count, bft_sync::DECISIONS_MESSAGE_BUDGET, false);
     (!decisions.is_empty()).then(|| {
         bft_sync::bft_decisions_without_signatures_packet(
             heights_from(u64::from(from.0)).zip(&decisions).map(|(height, d)| (height, &d.block, &d.fat_pointer)),
@@ -1440,8 +1437,7 @@ const BLOCK_DOWNLOADS_N: usize = 32;
 /// Largest block payload one BLOCK_CHUNK message carries. It is a whole consensus-max block,
 /// so a block answers a request in one STP message; the offset/size header and reassembly
 /// stay so a request can still resume from a prefix.
-const BLOCK_RESPONSE_MAX_PAYLOAD: usize = zebra_chain::block::MAX_BLOCK_BYTES_WITHOUT_SIGNATURES as usize;
-const_assert!(BLOCK_RESPONSE_MAX_PAYLOAD as u64 >= zebra_chain::block::MAX_BLOCK_BYTES);
+const BLOCK_RESPONSE_MAX_PAYLOAD: usize = zebra_chain::block::MAX_BLOCK_BYTES as usize;
 /// Largest BLOCK_CHUNK message: payload plus type byte and chunk header.
 const BLOCK_RESPONSE_MAX_MESSAGE: usize = BLOCK_RESPONSE_MAX_PAYLOAD + 1 + 4 + 4 + 4 + 32;
 const_assert!(BLOCK_RESPONSE_MAX_MESSAGE <= tenderlink::transport::MAX_MESSAGE_SIZE);
@@ -2150,15 +2146,6 @@ pub fn status_packet(queued: &[Hash], chains: &NearTipChains, tip_height_overrid
     }
     o += chains.write_to(&mut buf[o..], tip_height_override);
     Vec::from(&buf[..o])
-}
-
-/// The most bytes of a block in the form with its certificate's signatures or the one without.
-fn max_block_bytes(without_signatures: bool) -> u64 {
-    if without_signatures {
-        zebra_chain::block::MAX_BLOCK_BYTES_WITHOUT_SIGNATURES
-    } else {
-        zebra_chain::block::MAX_BLOCK_BYTES
-    }
 }
 
 /// The BLOCK_CHUNK packets that answer a request for `serialized` from `offset` on.
@@ -3062,7 +3049,7 @@ pub fn sync(
                         return None;
                     }
                 };
-                assert!(serialized.len() as u64 <= max_block_bytes(without_signatures), "Internal block is too big! {} B", serialized.len());
+                assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
                 Some(serialized)
             }) else { continue };
 
@@ -3118,7 +3105,7 @@ pub fn sync(
             let packet = if without_signatures {
                 decisions_without_signatures(db, from_height, count)
             } else {
-                let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
+                let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET, true);
                 // This node may have taken a certificate on a proof. It answers with the heights below
                 // that, or not at all, and the requester asks another peer.
                 let whole = decisions.iter().take_while(|decision| decision.holds_signatures()).count();
@@ -3129,7 +3116,7 @@ pub fn sync(
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);
         }
-        // Signatures asked for by digest, under the same backpressure.
+        // Signatures asked for, under the same backpressure.
         for (connection_key, wanted) in signature_requests_to_serve.drain(..) {
             if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
                 continue;
@@ -3141,10 +3128,7 @@ pub fn sync(
                 continue;
             }
             let db = &block_writer.finalized_state.db;
-            let decided = bft::decided_len();
-            let found = wanted.iter().filter(|wanted| wanted.height.0 < decided).filter_map(|wanted| {
-                db.bft_certificate_with_signatures(zcash_primitives::bft::BftHeight::try_from(wanted.height).ok()?, wanted.signatures_digest)
-            });
+            let found = wanted.iter().filter_map(|wanted| db.certificate_with_signatures(wanted));
             let Some(packet) = certificate_sync::signatures_packet(found) else { continue };
             *reserved += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
@@ -3460,8 +3444,8 @@ pub fn sync(
             };
 
             // Where a proof can stand for them, PoW blocks are asked for without their certificate's
-            // signatures. A proof does not show that the digest a block has in their place is
-            // theirs, so only of blocks buried past the reorg limit under work the peer has proven.
+            // signatures. Proofs come for blocks once they are final, so only blocks buried past the
+            // reorg limit under work the peer has proven are.
             // A proof of work leaves up to the last `SLACK_BLOCKS` below its tip unchecked.
             let blocks_by_proof = proof_threads.verifies() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
             const BURIED_UNDER_PROVEN_WORK: u32 = flyclient::SLACK_BLOCKS + crate::constants::MAX_BLOCK_REORG_HEIGHT;
@@ -4339,7 +4323,7 @@ pub fn sync(
 
 
                 {
-                    if hdr.size as u64 > max_block_bytes(without_signatures) {
+                    if hdr.size as u64 > zebra_chain::block::MAX_BLOCK_BYTES {
                         kill!("peer tried to send a block larger than consensus allows: {}", hdr.size);
                         continue 'process_packets;
                     }

@@ -69,9 +69,11 @@ const DATABASE_FORMAT_VERSION: u64 = 40;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
-/// - 40.0.0: a `bft_block_by_height` row has the digest of the parent's signatures, which are in the
-///   parent's fat pointer row alone. Removes the `bft_block_without_signatures_by_height` column
-///   family. No compatibility code: the node starts a new database under `v40`.
+/// - 40.0.0: a `bft_block_by_height` row has the digest of the parent's signatures. The fat pointers in
+///   `bft_fat_pointer_by_height` and `block_header_by_height` rows are 60 bytes, the vote and the
+///   signers. Adds the `certificate_signatures` column family, which has all signatures, and removes
+///   `bft_block_without_signatures_by_height` and `bft_fat_pointer_without_signatures_by_height`. No
+///   compatibility code: the node starts a new database under `v40`.
 /// - 39.0.0: `bond_by_key` holds live bonds only: a withdrawal or a burn deletes the bond's row. Every
 ///   row stores the bond's txid. No compatibility code: the node starts a new database under `v39`.
 /// - 38.0.0: a stored finalizer reward conversion names the finalizer's last conversion. Adds the

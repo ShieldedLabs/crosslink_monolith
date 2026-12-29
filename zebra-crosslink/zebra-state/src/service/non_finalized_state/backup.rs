@@ -592,7 +592,7 @@ mod atomic_backup_tests {
 
         let mut without = backup;
         let block = Arc::make_mut(&mut without.block);
-        block.fat_pointer_to_tfc.certificate = block.fat_pointer_to_tfc.certificate.without_signatures();
+        block.fat_pointer_to_tfc = FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers());
         let encoded = without.as_bytes();
         assert_eq!(encoded[8], 7);
         assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded).unwrap(), without);

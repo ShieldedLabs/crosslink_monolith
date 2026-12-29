@@ -340,7 +340,7 @@ proptest! {
     fn block_without_signatures_roundtrip(
         mut block in any::<Block>(),
         pointer in any_fat_pointer(),
-        (changed, bit, trailing) in (0..zcash_primitives::bft::FAT_POINTER_DIGEST_LEN, 0..8, any::<u8>()),
+        (changed, bit, trailing) in (0..zcash_primitives::bft::FAT_POINTER_LEN, 0..8, any::<u8>()),
     ) {
         use zcash_primitives::bft::{scheme::TaggedSignature, Certificate};
 

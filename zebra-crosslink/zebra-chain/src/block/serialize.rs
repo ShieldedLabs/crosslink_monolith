@@ -35,11 +35,6 @@ use zcash_primitives::bft;
 /// transaction in the chain is approximately 1.5 kB smaller.)
 pub const MAX_BLOCK_BYTES: u64 = 2_000_000;
 
-/// The most bytes [`Block::zcash_serialize_without_signatures`] makes of a valid block. Where nobody
-/// signed the citation, a digest stands in the place of nothing.
-pub const MAX_BLOCK_BYTES_WITHOUT_SIGNATURES: u64 =
-    MAX_BLOCK_BYTES + (bft::CERTIFICATE_DIGEST_LEN - bft::SIGNER_BITMAP_LEN) as u64;
-
 /// Checks if a block header version is valid.
 ///
 /// Zebra could encounter a [`Header`] with an invalid version when serializing a block header constructed
@@ -152,8 +147,7 @@ impl ZcashDeserialize for CountedHeader {
 }
 
 impl Block {
-    /// Write the header and citation together. The finalized block prefix on disk
-    /// has this same layout, including for blocks stored before the header split.
+    /// Write the header and citation together.
     pub fn zcash_serialize_prefix<W: io::Write>(&self, writer: W) -> io::Result<()> {
         Self::zcash_serialize_prefix_parts(&self.header, &self.fat_pointer_to_tfc, writer)
     }
@@ -193,17 +187,32 @@ impl Block {
         self.fat_pointer_to_tfc.certificate.holds_signatures()
     }
 
-    /// [`Self::zcash_serialize_prefix`] with the digest of the citation's signatures in their place.
+    /// [`Self::zcash_serialize_prefix`] without the citation's signatures: its vote and its signers.
+    /// The finalized block prefix on disk has this layout.
     pub fn zcash_serialize_prefix_without_signatures<W: io::Write>(&self, mut writer: W) -> io::Result<()> {
         if self.header.logical_version() < 5 {
             return self.zcash_serialize_prefix(writer);
         }
         self.header.zcash_serialize(&mut writer)?;
-        writer.write_all(&self.fat_pointer_to_tfc.to_bytes_without_signatures())
+        writer.write_all(&self.fat_pointer_to_tfc.vote_and_signers())
     }
 
-    /// The block with the digest of its citation's signatures in their place, whether or not it has
-    /// them.
+    /// Reads what [`Self::zcash_serialize_prefix_without_signatures`] wrote.
+    pub fn zcash_deserialize_prefix_without_signatures<R: io::Read>(
+        mut reader: R,
+    ) -> Result<(Arc<Header>, bft::FatPointerToTFC), SerializationError> {
+        let header = Arc::new(Header::zcash_deserialize(&mut reader)?);
+        let pointer = if header.logical_version() >= 5 {
+            let mut pointer = [0; bft::FAT_POINTER_LEN];
+            reader.read_exact(&mut pointer)?;
+            bft::FatPointerToTFC::from_vote_and_signers(&pointer)
+        } else {
+            bft::FatPointerToTFC::null()
+        };
+        Ok((header, pointer))
+    }
+
+    /// The block without its citation's signatures, whether or not it has them.
     pub fn zcash_serialize_without_signatures(&self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.zcash_serialize_prefix_without_signatures(&mut bytes)?;
@@ -214,16 +223,8 @@ impl Block {
     /// Reads exactly what [`Self::zcash_serialize_without_signatures`] wrote. A block that would be
     /// larger than [`MAX_BLOCK_BYTES`] with its signatures is refused.
     pub fn zcash_deserialize_without_signatures(bytes: &[u8]) -> Result<Self, SerializationError> {
-        let limited_reader = &mut io::Read::take(bytes, MAX_BLOCK_BYTES_WITHOUT_SIGNATURES);
-        let header = Arc::new(Header::zcash_deserialize(&mut *limited_reader)?);
-        let fat_pointer_to_tfc = if header.logical_version() >= 5 {
-            let mut pointer = [0; bft::FAT_POINTER_DIGEST_LEN];
-            io::Read::read_exact(limited_reader, &mut pointer)?;
-            bft::FatPointerToTFC::from_bytes_without_signatures(&pointer)
-                .ok_or(SerializationError::Parse("a digest of signatures nobody made"))?
-        } else {
-            bft::FatPointerToTFC::null()
-        };
+        let limited_reader = &mut io::Read::take(bytes, MAX_BLOCK_BYTES);
+        let (header, fat_pointer_to_tfc) = Self::zcash_deserialize_prefix_without_signatures(&mut *limited_reader)?;
         let block = Block {
             header,
             fat_pointer_to_tfc,
