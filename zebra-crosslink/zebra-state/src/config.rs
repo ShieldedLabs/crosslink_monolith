@@ -235,7 +235,8 @@ pub struct Config {
     /// The `crosslink-proofs` program (built in `pq-fat-pointer/engine`), with which this node
     /// proves the certificates of its decided TFCs and final PoW blocks. Proofs are kept in
     /// `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for each
-    /// certificate. Unset: this node proves nothing.
+    /// certificate. Defaults to a `crosslink-proofs` beside this program; with none there, this node
+    /// proves nothing.
     ///
     /// Only BLINCS hot keys can be proven, so this does nothing in a build with
     /// `expensive-signatures`.
@@ -246,7 +247,8 @@ pub struct Config {
     /// be proven, and takes a proof in place of the signatures. It fetches the signatures of a
     /// certificate that no proof comes for. PoW blocks buried 2000 deep it fetches without their
     /// certificate's signatures too, and it cannot give such a block's raw bytes to `getblock` with
-    /// verbosity 0 or to the indexer. Unset: this node asks for no proof and fetches every signature.
+    /// verbosity 0 or to the indexer. Defaults to a `crosslink-proofs` beside this program; with none
+    /// there, this node asks for no proof and fetches every signature.
     pub certificate_verifier: Option<PathBuf>,
 
     /// User-led slashfork rules, as supplied in the config file. These are merged with
@@ -367,6 +369,13 @@ impl Config {
     }
 }
 
+/// The `crosslink-proofs` in the folder of the running program, if there is one.
+fn proofs_program() -> Option<PathBuf> {
+    let name = format!("crosslink-proofs{}", std::env::consts::EXE_SUFFIX);
+    let program = std::env::current_exe().ok()?.with_file_name(name);
+    program.is_file().then_some(program)
+}
+
 impl Default for Config {
     fn default() -> Self {
         let transport = tenderlink::transport::TransportLimits::default();
@@ -399,8 +408,8 @@ impl Default for Config {
             bft_public_address: None,
             explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
-            certificate_prover: None,
-            certificate_verifier: None,
+            certificate_prover: proofs_program(),
+            certificate_verifier: proofs_program(),
             slashforks: Vec::new(),
             slashfork_schedule: Default::default(),
         }

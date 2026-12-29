@@ -97,8 +97,6 @@ default = [
     "release_max_level_debug",
     "progress-bar",
     "internal-miner",
-    # @Nightly: This chain runs Ed25519 + ML-DSA-44 hot keys, and removing the next line selects BLINCS.
-    "expensive-signatures",
 ]
 
 # Production features that activate extra dependencies, or extra features in dependencies

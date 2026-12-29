@@ -44,17 +44,17 @@ pub mod magics {
     pub const REGTEST: Magic = Magic([0xaa, 0xe8, 0x3f, 0x5f]);
     /// The Crosslink featurenet ("ClT2"), a configured testnet (zebrad's default config).
     pub const CROSSLINK_FEATURENET: Magic = crosslink(*b"ClT2");
-    /// The Crosslink nightly network ("CNi4"), a configured testnet (zebrad's default config on nightly builds).
-    pub const CROSSLINK_NIGHTLYNET: Magic = crosslink(*b"CNi4");
+    /// The Crosslink nightly network ("CNi5"), a configured testnet (zebrad's default config on nightly builds).
+    pub const CROSSLINK_NIGHTLYNET: Magic = crosslink(*b"CNi5");
 
-    /// The magic `name`, with its top bit set in a build whose hot keys are BLINCS (without
-    /// zcash_primitives's `expensive-signatures`, a default feature of zebrad): such a build and a
+    /// The magic `name`, with its top bit set in a build whose hot keys are Ed25519 with ML-DSA-44
+    /// (zcash_primitives's `expensive-signatures`, off in a default build): such a build and a
     /// default one refuse each other's blocks, so they stay off each other's networks. Configs name
     /// the plain magic, so the default build must use it.
     const fn crosslink(name: [u8; 4]) -> Magic {
         use zcash_primitives::bft::{hot_key::NODE_HOT_KEY_SCHEME, scheme::Scheme};
         let [a, b, c, d] = name;
-        Magic(if matches!(NODE_HOT_KEY_SCHEME, Scheme::Blincs) { [a, b, c, d | 0x80] } else { name })
+        Magic(if matches!(NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519) { [a, b, c, d | 0x80] } else { name })
     }
 }
 
