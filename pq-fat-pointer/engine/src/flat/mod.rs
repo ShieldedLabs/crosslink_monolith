@@ -308,6 +308,11 @@ pub(crate) fn cpu_split() -> (f64, f64) {
     )
 }
 
+#[cfg(not(unix))]
+pub(crate) fn cpu_split() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
 type Timings = (
     std::time::Duration,
     std::time::Duration,

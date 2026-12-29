@@ -92,7 +92,7 @@ requirement = "Retry."
         good = self.fp('specification', 'Good')
         other = self.fp('specification', 'Other')
         path = self.root / 'formal/spec/Helper.tla'
-        path.write_text(path.read_text().replace('x \\in xs', 'x \\notin xs'))
+        path.write_text(path.read_text(encoding='utf-8').replace('x \\in xs', 'x \\notin xs'))
         self.assertNotEqual(good['digest'], self.fp('specification', 'Good')['digest'])
         self.assertEqual(other['digest'], self.fp('specification', 'Other')['digest'])
         self.assertFalse(good['uncertain'])
@@ -100,12 +100,12 @@ requirement = "Retry."
     def test_unrelated_operator_change_preserves_review(self):
         before = self.fp('specification', 'Good')
         path = self.root / 'formal/spec/Main.tla'
-        path.write_text(path.read_text().replace('Other(x) == x = 0', 'Other(x) == x = 1'))
+        path.write_text(path.read_text(encoding='utf-8').replace('Other(x) == x = 0', 'Other(x) == x = 1'))
         self.assertEqual(before, self.fp('specification', 'Good'))
 
     def test_unresolved_import_is_recheck(self):
         path = self.root / 'formal/spec/Main.tla'
-        path.write_text(path.read_text().replace('EXTENDS Helper', 'EXTENDS Helper, Missing'))
+        path.write_text(path.read_text(encoding='utf-8').replace('EXTENDS Helper', 'EXTENDS Helper, Missing'))
         self.assertIn('Unresolved imported module', self.fp('specification', 'Good')['uncertain'][0])
 
     def test_rust_change_keeps_intent_zip_spec_current(self):
@@ -119,14 +119,14 @@ requirement = "Retry."
     def test_zip_clause_is_scoped(self):
         before = self.fp('zip', 'F1')
         path = self.root / 'zip.md'
-        path.write_text(path.read_text().replace('Rule F2. Other rule.', 'Rule F2. Updated rule.'))
+        path.write_text(path.read_text(encoding='utf-8').replace('Rule F2. Other rule.', 'Rule F2. Updated rule.'))
         self.assertEqual(before, self.fp('zip', 'F1'))
 
     def test_dependency_contract_changes_invalidate_derived_intent(self):
         self.entry['prerequisites'] = ['OTHER']
         before = self.fp('intent')['digest']
         path = self.root / 'formal/properties.toml'
-        path.write_text(path.read_text().replace('requirement = "Retry."', 'requirement = "Never retry."'))
+        path.write_text(path.read_text(encoding='utf-8').replace('requirement = "Retry."', 'requirement = "Never retry."'))
         self.assertNotEqual(before, self.fp('intent')['digest'])
 
     def test_latest_review_per_person_and_target_and_skip_does_not_erase(self):
@@ -216,7 +216,7 @@ requirement = "Retry."
 
     def test_multiline_import_requires_recheck(self):
         path = self.root / 'formal/spec/Main.tla'
-        path.write_text(path.read_text().replace('EXTENDS Helper', 'EXTENDS Helper,\n Naturals'))
+        path.write_text(path.read_text(encoding='utf-8').replace('EXTENDS Helper', 'EXTENDS Helper,\n Naturals'))
         self.assertTrue(any('Multiline imports' in u for u in self.fp('specification', 'Good')['uncertain']))
 
     def test_finalize_requires_confirmation_and_records_are_immutable(self):
@@ -274,7 +274,7 @@ requirement = "Retry."
             first = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
             second = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--mode', 'scatter', '--count', '2'])
             for response, seed in ((first, 114), (second, 115)):
-                draft = json.loads(review.draft_path(self.root, response['session']).read_text())
+                draft = json.loads(review.draft_path(self.root, response['session']).read_text(encoding='utf-8'))
                 self.assertEqual(draft['seed'], seed)
                 expected = review.select_units(entries, 'scatter', 2, seed=seed, root=self.root)
                 self.assertEqual([(u['property'], u['aspect'], u['target']) for u in draft['units']],
@@ -320,16 +320,16 @@ options = ["Keep it.", "Change it."]
             first = review.main(['start', '--aspect', 'intent', '--reviewer', 'alice', '--topic', 'TEST', '--count', '1'])
             session_id = first['session']
             original = deepcopy(first['question'])
-            bank.write_text(bank.read_text().replace('original', 'changed'))
+            bank.write_text(bank.read_text(encoding='utf-8').replace('original', 'changed'))
             resumed = review.main(['resume', session_id])
             self.assertEqual(resumed['question'], original)
             with self.assertRaisesRegex(ValueError, 'Question ID differs'):
                 review.main(['answer', session_id, '--verdict', 'agree', '--question-id', 'changed'])
-            draft = json.loads(review.draft_path(self.root, session_id).read_text())
+            draft = json.loads(review.draft_path(self.root, session_id).read_text(encoding='utf-8'))
             self.assertEqual(draft['review'], [])
             review.main(['answer', session_id, '--verdict', 'agree', '--question-id', 'original', '--answer', 'Keep it.'])
             done = review.main(['finalize', session_id, '--confirm'])
-            record = tomllib.loads((self.root / done['file']).read_text())['review'][0]
+            record = tomllib.loads((self.root / done['file']).read_text(encoding='utf-8'))['review'][0]
             self.assertEqual(record['question_id'], original['id'])
             self.assertEqual(record['question_prompt'], original['prompt'])
             self.assertEqual(record['question_options'], original['options'])
@@ -434,9 +434,9 @@ options = ["Keep it.", "Change it."]
             review.main(['answer', session_id, '--verdict', 'agree'])
             original_fp = self.fp('specification', 'Good')['digest']
             path = self.root / 'formal/spec/Helper.tla'
-            path.write_text(path.read_text().replace('x \\in xs', 'x \\notin xs'))
+            path.write_text(path.read_text(encoding='utf-8').replace('x \\in xs', 'x \\notin xs'))
             checkpoint = review.main(['checkpoint', session_id, '--confirm'])
-            record = tomllib.loads((self.root / checkpoint['file']).read_text())
+            record = tomllib.loads((self.root / checkpoint['file']).read_text(encoding='utf-8'))
             self.assertEqual(record['revision'], 'a' * 40)
             self.assertEqual(record['review'][0]['fingerprint'], original_fp)
             self.assertEqual(record['review'][0]['question_digest'], review.digest(unit[0]['question']))
@@ -481,8 +481,8 @@ options = ["Keep it.", "Change it."]
             path.write_text('version = [')
             with self.assertRaises(tomllib.TOMLDecodeError):
                 review.main(['checkpoint', session_id, '--confirm'])
-            self.assertEqual(path.read_text(), 'version = [')
-            draft = json.loads(review.draft_path(self.root, session_id).read_text())
+            self.assertEqual(path.read_text(encoding='utf-8'), 'version = [')
+            draft = json.loads(review.draft_path(self.root, session_id).read_text(encoding='utf-8'))
             self.assertEqual(draft.get('published_count', 0), 0)
 
     def test_start_requires_explicit_aspects_before_creating_a_draft(self):
@@ -571,14 +571,14 @@ options = ["Keep it.", "Change it."]
             review.main(['answer', session_id, '--verdict', 'agree'])
             review.main(['checkpoint', session_id, '--confirm'])
             path = review.draft_path(self.root, session_id)
-            before = json.loads(path.read_text())
+            before = json.loads(path.read_text(encoding='utf-8'))
             raw = path.read_bytes()
             preview = review.main(['replan', session_id, '--aspect', 'mixed', '--topic', 'TEST', '--count', '3'])
             self.assertTrue(preview['confirmation_required'])
             self.assertEqual(preview['remaining_aspect_counts'], dict(intent=0, zip=1, specification=1, correspondence=1))
             self.assertEqual(path.read_bytes(), raw)
             confirmed = review.main(['replan', session_id, '--aspect', 'mixed', '--topic', 'TEST', '--count', '3', '--confirm'])
-            after = json.loads(path.read_text())
+            after = json.loads(path.read_text(encoding='utf-8'))
             for key in ('review', 'published_count', 'checkpoint_files', 'revision'):
                 self.assertEqual(before[key], after[key])
             self.assertEqual(len(after['units']), 4)
@@ -605,7 +605,7 @@ options = ["Keep it.", "Change it."]
         run('-c', 'user.name=Review Test', '-c', 'user.email=review@example.invalid', 'commit', '-m', 'Unrelated change')
         review.require_pinned_inputs(self.root, units, review.load_catalogue(self.root), revision)
         path = self.root / 'impl.rs'
-        path.write_text(path.read_text() + 'fn changed() {}')
+        path.write_text(path.read_text(encoding='utf-8') + 'fn changed() {}')
         run('add', 'impl.rs')
         run('-c', 'user.name=Review Test', '-c', 'user.email=review@example.invalid', 'commit', '-m', 'Changed inspected source')
         with self.assertRaisesRegex(ValueError, 'pinned revision'):

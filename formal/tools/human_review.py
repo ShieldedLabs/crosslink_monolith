@@ -29,7 +29,7 @@ def digest(value):
 
 
 def git(root, *args):
-    return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+    return subprocess.check_output(['git', *args], cwd=root, encoding='utf-8').strip()
 
 
 def safe_path(root, path):
@@ -40,7 +40,7 @@ def safe_path(root, path):
 
 
 def load_catalogue(root=ROOT):
-    db = tomllib.loads((root / 'formal/properties.toml').read_text())
+    db = tomllib.loads((root / 'formal/properties.toml').read_text(encoding='utf-8'))
     rows = {}
     for kind in ('property', 'candidate'):
         for original in db.get(kind, []):
@@ -85,10 +85,10 @@ def tla_closure(path, names, root, files, uncertain):
     todo = [path]
     while todo:
         current = todo.pop()
-        key = str(current.relative_to(root))
+        key = current.relative_to(root).as_posix()
         if key in modules:
             continue
-        source = current.read_text()
+        source = current.read_text(encoding='utf-8')
         operators = verify.declarations(source)
         modules[key] = (source, operators)
         if re.search(r'\bINSTANCE\b', verify.uncomment(source)):
@@ -124,7 +124,7 @@ def tla_closure(path, names, root, files, uncertain):
         seen.add(name)
         owners = symbols.get(name, [])
         if not owners:
-            uncertain.append(f'Unresolved TLA+ operator {name} in {path.relative_to(root)}')
+            uncertain.append(f'Unresolved TLA+ operator {name} in {path.relative_to(root).as_posix()}')
         if len(owners) > 1:
             uncertain.append(f'Ambiguous imported operator {name}')
         for owner in owners:
@@ -168,18 +168,18 @@ def fingerprint(entry, aspect, target='', root=ROOT):
     payload['prerequisites'] = dependencies
     if aspect == 'zip':
         path = safe_path(root, entry['artifacts']['Draft ZIP'])
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding='utf-8').splitlines()
         start = verify.draft_line(entry['rule']['id'], '\n'.join(lines)) - 1
         # Rule text continues through its paragraphs, up to the next rule or heading.
         stop = next((i for i in range(start + 1, len(lines))
                      if re.match(r'^(?:Rule \w+\.|\*\*\d+\.|#{1,6} )', lines[i])), len(lines))
-        files[str(path.relative_to(root)) + '#' + target] = '\n'.join(lines[start:stop])
+        files[path.relative_to(root).as_posix() + '#' + target] = '\n'.join(lines[start:stop])
     elif aspect == 'specification':
         path = safe_path(root, entry['human_review']['spec'])
         if path.suffix == '.tla':
             tla_closure(path, [target], root, files, uncertain)
         else:
-            files[str(path.relative_to(root))] = path.read_text()
+            files[path.relative_to(root).as_posix()] = path.read_text(encoding='utf-8')
             uncertain.append('Non-TLA+ dependencies need manual review')
     elif aspect == 'correspondence':
         group, claim = next((g, c) for g in entry['correspondence'].values()
@@ -190,8 +190,8 @@ def fingerprint(entry, aspect, target='', root=ROOT):
         refs = []
         for field in ('model', 'spec'):
             if field in group:
-                refs.append(str(Path(entry['directory']) / group[field]))
-        refs.extend(str(Path(entry['directory']) / p) for p in group.get('configs', []))
+                refs.append((Path(entry['directory']) / group[field]).as_posix())
+        refs.extend((Path(entry['directory']) / p).as_posix() for p in group.get('configs', []))
         for ref in claim.get('inspect', []):
             label = ref.partition('#')[0]
             if label not in entry['artifacts']:
@@ -203,9 +203,9 @@ def fingerprint(entry, aspect, target='', root=ROOT):
             if path.is_dir():
                 uncertain.append(f'Directory artifact requires manual scope review: {ref}')
                 continue
-            files[ref] = path.read_text()
+            files[ref] = path.read_text(encoding='utf-8')
             if path.suffix == '.tla':
-                tla_closure(path, list(verify.declarations(path.read_text())), root, files, uncertain)
+                tla_closure(path, list(verify.declarations(path.read_text(encoding='utf-8'))), root, files, uncertain)
         for statement in entry.get('human_review', {}).get('statements', []):
             spec = fingerprint(entry, 'specification', statement, root)
             payload.setdefault('statements', {})[statement] = spec['digest']
@@ -279,10 +279,10 @@ def load_reviews(root=ROOT):
     cache = {}
     for path in sorted((root / 'reviews/human').glob('*/*.toml')):
         try:
-            session = validate_session(tomllib.loads(path.read_text()), entries)
+            session = validate_session(tomllib.loads(path.read_text(encoding='utf-8')), entries)
             if valid_reviewer(path.parent.name) != valid_reviewer(session['reviewer']):
                 raise ValueError('Reviewer differs from directory')
-            session['file'] = str(path.relative_to(root))
+            session['file'] = path.relative_to(root).as_posix()
             for row in session.get('review', []):
                 key = (row['property'], row['aspect'], row.get('target', ''))
                 if key not in cache:
@@ -297,7 +297,7 @@ def load_reviews(root=ROOT):
                 row['current'] = row['freshness'] == 'current'
             sessions.append(session)
         except (ValueError, TypeError, KeyError, tomllib.TOMLDecodeError) as exc:
-            raise ValueError(f'{path.relative_to(root)}: {exc}') from exc
+            raise ValueError(f'{path.relative_to(root).as_posix()}: {exc}') from exc
     return sessions
 
 
@@ -426,7 +426,7 @@ def question_for(unit, entries, root=ROOT):
     entry = entries[unit['property']]
     bank = root / 'formal/questions.toml'
     if bank.exists():
-        for question in tomllib.loads(bank.read_text()).get('question', []):
+        for question in tomllib.loads(bank.read_text(encoding='utf-8')).get('question', []):
             if question['property'] == unit['property'] and question.get('aspect', 'intent') == unit['aspect']:
                 result = {key: question[key] for key in ('id', 'prompt', 'options') if key in question}
                 options = list(result.get('options', []))
@@ -458,7 +458,7 @@ def draft_path(root, session_id):
 def save_draft(root, session):
     path = draft_path(root, session['session'])
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(session, indent=2) + '\n')
+    temporary.write_text(json.dumps(session, indent=2) + '\n', encoding='utf-8')
     temporary.replace(path)
 
 
@@ -487,7 +487,7 @@ def next_question(session, entries, root):
     content = dict(requirement=entry['requirement'], assumptions=entry.get('assumptions', []))
     if unit['aspect'] == 'specification':
         content.update(spec=entry['human_review']['spec'], statement=unit['target'])
-        content['code'] = verify.definition(safe_path(root, content['spec']).read_text(), unit['target'])[2]
+        content['code'] = verify.definition(safe_path(root, content['spec']).read_text(encoding='utf-8'), unit['target'])[2]
     if unit['aspect'] == 'zip':
         content['file'] = entry['artifacts']['Draft ZIP']
     if unit['aspect'] == 'correspondence':
@@ -543,14 +543,14 @@ def publish_batch(root, session, entries):
     if any(other != path for other in pending_files(root, session)):
         raise ValueError('Overlapping checkpoint found. Preserve both files and inspect the draft.')
     if path.exists():
-        previous = validate_session(tomllib.loads(path.read_text()), entries)
+        previous = validate_session(tomllib.loads(path.read_text(encoding='utf-8')), entries)
         fields = ('version', 'reviewer', 'started', 'revision', 'book_tree', 'mode', 'origin', 'seed', 'session', 'review')
         if any(previous.get(key) != batch.get(key) for key in fields):
             raise ValueError('Existing checkpoint differs from the pending review batch')
     else:
-        with path.open('x') as out:
+        with path.open('x', encoding='utf-8', newline='\n') as out:
             out.write(render_toml(batch))
-    relative = str(path.relative_to(root))
+    relative = path.relative_to(root).as_posix()
     session.setdefault('checkpoint_files', []).append(relative)
     session['published_count'] = end
     return relative
@@ -643,10 +643,10 @@ def main(argv=None):
         save_draft(root, session)
         return next_question(session, entries, root)
     if args.command == 'resume' and args.session is None:
-        return [dict(session=p.stem, **{k: v for k, v in json.loads(p.read_text()).items()
+        return [dict(session=p.stem, **{k: v for k, v in json.loads(p.read_text(encoding='utf-8')).items()
                                        if k in ('reviewer', 'started', 'mode', 'published', 'published_count', 'checkpoint_files')})
                 for p in sorted(draft_dir(root).glob('*.json'))]
-    session = json.loads(draft_path(root, args.session).read_text())
+    session = json.loads(draft_path(root, args.session).read_text(encoding='utf-8'))
     if session.get('published') and args.command in ('present', 'answer', 'checkpoint', 'finalize', 'replan'):
         raise ValueError('This session was finalized. Start a new session for another judgement.')
     if args.command in ('answer', 'present', 'replan') and pending_files(root, session):
@@ -729,6 +729,7 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     try:
         print(json.dumps(main(), indent=2, ensure_ascii=False))
     except (ValueError, OSError, KeyError, tomllib.TOMLDecodeError) as exc:
