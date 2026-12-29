@@ -34,8 +34,10 @@ impl Protocol {
             Self::Batch => {
                 let seats = count / CALLS_PER_SEAT;
                 ensure!(
-                    count == seats * CALLS_PER_SEAT && matches!(seats, 1 | 2 | 4 | 8),
-                    "expected 563 calls for each of 1, 2, 4 or 8 seats"
+                    matches!(seats, 1 | 2 | 4 | 8)
+                        && (count == seats * CALLS_PER_SEAT
+                            || count == seats * (CALLS_PER_SEAT + 1)),
+                    "expected 563 or 564 calls for each of 1, 2, 4 or 8 seats"
                 );
                 let call_log = CALL_LOG + seats.ilog2() as usize;
                 Ok((call_log, [0x33424c43, 2, call_log as u64, 0]))
@@ -196,7 +198,8 @@ pub fn recursive_witness(
     witness(Protocol::Single, calls, digest)
 }
 
-/// Build checked guest advice for 1, 2, 4 or 8 seats, 561 signature and two roster slots each.
+/// Build checked guest advice for 1, 2, 4 or 8 seats, 561 signature slots each, then two
+/// roster slots each for 56-byte roster rows or three for 88-byte ones.
 /// The guest binds all calls to the external digest and hashes the 11,904
 /// folded fields in 186 consecutive groups of 64 before sampling the bit point.
 pub fn batch_witness(calls: &[Call], digest: [u8; 32]) -> Result<(Vec<F>, Vec<Vec<MerklePath>>)> {
