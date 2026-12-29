@@ -106,16 +106,16 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old (`main`, Featurenet active) | New (`dev`, Nightly active) | Commented Featurenet line on `dev` | Where in the repo |
 |---|---|---|---|---|
-| Network magic in the default build | `ClT1` | `CNi4` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Nightly magic | `CNi1` | `CNi4` | | same file, `CROSSLINK_NIGHTLYNET` |
+| Network magic in the default build | `ClT1` | `CNi5` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Nightly magic | `CNi1` | `CNi5` | | same file, `CROSSLINK_NIGHTLYNET` |
 | Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261229` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
-| Chain directory name in the wallet app | | `crosslink_nightly_20261229` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261230` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | `crosslink_nightly_20261230` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
 
-Finalizers' hot keys on this network are Ed25519 with ML-DSA-44. That is the feature `expensive-signatures`, on by default in `zebrad`, `crosslink-wallet` and `crosslink-cold-signer`, so `cargo build -p zebrad --release` needs no feature arguments. `--no-default-features` turns it off along with the program's other default features, and hot keys are then BLINCS. To keep the others in `zebrad`, add `--features "release_max_level_debug,progress-bar,internal-miner"`. Such a BLINCS build and a default build refuse each other's blocks, so the magics built into a BLINCS build have the top bit of the last byte set (50 becomes 178). Leave the network out of a BLINCS network's configs too: each build uses its own magic. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
+Finalizers' hot keys on this network are BLINCS, so `cargo build -p zebrad --release` needs no feature arguments. The feature `expensive-signatures` of `zebrad`, `crosslink-wallet` and `crosslink-cold-signer` makes them Ed25519 with ML-DSA-44; a build with it is called a hybrid build here. A hybrid build and a default build refuse each other's blocks, so the magics built into a hybrid build have the top bit of the last byte set (53 becomes 181). Leave the network out of a hybrid network's configs too: each build uses its own magic. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
 
 The wallet app and `crosslink-cold-signer` have no magic. The wallet reaches the network through the node or light wallet server in its config, and the cold signer works offline.
 
@@ -277,8 +277,8 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
-| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. For BLINCS builds. | none |
-| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for. It then syncs old TFCs and PoW blocks without signatures. Leave it unset on a node that has to serve raw blocks. | none |
+| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. Does nothing in a hybrid build. | `crosslink-proofs` in the folder of `zebrad`, if there is one |
+| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for. It then syncs old TFCs and PoW blocks without signatures. On a node that has to serve raw blocks, keep `crosslink-proofs` out of the folder of `zebrad`. | the same |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
@@ -437,7 +437,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
 | `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
 | `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
-| `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Leave `state.certificate_verifier` unset on the node you ask. The indexer's gRPC has the same limit. |
+| `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Run the node you ask without `crosslink-proofs`. The indexer's gRPC has the same limit. |
 | `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout. The reply is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout. Treat `inconclusive` as not decided yet. |
 | `getblocksubsidy` | one funding stream | `fundingstreams` has two entries, labelled `Electric Coin Company` and `Zcash Community Grants NU6`. The labels come from Zebra; both addresses belong to the test network. `miner` leaves out the staking half. | Read the list, and do not key on the labels. |
 | `getblockchaininfo`, `getblock` | `valuePools` has 6 entries | `valuePools` has 7: `transparent`, `sprout`, `sapling`, `orchard`, `lockbox`, `ironwood`, `fdldf`. New field `nsmValueBalance`, the balance of removed funds. Both leave out the staking pools, so `chainSupply` falls when people stake. | Look pools up by `id`. Do not read a fall in `chainSupply` as burned coins. |
@@ -467,7 +467,7 @@ A fat pointer as JSON. A node that took the certificate on a proof has no signat
   "vote_for_block_without_finalizer_public_key": [0, 0, "... 44 numbers"],
   "certificate": {
     "signers": "<32 hex characters: the 16-byte bitmap>",
-    "signatures": [[3, "... 2485 numbers"], "... one array per signer"]
+    "signatures": [[4, "... 6657 numbers"], "... one array per signer"]
   }
 }
 ```
@@ -635,7 +635,7 @@ A null fat pointer adds no leaf. A block that cites the same TFC as its parent c
 - Bit `i % 8` of bitmap byte `i / 8`, counted from the least significant bit, is roster position `i`.
 - The roster is sorted by stake, largest first; equal stakes by identity, largest first.
 - The null fat pointer is 60 zero bytes.
-- A signature on this network has tag 3 and 2,485 bytes with its tag. So a fat pointer has `60 + 2485 × signers` bytes, and up to 248,560 bytes with 100 signers. In a BLINCS build it has tag 4 and 6,657 bytes, and a fat pointer up to 665,760.
+- A signature on this network has tag 4 and 6,657 bytes with its tag. So a fat pointer has `60 + 6657 × signers` bytes, and up to 665,760 bytes with 100 signers. In a hybrid build it has tag 3 and 2,485 bytes, and a fat pointer up to 248,560.
 - A bit at position 100 or above is refused. `CERTIFICATE_SEATS` is 128.
 
 Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src/bft.rs`.
@@ -674,8 +674,8 @@ A key or signature starts with a one-byte scheme tag. Where: `librustzcash/zcash
 |---|---|---|---|---|
 | 1 | Ed25519 (ZIP 215 rules) | 32 | 64 | engine tests; refused as a hot key on the chain |
 | 2 | unused | | | |
-| 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys: votes, proposals, reward conversion |
-| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | cold keys: hot-key certificates. Hot keys in BLINCS builds only; refused as a hot key by a default build |
+| 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys in hybrid builds only; refused as a hot key by a default build |
+| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | hot keys: votes, proposals, reward conversion. Cold keys: hot-key certificates |
 
 In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
 
@@ -684,7 +684,7 @@ In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
 | Item | Old | New |
 |---|---|---|
 | Finalizer ID | its Ed25519 public key, 32 bytes | its identity, a 32-byte hash |
-| Voting key | the same Ed25519 key | a hot key (tag 3; tag 4 in BLINCS builds), published on chain, replaceable |
+| Voting key | the same Ed25519 key | a hot key (tag 4; tag 3 in hybrid builds), published on chain, replaceable |
 | Long-lived key | the same Ed25519 key | a cold key (tag 4) |
 | Address text | `zfinv1` + 128 base64url characters, 134 in all | Bech32m: `zfin1…` (Mainnet, 90 characters), `zfintest1…` (test networks, 94), `zfinregtest1…` (Regtest, 97) |
 | Address bytes | key (32) ‖ Ed25519 signature (64) over `Zcash Crosslink Finalizer Address v1` | K (32) ‖ r (16) |
@@ -738,14 +738,14 @@ crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HE
 
 ### Hot-key certificate
 
-The body of a PublishHotKey staking action, 8,124 bytes (6,828 in a BLINCS build):
+The body of a PublishHotKey staking action, 6,828 bytes (8,124 in a hybrid build):
 
 | Bytes | Field |
 |---|---|
 | 1 | format, 1 |
 | 32 | chain ID |
 | 8 | key version, u64 LE |
-| 1 + 1,344 | hot key with its tag, 3 (1 + 48 with tag 4 in a BLINCS build) |
+| 1 + 48 | hot key with its tag, 4 (1 + 1,344 with tag 3 in a hybrid build) |
 | 1 + 48 | cold key with its tag, 4 |
 | 32 | c, the intent commitment |
 | 1 + 6,656 | cold signature with its tag, 4, over every byte before it |
@@ -790,7 +790,7 @@ The bundle's effecting data is one tag byte, then the body. Fields in order:
 | Unbond | bond key 32 ‖ spends 32 | none | none |
 | Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
 | Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
-| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (2,485; 6,657 in a BLINCS build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (6,657; 2,485 in a hybrid build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
 | PublishHotKey | the hot-key certificate | new | none |
 
 The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
@@ -867,11 +867,11 @@ Bond states (`Unbonding`) and the field `unbonded_at` keep their names. So does 
 
 ## How to verify
 
-You need: BLAKE3, Ed25519 with ZIP 215 rules for bond keys, ML-DSA-44 (FIPS 204) with a context string and Ed25519 for hot signatures, and BLINCS for cold signatures. For a BLINCS build's network, BLINCS verifies hot signatures too. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
+You need: BLAKE3, Ed25519 with ZIP 215 rules for bond keys, and BLINCS for hot and cold signatures. For a hybrid build's network, ML-DSA-44 (FIPS 204) with a context string and Ed25519 verify hot signatures. In Rust, call the functions in `librustzcash/zcash_primitives/src/bft/` directly: `PublicKey::verify_tagged`, `HotKeyCertificate::check`, `verify_finalizer_reward_conversion`.
 
 ### A. A signature by a hot key
 
-Inputs: the hot key, a context string, a message, a signature. Every hot key of a network has one tag: 3, or 4 in BLINCS builds.
+Inputs: the hot key, a context string, a message, a signature. Every hot key of a network has one tag: 4, or 3 in hybrid builds.
 
 With tag 4 (a key of 48 bytes and a signature of 6,656 after their tags):
 
@@ -1017,7 +1017,7 @@ This file was written from the source. Its instructions were not carried out ste
 
 1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
 2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Syncing by proof.** A sync with `state.certificate_verifier` set, and messages `0x4D` and `0x4E`, have not been run on a live network. Leave `state.certificate_prover` and `state.certificate_verifier` unset on a node you depend on.
+3. **Syncing by proof.** A sync with `state.certificate_verifier` set, and messages `0x4D` and `0x4E`, have not been run on a live network. Keep `crosslink-proofs` out of the folder of `zebrad` on a node you depend on.
 4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.

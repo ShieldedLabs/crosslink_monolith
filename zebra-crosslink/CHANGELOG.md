@@ -160,6 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `certificate_prover` and `certificate_verifier` in `[state]`, each the path of the
   `crosslink-proofs` program: with the first a node proves the certificates of its chain and serves
   the proofs to peers, and with the second it asks peers for proofs while it syncs and checks them.
+  Each defaults to a `crosslink-proofs` in the folder of `zebrad`, and to none without one.
   Both need BLINCS hot keys. A node with the second fetches decided TFCs, and PoW blocks buried
   2000 deep, without signatures, and takes a proof in their place; with no proof it fetches the
   signatures. It cannot give the raw bytes of a block it holds without signatures: `getblock` with
