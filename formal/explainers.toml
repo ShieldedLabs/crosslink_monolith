@@ -862,7 +862,7 @@ certificate on the losing PoW sibling. Each tree has its own hash domain.
 
 The header commitment is H(history root || auth root || crosslink), where
 crosslink is H(PoW fat-pointer history root || ZERO_32). Each leaf hashes
-the TFC digest, height, round, signer bitmap and ordered signature digest.
+the TFC digest, height, round and signer bitmap.
 A missing citation cannot silently turn into a null citation.
 
 On restart, the PoW frontier must match the branch's count, root and last

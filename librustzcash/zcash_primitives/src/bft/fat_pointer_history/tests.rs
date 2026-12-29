@@ -7,7 +7,7 @@ use rand_xorshift::XorShiftRng;
 
 use super::*;
 use crate::bft::{
-    scheme::TaggedSignature, tfc_body_id, BcBlockHeader, BftHeight, BftHeight64, BlockHeight64, HashKeys,
+    scheme::TaggedSignature, tfc_body_id, BcBlockHeader, BftHeight, BftHeight64, BlockHeight64, Certificate, HashKeys,
     PubKeyID, SlashForkConfig, TFCHash, TFC,
 };
 
@@ -39,8 +39,7 @@ fn exact_vote_and_ordered_roster_positions() {
         &fp.vote_for_block_without_finalizer_public_key
     );
     assert_eq!(&expected.bytes()[44..46], &[9, 2]);
-    assert_eq!(&expected.bytes()[46..76], &[0; 30]);
-    assert_eq!(&expected.bytes()[76..], &fp.certificate.signatures_digest());
+    assert_eq!(&expected.bytes()[46..], &[0; 14]);
 
     // A certificate names each seat once and in order, so a repeated or out-of-order seat has no
     // pointer; one nobody signed has no leaf above the genesis TFC.
@@ -60,7 +59,8 @@ fn exact_vote_and_ordered_roster_positions() {
     changed[63] ^= 1;
     signatures[1] = TaggedSignature::from_bytes(&changed).unwrap();
     other.certificate = Certificate::from_parts(*other.certificate.signer_bitmap(), signatures).unwrap();
-    assert_ne!(leaf(&other).unwrap().digest(), expected.digest());
+    assert_ne!(other, fp);
+    assert_eq!(leaf(&other).unwrap(), expected);
     assert!(leaf(&FatPointerToTFC::null()).is_none());
     assert!(leaf(&pointer(0, &[])).is_some());
 }

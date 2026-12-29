@@ -611,14 +611,13 @@ The certificate history is a Merkle tree of depth 32 over the fat pointers of th
 
 | Item | Bytes |
 |---|---|
-| Leaf input (108 bytes) | first 44 bytes of the fat pointer ‖ 16-byte signer bitmap ‖ 16 zero bytes ‖ S |
-| S | BLAKE2b-256, personalization `ZcashCLFatPtrSig`, over all tagged signatures in order |
+| Leaf input (60 bytes) | first 44 bytes of the fat pointer ‖ 16-byte signer bitmap |
 | Leaf | BLAKE2b-256, personalization `ZcashCLFPLeafV01`, over the leaf input |
 | Node, PoW history | BLAKE2b-256, personalization `ZcashCLPoWFPNode`, over left ‖ right |
 | Node, BFT history | BLAKE2b-256, personalization `ZcashCLBFTFPNode`, over left ‖ right |
 | Empty leaf | 32 zero bytes |
 
-A null fat pointer adds no leaf. A block that cites the same TFC as its parent carries its parent's fat pointer byte for byte and adds no leaf.
+A null fat pointer adds no leaf. A block that cites the same TFC as its parent carries the first 60 bytes of its parent's fat pointer and adds no leaf. A block commits to no signature of its fat pointer: a copy with an invalid one is refused, and the block's hash stays good.
 
 ## Fat pointer and TFC formats
 
@@ -654,7 +653,7 @@ Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src
 | 8 | slash fork count, u8, then slash forks | from version 2 | always |
 | 9 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
 
-- TFC hash = BLAKE3 in keyed mode over these bytes. The digest in field 3 is the one in the [certificate history](#block-format)'s leaf. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- TFC hash = BLAKE3 in keyed mode over these bytes. The digest in field 3 is BLAKE2b-256, personalization `ZcashCLFatPtrSig`, over all tagged signatures in order. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
 - The signatures of the previous TFC's certificate travel beside the TFC. A proposal's value is the TFC and then those signatures, lowest position first, each with its scheme tag; a finalizer refuses it unless their digest is the one in field 3.
 - The finalized PoW block (the snapshot) is the block that the first header names as its previous block.
 - The genesis TFC has height 0, round 0 and no signatures. Every node derives it from its own PoW chain.

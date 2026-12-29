@@ -35,7 +35,7 @@ pub mod tests;
 
 pub use commitment::{
     ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Commitment, CommitmentError,
-    fat_pointer_digest, fat_pointer_signatures_digest, fat_pointer_signers_digest, BFT_INFO_SIZE,
+    fat_pointer_digest, BFT_INFO_SIZE,
     CHAIN_HISTORY_ACTIVATION_RESERVED,
 };
 pub use hash::Hash;

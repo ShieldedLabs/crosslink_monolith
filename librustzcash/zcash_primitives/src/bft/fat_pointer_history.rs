@@ -7,7 +7,7 @@
 use std::sync::LazyLock;
 use std::vec::Vec;
 
-use super::{Certificate, FatPointerToTFC, SIGNER_BITMAP_LEN};
+use super::{FatPointerToTFC, FAT_POINTER_LEN};
 
 #[cfg(test)]
 mod tests;
@@ -66,60 +66,38 @@ impl Layer {
     }
 }
 
-/// The canonical opening of one occupied leaf. Bytes 0..44 are the exact vote
-/// template, including the precommit bit in the round word. Next come the
-/// little-endian seat bitmap, 32 bytes of which a certificate fills the first
-/// [`SIGNER_BITMAP_LEN`], and the ordered signature digest.
+/// The canonical opening of one occupied leaf: [`FatPointerToTFC::vote_and_signers`].
+///
+/// The signatures have no part in it. A proof shows that these signers signed, and cannot show
+/// which signatures a digest is of, so nodes with the signatures and nodes with a proof would judge
+/// a block that committed to a digest differently.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Leaf([u8; 108]);
+pub struct Leaf([u8; FAT_POINTER_LEN]);
 
 impl Leaf {
     /// The leaf of a cited pointer. Its certificate names its signers by their seats in the
     /// *cited height's* ordered voting roster. The caller separately validates the quorum and
     /// signatures.
     pub fn from_pointer(pointer: &FatPointerToTFC) -> Option<Self> {
-        let mut bitmap = [0; 32];
-        bitmap[..SIGNER_BITMAP_LEN].copy_from_slice(pointer.certificate.signer_bitmap());
-        let mut bytes = [0; 108];
-        bytes[..44].copy_from_slice(&pointer.vote_for_block_without_finalizer_public_key);
-        bytes[44..76].copy_from_slice(&bitmap);
-        bytes[76..].copy_from_slice(&pointer.certificate.signatures_digest());
-        Self::from_bytes(bytes)
-    }
-
-    /// Rebuild a previously checked leaf from a local backup of an admitted block, whose
-    /// cached bitmap must be the pointer's. This does not authenticate signers. Check the full
-    /// pointer and the header commitment too.
-    pub fn from_cached_bitmap(pointer: &FatPointerToTFC, bitmap: Digest) -> Option<Self> {
-        let leaf = Self::from_pointer(pointer)?;
-        (leaf.bitmap() == bitmap).then_some(leaf)
+        Self::from_bytes(pointer.vote_and_signers())
     }
 
     /// Parse an opening. This checks its structure only.
-    pub fn from_bytes(bytes: [u8; 108]) -> Option<Self> {
+    pub fn from_bytes(bytes: [u8; FAT_POINTER_LEN]) -> Option<Self> {
         let leaf = Self(bytes);
         let word = u32::from_le_bytes(bytes[40..44].try_into().ok()?);
-        let unsigned = bytes[44..76] == [0; 32];
+        let unsigned = bytes[44..].iter().all(|&byte| byte == 0);
         if bytes[..32] == [0; 32] || bytes[36..40] != [0; 4] || word >> 31 != 1 {
             return None;
         }
-        if unsigned != (leaf.height() == 0)
-            || (unsigned
-                && (word != 1 << 31
-                    || bytes[76..] != Certificate::EMPTY.signatures_digest()))
-        {
+        if unsigned != (leaf.height() == 0) || (unsigned && word != 1 << 31) {
             return None;
         }
         Some(leaf)
     }
 
-    /// Voting positions in little-endian bit order.
-    pub fn bitmap(&self) -> Digest {
-        self.0[44..76].try_into().expect("fixed bitmap")
-    }
-
     /// The exact hash preimage.
-    pub fn bytes(&self) -> &[u8; 108] {
+    pub fn bytes(&self) -> &[u8; FAT_POINTER_LEN] {
         &self.0
     }
 

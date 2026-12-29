@@ -382,7 +382,7 @@ All integers are little-endian. The fields of a TFC are written in this order.
 |---|---|---|---|
 | Version | 4 | unsigned integer | The TFC version. |
 | BFT height | 4 | unsigned integer | The height of this TFC, counted from 0. |
-| Parent fat pointer | 92 | bytes | The fixed part and the bitmap of the parent fat pointer, as under Fat pointer, then its 32-byte signature digest, as under Fat-pointer histories. In the genesis TFC, those of the null fat pointer. |
+| Parent fat pointer | 92 | bytes | The fixed part and the bitmap of the parent fat pointer, as under Fat pointer, then its 32-byte signature digest. In the genesis TFC, those of the null fat pointer. |
 | Fat-pointer history root | 32 | bytes | The root of the fat-pointer history of the BFT chain through the parent TFC. |
 | Header count | 4 | unsigned integer | The number of carried headers; equal to $\sigma$. |
 | Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header, as under Block header encoding. |
@@ -401,9 +401,10 @@ A slash fork is written as
 
 The encoding is canonical: a TFC is valid only if re-encoding its decoded fields gives exactly the
 bytes received, so trailing bytes make it invalid. The parent signatures of a TFC, the signatures of
-its parent fat pointer in increasing position, each with its scheme tag, travel beside it. A node
-refuses parent signatures whose digest is not the TFC's, without holding the refusal against the
-TFC's hash. The BFT height is 4 bytes in a TFC and 8 bytes in a fat pointer, a vote and a slash
+its parent fat pointer in increasing position, each with its scheme tag, travel beside it. Their
+signature digest is their BLAKE2b-256 hash, personalized with "ZcashCLFatPtrSig". A node refuses
+parent signatures whose digest is not the TFC's, without holding the refusal against the TFC's hash.
+The BFT height is 4 bytes in a TFC and 8 bytes in a fat pointer, a vote and a slash
 fork; a BFT height above $2^{32} - 1$ has no TFC.
 
 Bounds a decoder enforces before it allocates: the header count equals $\sigma$ (the field is kept
@@ -699,22 +700,16 @@ A fat-pointer history is an append-only list of fat pointers. There are two kind
 
 - The history of a proof-of-work branch holds the fat pointers that the blocks of the branch carry,
   and starts empty at the start of the chain. A null fat pointer adds nothing, and is allowed only
-  while the history is empty. A block that names the TFC its parent names MUST carry its parent's
-  fat pointer byte for byte, and adds nothing. Every other block adds its fat pointer. A branch can
-  skip BFT heights, and a skipped TFC adds nothing.
+  while the history is empty. A block that names the TFC its parent names MUST carry the fixed part
+  and the bitmap of its parent's fat pointer, and adds nothing. Every other block adds its fat
+  pointer. A branch can skip BFT heights, and a skipped TFC adds nothing.
 - The history of the BFT chain through a TFC holds the fat pointer to each TFC from the genesis TFC
   through that one, each exactly as the next TFC carries it, signers included.
 
 The two histories can differ for the same TFCs, since a TFC has more than one valid fat pointer.
 
-The leaf for a fat pointer is the BLAKE2b-256 hash, personalized with "ZcashCLFPLeafV01", of these
-108 bytes.
-
-| Field | Size | Type | Meaning |
-|---|---|---|---|
-| Fixed part | 44 | bytes | The fixed part of the fat pointer, as under Fat pointer. |
-| Signers | 32 | bytes | The bitmap of the fat pointer, as under Fat pointer, followed by zero bytes. |
-| Signature digest | 32 | bytes | The BLAKE2b-256 hash, personalized with "ZcashCLFatPtrSig", of the signatures alone, in increasing position, each with its scheme tag. |
+The leaf for a fat pointer is the BLAKE2b-256 hash, personalized with "ZcashCLFPLeafV01", of its
+fixed part and its bitmap, 60 bytes in all, as under Fat pointer.
 
 The root of a history is the root of a binary Merkle tree of depth 32 whose leaves are the leaves of
 its fat pointers in order, followed by unoccupied leaves of 32 zero bytes. A node of the tree is the
@@ -738,14 +733,13 @@ history.
 
 A verifier of ZIP 221 [^zip-0221] or ZIP 244 data therefore needs only the root of the history
 beside what it reads from those ZIPs. A leaf opens with the fixed part of its fat pointer, so a
-light client that wants the TFC hash, height and round needs the bitmap and the signature digest,
-without the signatures.
+light client that wants the TFC hash, height and round needs the bitmap, without the signatures.
 
 ### Block hashes
 
 The hash of a block is the double SHA-256 hash of its header, as in Zcash. One proof of
 work therefore has one block hash, whatever fat pointer accompanies it, and the block commitments
-bind the fat pointer. This hash is the one a block's child names as its previous block, the one a
+bind the fixed part and the bitmap of the fat pointer. This hash is the one a block's child names as its previous block, the one a
 TFC's first header names as its snapshot, and the one a TFC's carried headers name between
 themselves.
 
@@ -770,8 +764,8 @@ with parent $P$ is valid only if all of the following hold.
    $H$ itself, since a TFC names a block that exists before it.
 5. **Slash fork activation height.** If its fat pointer is not null, the height of $H$ is at least
    the slash fork activation height of $\mathsf{LF}(H)$.
-6. **Same Certificate.** If its fat pointer names the TFC that the fat pointer of $P$ names, it is
-   the fat pointer of $P$, byte for byte.
+6. **Same Certificate.** If its fat pointer names the TFC that the fat pointer of $P$ names, it has
+   the fixed part and the bitmap of the fat pointer of $P$.
 
 The null pointer is therefore valid in a block at any height above $h_2$ only if its parent's is
 null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P$ already did.
@@ -791,7 +785,9 @@ bytes. The signatures of a fat pointer are checked after every rule that can def
 waits is not verified again each time.
 
 The pointer is a certificate and not only a hash: a block whose pointer names a decided TFC but
-whose signatures do not satisfy the quorum rule is invalid.
+whose signers do not satisfy the quorum rule is invalid. Nothing in a block commits to the
+signatures of its fat pointer, so a node refuses a copy of a block with an invalid signature without
+holding the refusal against the block's hash.
 
 A miner SHOULD name, in each block, the latest decided TFC that satisfies these rules on the chain
 it extends. Carrying the parent's fat pointer always satisfies them. A miner that builds a block

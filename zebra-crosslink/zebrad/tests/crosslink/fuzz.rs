@@ -1706,7 +1706,7 @@ impl EngineFuzz {
 
     /// A block on the tip naming the decision the tip cites with other bytes: signed again by
     /// another set of the finalizers, or at another round, or with a byte changed past the TFC
-    /// hash. It is refused for good, and the tip stays. Its miner is its own, so no block offered
+    /// hash. It is refused, and the tip stays. Its miner is its own, so no block offered
     /// later has its hash.
     fn recite(&mut self, c: &mut Choices) {
         let cited = self.cite.points_at_block_hash();
@@ -1738,7 +1738,7 @@ impl EngineFuzz {
         let miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([self.sides | 0x80; 20]));
         let refused = cited_block(&mut self.scene.gen.clone(), &miner, &[], &pointer);
         self.tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        self.tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
+        self.tf.push_instr_expect_rejection_reason(refusal_of_a_recited_pointer(&self.cite, &pointer), 0);
         self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
         self.recited += 1;
     }
@@ -2429,9 +2429,15 @@ fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_mes
     test_bytes(generate_engine(&mut directed_choices()));
 }
 
+/// Why a block naming its parent's TFC by `pointer` is refused, where its parent has `parents` and
+/// the two differ: a signature that differs alone is found bad only when it is checked.
+fn refusal_of_a_recited_pointer(parents: &FatPointerToTFC, pointer: &FatPointerToTFC) -> &'static str {
+    if pointer.vote_and_signers() == parents.vote_and_signers() { "signatures: " } else { "InvalidPointerHistory" }
+}
+
 /// The node took bft1 with SUPPLIED_FINALIZER's certificate at one round, and a PoW block cites
 /// bft1 with that finalizer's certificate at a later round, which the node does not hold. A child
-/// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
+/// naming bft1 with any other bytes is refused: the node's own certificate, a later round
 /// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
 /// the block the node mines from its own template, which must copy them. The draw picks the
 /// rounds, the children and their order.
@@ -2492,7 +2498,7 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
         side.next_block(&side_miner);
         let refused = point_tip_at_bft(&mut side, &pointer);
         tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
+        tf.push_instr_expect_rejection_reason(refusal_of_a_recited_pointer(&parents, &pointer), 0);
         tf.push_instr_expect_pow_tip(&tip.hash(), 0);
     }
 

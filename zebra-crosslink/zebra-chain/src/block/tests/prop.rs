@@ -46,28 +46,10 @@ fn blake2b(personal: &[u8; 16], input: &[u8]) -> [u8; 32] {
         .expect("32 byte array")
 }
 
-/// `(K, S, H(bft_info ‖ K ‖ S))` for `pointer`, composed from its serialized bytes (`bft_info`,
-/// the 16-byte signer bitmap, then the tagged signatures) apart from the code under test.
-fn composed_fat_pointer_digest(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    let serialized = pointer.to_bytes();
-    let (bft_info, rest) = serialized.split_at(BFT_INFO_SIZE);
-    let (bitmap, signatures) = rest.split_at(zcash_primitives::bft::SIGNER_BITMAP_LEN);
-    let signers_digest = blake2b(b"ZcashCLFatPtrKey", bitmap);
-    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", signatures);
-    let commitment = blake2b(
-        b"ZcashCLFatPtrCmt",
-        &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
-    );
-    (signers_digest, signatures_digest, commitment)
-}
-
-/// `(K, S, digest)` of `pointer` as the code computes them.
-fn fat_pointer_parts(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    (
-        fat_pointer_signers_digest(pointer.certificate.signer_bitmap()),
-        fat_pointer_signatures_digest(pointer),
-        fat_pointer_digest(pointer),
-    )
+/// A fat pointer's digest, over its serialized bytes up to its signatures, apart from the code under
+/// test.
+fn composed_fat_pointer_digest(pointer: &FatPointerToTFC) -> [u8; 32] {
+    blake2b(b"ZcashCLFatPtrCmt", &pointer.to_bytes()[..BFT_INFO_SIZE + zcash_primitives::bft::SIGNER_BITMAP_LEN])
 }
 
 proptest! {
@@ -227,27 +209,23 @@ proptest! {
         prop_assert_ne!(commitment(changed), expected);
     }
 
-    /// `K` binds who signed and `S` what they signed. A changed signature byte changes `S` and
-    /// the digest and leaves `K`; a signer moved, added or removed changes `K` and the digest.
-    /// Each matches a composition of the hashes written out apart from the code.
+    /// A fat pointer's digest and its history leaf change with who signed, and not with what their
+    /// signatures are.
     #[test]
-    fn fat_pointer_digest_binds_signers_apart_from_signatures(
+    fn fat_pointer_digest_and_leaf_cover_the_signers_and_leave_out_the_signatures(
         pointer in any_fat_pointer(),
         signer in any::<prop::sample::Index>(),
         seat in any::<prop::sample::Index>(),
         changed_byte in any::<prop::sample::Index>(),
         changed_bit in 0u8..8,
-        added_signature in any::<([u8; 32], [u8; 32])>(),
     ) {
         use zcash_primitives::bft::{scheme::TaggedSignature, CERTIFICATE_SEATS};
 
         let _init_guard = zebra_test::init();
 
-        let (signers_digest, signatures_digest, commitment) = fat_pointer_parts(&pointer);
-        prop_assert_eq!(
-            (signers_digest, signatures_digest, commitment),
-            composed_fat_pointer_digest(&pointer)
-        );
+        let names = |pointer: &FatPointerToTFC| (fat_pointer_digest(pointer), fat_pointer_history::Leaf::from_pointer(pointer));
+        let (digest, leaf) = names(&pointer);
+        prop_assert_eq!(digest, composed_fat_pointer_digest(&pointer));
 
         // The pointer with these signers, in seat order.
         let signed_by = |mut signed: Vec<(usize, TaggedSignature)>| {
@@ -257,47 +235,38 @@ proptest! {
         };
         let signed: Vec<(usize, TaggedSignature)> =
             pointer.certificate.iter().map(|(position, signature)| (position, signature.clone())).collect();
+        if signed.is_empty() {
+            return Ok(());
+        }
+        let i = signer.index(signed.len());
+
+        let mut changed = signed.clone();
+        let body = changed[i].1.body_mut();
+        body[changed_byte.index(body.len())] ^= 1 << changed_bit;
+        let changed = signed_by(changed);
+        prop_assert_ne!(&changed, &pointer);
+        prop_assert_eq!(names(&changed), (digest, leaf.clone()));
+
         let free: Vec<usize> = (0..CERTIFICATE_SEATS)
             .filter(|position| signed.iter().all(|(taken, _)| taken != position))
             .collect();
-        let n = signed.len();
-        if n > 0 {
-            let i = signer.index(n);
-
-            let mut changed = signed.clone();
-            let body = changed[i].1.body_mut();
-            body[changed_byte.index(body.len())] ^= 1 << changed_bit;
-            let (changed_signers, changed_signatures, changed_commitment) = fat_pointer_parts(&signed_by(changed));
-            prop_assert_eq!(changed_signers, signers_digest);
-            prop_assert_ne!(changed_signatures, signatures_digest);
-            prop_assert_ne!(changed_commitment, commitment);
-
-            if !free.is_empty() {
-                let mut moved = signed.clone();
-                moved[i].0 = free[seat.index(free.len())];
-                let (moved_signers, _, moved_commitment) = fat_pointer_parts(&signed_by(moved));
-                prop_assert_ne!(moved_signers, signers_digest);
-                prop_assert_ne!(moved_commitment, commitment);
-            }
-
-            let mut removed = signed.clone();
-            removed.remove(i);
-            let (removed_signers, _, removed_commitment) = fat_pointer_parts(&signed_by(removed));
-            prop_assert_ne!(removed_signers, signers_digest);
-            prop_assert_ne!(removed_commitment, commitment);
-        }
-
+        let mut others = Vec::new();
         if !free.is_empty() {
-            let mut signature = [0; 64];
-            signature[..32].copy_from_slice(&added_signature.0);
-            signature[32..].copy_from_slice(&added_signature.1);
+            let free = free[seat.index(free.len())];
+            let mut moved = signed.clone();
+            moved[i].0 = free;
+            others.push(moved);
             let mut added = signed.clone();
-            added.push((free[seat.index(free.len())], TaggedSignature::ed25519(signature)));
-            let added = signed_by(added);
-            let (added_signers, _, added_commitment) = fat_pointer_parts(&added);
-            prop_assert_ne!(added_signers, signers_digest);
-            prop_assert_ne!(added_commitment, commitment);
-            prop_assert_eq!(added_commitment, composed_fat_pointer_digest(&added).2);
+            added.push((free, signed[i].1.clone()));
+            others.push(added);
+        }
+        let mut removed = signed;
+        removed.remove(i);
+        others.push(removed);
+        for other in others {
+            let (other_digest, other_leaf) = names(&signed_by(other));
+            prop_assert_ne!(other_digest, digest);
+            prop_assert!(leaf.is_none() || other_leaf != leaf);
         }
     }
 }

@@ -140,6 +140,10 @@ pub enum CrosslinkVerdict {
     /// Permanently invalid (e.g. `do_not_include_until_bc_height` violated, or the certificate
     /// finalizes a block that is not an ancestor of the carrying block's parent).
     Reject,
+    /// The certificate names a quorum, and the signatures that came with the block do not verify. The
+    /// block's hash does not cover them, so this says nothing about the block, which another peer may
+    /// have with good ones.
+    RejectSignatures,
     /// Admit the block.
     Accept {
         /// Whether this block pays PoS issuance. Currently always true and ignored by
@@ -1903,7 +1907,7 @@ impl Service<ReadRequest> for ReadStateService {
                 });
                 match verdict {
                     Some(CrosslinkVerdict::Accept { .. }) => {}
-                    Some(CrosslinkVerdict::Reject) => {
+                    Some(CrosslinkVerdict::Reject | CrosslinkVerdict::RejectSignatures) => {
                         return Err("proposal's fat pointer is older than its parent's, is too early, \
                                     or does not carry a valid certificate"
                             .into());

@@ -1344,11 +1344,11 @@ pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -
     }
 }
 
-/// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
-/// round, anything. Two null pointers are equal, so a null child of a null parent is not. A
-/// certificate without its signatures is compared by their digest.
-pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
-    child.points_at_block_hash() == parent.points_at_block_hash() && !child.is_same(parent)
+/// Whether `child` names the TFC `parent` names by another vote or with other signers. Two null
+/// pointers are equal, so a null child of a null parent does not. The signatures are not compared: a
+/// block does not commit to them.
+pub fn names_parents_tfc_by_another_certificate(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
+    child.points_at_block_hash() == parent.points_at_block_hash() && child.vote_and_signers() != parent.vote_and_signers()
 }
 
 /// What the certificate `child` carries for its parent, the tip of `chain`, is worth. One without its
@@ -1366,12 +1366,12 @@ fn judge_parent_certificate(chain: &BftChain, child: &TFC, parent_height: BftHei
 
 /// What the certificate a PoW block carries is worth, where `pointer` names the TFC this node decided
 /// at `index`. One without its signatures is as good as the certificate that TFC was decided by if it
-/// is the same one.
+/// has the same vote and signers: they are known to have signed.
 fn judge_pow_certificate(chain: &BftChain, pointer: &FatPointerToTFC, index: usize) -> Verdict {
     let voting = chain.voting_rosters.get(index).expect("voting_rosters is indexed like blocks");
     let verdict = judge(pointer, BftHeight64::from_index(index), voting);
     if verdict == Verdict::Undetermined
-        && fat_pointer_to_block_at_height(chain, index as u64 + 1).is_some_and(|decided| decided.is_same(pointer))
+        && fat_pointer_to_block_at_height(chain, index as u64 + 1).is_some_and(|decided| decided.vote_and_signers() == pointer.vote_and_signers())
     {
         return Verdict::Valid;
     }
@@ -1405,6 +1405,8 @@ pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
 ///   `Some(Reject)`               => REJECT. Permanent and irreversible: the block is dropped and
 ///                                   every descendant queued behind it is orphaned. Only returned
 ///                                   on facts that are immutable and view-independent.
+///   `Some(RejectSignatures)`     => REJECT this copy of the block alone. Its hash does not cover the
+///                                   signatures that failed.
 ///   `Some(Accept { pos_payout })` => ACCEPT; `pos_payout` decides whether this block mints PoS
 ///                                   issuance (see the tail of this function).
 ///
@@ -1439,10 +1441,10 @@ pub fn admit_fat_pointer(
         return Some(CrosslinkVerdict::Reject);
     }
 
-    // PERMANENT, decided purely from the two pointers' bytes: a block naming its parent's TFC
-    // carries its parent's pointer byte for byte. Pointers never go back, so on one chain every
-    // block naming a TFC is in one run, and every block of that run carries the same certificate.
-    if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
+    // PERMANENT, decided purely from the two pointers: a block naming its parent's TFC carries its
+    // parent's vote and signers. Pointers never go back, so on one chain every block naming a TFC is
+    // in one run, and every block of that run names the same quorum.
+    if names_parents_tfc_by_another_certificate(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
 
@@ -1566,14 +1568,19 @@ pub fn admit_fat_pointer(
     }
 
     // The pointer is a certificate, not only a hash: the votes that decided the block, checked
-    // against the roster and namespace of its height. PERMANENT: those are fixed by the decided
-    // chain, and the pointer by the block. Checked after every deferral above, so a deferred
-    // block is not verified again on each retry.
+    // against the roster and namespace of its height. Whether its signers are a quorum is PERMANENT:
+    // the roster is fixed by the decided chain, and the signers by the block. The signatures are
+    // this copy's alone. Checked after every deferral above, so a deferred block is not verified
+    // again on each retry.
     if let Some(h) = child_index {
+        let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks");
+        if !names_quorum(child_fat_pointer, BftHeight64::from_index(h), voting) {
+            return Some(CrosslinkVerdict::Reject);
+        }
         match judge_pow_certificate(chain, child_fat_pointer, h) {
             Verdict::Valid => {}
             Verdict::Undetermined => return None,
-            Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
+            Verdict::Invalid => return Some(CrosslinkVerdict::RejectSignatures),
         }
     }
 
@@ -1594,7 +1601,7 @@ pub fn admit_fat_pointer(
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
 /// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
-/// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
+/// pointer for it, since admission rejects a block naming its parent's TFC by any other certificate.
 /// `None` if this node holds the parent without its certificate's signatures: a block needs them.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
@@ -1615,8 +1622,8 @@ pub fn fat_pointer_for_template(
     // Only the held blocks are tried. When none of them suits, the template is for a chain far
     // from the BFT tip, and it keeps its parent's pointer, as below.
     for (i, b) in chain.blocks.held().rev() {
-        // This node's certificate for the parent's TFC may hold other signatures than the
-        // parent's, which admission rejects for good, and anything older regresses.
+        // This node's certificate for the parent's TFC may have other signers than the parent's,
+        // which admission rejects for good, and anything older regresses.
         if Some(i) == parent_index {
             break;
         }
@@ -5406,7 +5413,7 @@ mod tests {
                                                    &FatPointerToTFC::null(), pointer, Height(height));
                     let verdict = match actual {
                         None => "Defer",
-                        Some(CrosslinkVerdict::Reject) => "Reject",
+                        Some(CrosslinkVerdict::Reject | CrosslinkVerdict::RejectSignatures) => "Reject",
                         Some(CrosslinkVerdict::Accept { .. }) => "Accept",
                     };
                     let expected = if !known { "Defer" } else if height < activation { "Reject" } else { "Accept" };
@@ -6608,17 +6615,17 @@ mod tests {
         }
     }
 
-    /// `names_parents_tfc_with_other_bytes` over random pairs of pointers on random rosters (one
-    /// to twelve members, random keys and stakes, with and without a namespace): certificates over a few
-    /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
+    /// `names_parents_tfc_by_another_certificate` over random pairs of pointers on random rosters
+    /// (one to twelve members, random keys and stakes, with and without a namespace): certificates
+    /// over a few TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
     /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
     /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
-    /// name one TFC and their serialized bytes differ, so another TFC and an identical pointer
-    /// never trip it, and two valid certificates for one TFC always do.
+    /// name one TFC and their serialized bytes before the signatures differ, so another TFC, an
+    /// identical pointer and a changed signature never trip it.
     ///
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
-    fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
+    fn a_child_naming_its_parents_tfc_must_carry_its_parents_vote_and_signers() {
         use rand::{Rng, RngExt, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
@@ -6628,7 +6635,7 @@ mod tests {
             .unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
-        let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
+        let [mut identical, mut other_signatures, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair] = [0; 7];
 
         // A BLINCS key takes tens of milliseconds to make and milliseconds to sign, so every roster
         // draws from the run's twelve keys and three namespaces, and `signature_over` signs each
@@ -6705,30 +6712,28 @@ mod tests {
                 };
 
                 let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = child.to_bytes() == parent.to_bytes();
-                let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
+                let same_bytes = child.to_bytes()[..60] == parent.to_bytes()[..60];
+                let rejected = names_parents_tfc_by_another_certificate(&parent, &child);
                 assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
-                assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
+                assert!(!names_parents_tfc_by_another_certificate(&child, &child), "seed {seed}: a pointer differs from itself");
 
                 let both_valid = certificate_is_valid(&parent, BftHeight64(1), &voting) && certificate_is_valid(&child, BftHeight64(1), &voting);
                 let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
                 match (same_tfc, same_bytes) {
                     _ if parent_tfc == 0 && child == FatPointerToTFC::null() => null_pair += 1,
+                    (true, true) if child != parent => other_signatures += 1,
                     (true, true) => identical += 1,
                     (true, false) if both_valid && same_vote => other_quorum += 1,
                     (true, false) if both_valid => other_round += 1,
                     (true, false) => mangled += 1,
                     (false, _) => other_tfc += 1,
                 }
-                if same_tfc && !same_bytes && both_valid {
-                    assert!(rejected, "seed {seed}: two valid certificates for one TFC passed");
-                }
             }
             pool.extend(keys);
         }
-        eprintln!("identical {identical}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
+        eprintln!("identical {identical}, other signatures {other_signatures}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
         assert!(
-            identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
+            identical > 1_500 && other_signatures > 500 && other_quorum > 150 && other_round > 300 && mangled > 100 && other_tfc > 1_000 && null_pair > 50,
             "seed {seed}: too few cases reached every path"
         );
     }

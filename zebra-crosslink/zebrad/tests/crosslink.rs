@@ -599,9 +599,9 @@ fn fat_pointer_binding_node() -> (TF, Network) {
 /// bft0 is the BFT genesis, which the bootstrap decides with an empty certificate; bft1 carries a
 /// certificate SUPPLIED_FINALIZER signs. Both are certificates the node admits, so the copy
 /// passes the certificate check and fails only the commitment. A pointer with a changed height
-/// byte or signature list is not a variant this scene offers: the certificate check would refuse
-/// it as well, so its refusal would prove nothing about the binding. Changed signature lists
-/// are covered by `crosslink_fat_pointer_binding_covers_the_signature_list`.
+/// byte or signer list is not a variant this scene offers: the certificate check would refuse
+/// it as well, so its refusal would prove nothing about the binding. Changed signer lists
+/// are covered by `crosslink_fat_pointer_binding_covers_the_signers`.
 fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<Arc<Block>>) {
     let (mut gen, miner, pow) = bonded_six_blocks(tf, network);
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
@@ -5114,6 +5114,24 @@ fn crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait() {
 fn crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait_control() {
     set_test_name(function_name!());
     test_bytes(invalid_fat_pointer_from_two_peers(true));
+}
+
+/// The hash covers who signed a block's certificate and leaves out their signatures. A copy with a bad
+/// one is refused, and the next peer that advertises the block is asked at once.
+#[test]
+fn crosslink_copies_with_a_bad_certificate_signature_do_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let decided = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+    push_decided_pos(&mut tf, &decided, 0);
+    gen.next_block(&miner);
+    let honest = point_tip_at_bft(&mut gen, &decided.0.fat_ptr);
+    let copy = copy_citing(&honest, &with_signature_flipped(&decided.0.fat_ptr, 0));
+    push_copies_then_the_honest_block(&mut tf, &honest, &[(copy, "signatures: ")]);
+    test_bytes(tf.write_to_bytes());
 }
 
 /// `honest` with its last transaction repeated. With three transactions, that leaves the merkle root
@@ -10122,7 +10140,7 @@ fn crosslink_pointer_histories_repeat_the_parents_certificate() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// The block commitment binds the whole certificate.
+/// The block commitment binds the certificate's signers.
 /// Nine of twelve seats is a quorum, so several signer sets can certify
 /// the same TFC. Swapping a pointer leaves the block hash unchanged (#417).
 /// Validation must still detect a different certificate under the old commitment.
@@ -10134,7 +10152,7 @@ fn crosslink_pointer_histories_repeat_the_parents_certificate() {
 /// commitment check can refuse it: that is what makes these copies isolate the binding. Each copy is
 /// refused with the commitment error and the honest block accepted.
 #[test]
-fn crosslink_fat_pointer_binding_covers_the_signature_list() {
+fn crosslink_fat_pointer_binding_covers_the_signers() {
     set_test_name(function_name!());
     let mut tf = TF::new(&TWELVE_SEATS_PARAMETERS);
     let CertifiedTip { honest, other_signers, honest_block, copies } =

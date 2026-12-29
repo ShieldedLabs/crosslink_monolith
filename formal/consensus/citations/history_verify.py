@@ -56,7 +56,7 @@ def coverage(rows, name):
                 facts.add("nonempty restore")
                 restored = f[1]
         elif f[0] == "PoW":
-            block, parent, leaf = f[2], f[3], f[9]
+            block, parent, leaf = f[2], f[3], f[7]
             history = histories.get(parent, ())
             if leaf != "-":
                 key = (parent, leaf[:80])
@@ -118,12 +118,12 @@ def controls():
     check(rows, genesis=REGTEST_GENESIS)
     coverage(rows, SCENES[0])
     lines = rows.splitlines()
-    item = next(i for i, line in enumerate(lines) if line.startswith("PoW ") and line.split()[8] == "1")
+    item = next(i for i, line in enumerate(lines) if line.startswith("PoW ") and line.split()[6] == "1")
     parts = lines[item].split()
     for label, index, substitute in (
-        ("history root", 10, "00" * 32),
-        ("ZIP 244 commitment", 13, "00" * 32),
-        ("signed certificate", 6, "00" * 32),
+        ("history root", 8, "00" * 32),
+        ("ZIP 244 commitment", 11, "00" * 32),
+        ("signers", 5, "0,1,2"),
     ):
         changed = parts.copy()
         changed[index] = substitute

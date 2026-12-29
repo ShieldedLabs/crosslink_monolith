@@ -30,7 +30,7 @@ def check(rows, *, genesis=None):
             bft_tree = []
             continue
         if f[0] == "PoW":
-            _, height, block, parent, pointer, kd, sd, signers, count, leaf, claimed, hist, auth, commitment = f
+            _, height, block, parent, pointer, signers, count, leaf, claimed, hist, auth, commitment = f
             leaves = pow_tree.get(parent, [])
             if leaf == "-" and leaves:
                 raise ValueError("null citation after a certificate")
@@ -38,15 +38,13 @@ def check(rows, *, genesis=None):
                 cited_height = int.from_bytes(bytes.fromhex(leaf)[32:40], "little")
                 if cited_height != int(pointer.split(":")[1]):
                     raise ValueError("wrong cited height")
-                if bytes.fromhex(leaf)[76:].hex() != sd:
-                    raise ValueError("wrong signature digest")
                 preimage = bytes.fromhex(leaf)
                 if preimage[:32].hex() != pointer.split(":")[0]:
                     raise ValueError("wrong TFC digest")
                 round_word = int.from_bytes(preimage[40:44], "little")
                 if round_word != (int(pointer.split(":")[2]) | (1 << 31)):
                     raise ValueError("wrong round")
-                if sum(byte.bit_count() for byte in preimage[44:76]) != (0 if signers == "-" else len(signers.split(","))):
+                if sum(byte.bit_count() for byte in preimage[44:]) != (0 if signers == "-" else len(signers.split(","))):
                     raise ValueError("wrong signer count")
                 if leaves and leaves[-1] != leaf:
                     previous_height = int.from_bytes(bytes.fromhex(leaves[-1])[32:40], "little")
@@ -66,13 +64,13 @@ def check(rows, *, genesis=None):
             pow_tree[block] = leaves
             checked += 1
         elif f[0] == "BFT":
-            _, height, tfc, snapshot, version, pointer, kd, sd, signers, count, leaf, claimed, signed = f
+            _, height, tfc, snapshot, version, pointer, signers, count, leaf, claimed, signed = f
             if leaf == "-" and (bft_tree or int(height) != 0):
                 raise ValueError("missing BFT predecessor")
             if leaf != "-":
                 preimage = bytes.fromhex(leaf)
                 cited_height = int.from_bytes(preimage[32:40], "little")
-                if (preimage[:32].hex() != pointer.split(":")[0] or preimage[76:].hex() != sd
+                if (preimage[:32].hex() != pointer.split(":")[0]
                         or cited_height != int(pointer.split(":")[1])
                         or cited_height + 1 != int(height)):
                     raise ValueError("wrong BFT leaf")

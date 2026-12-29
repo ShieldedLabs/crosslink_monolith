@@ -323,14 +323,10 @@ impl NonFinalizedBlockBackup {
         let deferred_pool_balance_change_bytes =
             self.deferred_pool_balance_change.as_bytes().to_vec();
 
-        // Bit 1, set for a block with a citation, adds a bitmap plus the digest of the exact pointer including signer keys.
+        // Bit 1 is set for a block with a citation, which its pointer's history leaf is made of.
         // Bit 2 is set for a block held, and so written, without its citation's signatures.
         let mut bytes = deferred_pool_balance_change_bytes;
         bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1) | (u8::from(!holds_signatures) << 2));
-        if let Some(leaf) = &self.leaf {
-            bytes.extend_from_slice(&leaf.bitmap());
-            bytes.extend_from_slice(&block::fat_pointer_digest(&self.block.fat_pointer_to_tfc));
-        }
         bytes.extend_from_slice(&block_bytes);
         bytes
     }
@@ -348,13 +344,10 @@ impl NonFinalizedBlockBackup {
         // A file written before `pos_payout` was added has block bytes where this byte is, so it
         // fails to deserialize below and the block is simply re-downloaded.
         let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid cached block or citation");
-        let (&flags, rest) = rest.split_first().ok_or_else(invalid)?;
+        let (&flags, mut block_bytes) = rest.split_first().ok_or_else(invalid)?;
         if flags & !7 != 0 {
             return Err(invalid());
         }
-        let (witness, mut block_bytes) = rest
-            .split_at_checked(if flags & 2 == 0 { 0 } else { 64 })
-            .ok_or_else(invalid)?;
         let block: Block = if flags & 4 == 0 {
             let block = (&mut block_bytes)
                 .zcash_deserialize_into()
@@ -367,15 +360,10 @@ impl NonFinalizedBlockBackup {
             Block::zcash_deserialize_without_signatures(block_bytes)
                 .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?
         };
-        let leaf = if witness.is_empty() {
+        let leaf = if flags & 2 == 0 {
             None
         } else {
-            let pointer = &block.fat_pointer_to_tfc;
-            if witness[32..] != block::fat_pointer_digest(pointer) {
-                return Err(invalid());
-            }
-            let bitmap = witness[..32].try_into().map_err(|_| invalid())?;
-            Some(Leaf::from_cached_bitmap(pointer, bitmap).ok_or_else(invalid)?)
+            Some(Leaf::from_pointer(&block.fat_pointer_to_tfc).ok_or_else(invalid)?)
         };
 
         Ok(Self {
@@ -569,7 +557,7 @@ mod atomic_backup_tests {
     use zcash_primitives::bft::{scheme::TaggedSignature, BftHeight64, Certificate, FatPointerToTFC, TFCHash};
 
     #[test]
-    fn backup_witness_binds_the_exact_pointer_and_rejects_corruption() {
+    fn a_backup_round_trips_with_its_citation_and_rejects_other_lengths_and_flags() {
         let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
             .zcash_deserialize_into()
             .unwrap();
@@ -584,23 +572,16 @@ mod atomic_backup_tests {
             Certificate::from_signers([(0, TaggedSignature::ed25519([9; 64]))]).unwrap(),
         );
         block.fat_pointer_to_tfc = pointer.clone();
-        let mut bitmap = [0; 32];
-        bitmap[0] = 1;
-        let leaf = Leaf::from_cached_bitmap(&pointer, bitmap).unwrap();
+        let leaf = Leaf::from_pointer(&pointer).unwrap();
         let backup = NonFinalizedBlockBackup {
             block: Arc::new(block),
             deferred_pool_balance_change: Amount::zero(),
             pos_payout: true,
-            leaf: Some(leaf.clone()),
+            leaf: Some(leaf),
         };
         let encoded = backup.as_bytes();
         assert_eq!(encoded[8], 3);
         assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded.clone()).unwrap(), backup);
-        for offset in [9, 41] {
-            let mut damaged = encoded.clone();
-            damaged[offset] ^= 1;
-            assert!(NonFinalizedBlockBackup::from_bytes(damaged).is_err(), "offset {offset}");
-        }
         let mut invalid_flags = encoded.clone();
         invalid_flags[8] |= 8;
         assert!(NonFinalizedBlockBackup::from_bytes(invalid_flags).is_err());

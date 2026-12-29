@@ -2,12 +2,11 @@
 //! `hashBlockCommitments` it feeds. Each constant was recorded from the code as it stands, so a
 //! change to any of these encodings, however it is made, fails here first.
 //!
-//! The fat pointer's digests were computed outside the code, with Python's `hashlib.blake2b`
-//! (32 bytes, the personalization named in the test) over the pointer's bytes.
+//! The fat pointer's digest was computed outside the code, with Python's `hashlib.blake2b`
+//! (32 bytes, the personalization named in the test) over the pointer's first 60 bytes.
 
 use crate::block::{
-    fat_pointer_digest, fat_pointer_history, fat_pointer_signatures_digest,
-    fat_pointer_signers_digest,
+    fat_pointer_digest, fat_pointer_history,
     merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash,
     Certificate, FatPointerToTFC,
 };
@@ -61,46 +60,11 @@ fn kat_hash_block_commitments() {
     );
 }
 
-/// The 2-signer pointer's `K`, `S` and digest. Each is also composed here by hand from the
-/// serialized pointer (`bft_info`, the 16-byte signer bitmap, then the tagged signatures), so the
-/// constants and the code check each other.
+/// The 2-signer pointer's digest, over its serialized bytes up to its signatures.
 #[test]
-fn kat_fat_pointer_digests() {
-    let blake2b = |personal: &[u8; 16], input: &[u8]| -> [u8; 32] {
-        blake2b_simd::Params::new()
-            .hash_length(32)
-            .personal(personal)
-            .hash(input)
-            .as_bytes()
-            .try_into()
-            .expect("32 byte array")
-    };
-    let fat_pointer = kat_fat_pointer();
-    let serialized = fat_pointer.to_bytes();
-    let (bft_info, rest) = serialized.split_at(44);
-    let (bitmap, signatures) = rest.split_at(16);
-    let signers_digest = blake2b(b"ZcashCLFatPtrKey", bitmap);
-    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", signatures);
-    let digest = blake2b(
-        b"ZcashCLFatPtrCmt",
-        &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
-    );
-
-    let signer_bitmap = fat_pointer.certificate.signer_bitmap();
-    assert_eq!(fat_pointer_signers_digest(signer_bitmap), signers_digest);
-    assert_eq!(fat_pointer_signatures_digest(&fat_pointer), signatures_digest);
-    assert_eq!(fat_pointer_digest(&fat_pointer), digest);
-
+fn kat_fat_pointer_digest() {
     assert_eq!(
-        hex::encode(fat_pointer_signers_digest(signer_bitmap)),
-        "c06e5a4d20de0787bda3ac8d8d4beeb32a393dbef259827ba00acb2b9a112805"
-    );
-    assert_eq!(
-        hex::encode(fat_pointer_signatures_digest(&fat_pointer)),
-        "aeb4e76404379881d0c139e779d85a6125c4199ca5f5db9a1c5480a19151e154"
-    );
-    assert_eq!(
-        hex::encode(fat_pointer_digest(&fat_pointer)),
-        "8c397b2551a932b427ec71e67c29d7571f5be5239e57df2ef5f84efc30bfc8d8"
+        hex::encode(fat_pointer_digest(&kat_fat_pointer())),
+        "dca1d093b27fdb98116e888b8def1b2bf90b1c0bbb4310dd6887e55178088ebf"
     );
 }

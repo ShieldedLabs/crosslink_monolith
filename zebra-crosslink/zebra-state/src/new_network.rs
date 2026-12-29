@@ -2440,15 +2440,16 @@ fn known_outcome(read_state: &ReadState, hash: Hash) -> Option<IngestOutcome> {
 //   every peer's copy fails the same way. The hash goes unrequested from every peer until
 //   `retry_at`, and longer after each strike, so a bad block that many honest peers hold is not
 //   downloaded from each of them in turn.
-// - The copy: the bytes are not the ones the header commits to. The hash covers only the header,
-//   so any peer can serve such a copy of an honest block, and no honest peer does. It says nothing
-//   about the block, so no other peer waits. The merkle root, the height and the seats of the
-//   certificate's signers are checked when the copy arrives (`check_served_block`), and a peer whose
-//   copy fails one of them is dropped. The block
-//   commitment, which covers signatures, proofs and the fat pointer, needs the parent's histories,
-//   so it is checked once the parent is committed; until then such a copy keeps its hash's place in
-//   the queue. A block whose own commitment is wrong looks the same as such a copy, so no other peer
-//   waits for it either.
+// - The copy: the bytes are not the ones the header commits to, or the certificate's signatures,
+//   which no header commits to, do not verify. The hash covers only the header, so any peer can
+//   serve such a copy of an honest block, and no honest peer does. It says nothing about the block,
+//   so no other peer waits. The merkle root, the height and the seats of the certificate's signers
+//   are checked when the copy arrives (`check_served_block`), and a peer whose copy fails one of
+//   them is dropped. The block commitment, which covers the transactions' signatures and proofs and
+//   the fat pointer's vote and signers, needs the parent's histories, so it and the certificate's
+//   signatures are checked once the parent is committed; until then such a copy keeps its hash's
+//   place in the queue. A block whose own commitment is wrong looks the same as such a copy, so no
+//   other peer waits for it either.
 //
 // Either way the peers that served it are not asked for the hash again while the entry lives, and
 // each failure renews the entry, so a hash costs at most one bad copy per connection until
@@ -4903,7 +4904,7 @@ pub fn sync(
                         network_trace::ancestry::record(|| {
                             let verdict = match &gate {
                                 None => "Defer",
-                                Some(crate::CrosslinkVerdict::Reject) => "Reject",
+                                Some(crate::CrosslinkVerdict::Reject | crate::CrosslinkVerdict::RejectSignatures) => "Reject",
                                 Some(crate::CrosslinkVerdict::Accept { .. }) => "Accept",
                             };
                             let previous = parent_fat_pointer.as_ref()
@@ -4919,12 +4920,16 @@ pub fn sync(
                             // Permanent, per the gate's own documentation. Drop it.
                             Some(crate::CrosslinkVerdict::Reject) => {
                                 let msg = match &parent_fat_pointer {
-                                    Some(parent_fp) if bft::names_parents_tfc_with_other_bytes(parent_fp, &child_fat_pointer) => {
-                                        "fat pointer names its parent's TFC with other bytes than its parent's pointer"
+                                    Some(parent_fp) if bft::names_parents_tfc_by_another_certificate(parent_fp, &child_fat_pointer) => {
+                                        "fat pointer names its parent's TFC by another certificate than its parent's pointer"
                                     }
-                                    _ => "fat pointer regressed, is too early, or does not carry a valid certificate",
+                                    _ => "fat pointer regressed, is too early, or names no quorum",
                                 };
                                 Err(("crosslink", BlockVerifyError { msg: msg.to_string(), misbehavior_score: 0 }, false))
+                            }
+                            // This copy's signatures are bad, and the block may have good ones.
+                            Some(crate::CrosslinkVerdict::RejectSignatures) => {
+                                Err(("signatures", BlockVerifyError { msg: "the fat pointer's signatures do not verify".to_string(), misbehavior_score: 0 }, false))
                             }
                             // `pos_payout` travels with the block to `Chain::push`: the gate is the
                             // only place that resolves the certificate and what it finalizes.
@@ -5068,10 +5073,13 @@ pub fn sync(
             }
             // The header checks read only what the hash covers. The body checks read what the merkle
             // root covers and the certificate's bitmap, and both held when the copy arrived. A copy
-            // that passed the commitment check is the one its header commits to. So only the
-            // commitment can blame the copy.
-            let is_bad_copy = matches!(&verdict, Err(("commitment", ..)))
-                && commitment_blames_the_copy(read_state.block_commitment_is_valid_for_parent(&block_arc));
+            // that passed the commitment check is the one its header commits to, but for the
+            // certificate's signatures. So only those and the commitment can blame the copy.
+            let is_bad_copy = match &verdict {
+                Err(("commitment", ..)) => commitment_blames_the_copy(read_state.block_commitment_is_valid_for_parent(&block_arc)),
+                Err(("signatures", ..)) => true,
+                _ => false,
+            };
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
 
             // Here only a bad header gets the peer killed: the hash commits to the header and nothing

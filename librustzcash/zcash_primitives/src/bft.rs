@@ -1531,6 +1531,9 @@ impl std::fmt::Display for FatPointerToTFC {
     }
 }
 
+/// The bytes of a fat pointer's vote and signers.
+pub const FAT_POINTER_LEN: usize = BFT_INFO_SIZE + SIGNER_BITMAP_LEN;
+
 /// The bytes of a fat pointer whose certificate is without its signatures.
 pub const FAT_POINTER_DIGEST_LEN: usize = BFT_INFO_SIZE + CERTIFICATE_DIGEST_LEN;
 
@@ -1540,6 +1543,14 @@ impl FatPointerToTFC {
         let mut buf = Vec::with_capacity(BFT_INFO_SIZE + self.certificate.serialized_size());
         self.zcash_serialize(&mut buf).expect("the certificate has its signatures");
         buf
+    }
+
+    /// Everything of this pointer but its signatures: the vote, then the signer bitmap.
+    pub fn vote_and_signers(&self) -> [u8; FAT_POINTER_LEN] {
+        let mut out = [0; FAT_POINTER_LEN];
+        out[..BFT_INFO_SIZE].copy_from_slice(&self.vote_for_block_without_finalizer_public_key);
+        out[BFT_INFO_SIZE..].copy_from_slice(self.certificate.signer_bitmap());
+        out
     }
 
     /// This pointer with its certificate as [`Certificate::write_digest`] writes it.

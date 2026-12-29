@@ -212,7 +212,7 @@ pub fn candidate(
     chain_candidate(chain, Some(best_chain), db, sigma, Lookup::Finality)
 }
 
-/// A trace identity includes the vote template, ordered signers and signatures.
+/// A trace identity includes the vote template and the signers.
 /// The same TFC may have distinct certificates. Only an explicit null is "-".
 pub(crate) fn pointer_id(pointer: &FatPointerToTFC) -> String {
     if *pointer == FatPointerToTFC::null() {
@@ -223,18 +223,15 @@ pub(crate) fn pointer_id(pointer: &FatPointerToTFC) -> String {
     format!("{}:{}:{}:{}", pointer.points_at_block_hash(), vote.height.0, vote.round, hex::encode(digest))
 }
 
-/// The pointer as seen independently of its leaf encoding: its identity, the two digests its
-/// commitment binds, and the roster positions its certificate names.
+/// The pointer as seen independently of its leaf encoding: its identity and the roster positions its
+/// certificate names.
 pub(crate) fn trace_certificate(pointer: &FatPointerToTFC) -> String {
-    use zebra_chain::block::{fat_pointer_signatures_digest, fat_pointer_signers_digest};
     if *pointer == FatPointerToTFC::null() {
-        return "- - - -".to_owned();
+        return "- -".to_owned();
     }
     let positions: Vec<_> = pointer.certificate.positions().map(|position| position.to_string()).collect();
     let signers = if positions.is_empty() { "-".to_owned() } else { positions.join(",") };
-    format!("{} {} {} {signers}", pointer_id(pointer),
-            hex::encode(fat_pointer_signers_digest(pointer.certificate.signer_bitmap())),
-            hex::encode(fat_pointer_signatures_digest(pointer)))
+    format!("{} {signers}", pointer_id(pointer))
 }
 
 /// The frontier actually used.

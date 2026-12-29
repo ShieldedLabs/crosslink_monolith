@@ -339,42 +339,19 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     }
 }
 
-pub use zcash_primitives::bft::{BFT_INFO_SIZE, SIGNER_BITMAP_LEN};
+pub use zcash_primitives::bft::BFT_INFO_SIZE;
 
-/// `H(bft_info ‖ K ‖ S)`, with `bft_info` the BFT block hash, height and round, `K`
-/// [`fat_pointer_signers_digest`] and `S` [`fat_pointer_signatures_digest`].
+/// The hash of [`FatPointerToTFC::vote_and_signers`].
 ///
-/// A local name for one exact certificate, used by traces and the non-finalized backup. No
-/// consensus rule reads it.
+/// A local name for a fat pointer, used by traces. No consensus rule reads it.
 pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrCmt")
-        .to_state()
-        .update(&fat_pointer.bft_info().0)
-        .update(&fat_pointer_signers_digest(fat_pointer.certificate.signer_bitmap()))
-        .update(&fat_pointer_signatures_digest(fat_pointer))
-        .finalize()
+        .hash(&fat_pointer.vote_and_signers())
         .as_bytes()
         .try_into()
         .expect("32 byte array")
-}
-
-/// `K`: BLAKE2b-256 of the certificate's 16-byte signer bitmap over the roster's positions.
-pub fn fat_pointer_signers_digest(signer_bitmap: &[u8; SIGNER_BITMAP_LEN]) -> [u8; 32] {
-    blake2b_simd::Params::new()
-        .hash_length(32)
-        .personal(b"ZcashCLFatPtrKey")
-        .hash(signer_bitmap)
-        .as_bytes()
-        .try_into()
-        .expect("32 byte array")
-}
-
-/// `S`: [`signatures_digest`](zcash_primitives::bft::Certificate::signatures_digest) of the
-/// pointer's certificate.
-pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
-    fat_pointer.certificate.signatures_digest()
 }
 
 impl ToHex for &ChainHistoryBlockTxAuthCommitmentHash {
