@@ -989,7 +989,6 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 |---|---|---|
 | Staking period, staking day | `…-staking.md`, `…-finality.md`: 24,192 and 3,456, which are seven days and one day | 150 and 70 in the default (Nightly) build, a short calendar for testing. The draft's values are the commented Featurenet lines. |
 | h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 401 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, closer together than Nightly's wait of 100 blocks, a test value shorter than the draft's, the reorganization limit. |
-| Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
 | Slash window | `…-slash-forks.md`: 44,928 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 

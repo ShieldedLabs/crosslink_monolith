@@ -127,6 +127,16 @@ fn guided_repair_proposal_is_requested_and_retried_after_loss() {
     );
     assert_eq!(receiver.status().unwrap().step, Step::Prevote);
     packets.0.clear();
+    // The proposal came without the source's own prevote, which is all that is still missing.
+    assert_eq!(
+        source
+            .serve(peer as u32, &receiver.status().unwrap(), &mut packets)
+            .unwrap(),
+        Served::Sent(Gap::Votes)
+    );
+    assert!(packets.0[0].proposal.is_none());
+    packets.0[0].deliver(&mut receiver, &mut out);
+    packets.0.clear();
     assert_eq!(
         source
             .serve(peer as u32, &receiver.status().unwrap(), &mut packets)

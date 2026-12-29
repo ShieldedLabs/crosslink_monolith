@@ -27,9 +27,9 @@ use super::{
 /// Most decided heights one request may ask for, and one response may carry.
 pub const MAX_DECISIONS_PER_MESSAGE: u16 = 64;
 
-/// A response stops adding decisions once it reaches this many bytes. A decision is about 10 KB
-/// with σ = 4 headers and at most a few hundred KB, so 64 of them fit well under the transport's
-/// 4 MiB message limit (`tenderlink::transport::MAX_MESSAGE_SIZE`).
+/// A response stops adding decisions once it reaches this many bytes, well under the transport's
+/// 4 MiB message limit (`tenderlink::transport::MAX_MESSAGE_SIZE`). One decision of a full roster,
+/// with its own certificate's signatures and its parent's, is up to about 1.4 MB.
 pub const DECISIONS_MESSAGE_BUDGET: usize = 2 << 20;
 
 /// One decided height as it travels between peers.

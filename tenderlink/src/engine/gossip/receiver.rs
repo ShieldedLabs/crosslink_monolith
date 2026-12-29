@@ -190,6 +190,17 @@ impl Receiver {
     pub fn remove(&mut self, peer: u32) {
         self.sources.retain(|p| p.update.peer != peer);
     }
+    /// The peer's reply to this request arrived and held only votes: ask someone again at the next
+    /// poll. Votes change no fact [`semantic_progress`] sees until they make a quorum, so the
+    /// request would otherwise hold its slot until it timed out. A peer that answers with nothing
+    /// new gains only its turns, since every second selection goes to the source asked longest ago.
+    pub fn answered_with_votes(&mut self, key: RequestKey) {
+        for p in &mut self.sources {
+            if p.selection.is_some_and(|s| s.key == key) {
+                p.selection = None;
+            }
+        }
+    }
     pub fn update(&mut self, u: StatusUpdate, now: u64) -> std::result::Result<(), UpdateError> {
         self.clock = self.clock.max(now);
         if let Some(p) = self.sources.iter_mut().find(|p| p.update.peer == u.peer) {
@@ -349,7 +360,10 @@ fn source_hint(local: StatusSnapshot, source: StatusSnapshot) -> Option<Gap> {
             && (source.justified || source.polka.is_some())
     {
         Some(Gap::Proposal)
-    } else if step_rank(source.step) > step_rank(local.step) {
+    } else if step_rank(source.step) > step_rank(local.step)
+        || source.prevotes & !local.prevotes != 0
+        || source.precommits & !local.precommits != 0
+    {
         Some(Gap::Votes)
     } else {
         None
@@ -622,6 +636,8 @@ mod tests {
             polka: None,
             prevote_quorum: false,
             justified: false,
+            prevotes: 0,
+            precommits: 0,
         }
     }
     fn update(peer: u32, sequence: u64) -> StatusUpdate {

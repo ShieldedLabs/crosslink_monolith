@@ -733,7 +733,7 @@ height modulo $P$ is less than $D$. The staking action delay is $\delta = D + 1$
 | $P = \mathsf{STAKING\_PERIOD}$ | 24,192 blocks (seven days at 25-second blocks). |
 | $D = \mathsf{STAKING\_DAY\_WINDOW}$ | 3,456 blocks (one day at 25-second blocks). |
 | $\delta = \mathsf{STAKING\_ACTION\_DELAY}$ | $D + 1$ |
-| $\mathsf{ROSTER\_SIZE} ⦂ \mathbb{N}$ | Mainnet: TODO. Crosslink test network: 12. |
+| $\mathsf{ROSTER\_SIZE} ⦂ \mathbb{N}$ | Mainnet: TODO. Crosslink test network: 100. |
 
 A network's calendar MUST have $0 < D \le P$ and $\delta > D$. The first block that may carry a
 staking action, $h_0$, and the activation height of every slash fork MUST be multiples of $P$, so

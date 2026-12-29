@@ -692,6 +692,7 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
                     last_hello: None,
                     hello: None,
                     last_sequence: None,
+                    status: None,
                     last_height: BftHeight64(1),
                     last_packet_utc: 0,
                     next_control: true,

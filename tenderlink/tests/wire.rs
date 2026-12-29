@@ -109,6 +109,8 @@ fn status() -> WireStatus {
             polka: None,
             prevote_quorum: false,
             justified: false,
+            prevotes: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
+            precommits: u128::MAX - 1,
         },
     }
 }

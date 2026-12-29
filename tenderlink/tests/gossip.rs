@@ -140,6 +140,11 @@ use tenderlink::engine::gossip::*;
 fn st(e: &Engine<MemoryStore>) -> StatusSnapshot {
     e.status().unwrap()
 }
+/// `status` of a peer that also holds every vote `e` holds.
+fn with_votes_of(e: &Engine<MemoryStore>, status: StatusSnapshot) -> StatusSnapshot {
+    let StatusSnapshot { prevotes, precommits, .. } = st(e);
+    StatusSnapshot { prevotes, precommits, ..status }
+}
 /// Engine for member k that has accepted the round-0 proposal and prevoted.
 fn with_proposal(c: &Config, k: u8, body: &[u8]) -> (Engine<MemoryStore>, Recorder, Header) {
     let (mut e, mut s) = engine(c, k, 0);
@@ -206,7 +211,7 @@ fn lagging_peer_is_served_one_proposal_and_uptodate_peer_is_not() {
     assert_eq!(st(&r).proposal, Some(h.content.id));
     // The requested state change is visible in the peer's next status.
     assert_eq!(
-        e.serve(7, &st(&r), &mut s).unwrap(),
+        e.serve(7, &with_votes_of(&e, st(&r)), &mut s).unwrap(),
         Served::Skipped(Skip::NoGap)
     );
 }
@@ -344,7 +349,7 @@ fn polka_package_repairs_polluted_rows_and_moves_lock() {
     assert_eq!(r.view().unwrap().locked_round, Some(0));
     assert_eq!(st(&r).polka, Some((0, id)));
     assert_eq!(
-        e.serve(4, &st(&r), &mut s).unwrap(),
+        e.serve(4, &with_votes_of(&e, st(&r)), &mut s).unwrap(),
         Served::Skipped(Skip::NoGap)
     );
 }
@@ -690,11 +695,11 @@ fn same_step_peer_lacking_prevote_quorum_gets_full_row_and_arms_timer() {
     assert!(!st(&r).prevote_quorum);
     assert_eq!(st(&e).step, st(&r).step);
     assert!(!r.view().unwrap().timers[2].active);
-    // A single missing vote alone never triggers a package.
+    // A peer that misses no vote gets no package.
     let near = StatusSnapshot {
         prevote_quorum: true,
         justified: false,
-        ..st(&r)
+        ..with_votes_of(&e, st(&r))
     };
     assert_eq!(
         e.serve(6, &near, &mut s).unwrap(),
@@ -916,7 +921,7 @@ fn held_unjustified_form_b_body_gets_exact_vr_witness_and_progresses() {
     assert_eq!(st(&r).step, Step::Prevote);
     // A justified peer is no longer served.
     assert_eq!(
-        e.serve(5, &st(&r), &mut s).unwrap(),
+        e.serve(5, &with_votes_of(&e, st(&r)), &mut s).unwrap(),
         Served::Skipped(Skip::NoGap)
     );
 }
@@ -1044,6 +1049,88 @@ fn guided_suppression_does_not_consume_a_later_reference_reply() {
     assert_eq!(s.packets.len(), 1);
     assert_eq!(s.packets[0].target, Target::Peer(1));
     assert!(s.packets[0].proposal.is_some());
+}
+
+/// Random connected graphs in which votes are sent only to neighbours and packets are lost: nobody
+/// need be next to a quorum, and every member still decides the same value.
+#[test]
+fn fuzz_a_roster_decides_over_a_random_partial_mesh() {
+    use rand::{Rng, SeedableRng};
+    let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+    eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+    let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+    let mut sparse_rosters = 0;
+    for case in 0..20 {
+        let n = rng.random_range(4..=24usize);
+        let ids: Vec<u8> = (0..n as u8).collect();
+        let c = config(&ids, &vec![1; n]);
+        let mut links = vec![std::collections::BTreeSet::new(); n];
+        let mut link = |a: usize, b: usize| {
+            if a != b {
+                links[a].insert(b);
+                links[b].insert(a);
+            }
+        };
+        for i in 1..n {
+            link(i, rng.random_range(0..i));
+        }
+        for _ in 0..rng.random_range(0..=2 * n) {
+            link(rng.random_range(0..n), rng.random_range(0..n));
+        }
+        let links: Vec<Vec<usize>> = links.into_iter().map(|l| l.into_iter().collect()).collect();
+        // Nobody hears a quorum directly: a decision here needs votes passed on.
+        sparse_rosters += usize::from(links.iter().all(|l| !c.quorum(l.len() as u64 + 1)));
+        let loss = rng.random_range(0.0..0.4);
+
+        let mut nodes: Vec<_> = ids
+            .iter()
+            .map(|&k| {
+                let mut e = Engine::boot(MemoryStore::default(), key(k), c.clone()).unwrap();
+                e.set_emission(Emission::Guided);
+                let mut s = Recorder::default();
+                assert!(e.init(&c, BftHeight64(0), 0, &mut s).unwrap());
+                (e, s)
+            })
+            .collect();
+        let arrive = |(e, s): &mut (Engine<MemoryStore>, Recorder), packet: &Packet| {
+            let result = packet.deliver(e, s);
+            assert!(matches!(result, Ok(()) | Err(Error::Invalid | Error::Stale)), "{result:?}");
+        };
+        let mut steps = 0;
+        while nodes.iter().any(|(_, s)| s.decisions.is_empty()) {
+            steps += 1;
+            assert!(steps < 20_000, "seed {seed}, case {case}: {n} members undecided over {links:?}");
+            for i in 0..n {
+                let (e, s) = &mut nodes[i];
+                if let Some(tag) = e.proposal_tag() {
+                    let result = e.supply_proposal(tag, format!("{i} in {tag:?}").as_bytes(), Status::Valid, s);
+                    assert!(matches!(result, Ok(()) | Err(Error::Stale)), "{result:?}");
+                }
+                for packet in std::mem::take(&mut s.packets) {
+                    for &to in &links[i] {
+                        if !rng.random_bool(loss) {
+                            arrive(&mut nodes[to], &packet);
+                        }
+                    }
+                }
+                // One request a step, to any neighbour.
+                let source = links[i][rng.random_range(0..links[i].len())];
+                let status = st(&nodes[i].0);
+                let mut reply = Recorder::default();
+                nodes[source].0.serve(i as u32, &status, &mut reply).unwrap();
+                for packet in reply.packets {
+                    if !rng.random_bool(loss) {
+                        arrive(&mut nodes[i], &packet);
+                    }
+                }
+                let (e, s) = &mut nodes[i];
+                e.elapse(1, s).unwrap();
+            }
+        }
+        let decided = nodes[0].1.decisions[0];
+        assert!(nodes.iter().all(|(_, s)| s.decisions == [decided]), "seed {seed}, case {case}");
+    }
+    eprintln!("{sparse_rosters} of 20 rosters had nobody next to a quorum");
 }
 
 #[test]
