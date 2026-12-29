@@ -262,7 +262,7 @@ pub static CROSSLINK_TEST_CONFIG_OVERRIDE: std::sync::Mutex<Option<Arc<ZebradCon
 // therefore reads /proc/self/exe, which does not exist there. Ask Cosmopolitan instead.
 #[cfg(cosmo)]
 #[allow(unsafe_code)]
-mod cosmo_paths {
+pub(crate) mod cosmo_paths {
     use abscissa_core::path::{AbsPath, AbsPathBuf, ExePath, RootPath, SecretsPath};
     use std::{ffi::CStr, os::unix::ffi::OsStringExt, path::PathBuf};
 

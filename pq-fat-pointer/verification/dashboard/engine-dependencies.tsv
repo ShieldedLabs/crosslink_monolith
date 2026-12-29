@@ -1,5 +1,5 @@
 crate	version	source	registry_sha256	features	dependencies
-allocator	0.1.0	engine/upstream/crates/allocator	-	-	tikv-jemalloc-sys,tikv-jemallocator
+allocator	0.1.0	engine/upstream/crates/allocator	-	jemalloctikv-jemalloc-sys,tikv-jemallocator
 anyhow	1.0.105	crates.io	2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902	default,std	-
 arrayvec	0.7.9	crates.io	47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d	-	-
 bincode	1.3.3	crates.io	b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad	-	serde
@@ -12,7 +12,7 @@ crossbeam-deque	0.8.8	crates.io	622f3fc73690be383c7214310406f28a90e6edeadc3cea88
 crossbeam-epoch	0.9.21	crates.io	dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d	alloc,std	crossbeam-utils
 crossbeam-utils	0.8.23	crates.io	a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6	default,std	-
 crosslink-compact	0.1.0	engine/compact	-	-	-
-crosslink-engine	0.1.0	engine	-	default,host-products	allocator,anyhow,bincode,blake3,crosslink-compact,crosslink-proof-hash,fiat_shamir_prover,native-blake3,parallel,pcs,pq-statement,primitives,rayon,tracing,verifier
+crosslink-engine	0.1.0	engine	-	default,host-products,jemallocallocator,anyhow,bincode,blake3,crosslink-compact,crosslink-proof-hash,fiat_shamir_prover,native-blake3,parallel,pcs,pq-statement,primitives,rayon,tracing,verifier
 crosslink-host-clmul	0.1.0	engine/host-clmul	-	-	-
 crosslink-metal	0.1.0	engine/metal	-	-	-
 crosslink-proof-hash	0.1.0	engine/proof-hash	-	-	blake3,crosslink-compact

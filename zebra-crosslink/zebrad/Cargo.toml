@@ -210,6 +210,9 @@ zcash_protocol = { workspace = true }
 zcash_transparent = { workspace = true }
 zip32 = { workspace = true }
 bip39 = "2.2.0"
+# The certificate prover and verifier (src/certificate_proofs.rs).
+crosslink-engine = { path = "../../pq-fat-pointer/engine", default-features = false, features = ["host-products"] }
+pq-statement = { path = "../../pq-fat-pointer/statement" }
 
 # The Crosslink test harness and STP endpoint (src/crosslink).
 tenderlink = { workspace = true }
@@ -350,6 +353,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globa
 # `metrics-process` 2.4.3 writes through a dangling pointer when it reads memory on Windows.
 [target.'cfg(not(windows))'.dependencies]
 metrics-process = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 vergen-git2 = { workspace = true, features = ["cargo", "rustc"] }

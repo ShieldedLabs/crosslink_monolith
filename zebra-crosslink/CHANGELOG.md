@@ -157,14 +157,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
-- `certificate_prover` and `certificate_verifier` in `[state]`, each the path of the
-  `crosslink-proofs` program: with the first a node proves the certificates of its chain and serves
-  the proofs to peers, and with the second it asks peers for proofs while it syncs and checks them.
-  Each defaults to a `crosslink-proofs` in the folder of `zebrad`, and to none without one.
-  Both need BLINCS hot keys. A node with the second fetches decided TFCs, and PoW blocks buried
-  2000 deep, without signatures, and takes a proof in their place; with no proof it fetches the
-  signatures. It cannot give the raw bytes of a block it holds without signatures: `getblock` with
-  verbosity 0 and the indexer return an error for one.
+- Certificate proofs: a node proves the certificates of its chain and serves the proofs to peers,
+  and asks peers for proofs while it syncs and checks them. It does both in processes of its own
+  executable, `zebrad certificate-proofs`, at a lower priority. Proofs need BLINCS hot keys. A
+  syncing node fetches decided TFCs, and PoW blocks buried 2000 deep, without signatures, and takes
+  a proof in their place; with no proof it fetches the signatures. It cannot give the raw bytes of a
+  block it holds without signatures: `getblock` with verbosity 0 and the indexer return an error for
+  one.
+- On x86-64, zebrad needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ (Intel Haswell, AMD Zen, or
+  later). It checks at start and names what is missing.
 - `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier
   grind found for the node's seed on the chain. The node
   takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and

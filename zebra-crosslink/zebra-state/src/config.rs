@@ -232,24 +232,23 @@ pub struct Config {
     /// every finalizer must use the same mode.
     pub bft_payload_mode: String,
 
-    /// The `crosslink-proofs` program (built in `pq-fat-pointer/engine`), with which this node
-    /// proves the certificates of its decided TFCs and final PoW blocks. Proofs are kept in
-    /// `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for each
-    /// certificate. Defaults to a `crosslink-proofs` beside this program; with none there, this node
-    /// proves nothing.
+    /// The program that proves and verifies certificates, which answers
+    /// [`SUBCOMMAND`](crate::new_network::proof_program::SUBCOMMAND). Not read from the config file:
+    /// `zebrad` names itself here. Without one a node proves nothing, asks for no proof and fetches
+    /// every signature.
+    ///
+    /// With it, a node proves the certificates of its decided TFCs and final PoW blocks, and keeps
+    /// the proofs in `certificate_proofs` under `cache_dir`. Proving takes seconds of every core for
+    /// each certificate. While it syncs it fetches decided TFCs without signatures where their
+    /// certificates can be proven, and takes a proof in place of the signatures. It fetches the
+    /// signatures of a certificate that no proof comes for. PoW blocks buried 2000 deep it fetches
+    /// without their certificate's signatures too, and it cannot give such a block's raw bytes to
+    /// `getblock` with verbosity 0 or to the indexer.
     ///
     /// Only BLINCS hot keys can be proven, so this does nothing in a build with
     /// `expensive-signatures`.
-    pub certificate_prover: Option<PathBuf>,
-
-    /// The same program, with which this node checks proofs of certificates it asks peers for
-    /// while it syncs. It then fetches decided TFCs without signatures where their certificates can
-    /// be proven, and takes a proof in place of the signatures. It fetches the signatures of a
-    /// certificate that no proof comes for. PoW blocks buried 2000 deep it fetches without their
-    /// certificate's signatures too, and it cannot give such a block's raw bytes to `getblock` with
-    /// verbosity 0 or to the indexer. Defaults to a `crosslink-proofs` beside this program; with none
-    /// there, this node asks for no proof and fetches every signature.
-    pub certificate_verifier: Option<PathBuf>,
+    #[serde(skip)]
+    pub proof_program: Option<PathBuf>,
 
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
@@ -369,13 +368,6 @@ impl Config {
     }
 }
 
-/// The `crosslink-proofs` in the folder of the running program, if there is one.
-fn proofs_program() -> Option<PathBuf> {
-    let name = format!("crosslink-proofs{}", std::env::consts::EXE_SUFFIX);
-    let program = std::env::current_exe().ok()?.with_file_name(name);
-    program.is_file().then_some(program)
-}
-
 impl Default for Config {
     fn default() -> Self {
         let transport = tenderlink::transport::TransportLimits::default();
@@ -408,8 +400,7 @@ impl Default for Config {
             bft_public_address: None,
             explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
-            certificate_prover: proofs_program(),
-            certificate_verifier: proofs_program(),
+            proof_program: None,
             slashforks: Vec::new(),
             slashfork_schedule: Default::default(),
         }

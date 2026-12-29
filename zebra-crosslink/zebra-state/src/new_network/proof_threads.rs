@@ -1,5 +1,5 @@
-//! The threads that run `crosslink-proofs` for a node, one to prove and one to verify, each with a
-//! copy of the program of its own. The sync loop passes them what peers send and never waits on
+//! The threads that prove and verify certificates for a node, one for each, both with a
+//! [`ProofProgram`] of their own. The sync loop passes them what peers send and never waits on
 //! them.
 //!
 //! The prover walks this node's own entries of both chains ([`OwnEntries`]) and proves each full
@@ -34,7 +34,7 @@ use super::proof_sync::{
 };
 use crate::{service::finalized_state::ZebraDb, HashOrHeight};
 
-/// How long to leave the program alone after it fails to run.
+/// How long to leave the program alone after it stops or does not start.
 const PROGRAM_RETRY: Duration = Duration::from_secs(60);
 /// How long the prover waits for more entries.
 const PROVER_IDLE: Duration = Duration::from_secs(5);
@@ -450,9 +450,13 @@ fn verify_all(
                                 tracing::warn!(name: "proofs.false_proof", peer = ?from, chain = ?proof.chain, first = proof.first, why);
                                 distrusted.insert(from);
                             }
-                            Err(error @ Error::Program(_)) => {
-                                tracing::warn!(name: "proofs.verifier_failed", ?error, "asking for proofs stopped for a minute");
+                            Err(error) => {
+                                tracing::warn!(name: "proofs.verifier_failed", ?error, peer = ?from, "asking for proofs stopped for a minute");
                                 retry_at = Instant::now() + PROGRAM_RETRY;
+                                // A proof that stops the verifier would stop it at every try.
+                                if matches!(error, Error::Stopped(_)) {
+                                    distrusted.insert(from);
+                                }
                             }
                         }
                     }
@@ -517,7 +521,7 @@ struct Verifier {
     peers_told_at: Option<Instant>,
 }
 
-/// The sync loop's end of the threads. Without either program it does nothing.
+/// The sync loop's end of the threads. Without a program it does nothing.
 pub(super) struct ProofThreads {
     store: Arc<ProofStore>,
     verifier: Option<Verifier>,
@@ -529,14 +533,14 @@ pub(super) fn start(config: &crate::config::Config, db: &ZebraDb) -> ProofThread
         writing: Mutex::default(),
         served: Mutex::default(),
     });
-    if let Some(program) = config.certificate_prover.clone() {
+    if let Some(program) = config.proof_program.clone() {
         let (store, db) = (store.clone(), db.clone());
         std::thread::Builder::new()
             .name("certificate prover".to_owned())
             .spawn(move || prove_all(program, &store, db))
             .expect("a thread starts");
     }
-    let verifier = config.certificate_verifier.clone().map(|program| {
+    let verifier = config.proof_program.clone().map(|program| {
         let (to, inbox) = std::sync::mpsc::sync_channel(VERIFIER_QUEUE);
         let (requests_to, requests) = std::sync::mpsc::channel();
         let (store, db) = (store.clone(), db.clone());

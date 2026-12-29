@@ -1,13 +1,13 @@
 # Native BLAKE3 proving
 
 The engine proves BLINCS-128 stake quorums for up to 1,024 seats.
-The node runs [crosslink-proofs](src/bin/crosslink-proofs.rs), which uses
-compact v5 flat proofs and merges of two to eight ordered flat proofs.
+The node runs [`zebrad certificate-proofs`](../../zebra-crosslink/zebrad/src/certificate_proofs.rs),
+which uses compact v5 flat proofs and merges of two to eight ordered flat proofs.
+The engine builds on the node's Rust version, 1.94.
 The experimental [full pair](../verification/recursion/full/README.md)
 proves two complete v5 verifications.
 
 ```sh
-cargo build --locked --release --bin crosslink-proofs
 cargo test --locked --release
 ```
 
@@ -29,4 +29,5 @@ the full parent CLI.
 The [local WHIR backend](upstream/README.md) supplies field arithmetic,
 commitments and openings. The default `host-products` feature enables
 the verifier's carry-less multiplication intrinsics when available.
-Use `--no-default-features` to test the portable field implementation.
+Use `--no-default-features --features jemalloc` to test the portable field
+implementation. The examples and tests need `jemalloc`; the node goes without it.

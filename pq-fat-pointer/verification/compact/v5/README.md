@@ -2,7 +2,7 @@
 
 **[Full 2-to-1 recursion](FULL.md)** is the active goal. The v5 merge described below carries public child reductions.
 
-The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../../engine/src/flat/recursion/v5.rs) are used by the node-facing `crosslink-proofs` program.
+The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../../engine/src/flat/recursion/v5.rs) are used by the node, in its process `zebrad certificate-proofs`.
 
 ## Public inputs
 

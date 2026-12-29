@@ -42,7 +42,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 ### Node operator
 
-1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
+1. Build `zebrad` from `dev`. On x86-64 it needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ, and names what is missing when it starts. Keep `RUSTFLAGS` unset, or the certificate prover is built many times slower. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
 4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written. The line without a table stops the node from starting.
@@ -277,8 +277,6 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
-| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. Does nothing in a hybrid build. | `crosslink-proofs` in the folder of `zebrad`, if there is one |
-| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for. It then syncs old TFCs and PoW blocks without signatures. On a node that has to serve raw blocks, keep `crosslink-proofs` out of the folder of `zebrad`. | the same |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
@@ -359,7 +357,7 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v39`) and names.
 
-The database can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
+The database can store a block or a TFC without its signatures. A node does so when it syncs from peers that prove their certificates. A hybrid build never does.
 
 ### Files beside the seed
 
@@ -437,7 +435,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
 | `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
 | `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
-| `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Run the node you ask without `crosslink-proofs`. The indexer's gRPC has the same limit. |
+| `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Expect the error for old blocks. No setting makes a node fetch every signature. The indexer's gRPC has the same limit. |
 | `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout. The reply is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout. Treat `inconclusive` as not decided yet. |
 | `getblocksubsidy` | one funding stream | `fundingstreams` has two entries, labelled `Electric Coin Company` and `Zcash Community Grants NU6`. The labels come from Zebra; both addresses belong to the test network. `miner` leaves out the staking half. | Read the list, and do not key on the labels. |
 | `getblockchaininfo`, `getblock` | `valuePools` has 6 entries | `valuePools` has 7: `transparent`, `sprout`, `sapling`, `orchard`, `lockbox`, `ironwood`, `fdldf`. New field `nsmValueBalance`, the balance of removed funds. Both leave out the staking pools, so `chainSupply` falls when people stake. | Look pools up by `id`. Do not read a fall in `chainSupply` as burned coins. |
@@ -1016,7 +1014,7 @@ This file was written from the source. Its instructions were not carried out ste
 
 1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
 2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Syncing by proof.** A sync with `state.certificate_verifier` set, and messages `0x4D` and `0x4E`, have not been run on a live network. Keep `crosslink-proofs` out of the folder of `zebrad` on a node you depend on.
+3. **Syncing by proof.** A sync by proof, and messages `0x4D` and `0x4E`, have not been run on a live network.
 4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
