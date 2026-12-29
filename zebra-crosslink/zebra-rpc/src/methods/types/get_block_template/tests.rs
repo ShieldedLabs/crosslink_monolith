@@ -163,7 +163,6 @@ fn template_reports_selected_transaction_dependencies() {
         vec![child, unrelated, parent],
         dependencies,
         None,
-        &FatPointerToTFC::null(),
         Some(Amount::zero()),
     )
     .unwrap();
@@ -296,7 +295,6 @@ fn template_reports_selected_pq_transaction_dependencies() {
         vec![child, unrelated, parent],
         dependencies,
         None,
-        &FatPointerToTFC::null(),
         Some(Amount::zero()),
     )
     .unwrap();

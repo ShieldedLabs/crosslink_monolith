@@ -33,10 +33,7 @@ use zebra_chain::{
     block::{genesis::regtest_genesis_block, Block, Height},
     chain_tip::ChainTip,
     parameters::Network,
-    serialization::ZcashDeserialize,
 };
-#[cfg(test)]
-use zebra_chain::serialization::ZcashSerialize;
 use crate::crosslink::uhh;
 use zebra_state::new_network::{submit_block_to_new_network, IngestOutcome, VerifyFns};
 
@@ -216,7 +213,7 @@ impl Ingest {
     /// instead surfaces as [`IngestResult::TransportDead`] on this and every later call, which is
     /// how the harness observes a loop-thread crash at all.
     pub fn submit_bytes(&self, data: &[u8]) -> IngestResult {
-        let block = match uhh(Block::zcash_deserialize(data), uhh::LOG) {
+        let block = match uhh(Block::zcash_deserialize_with_signatures(data), uhh::LOG) {
             Ok(block) => block,
             Err(_) => return IngestResult::Unparseable,
         };
@@ -294,10 +291,10 @@ mod tests {
         let ingest = Ingest::boot();
         let seed = include_bytes!("../../crosslink-test-data/test_pow_block_0.bin");
 
-        let mut empty_tx_block = Block::zcash_deserialize(&seed[..]).expect("seed block parses");
+        let mut empty_tx_block = Block::zcash_deserialize_with_signatures(&seed[..]).expect("seed block parses");
         empty_tx_block.transactions = vec![];
         assert!(empty_tx_block.coinbase_height().is_none(), "empty-tx block must have no coinbase height");
-        let empty_tx_bytes = empty_tx_block.zcash_serialize_to_vec().expect("reserialize");
+        let empty_tx_bytes = empty_tx_block.zcash_serialize_with_signatures().expect("reserialize");
         match ingest.submit_bytes(&empty_tx_bytes) {
             IngestResult::Outcome(IngestOutcome::Failed { .. }) => {}
             other => panic!("an empty-tx block must be rejected with a verdict, got {other:?}"),

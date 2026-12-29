@@ -1886,7 +1886,7 @@ impl Service<ReadRequest> for ReadStateService {
 
                 let hash = semantically_verified.hash;
                 let height = semantically_verified.height;
-                let fat_pointer = semantically_verified.block.fat_pointer_to_tfc.clone();
+                let fat_pointer = state.db.with_stored_signatures(semantically_verified.block.fat_pointer_to_tfc.clone());
                 write::validate_and_commit_non_finalized(
                     &state.db,
                     &mut latest_non_finalized_state,

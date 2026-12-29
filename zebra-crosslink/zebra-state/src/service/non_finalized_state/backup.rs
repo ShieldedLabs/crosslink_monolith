@@ -12,7 +12,7 @@ use zebra_chain::{
     amount::Amount,
     block::{self, fat_pointer_history::Leaf, Block, Height},
     parameters::ShieldedPoolFreezes,
-    serialization::{ZcashDeserializeInto, ZcashSerialize},
+    serialization::ZcashSerialize,
 };
 
 use crate::{
@@ -312,11 +312,10 @@ impl From<&ContextuallyVerifiedBlock> for NonFinalizedBlockBackup {
 impl NonFinalizedBlockBackup {
     /// Encodes a [`NonFinalizedBlockBackup`] as a vector of bytes.
     fn as_bytes(&self) -> Vec<u8> {
-        let holds_signatures = self.block.holds_signatures();
-        let block_bytes = if holds_signatures {
-            self.block.zcash_serialize_to_vec()
+        let block_bytes = if self.block.holds_signatures() {
+            self.block.zcash_serialize_with_signatures()
         } else {
-            self.block.zcash_serialize_without_signatures()
+            self.block.zcash_serialize_to_vec()
         }
         .expect("verified block header version should be valid");
 
@@ -324,9 +323,8 @@ impl NonFinalizedBlockBackup {
             self.deferred_pool_balance_change.as_bytes().to_vec();
 
         // Bit 1 is set for a block with a citation, which its pointer's history leaf is made of.
-        // Bit 2 is set for a block held, and so written, without its citation's signatures.
         let mut bytes = deferred_pool_balance_change_bytes;
-        bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1) | (u8::from(!holds_signatures) << 2));
+        bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1));
         bytes.extend_from_slice(&block_bytes);
         bytes
     }
@@ -344,22 +342,12 @@ impl NonFinalizedBlockBackup {
         // A file written before `pos_payout` was added has block bytes where this byte is, so it
         // fails to deserialize below and the block is simply re-downloaded.
         let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid cached block or citation");
-        let (&flags, mut block_bytes) = rest.split_first().ok_or_else(invalid)?;
-        if flags & !7 != 0 {
+        let (&flags, block_bytes) = rest.split_first().ok_or_else(invalid)?;
+        if flags & !3 != 0 {
             return Err(invalid());
         }
-        let block: Block = if flags & 4 == 0 {
-            let block = (&mut block_bytes)
-                .zcash_deserialize_into()
-                .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-            if !block_bytes.is_empty() {
-                return Err(invalid());
-            }
-            block
-        } else {
-            Block::zcash_deserialize_without_signatures(block_bytes)
-                .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?
-        };
+        let block = Block::zcash_deserialize_with_signatures(block_bytes)
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
         let leaf = if flags & 2 == 0 {
             None
         } else {
@@ -583,7 +571,7 @@ mod atomic_backup_tests {
         assert_eq!(encoded[8], 3);
         assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded.clone()).unwrap(), backup);
         let mut invalid_flags = encoded.clone();
-        invalid_flags[8] |= 8;
+        invalid_flags[8] |= 4;
         assert!(NonFinalizedBlockBackup::from_bytes(invalid_flags).is_err());
         assert!(NonFinalizedBlockBackup::from_bytes(encoded[..encoded.len() - 1].to_vec()).is_err());
         let mut trailing = encoded;
@@ -594,7 +582,7 @@ mod atomic_backup_tests {
         let block = Arc::make_mut(&mut without.block);
         block.fat_pointer_to_tfc = FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers());
         let encoded = without.as_bytes();
-        assert_eq!(encoded[8], 7);
+        assert_eq!(encoded[8], 3);
         assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded).unwrap(), without);
     }
 

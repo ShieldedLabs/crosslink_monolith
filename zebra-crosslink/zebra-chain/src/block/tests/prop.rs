@@ -136,7 +136,7 @@ proptest! {
 
         let mut prefix = bytes.clone();
         if header.logical_version() >= 5 {
-            pointer.zcash_serialize(&mut prefix)?;
+            prefix.extend(pointer.vote_and_signers());
             prop_assert!(Block::zcash_deserialize_prefix(&bytes[..]).is_err());
         }
         let mut reader = &prefix[..];
@@ -149,7 +149,11 @@ proptest! {
         prop_assert_eq!(reader, &prefix[bytes.len()..]);
         let (stored, stored_pointer) = Block::zcash_deserialize_prefix(&prefix[..])?;
         prop_assert_eq!(stored.as_ref(), &header);
-        let expected = if header.logical_version() >= 5 { pointer } else { FatPointerToTFC::null() };
+        let expected = if header.logical_version() >= 5 {
+            FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers())
+        } else {
+            FatPointerToTFC::null()
+        };
         prop_assert_eq!(stored_pointer, expected);
     }
 
@@ -188,10 +192,10 @@ proptest! {
         header.version = 5;
         header.commitment_bytes = expected.into();
         let mut prefix = header.zcash_serialize_to_vec()?;
-        pointer.zcash_serialize(&mut prefix)?;
+        prefix.extend(pointer.vote_and_signers());
         let (read_back, citation) = Block::zcash_deserialize_prefix(&prefix[..])?;
         prop_assert_eq!(read_back.as_ref(), &header);
-        prop_assert_eq!(&citation, &pointer);
+        prop_assert_eq!(citation, FatPointerToTFC::from_vote_and_signers(&pointer.vote_and_signers()));
         match read_back.commitment(&network, Height(height)) {
             Ok(Commitment::ChainHistoryBlockTxAuthCommitment(actual)) => {
                 prop_assert_eq!(<[u8; 32]>::from(actual), expected);
@@ -333,16 +337,17 @@ proptest! {
                                           .and_then(|v| v.parse().ok())
                                           .unwrap_or(DEFAULT_BLOCK_ROUNDTRIP_PROPTEST_CASES)))]
 
-    /// A block written without its citation's signatures reads back wherever the whole block does,
-    /// with the same hash, citation, transactions and whole size, and never writes as a whole block.
-    /// A change to the citation's bytes is refused or read as what it says.
+    /// A block's bytes read back without its certificate's signatures, as the block with the same
+    /// hash, citation and transactions. With the signatures after them, they read back as the block
+    /// it was. A change to the citation or to a signature is refused or read as what it says, and a
+    /// signature that is cut short or followed by anything is refused.
     #[test]
-    fn block_without_signatures_roundtrip(
+    fn block_signatures_follow_the_block(
         mut block in any::<Block>(),
         pointer in any_fat_pointer(),
-        (changed, bit, trailing) in (0..zcash_primitives::bft::FAT_POINTER_LEN, 0..8, any::<u8>()),
+        (changed, cut, bit, trailing) in (any::<prop::sample::Index>(), any::<prop::sample::Index>(), 0..8, any::<u8>()),
     ) {
-        use zcash_primitives::bft::{scheme::TaggedSignature, Certificate};
+        use zcash_primitives::bft::{scheme::TaggedSignature, Certificate, FAT_POINTER_LEN};
 
         let _init_guard = zebra_test::init();
 
@@ -359,30 +364,45 @@ proptest! {
         };
         block.header = std::sync::Arc::new(Header { version: CROSSLINK_BLOCK_VERSION,..block.header.as_ref().clone() });
 
-        let whole = block.zcash_serialize_to_vec()?;
-        prop_assert_eq!(block.zcash_serialized_size(), whole.len());
-        let bytes = block.zcash_serialize_without_signatures()?;
-        let read = Block::zcash_deserialize_without_signatures(&bytes);
-        prop_assert_eq!(read.is_ok(), whole.zcash_deserialize_into::<Block>().is_ok());
+        let bytes = block.zcash_serialize_to_vec()?;
+        let with_signatures = block.zcash_serialize_with_signatures()?;
+        prop_assert_eq!(&with_signatures[..bytes.len()], &bytes[..]);
 
-        if let Ok(read) = read {
+        if let Ok(read) = bytes.zcash_deserialize_into::<Block>() {
             prop_assert_eq!(read.hash(), block.hash());
-            prop_assert!(read.fat_pointer_to_tfc.is_same(&block.fat_pointer_to_tfc));
+            prop_assert_eq!(read.fat_pointer_to_tfc.vote_and_signers(), block.fat_pointer_to_tfc.vote_and_signers());
             prop_assert_eq!(&read.transactions, &block.transactions);
-            prop_assert_eq!(read.zcash_serialized_size(), whole.len());
-            prop_assert_eq!(read.zcash_serialize_without_signatures()?, bytes.clone());
+            prop_assert_eq!(read.zcash_serialize_to_vec()?, bytes.clone());
             prop_assert_eq!(read.holds_signatures(), pointer.certificate.is_empty());
-            prop_assert_eq!(read.zcash_serialize_to_vec().is_ok(), pointer.certificate.is_empty());
+            prop_assert_eq!(read.zcash_serialize_with_signatures().is_ok(), read.holds_signatures());
+            prop_assert_eq!(&Block::zcash_deserialize_with_signatures(&bytes)?, &read);
+            prop_assert_eq!(&Block::zcash_deserialize_with_signatures(&with_signatures)?, &block);
 
-            let mut damaged = bytes.clone();
-            damaged[block.header.zcash_serialized_size() + changed] ^= 1u8 << bit;
-            if let Ok(read) = Block::zcash_deserialize_without_signatures(&damaged) {
-                prop_assert_eq!(read.zcash_serialize_without_signatures()?, damaged);
+            let signature_bytes = with_signatures.len() - bytes.len();
+            let at = changed.index(FAT_POINTER_LEN + signature_bytes);
+            let at = match at.checked_sub(FAT_POINTER_LEN) {
+                None => block.header.zcash_serialized_size() + at,
+                Some(at) => bytes.len() + at,
+            };
+            let mut damaged = with_signatures.clone();
+            damaged[at] ^= 1u8 << bit;
+            if let Ok(read) = Block::zcash_deserialize_with_signatures(&damaged) {
+                let written = if read.holds_signatures() {
+                    read.zcash_serialize_with_signatures()?
+                } else {
+                    read.zcash_serialize_to_vec()?
+                };
+                prop_assert_eq!(written, damaged);
             }
-            let mut longer = bytes.clone();
+
+            let mut longer = with_signatures.clone();
             longer.push(trailing);
-            prop_assert!(Block::zcash_deserialize_without_signatures(&longer).is_err());
-            prop_assert!(Block::zcash_deserialize_without_signatures(&bytes[..bytes.len() - 1]).is_err());
+            prop_assert!(Block::zcash_deserialize_with_signatures(&longer).is_err());
+            prop_assert!(Block::zcash_deserialize_with_signatures(&bytes[..bytes.len() - 1]).is_err());
+            if signature_bytes > 0 {
+                let kept = bytes.len() + 1 + cut.index(signature_bytes - 1);
+                prop_assert!(Block::zcash_deserialize_with_signatures(&with_signatures[..kept]).is_err());
+            }
         }
     }
 }

@@ -48,18 +48,19 @@ commits the work that follows to that decision.
 The reference goes by hash because it cannot go by value. A TFC carries proof-of-work headers, so a
 block that contained its TFC would contain headers of blocks that contain it in turn. A TFC also
 cannot hold the signatures that decided it, since they are signatures over the TFC. The fat pointer
-therefore sits in the block, beside the hash of the TFC it proves.
+therefore has them beside the hash of the TFC they prove.
 
-The fat pointer travels with the block, beside its header, which is a Zcash header. Three details
-keep the change small for the rest of the network:
+The block carries the hash, the height, the round and the list of signers beside its header, which is
+a Zcash header, and the signatures travel beside the block. Three details keep the change small for
+the rest of the network:
 
 - The block hash is the hash of the header, as in Zcash. One proof of work has one block hash,
   whatever fat pointer accompanies it, and the block a child names as its parent, and the block a
   TFC names as its snapshot, is identified the same way.
 - Mining hardware sees the same input as for Zcash.
-- The block commitments field binds the fat pointer, so a header cannot be paired with a different
-  one. A light client that checks header commitments can therefore trust the fat pointer a server
-  shows it.
+- The block commitments field binds what the block carries of the fat pointer, so a header cannot be
+  paired with a different one. A light client that checks header commitments can therefore trust the
+  TFC and the signers a server shows it.
 
 See [Block Format](../../zips/draft-shieldedlabs-crosslink-finality.md#block-header-encoding) for
 the encoding and the commitment.

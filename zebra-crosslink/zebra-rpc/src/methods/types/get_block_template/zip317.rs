@@ -14,7 +14,7 @@ use chrono::{TimeZone, Utc};
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
-    block::{self, merkle, FatPointerToTFC, Height, CROSSLINK_BLOCK_VERSION, MAX_BLOCK_BYTES},
+    block::{self, merkle, Height, CROSSLINK_BLOCK_VERSION, MAX_BLOCK_BYTES},
     parameters::{Network, NetworkUpgrade},
     serialization::{ZcashDeserializeInto, ZcashSerialize},
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, Transaction, VerifiedUnminedTx},
@@ -73,7 +73,6 @@ pub fn select_mempool_transactions(
     mempool_txs: Vec<VerifiedUnminedTx>,
     mempool_tx_deps: TransactionDependencies,
     coinbase_cache: Option<&CoinbaseCache>,
-    fat_pointer: &FatPointerToTFC,
     parent_nsm_value_balance: Option<Amount<NonNegative>>,
 ) -> Result<Vec<SelectedMempoolTx>, TransactionError> {
     if let Some(cache) = coinbase_cache {
@@ -142,7 +141,7 @@ pub fn select_mempool_transactions(
     // Reserve every coinbase cost before selecting candidates. Checked subtraction also handles
     // a coinbase that exhausts the byte or sigop budget without wrapping.
     let Some(block_bytes) = remaining_block_bytes
-        .checked_sub(non_transaction_block_bytes(fat_pointer))
+        .checked_sub(non_transaction_block_bytes())
         .and_then(|bytes| bytes.checked_sub(fake_coinbase_tx.data.as_ref().len()))
     else {
         return Ok(selected_txs);
@@ -249,16 +248,12 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 }
 
 /// Returns the number of bytes a block uses outside its transaction data: the block header, on
-/// Crosslink the fat pointer after it (its `bft_info` and its certificate with the signatures),
-/// and the transaction count.
+/// Crosslink the fat pointer after it, and the transaction count.
 ///
 /// Transaction selection must leave this much of [`MAX_BLOCK_BYTES`] free. A block over that
 /// limit cannot be deserialized by any node, including the one that produced it, so it can be
 /// neither submitted nor gossiped.
-///
-/// The certificate's size varies with the number of signers and their schemes (a BLINCS
-/// signature is about 6.7 KB), so it is measured here; the header's size is fixed.
-fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
+fn non_transaction_block_bytes() -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
     // the solution has a fixed size, and `Solution::for_proposal` is at
     // least as large as any solution a miner can find.
@@ -282,7 +277,7 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction
     // count never occupies more than three bytes.
-    header_bytes.len() + fat_pointer.to_bytes().len() + 3
+    header_bytes.len() + zcash_primitives::bft::FAT_POINTER_LEN + 3
 }
 
 /// Returns a fee-weighted index and the total weight of `transactions`.

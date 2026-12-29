@@ -219,8 +219,6 @@ ignores.
 | 0x4A | BFT decisions without signatures | bulk | Decided heights, each fat pointer without its signatures. |
 | 0x4B | Signatures request | control | Asks for the signatures of certificates, by their votes and signers. |
 | 0x4C | Signatures | bulk | Certificates with their signatures. |
-| 0x4D | Block request without signatures | control | Asks for a block without its certificate's signatures. |
-| 0x4E | Block chunk without signatures | bulk | Such a block, or the rest of one. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -238,15 +236,14 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. Bit 4: reads block requests without signatures. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
 0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
-does not set bit 2, a certificate proof request to one whose hello does not set bit 3, or a block
-request without signatures to one whose hello does not set bit 4. A node that has not yet received a
-peer's hello treats the peer as having no capabilities.
+does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
+has not yet received a peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
 
@@ -356,27 +353,32 @@ A block request has the type byte 0x03 and
 |---|---|---|---|
 | Height | 4 | unsigned integer | The height of the block, or $2^{32} - 1$ if the requester does not know it. |
 | Hash | 32 | byte string | The hash of the block, or 32 zero bytes to ask by height alone. |
-| Offset | 4 | unsigned integer | The byte offset at which the answer starts; 0 to ask for the whole block. |
+| Offset | 4 | unsigned integer | The byte offset at which the answer starts; 0 to ask for all of it. |
+| Signatures | 1 | byte | 1 to ask for the signatures of the block's fat pointer with the block, 0 to ask for the block alone. |
+
+The *block data* is the serialized block and then, if the signatures byte is 1, the signatures of its
+fat pointer in increasing position, each with its scheme tag.
 
 A node that receives a request for a block it holds answers with a block chunk, on the bulk channel.
 If the hash is zero, it answers with the block at that height on its best chain, if it has one. If
 the height is $2^{32} - 1$, it puts the block's real height in the chunk. A node that does not hold
-the block sends nothing.
+the block, or lacks the signatures it is asked for, sends nothing.
 
 A block chunk has the type byte 0x02 and
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Offset | 4 | unsigned integer | The offset of this chunk's data in the serialized block. |
-| Size | 4 | unsigned integer | The size of the whole serialized block. |
+| Offset | 4 | unsigned integer | The offset of this chunk's data in the block data. |
+| Size | 4 | unsigned integer | The size of the whole block data. |
 | Height | 4 | unsigned integer | The block's height. |
 | Hash | 32 | byte string | The block's hash. |
-| Data | variable | bytes | The serialized block from the offset, or a part of that. |
+| Signatures | 1 | byte | The signatures byte of the request. |
+| Data | variable | bytes | The block data from the offset, or a part of that. |
 
-A block fits in a single message, so the sender sends the rest of the block from the requested
-offset in one chunk. A receiver MUST be able to take a block in several chunks, and may resume from
-the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a chunk
-of a block it did not ask for.
+The block data fits in a single message, so the sender sends the rest of it from the requested
+offset in one chunk. A receiver MUST be able to take block data in several chunks, and may resume
+from the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a
+chunk of a block it did not ask for, or whose signatures byte is not that of its request.
 
 A node MUST validate a block fully before it relays it. A node that receives a block that fails
 validation SHOULD drop the peer that sent it, and SHOULD ask a different peer for that hash.

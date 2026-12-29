@@ -864,15 +864,3 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
         })
         .boxed()
 }
-
-/// A fat pointer to a made-up TFC with `n` made-up Ed25519 signatures at the first `n` positions,
-/// for size checks.
-pub fn fat_pointer_with_signatures(n: u8) -> FatPointerToTFC {
-    let mut vote_for_block_without_finalizer_public_key = [7; zcash_primitives::bft::BFT_INFO_SIZE];
-    vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    let signed = (0..n).map(|i| (usize::from(i), zcash_primitives::bft::scheme::TaggedSignature::ed25519([i; 64])));
-    FatPointerToTFC {
-        vote_for_block_without_finalizer_public_key,
-        certificate: Certificate::from_signers(signed).expect("the first n positions of 128 seats"),
-    }
-}

@@ -255,7 +255,8 @@ pub struct Block {
 }
 
 impl Block {
-    /// Parses a block from bytes.
+    /// Parses a block from bytes. Its citation is read without the signatures, which are not part of
+    /// the block.
     ///
     /// A null transparent input is accepted only in the first transaction of
     /// a block when that transaction uses the pre-v7 coinbase format.
@@ -264,7 +265,9 @@ impl Block {
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
         let header = BlockHeader::read(&mut reader)?;
         let fat_pointer_to_tfc = if header.has_crosslink_body() {
-            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
+            let mut fat_pointer = [0; bft::FAT_POINTER_LEN];
+            reader.read_exact(&mut fat_pointer)?;
+            bft::FatPointerToTFC::from_vote_and_signers(&fat_pointer)
         } else {
             bft::FatPointerToTFC::null()
         };
@@ -404,7 +407,7 @@ impl Block {
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
         if self.header.has_crosslink_body() {
-            self.fat_pointer_to_tfc.zcash_serialize(&mut writer)?;
+            writer.write_all(&self.fat_pointer_to_tfc.vote_and_signers())?;
         }
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())

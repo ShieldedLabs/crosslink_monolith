@@ -17,7 +17,6 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use itertools::Itertools;
-use zcash_primitives::bft::SIGNER_BITMAP_LEN;
 
 use zebra_chain::{
     amount::NonNegative,
@@ -183,7 +182,7 @@ impl ZebraDb {
         raw: &RawBytes,
     ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
         let mut bytes = raw.raw_bytes().as_slice();
-        let (header, pointer) = Block::zcash_deserialize_prefix_without_signatures(&mut bytes).ok()?;
+        let (header, pointer) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
         let expected = id.hash_or_else(|height| self.hash(height))?;
         (bytes.is_empty() && header.hash() == expected).then(|| (header, self.with_stored_signatures(pointer)))
     }
@@ -271,8 +270,7 @@ impl ZebraDb {
             fat_pointer_to_tfc,
             transactions: txs,
         };
-        let signatures = block.fat_pointer_to_tfc.certificate.serialized_size() - SIGNER_BITMAP_LEN;
-        let size = serialized_tx_count_and_block_size(&raw_header, &raw_txs).1 + signatures;
+        let size = serialized_tx_count_and_block_size(&raw_header, &raw_txs).1;
         Ok(Some((Arc::new(block), size)))
     }
 
@@ -281,8 +279,7 @@ impl ZebraDb {
     ///
     /// Returns an error if primary data is incomplete. An incomplete secondary view returns `None`.
     /// Only the stored header is parsed, so a change to how blocks serialize needs a database
-    /// upgrade to keep the bytes equal to the serialization. A block whose signatures this node does
-    /// not have is an error.
+    /// upgrade to keep the bytes equal to the serialization.
     pub fn serialized_block(
         &self,
         hash_or_height: HashOrHeight,
@@ -290,21 +287,14 @@ impl ZebraDb {
         let Some((raw_header, raw_txs)) = self.raw_block(hash_or_height)? else {
             return Ok(None);
         };
-        let Some((_, pointer)) = self.complete_prefix(hash_or_height, &raw_header)? else {
+        if self.complete_prefix(hash_or_height, &raw_header)?.is_none() {
             return Ok(None);
-        };
+        }
 
         let (tx_count, size) = serialized_tx_count_and_block_size(&raw_header, &raw_txs);
 
-        let mut bytes = Vec::with_capacity(size + pointer.certificate.serialized_size());
+        let mut bytes = Vec::with_capacity(size);
         bytes.extend_from_slice(raw_header.raw_bytes());
-        if pointer.certificate.write_signatures(&mut bytes).is_err() {
-            return Err(BlockReadError::WithoutSignatures {
-                height: hash_or_height
-                    .height_or_else(|hash| self.height(hash))
-                    .expect("the block was read by its height"),
-            });
-        }
         bytes.extend_from_slice(&tx_count);
         for raw_tx in &raw_txs {
             bytes.extend_from_slice(raw_tx.raw_bytes());
@@ -1043,7 +1033,7 @@ impl DiskWriteBatch {
         // Only header-only APIs omit the citation.
         let mut prefix = Vec::new();
         block
-            .zcash_serialize_prefix_without_signatures(&mut prefix)
+            .zcash_serialize_prefix(&mut prefix)
             .expect("a verified prefix serializes");
         self.zs_insert(&block_header_by_height, height, &RawBytes::new_raw_bytes(prefix));
         self.insert_certificate_signatures(db, &block.fat_pointer_to_tfc, false);

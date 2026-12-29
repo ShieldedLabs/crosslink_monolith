@@ -120,6 +120,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   files no longer carry proposal signatures, and a file from an older release does not load. An
   imported prefix TFC above the genesis is admitted on its certificate's quorum. Merge only for a
   new chain.
+- A PoW block's bytes have the first 60 bytes of its fat pointer, everywhere: on the disk, between
+  peers and over RPC. The finalizers' signatures follow the block where they are sent with it, and
+  do not count toward the block size limit. `getblock` with verbosity 0 returns the block without
+  them, and `submitblock` takes the block with or without them. The block request and block chunk
+  messages say in one byte whether the signatures are wanted. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
   `crosslink-node` that wallets pin from STP discovery. Use `lightwalletd.tls_cert_file`,
   `lightwalletd.tls_key_file` and `lightwalletd.tls_server_name` for your own certificate, or
@@ -163,8 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   Each defaults to a `crosslink-proofs` in the folder of `zebrad`, and to none without one.
   Both need BLINCS hot keys. A node with the second fetches decided TFCs, and PoW blocks buried
   2000 deep, without signatures, and takes a proof in their place; with no proof it fetches the
-  signatures. It cannot give the raw bytes of a block it holds without signatures: `getblock` with
-  verbosity 0 and the indexer return an error for one.
+  signatures.
 - `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier
   grind found for the node's seed on the chain. The node
   takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and

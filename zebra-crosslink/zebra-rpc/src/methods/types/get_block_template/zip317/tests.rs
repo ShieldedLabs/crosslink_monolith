@@ -7,7 +7,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zebra_chain::{
     amount::Amount,
-    block::{Certificate, FatPointerToTFC, Height, MAX_BLOCK_BYTES},
+    block::{Height, MAX_BLOCK_BYTES},
     parameters::Network,
     transaction,
     transparent::OutPoint,
@@ -24,19 +24,9 @@ use super::{non_transaction_block_bytes, select_mempool_transactions};
 #[test]
 fn reserves_header_and_transaction_count_bytes() {
     // 140 bytes of fixed-size header fields, a 1344-byte solution behind its 3-byte
-    // length, the 44-byte bft_info, an empty certificate section (the 16-byte all-zero signer
-    // bitmap), and the transaction count.
-    let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
-    assert_eq!(empty, 140 + 3 + 1344 + 44 + 16 + 3);
-
-    // Twelve signers add a tagged signature each: 65 bytes for Ed25519. The bitmap is the same
-    // 16 bytes.
-    let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]);
-    let signed = FatPointerToTFC {
-        vote_for_block_without_finalizer_public_key: [0; zcash_primitives::bft::BFT_INFO_SIZE],
-        certificate: Certificate::from_signers((0..12).map(|i| (i, signature.clone()))).unwrap(),
-    };
-    assert_eq!(non_transaction_block_bytes(&signed), empty + 12 * 65);
+    // length, the fat pointer's 44-byte bft_info and 16-byte signer bitmap, and the transaction
+    // count.
+    assert_eq!(non_transaction_block_bytes(), 140 + 3 + 1344 + 44 + 16 + 3);
 }
 
 #[test]
@@ -62,7 +52,6 @@ fn excludes_tx_with_unselected_dependencies() {
             vec![unmined_tx],
             mempool_tx_deps,
             None,
-            &FatPointerToTFC::null(),
             None,
         ),
         Ok(vec![]),
@@ -104,7 +93,6 @@ fn includes_tx_with_selected_dependencies() {
         unmined_txs.clone(),
         mempool_tx_deps.clone(),
         None,
-        &FatPointerToTFC::null(),
         None,
     )
     .unwrap();
@@ -138,53 +126,6 @@ fn includes_tx_with_selected_dependencies() {
     );
 }
 
-/// A block with a certificate signed by a full roster of 100 fits with room for transactions,
-/// whichever scheme the hot keys are of. The template reserves the certificate, and the block
-/// parses whole.
-#[test]
-fn hundred_signer_certificate_block_fits() {
-    use zcash_primitives::bft::scheme::Scheme;
-    hundred_signer_block_fits(Scheme::Blincs, 6_657, 667_250);
-    hundred_signer_block_fits(Scheme::MlDsa44Ed25519, 2_485, 250_050);
-}
-
-fn hundred_signer_block_fits(scheme: zcash_primitives::bft::scheme::Scheme, signature_bytes: usize, expected_reserved: usize) {
-    use zebra_chain::{
-        block::Block,
-        serialization::{ZcashDeserializeInto, ZcashSerialize},
-    };
-    use zcash_primitives::bft::scheme::TaggedSignature;
-
-    const SIGNERS: usize = 100;
-    let mut signature = vec![0; signature_bytes];
-    signature[0] = scheme as u8;
-    let signature = TaggedSignature::from_bytes(&signature).expect("a tagged signature of the scheme's length");
-    let mut pointer = FatPointerToTFC::null();
-    pointer.vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    pointer.certificate = Certificate::from_signers((0..SIGNERS).map(|i| (i, signature.clone()))).unwrap();
-    assert_eq!(pointer.certificate.serialized_size(), 16 + SIGNERS * signature_bytes);
-
-    let reserved = non_transaction_block_bytes(&pointer);
-    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + SIGNERS * signature_bytes);
-    assert_eq!(reserved, expected_reserved);
-    assert!(
-        reserved as u64 + 1_000_000 < MAX_BLOCK_BYTES,
-        "a {reserved}-byte certificate leaves at least 1,000,000 bytes for transactions"
-    );
-
-    // A real block carrying it: a test vector with a version 6 header.
-    let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_1_BYTES.zcash_deserialize_into().expect("parses");
-    let mut header = (*block.header).clone();
-    header.version = 6;
-    block.header = header.into();
-    block.fat_pointer_to_tfc = pointer.clone();
-    let bytes = block.zcash_serialize_to_vec().expect("serializes");
-    assert!((bytes.len() as u64) < MAX_BLOCK_BYTES);
-    let parsed: Block = bytes.zcash_deserialize_into().expect("a block with the certificate parses");
-    assert_eq!(parsed.fat_pointer_to_tfc, pointer);
-    assert_eq!(parsed, block);
-}
-
 /// Checks that transaction selection reserves space for the block header and the transaction
 /// count, which [`MAX_BLOCK_BYTES`] covers: a transaction exactly filling the remaining safe
 /// budget is selected, and a transaction one byte larger is not (GHSA-95m2-vx53-v2jw).
@@ -203,7 +144,7 @@ fn reserves_space_for_block_header_and_transaction_count() {
             .len();
 
     let safe_budget = usize::try_from(MAX_BLOCK_BYTES).expect("fits in memory")
-        - non_transaction_block_bytes(&FatPointerToTFC::null())
+        - non_transaction_block_bytes()
         - coinbase_tx_size;
 
     let mut unmined_tx = network
@@ -221,7 +162,6 @@ fn reserves_space_for_block_header_and_transaction_count() {
             vec![unmined_tx.clone()],
             TransactionDependencies::default(),
             None,
-            &FatPointerToTFC::null(),
             None,
         )
         .unwrap()
@@ -240,7 +180,6 @@ fn reserves_space_for_block_header_and_transaction_count() {
             vec![unmined_tx],
             TransactionDependencies::default(),
             None,
-            &FatPointerToTFC::null(),
             None,
         ),
         Ok(vec![]),
@@ -340,7 +279,6 @@ fn reserves_shielded_budget_for_sapling_coinbase() {
         candidates,
         TransactionDependencies::default(),
         Some(&cache),
-        &FatPointerToTFC::null(),
         Some(Amount::zero()),
     )
     .unwrap();
@@ -451,7 +389,7 @@ fn reserves_space_for_the_fees_of_a_v7_coinbase() {
         cache.store(height, Amount::zero(), parent_nsm_value_balance, sizing);
 
         let safe_budget = usize::try_from(MAX_BLOCK_BYTES).expect("fits in memory")
-            - non_transaction_block_bytes(&FatPointerToTFC::null())
+            - non_transaction_block_bytes()
             - sizing_size
             - if height < Height(2) {
                 0
@@ -468,7 +406,6 @@ fn reserves_space_for_the_fees_of_a_v7_coinbase() {
                 vec![unmined_tx.clone()],
                 TransactionDependencies::default(),
                 Some(&cache),
-                &FatPointerToTFC::null(),
                 parent_nsm_value_balance,
             )
             .expect("the sizing coinbase is cached")
@@ -533,7 +470,6 @@ fn excludes_txs_in_frozen_pools() {
             ],
             mempool_tx_deps.clone(),
             None,
-            &FatPointerToTFC::null(),
             None,
         )
         .expect("the transparent coinbase is valid");

@@ -16,7 +16,9 @@ use tower::Service;
 use tracing::*;
 
 use zebra_chain::{
-    block::MAX_BLOCK_BYTES, chain_sync_status::ChainSyncStatus, chain_tip::ChainTip,
+    block::{MAX_BLOCK_BYTES, MAX_BLOCK_SIGNATURE_BYTES},
+    chain_sync_status::ChainSyncStatus,
+    chain_tip::ChainTip,
     parameters::Network,
 };
 use zebra_consensus::router::service_trait::BlockVerifierService;
@@ -137,9 +139,9 @@ impl RpcServer {
             .listen_addr
             .expect("caller should make sure listen_addr is set");
 
-        // The largest RPC request is submitblock, which sends a full block
-        // as a hex string (2x MAX_BLOCK_BYTES) plus a small JSON-RPC wrapper.
-        let max_request_body_size = (MAX_BLOCK_BYTES as usize) * 2 + 1024;
+        // The largest RPC request is submitblock, which sends a full block and its certificate's
+        // signatures as a hex string (2x their bytes) plus a small JSON-RPC wrapper.
+        let max_request_body_size = (MAX_BLOCK_BYTES as usize + MAX_BLOCK_SIGNATURE_BYTES) * 2 + 1024;
         // Static credentials take precedence over the cookie, then the cookie
         // over no authentication at all.
         let auth = if let Some((user, password)) = conf.static_credentials()? {

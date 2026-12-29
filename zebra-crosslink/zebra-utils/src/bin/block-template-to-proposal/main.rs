@@ -12,7 +12,7 @@ use clap::Parser;
 use color_eyre::eyre::Result;
 use serde_json::Value;
 
-use zebra_chain::serialization::{DateTime32, ZcashSerialize};
+use zebra_chain::serialization::DateTime32;
 use zebra_rpc::{
     client::{BlockTemplateResponse, LONG_POLL_ID_LENGTH},
     proposal_block_from_template,
@@ -93,7 +93,7 @@ fn main() -> Result<()> {
     let proposal = proposal_block_from_template(&template, time_source, &args.net)?;
     eprintln!("{proposal:#?}");
 
-    let proposal = proposal.zcash_serialize_to_vec()?;
+    let proposal = proposal.zcash_serialize_with_signatures()?;
 
     println!("{}", hex::encode(proposal));
 

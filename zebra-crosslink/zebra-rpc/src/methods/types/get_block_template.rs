@@ -1161,7 +1161,8 @@ where
 
     // Large blocks decode their transactions on Rayon, so keep that off the async executor.
     let block = tokio::task::spawn_blocking(move || {
-        Block::zcash_deserialize_parallel(&mut block_proposal_bytes.as_slice())
+        let mut bytes = block_proposal_bytes.as_slice();
+        Block::zcash_deserialize_parallel(&mut bytes)?.with_signatures(bytes)
     })
     .await
     .map_misc_error()?;

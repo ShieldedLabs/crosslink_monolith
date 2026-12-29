@@ -867,7 +867,7 @@ impl TFInstr {
                 str += &format!("{} bytes claimed as {} @ {} via STP peer {peer}", block.len(), claim.hash, claim.height)
             }
             Some(TestInstr::RecvPoW { block, peer, claim: None }) => {
-                str += &match Block::zcash_deserialize(&block[..]) {
+                str += &match Block::zcash_deserialize_with_signatures(&block[..]) {
                     Ok(parsed) => format!("{} via STP peer {peer}", parsed.hash()),
                     Err(_) => format!("{} unparseable bytes via STP peer {peer}", block.len()),
                 }
@@ -1261,7 +1261,12 @@ impl TF {
     }
 
     pub fn push_instr_load_pow(&mut self, data: &Block, flags: u32) {
-        self.push_instr_serialize_ex(TFInstr::LOAD_POW, flags, data, [0, TF_POW_DIRECT])
+        self.push_block(data, flags, [0, TF_POW_DIRECT])
+    }
+    /// The block and its certificate's signatures.
+    fn push_block(&mut self, block: &Block, flags: u32, val: [u64; 2]) {
+        let bytes = block.zcash_serialize_with_signatures().expect("a test file's block has its signatures");
+        self.push_instr_ex(TFInstr::LOAD_POW, flags, &bytes, val)
     }
     pub fn push_instr_load_pow_bytes(&mut self, data: &[u8], flags: u32) {
         self.push_instr_ex(TFInstr::LOAD_POW, flags, data, [0, TF_POW_DIRECT])
@@ -1378,7 +1383,7 @@ impl TF {
 
     /// A block served over the STP block-sync exchange by synthetic peer `peer`.
     pub fn push_instr_recv_pow(&mut self, block: &Block, peer: u64, flags: u32) {
-        self.push_instr_serialize_ex(TFInstr::LOAD_POW, flags, block, [peer, TF_POW_STP_PEER])
+        self.push_block(block, flags, [peer, TF_POW_STP_PEER])
     }
 
     /// Block bytes served as-is, for encodings `Block` would not produce.
@@ -1461,7 +1466,7 @@ impl TF {
 
     /// The header and body checks on `block`, taking the current time to be `now_unix_time`.
     pub fn push_instr_check_pow(&mut self, block: &Block, now_unix_time: u64, flags: u32) {
-        self.push_instr_serialize_ex(TFInstr::LOAD_POW, flags, block, [now_unix_time, TF_POW_CHECK])
+        self.push_block(block, flags, [now_unix_time, TF_POW_CHECK])
     }
 
     /// Whether the node would accept this PoS block as a proposal now, without storing it.
@@ -1990,14 +1995,14 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
             match instr.val[1] {
-                TF_POW_DIRECT => Some(TestInstr::LoadPoW(Block::zcash_deserialize(data).ok()?)),
+                TF_POW_DIRECT => Some(TestInstr::LoadPoW(Block::zcash_deserialize_with_signatures(data).ok()?)),
                 TF_POW_STP_PEER => Some(TestInstr::RecvPoW { block: data.to_vec(), peer: instr.val[0], claim: None }),
                 TF_POW_STP_CLAIMED => {
                     let (claim, bytes) = StpClaim::read(data)?;
                     Some(TestInstr::RecvPoW { block: bytes.to_vec(), peer: instr.val[0], claim: Some(claim) })
                 }
                 TF_POW_TEMPLATE => Some(TestInstr::MineFromTemplate { slot: instr.val[0] }),
-                TF_POW_CHECK => Some(TestInstr::CheckPoW { block: Block::zcash_deserialize(data).ok()?, now: instr.val[0] }),
+                TF_POW_CHECK => Some(TestInstr::CheckPoW { block: Block::zcash_deserialize_with_signatures(data).ok()?, now: instr.val[0] }),
                 _ => None,
             }
         }
@@ -2477,7 +2482,8 @@ pub(crate) async fn handle_instr(
                         // One export per capture, with no overwrite of prior evidence.
                         let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
                             .open(&path).expect("one mined block per feedback export directory");
-                        block.zcash_serialize(&mut file).expect("serialize actual mined block");
+                        let bytes = block.zcash_serialize_with_signatures().expect("serialize actual mined block");
+                        std::io::Write::write_all(&mut file, &bytes).expect("write actual mined block");
                         file.sync_all().expect("finish actual mined block export");
                         network_trace::finality::feedback(|| format!("MineExport {}", serde_json::json!({
                             "hash": mined_hash.to_string(), "file": "mined.bin",
@@ -4892,7 +4898,7 @@ async fn serve_block(
     let StpClaim { hash, parent, height } = match claim {
         Some(claim) => claim,
         None => {
-            let Ok(block) = Block::zcash_deserialize(wire_block) else {
+            let Ok(block) = Block::zcash_deserialize_with_signatures(wire_block) else {
                 return Err("the block does not parse, so no STATUS can advertise it; serve it under a claim (TF_POW_STP_CLAIMED)".to_string());
             };
             let Some(claim) = StpClaim::of(&block) else {
@@ -5413,7 +5419,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
             let height = match &instr {
                 TestInstr::LoadPoW(block) => block.coinbase_height().map(|height| height.0),
                 TestInstr::RecvPoW { claim: Some(claim), .. } => Some(claim.height),
-                TestInstr::RecvPoW { block, .. } => Block::zcash_deserialize(&block[..])
+                TestInstr::RecvPoW { block, .. } => Block::zcash_deserialize_with_signatures(&block[..])
                     .ok()
                     .and_then(|block| block.coinbase_height())
                     .map(|height| height.0),

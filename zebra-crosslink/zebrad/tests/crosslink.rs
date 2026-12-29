@@ -316,7 +316,7 @@ fn lose_backed_up_blocks(state: &std::path::Path, from: u32) {
             }
             let height = std::fs::read(&path)
                 .ok()
-                .and_then(|bytes| Block::zcash_deserialize(bytes.get(9..)?).ok())
+                .and_then(|bytes| Block::zcash_deserialize_with_signatures(bytes.get(9..)?).ok())
                 .and_then(|block| block.coinbase_height());
             if height.is_some_and(|height| height.0 >= from) {
                 let _ = std::fs::remove_file(&path);
@@ -386,7 +386,7 @@ fn regtest_block_hashes() -> [BlockHash; REGTEST_BLOCK_BYTES_N] {
     let mut hashes = [BlockHash([0; 32]); REGTEST_BLOCK_BYTES_N];
     for i in 0..REGTEST_BLOCK_BYTES_N {
         // ALT: BlockHeader::
-        hashes[i] = Block::zcash_deserialize(REGTEST_BLOCK_BYTES[i])
+        hashes[i] = Block::zcash_deserialize_with_signatures(REGTEST_BLOCK_BYTES[i])
             .unwrap()
             .hash();
     }
@@ -1249,7 +1249,7 @@ fn regen_test_data() {
     }
 
     for i in 0..REGTEST_BLOCK_BYTES_N {
-        let bytes = pow[i].zcash_serialize_to_vec().unwrap();
+        let bytes = pow[i].zcash_serialize_with_signatures().unwrap();
         std::fs::write(dir.join(format!("test_pow_block_{}.bin", POW_FILE_IDX[i])), bytes).unwrap();
     }
 
@@ -4424,7 +4424,7 @@ fn child_of_genesis_at_height(height: u32, blocks_first: usize, node_config: &st
     } else {
         let parent = if height == 1 { BlockGen::REGTEST_GENESIS_HASH } else { chain[height as usize - 2].hash() };
         let claim = StpClaim { hash: child.hash(), parent, height };
-        tf.push_instr_recv_pow_claimed(claim, &child.zcash_serialize_to_vec().expect("a block serializes"), 0, flags);
+        tf.push_instr_recv_pow_claimed(claim, &child.zcash_serialize_with_signatures().expect("a block serializes"), 0, flags);
     }
     if height != 1 {
         tf.push_instr_expect_rejection_reason("NonSequentialBlock", 0);
@@ -4785,7 +4785,7 @@ fn bft_needs_a_block(another: bool) -> Vec<u8> {
     tf.push_instr_advance_time(1_000, 0);
     // The node reads the block only from a peer it asked.
     let height = side[0].coinbase_height().expect("generated blocks have a height").0;
-    let bytes = side[0].zcash_serialize_to_vec().expect("a block serializes");
+    let bytes = side[0].zcash_serialize_with_signatures().expect("a block serializes");
     for peer in peers {
         for packet in zebra_state::new_network::block_chunk_packets(&bytes, height, side[0].hash(), 0) {
             tf.push_instr_recv_stp_packet(&packet, peer, 0);
@@ -5167,7 +5167,7 @@ fn forged_copy_before_its_parent(spends_n: usize, forge: Option<(fn(&Block) -> B
     let status = stp_status_of(&[parent.clone(), honest.clone()], 0);
     let chunks = |block: &Block| {
         let height = honest.coinbase_height().expect("generated blocks have a height").0;
-        block_chunk_packets(&block.zcash_serialize_to_vec().expect("a block serializes"), height, block.hash(), 0)
+        block_chunk_packets(&block.zcash_serialize_with_signatures().expect("a block serializes"), height, block.hash(), 0)
     };
     // Both peers are asked for both blocks.
     for peer in [0, 1] {
@@ -5375,7 +5375,7 @@ fn decided_snapshot_served_with_another_height(forge: bool) -> Vec<u8> {
         tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[tip.clone()], 0), peer, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(&format!("asked peer {peer} for block {}", snapshot.hash()), 0);
         let height = copy.coinbase_height().expect("a copy has a height").0;
-        let packets = block_chunk_packets(&copy.zcash_serialize_to_vec().expect("a block serializes"), height, copy.hash(), 0);
+        let packets = block_chunk_packets(&copy.zcash_serialize_with_signatures().expect("a block serializes"), height, copy.hash(), 0);
         let (last, before) = packets.split_last().expect("a block has a chunk");
         for packet in before {
             tf.push_instr_recv_stp_packet(packet, peer, 0);
@@ -6849,7 +6849,7 @@ fn diagram_scene_2_chain_prefix() -> zebra_state::ChainPrefix {
         .iter()
         .filter(|instr| instr.kind == TFInstr::LOAD_POW)
         .take(BONDED_SHIFT)
-        .map(|instr| Arc::new(Block::zcash_deserialize(instr.data_slice(&bytes)).expect("the scene's blocks parse")))
+        .map(|instr| Arc::new(Block::zcash_deserialize_with_signatures(instr.data_slice(&bytes)).expect("the scene's blocks parse")))
         .collect();
     assert_eq!(setup.last().map(|block| block.hash()), Some(pow[0].header.previous_block_hash), "the setup ends below P1");
     let decisions = instrs
@@ -8688,7 +8688,7 @@ fn decided_search_through_the_queue_scene(name: &'static str, control: bool) {
         tf.push_instr_recv_pow(&later[0], 0, SHOULD_DEFER);
     }
     let claim = StpClaim { parent: BlockHash([0x5a; 32]), ..StpClaim::of(&parent).expect("a generated block has a height") };
-    let bytes = parent.zcash_serialize_to_vec().expect("a block serializes");
+    let bytes = parent.zcash_serialize_with_signatures().expect("a block serializes");
     tf.push_instr_recv_pow_claimed(claim, &bytes, 0, 0);
     for block in &later[1..] {
         tf.push_instr_load_pow(block, 0);
@@ -9787,7 +9787,7 @@ enum CertificateBlocks {
 
 /// Asks `getblocktemplate` whether the node would accept `block`.
 fn push_block_proposal(tf: &mut TF, block: &Block, flags: u32) {
-    let data = hex::encode(block.zcash_serialize_to_vec().expect("a block serializes"));
+    let data = hex::encode(block.zcash_serialize_with_signatures().expect("a block serializes"));
     tf.push_instr_call_rpc("getblocktemplate", &format!(r#"[{{"mode":"proposal","data":"{data}"}}]"#), flags);
 }
 
@@ -10316,20 +10316,19 @@ fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bo
     test_bytes(tf.write_to_bytes());
 }
 
-/// A block's certificate section is its 16-byte signer bitmap and then one signature per set bit,
-/// and nothing else marks where it ends: a peer's copy of the honest block with one bit more set than
-/// it has signatures reads the start of the transactions as another signature, and one with a bit
-/// fewer reads its last signature as the transactions. Neither parses, so each is refused and
-/// its peer dropped; the honest block then commits from another peer. The control serves the
+/// A block has the 16-byte signer bitmap of its certificate, and one signature per set bit follows
+/// the block: a peer's copy of the honest block with one bit more set than it has signatures lacks
+/// one at the end, and one with a bit fewer has one left over. Neither parses, so each is refused
+/// and its peer dropped; the honest block then commits from another peer. The control serves the
 /// honest block's own bytes under the same claim, and it commits.
 fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<CertificateBits>) {
     set_test_name(name);
     let (mut tf, tip) = body_certificate_scene();
-    let mut bytes = tip.honest_block.zcash_serialize_to_vec().expect("a block serializes");
+    let mut bytes = tip.honest_block.zcash_serialize_with_signatures().expect("a block serializes");
     let section = tip.honest_block.header.zcash_serialize_to_vec().expect("a header serializes").len()
         + zcash_primitives::bft::BFT_INFO_SIZE;
     let bitmap = tip.honest.certificate.signer_bitmap();
-    assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the section opens with the bitmap, with no length before it");
+    assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the bitmap follows the vote, with no length before it");
     let positions: Vec<usize> = tip.honest.certificate.positions().collect();
     let flip = match bits {
         None => None,
@@ -10338,7 +10337,7 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
     };
     if let Some(position) = flip {
         bytes[section + position / 8] ^= 1 << (position % 8);
-        assert!(Block::zcash_deserialize(&bytes[..]).is_err(), "the bits no longer count the signatures, so the block does not parse");
+        assert!(Block::zcash_deserialize_with_signatures(&bytes[..]).is_err(), "the bits no longer count the signatures, so they do not parse");
     }
 
     let claim = StpClaim::of(&tip.honest_block).expect("a generated block has a height");

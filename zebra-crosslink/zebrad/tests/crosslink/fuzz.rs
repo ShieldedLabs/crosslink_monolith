@@ -323,7 +323,7 @@ fn move_invalid_block(g: &mut FuzzGen, c: &mut Choices) {
 fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     let mut scratch = g.tip().clone();
     let valid = scratch.next_block(&g.miner.clone());
-    let mut bytes = valid.zcash_serialize_to_vec().expect("a generated block serializes");
+    let mut bytes = valid.zcash_serialize_with_signatures().expect("a generated block serializes");
     let flips = 1 + c.below(4);
     for _ in 0..flips {
         let i = c.below(bytes.len());
@@ -335,10 +335,10 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
         let cut = 1 + c.below(bytes.len() - 1);
         bytes.truncate(cut);
     }
-    let parses = Block::zcash_deserialize(&bytes[..]).is_ok_and(|b| b.coinbase_height().is_some());
+    let parses = Block::zcash_deserialize_with_signatures(&bytes[..]).is_ok_and(|b| b.coinbase_height().is_some());
     if parses && !c.unusual(64) {
         // Taken, it is a block the node holds by its hash, whatever later bytes claim that hash.
-        if let Ok(block) = Block::zcash_deserialize(&bytes[..]) {
+        if let Ok(block) = Block::zcash_deserialize_with_signatures(&bytes[..]) {
             g.maybe_held.insert(block.hash());
         }
         // Only loaded, not offered as itself by a peer: a node need not fetch an advertised block
@@ -356,7 +356,7 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     let claim = StpClaim::of(&valid).expect("a generated block has a coinbase height");
     let peer = g.next_fresh_peer;
     g.next_fresh_peer += 1;
-    let same = bytes == valid.zcash_serialize_to_vec().expect("a generated block serializes");
+    let same = bytes == valid.zcash_serialize_with_signatures().expect("a generated block serializes");
     // A claim to a hash the node may already hold is answered Known, without a fetch, whatever
     // the bytes behind it.
     let held = same || g.maybe_held.contains(&valid.hash());
@@ -2343,7 +2343,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut main: Vec<Option<Arc<Block>>> = vec![None];
     for instr in &TF::read_from_bytes(&bytes).expect("the scene reads back").instrs {
         if instr.kind == TFInstr::LOAD_POW {
-            let block = Block::zcash_deserialize(instr.data_slice(&bytes)).expect("the scene's blocks parse");
+            let block = Block::zcash_deserialize_with_signatures(instr.data_slice(&bytes)).expect("the scene's blocks parse");
             assert_eq!(block.coinbase_height().map(|h| h.0 as usize), Some(main.len()), "the scene loads one chain in order");
             main.push(Some(Arc::new(block)));
         }
@@ -2888,7 +2888,7 @@ fn swap_doorways(bytes: &[u8], seen: &std::collections::HashMap<usize, bool>, c:
     let mut heights: std::collections::HashMap<zebra_chain::block::Hash, u32> = Default::default();
     let mut eligible: Vec<usize> = Vec::new();
     for (i, instr) in tf.instrs.iter().enumerate() {
-        let block = (instr.kind == TFInstr::LOAD_POW).then(|| Block::zcash_deserialize(instr.data_slice(bytes)).ok()).flatten();
+        let block = (instr.kind == TFInstr::LOAD_POW).then(|| Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)).ok()).flatten();
         let ok = seen.contains_key(&i)
             && match instr.kind {
                 TFInstr::LOAD_POW => {
@@ -3431,7 +3431,7 @@ fn crosslink_fuzz_finding_refused_body_poisons_the_next_block_control() {
     let tf = TF::read_from_bytes(&bytes).expect("the finding reads");
     let (poison, real) = (tf.instrs[POISON_INSTR], tf.instrs[POISON_INSTR + 1]);
     let (poison, real) = (poison.data_slice(&bytes), real.data_slice(&bytes));
-    let (poison_block, real_block) = (Block::zcash_deserialize(poison).unwrap(), Block::zcash_deserialize(real).unwrap());
+    let (poison_block, real_block) = (Block::zcash_deserialize_with_signatures(poison).unwrap(), Block::zcash_deserialize_with_signatures(real).unwrap());
     assert_eq!(poison_block.hash(), real_block.hash(), "the copy shares the real block 4's hash");
     assert_ne!(poison, real, "but not its bytes");
     test_bytes(without(&bytes, POISON_INSTR..POISON_INSTR + 1));
@@ -3476,7 +3476,7 @@ fn claimed_garbage_then_real(serve: fn(Vec<u8>) -> Vec<u8>, reason: &str) -> Vec
     }
     let mut next = g.tip().clone();
     let real = next.next_block(&g.miner.clone());
-    let served = serve(real.zcash_serialize_to_vec().expect("a generated block serializes"));
+    let served = serve(real.zcash_serialize_with_signatures().expect("a generated block serializes"));
     g.tf.push_instr_recv_pow_claimed(StpClaim::of(&real).expect("a generated block has a height"), &served, FRESH_PEERS_FROM, SHOULD_FAIL);
     g.tf.push_instr_expect_rejection_reason(reason, 0);
     g.tf.push_instr_expect_node_alive(0);
@@ -4101,7 +4101,7 @@ fn generated_blocks(bytes: &[u8]) -> Vec<(u32, u32, Block)> {
         .iter()
         .filter(|instr| instr.kind == TFInstr::LOAD_POW)
         .filter_map(|instr| {
-            let block = Block::zcash_deserialize(instr.data_slice(bytes)).ok()?;
+            let block = Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)).ok()?;
             Some((instr.flags, block.coinbase_height()?.0, block))
         })
         .collect()
@@ -4172,7 +4172,7 @@ fn bond_spend_kinds(bytes: &[u8]) -> [bool; 4] {
         if instr.kind != TFInstr::LOAD_POW {
             continue;
         }
-        let Ok(block) = Block::zcash_deserialize(instr.data_slice(bytes)) else { continue };
+        let Ok(block) = Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)) else { continue };
         let Some(height) = block.coinbase_height() else { continue };
         parents.insert(block.hash(), (height.0, block.header.previous_block_hash));
         for tx in &block.transactions[1..] {

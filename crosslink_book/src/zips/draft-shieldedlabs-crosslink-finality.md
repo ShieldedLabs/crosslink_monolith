@@ -62,8 +62,9 @@ Confirmation depth $\sigma ⦂ \mathbb{N}$
 : The number of proof-of-work headers a TFC carries above its snapshot.
 
 Fat pointer
-: The field of a proof-of-work block header that names a TFC and carries the finalizer signatures
-  that decided it. Written $\mathsf{LF}(H)$ for the TFC that the fat pointer of a block $H$ names.
+: The name of a TFC in a proof-of-work block, with the finalizer signatures that decided the TFC. The
+  signatures travel beside the block. Written $\mathsf{LF}(H)$ for the TFC that the fat pointer of a
+  block $H$ names.
 
 Cold key, hot key, hot-key certificate, key version
 : A finalizer's identity key, its voting key, the cold key's signed statement that puts a hot key in
@@ -651,8 +652,8 @@ one TFC that name different rounds or carry different signers are both valid, an
 
 A fat pointer has a variable number of signatures, and any set of signers that satisfies the rules
 is valid, including supersets of a minimal quorum. A miner that holds more precommits than a quorum
-MAY include them all in a block that names a TFC its parent does not name (see Validity of
-proof-of-work blocks).
+MAY include them all in the fat pointer of a block that names a TFC its parent does not name (see
+Validity of proof-of-work blocks).
 
 A certificate does not carry the public keys of its signers. It names each signer by its position in
 $V$, and the keys come from the roster.
@@ -687,9 +688,11 @@ TODO: Byte encoding of the signer positions and the signatures under the post-qu
 
 The block header is a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
 [^protocol-blockheader]): its Equihash input followed by its Equihash solution, so a miner's
-hardware sees the same input as for Zcash. The block carries its fat pointer beside the header, and
-the block commitments field binds the two. The fat pointer counts against
-the block size limit as Zcash defines it, as any other serialized byte of the block.
+hardware sees the same input as for Zcash. After the header, the block carries the fixed part and the
+bitmap of its fat pointer, 60 bytes in all, and the block commitments field binds them to the
+header. They count against the block size limit as Zcash defines it, as any other serialized byte of
+the block. The signatures of the fat pointer travel beside the block, and do not count against that
+limit.
 
 A block that carries no fat pointer holds the null fat pointer, so by Extension it can follow only a
 parent whose pointer is null.
@@ -772,12 +775,12 @@ null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P
 
 #### Determinability
 
-A block is not yet determinable while its fat pointer names a TFC the node does not hold, or the
-node cannot place its snapshot or its parent's snapshot on a chain, and no rule the node can already
-evaluate refuses it. The node holds such a block, neither accepting nor refusing it, and evaluates
-it again when the TFC or the block arrives. The decision of a rule that depends on the cited TFC is
-the same for every node that holds it. A block that violates a rule from data that is immutable once
-held, such as Activation, the block commitments, Extension between two pointers that resolve,
+A block is not yet determinable while its fat pointer names a TFC the node does not hold, the node
+does not have the signatures of its fat pointer, or the node cannot place its snapshot or its
+parent's snapshot on a chain, and no rule the node can already evaluate refuses it. The node holds
+such a block, neither accepting nor refusing it, and evaluates it again when what it lacks arrives.
+The decision of a rule that depends on the cited TFC is the same for every node that holds it. A
+block that violates a rule from data that is immutable once held, such as Activation, the block commitments, Extension between two pointers that resolve,
 Extension and Same Certificate for a fat pointer whose BFT height is not above its parent's, the
 slash fork activation height or Last Final Snapshot once the snapshot is placed, is invalid for
 good. Last Final Snapshot cannot become true later, because the ancestry of a block is fixed by its
