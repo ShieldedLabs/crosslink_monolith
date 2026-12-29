@@ -21,12 +21,13 @@ fn malformed_seeds_are_never_replaced() {
     }
 }
 
-/// Tenderlink's signing image or journal beside a missing seed records what that seed's key signed: no
-/// new key starts beside it, whichever of the two is left.
+/// Tenderlink's signing image, its journal, one set aside or the floor file beside a missing seed
+/// records what that seed's key signed: no new key starts beside it, whichever of them is left.
 #[test]
 fn missing_seed_beside_a_signing_image_is_not_first_start() {
-    use zebra_state::new_network::signing_image::{IMAGE_FILE_NAME, JOURNAL_FILE_NAME};
-    for name in [IMAGE_FILE_NAME, JOURNAL_FILE_NAME] {
+    use zebra_state::new_network::signing_image::{ASIDE_PREFIX, FLOOR_FILE_NAME, IMAGE_FILE_NAME, JOURNAL_FILE_NAME};
+    let aside = format!("{ASIDE_PREFIX}7-00000000000000ab.9-00000000000000cd.0.img");
+    for name in [IMAGE_FILE_NAME, JOURNAL_FILE_NAME, FLOOR_FILE_NAME, &aside] {
         let root = tempfile::tempdir().unwrap();
         let config = config(root.path());
         let seed = path(&config).unwrap();

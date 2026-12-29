@@ -44,7 +44,7 @@ pub type CrosslinkBftDroppedCf<'cf> = TypedColumnFamily<'cf, FinKey, FinMarker>;
 
 /// Keys 1 and 2 hold one parked TFC and its certificate. They are outside the
 /// decided chain, so peers cannot fetch them as an applied decision. Key 0
-/// remains the permanent stop record on existing databases.
+/// is the record that BFT was dropped.
 #[derive(Clone, Copy, Debug)]
 struct BftPendingKey<const N: u8>;
 
@@ -253,9 +253,58 @@ impl ZebraDb {
         self.db.write_synced(batch)
     }
 
+    /// Calls `visit` with every decided TFC this database stores and can read, one column after
+    /// the other, so out of height order.
+    pub(crate) fn for_each_bft_tfc(&self, mut visit: impl FnMut(&TFC)) {
+        for column in [BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT] {
+            for (height, bytes) in self.decision_bytes(column).zs_forward_range_iter(..) {
+                let block = if column == BFT_BLOCK_BY_HEIGHT {
+                    TFC::from_canonical_bytes(bytes.raw_bytes())
+                } else {
+                    TFC::from_canonical_bytes_without_signatures(bytes.raw_bytes())
+                };
+                if let Some(block) = block.filter(|block| block.height == height) {
+                    visit(&block);
+                }
+            }
+        }
+    }
+
+    /// Deletes every decision from `from` up with the conflicting certificates there, the record
+    /// that BFT was dropped, and the parked decision if it is at `from` or above, in one durable
+    /// write.
+    pub(crate) fn drop_bft_decisions_from(&self, from: BftHeight) -> Result<(), rocksdb::Error> {
+        let mut batch = DiskWriteBatch::new();
+        let end = BftHeight(u32::MAX);
+        for column in [
+            BFT_BLOCK_BY_HEIGHT,
+            BFT_FAT_POINTER_BY_HEIGHT,
+            BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
+            BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
+        ] {
+            // Each writes into the batch and returns it; the batch is committed below.
+            let _ = self.decision_bytes(column)
+                .with_batch_for_writing(&mut batch)
+                .zs_delete_range(&from, &end)
+                .zs_delete(&end);
+        }
+        let _ = self.bft_conflicting_certificates_cf()
+            .with_batch_for_writing(&mut batch)
+            .zs_delete_range(
+                &BftConflictKey { height: from.0, other: [0; 32] },
+                &BftConflictKey { height: end.0, other: [0xff; 32] },
+            );
+        let _ = self.crosslink_bft_dropped_cf().with_batch_for_writing(&mut batch).zs_delete(&FinKey);
+        if self.bft_pending().is_some_and(|(height, _)| height >= from) {
+            let _ = self.pending_block_cf().with_batch_for_writing(&mut batch).zs_delete(&BftPendingKey);
+            let _ = self.pending_pointer_cf().with_batch_for_writing(&mut batch).zs_delete(&BftPendingKey);
+        }
+        self.db.write_synced(batch)
+    }
+
     /// The decided-chain block this node could not follow when it dropped BFT, or `None` on a
-    /// database that never dropped it. Once written it is never cleared: only a resync rejoins
-    /// BFT (Rule B4 of the Trailing Finality ZIP).
+    /// database that has not dropped it. A restart keeps it (Rule B4 of the Trailing Finality
+    /// ZIP); only [`Self::drop_bft_decisions_from`] clears it.
     pub fn crosslink_bft_dropped(&self) -> Option<(Height, block::Hash)> {
         self.crosslink_bft_dropped_cf().zs_get(&FinKey).map(|m| (m.height, m.hash))
     }

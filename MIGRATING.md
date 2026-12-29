@@ -365,7 +365,7 @@ The database can store a block or a TFC without its signatures. A node does so w
 
 | Old | New | What to do |
 |---|---|---|
-| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. |
+| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img`, `tenderlink.journal`, and any `tenderlink.floor` and `tenderlink.aside.*` files together. |
 
 These two files (the signing image) record what the finalizer's key signed. Never delete them to make a stuck node sign: that can make the key sign one height twice, which a slash fork can punish. A node whose seed is missing refuses to create a new seed while either file is there. Where: `FINALIZER_RECOVERY.md`, `tenderlink/src/engine/durable.rs`.
 

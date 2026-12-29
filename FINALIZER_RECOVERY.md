@@ -17,15 +17,23 @@ the state, as a resync does, keeps them, and the node refuses an image written f
 A running node holds `tenderlink.lock` there locked, which refuses a second node on the same
 image.
 
+A node that starts with slash fork rules other than the ones its image was signed under moves
+both files aside, to `tenderlink.aside.*` in the same directory. Their names say which heights the
+key signed at and under which rules, and the node signs nothing at a height where it could
+contradict them. `tenderlink.floor` beside them holds how many there are and the highest height the
+key signed at in any of them: while one is missing, the node signs nothing up to that height. All
+of these belong to the key as the image does: never delete them, rename them or put back an older
+copy.
+
 - Stop the old node before you start another with its seed. The seed's lock and the image's
   lock refuse a second node on the same machine; nothing can refuse one on another machine.
-- To move a node, move its seed, `tenderlink.img` and `tenderlink.journal` together,
-  and never start the old one again.
+- To move a node, move its seed, `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` and
+  every `tenderlink.aside.*` file together, and never start the old one again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
   [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its signing image in place.
-- Never delete `tenderlink.img` or `tenderlink.journal` to make a node sign: that is how
-  a key signs a height twice. A node whose seed is missing refuses to make a new one while
-  either file is there: restore the seed from backup.
+- Never delete `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` or a
+  `tenderlink.aside.*` file to make a node sign: that is how a key signs a height twice. A node whose seed is missing refuses to make
+  a new one while any of them is there: restore the seed from backup.
 
 ## The node lost chain data but kept its signing image
 
@@ -61,8 +69,8 @@ height twice.
 To vote sooner, set up a new finalizer with a new seed, as the list for finalizer operators in
 [MIGRATING.md](MIGRATING.md) says, and have the stake redelegated to it. This helps only while the
 other finalizers still decide heights: a height keeps the roster it started with. Move the old
-`secret.seed`, `tenderlink.img` and `tenderlink.journal` away together, leave no copy behind, and keep
-them. The old seed is the only key to the node wallet's coins and bonds, and to the old finalizer's
+`secret.seed`, `tenderlink.img`, `tenderlink.journal`, `tenderlink.floor` and every `tenderlink.aside.*` file away together,
+leave no copy behind, and keep them. The old seed is the only key to the node wallet's coins and bonds, and to the old finalizer's
 rewards.
 
 ## A height stalls and will not recover by waiting

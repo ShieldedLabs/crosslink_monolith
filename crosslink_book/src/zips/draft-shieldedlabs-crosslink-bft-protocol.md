@@ -560,9 +560,11 @@ Before it signs a message, a finalizer MUST durably write, and confirm the write
 of, the message it will sign, the lock, the valid value and its certificate, the round, the step and
 the proposal of the round; and it MUST write the signed message before sending it. After a restart
 it resumes from those records and signs the same message again, which is the same signature, never
-another. It signs nothing at a height or round below the one it last wrote, and it signs at a new
-height or round only after writing that it entered it. A finalizer's storage MUST NOT be used by two
-running processes, and a key signs from one node only.
+another. It signs nothing at a height or round below the one it last wrote, unless its slash fork
+set [^crosslink-slash-forks] has changed since and gives that height a vote namespace under which it
+has signed nothing there, and it signs at a new height or round only after writing that it entered
+it. A finalizer's storage MUST NOT be used by two running processes, and a key signs from one node
+only.
 
 A finalizer that has lost records of heights it may have signed at signs nothing at a height of
 which it holds no record, up to the highest height its remaining records, or a chain loaded into it,

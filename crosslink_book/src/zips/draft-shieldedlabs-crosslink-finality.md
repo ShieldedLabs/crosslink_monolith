@@ -1009,7 +1009,10 @@ Rule B4. Once a node cannot follow the BFT chain, it stops participating in BFT.
 this state votes for no proposal. The node keeps validating and extending its own proof-of-work
 chain with $\mathsf{fin}$ fixed at its value before the conflict was established. It SHOULD report
 the condition to its operator. This state persists across restarts. To rejoin, the node obtains
-a chain containing the required block, as a new node does.
+a chain containing the required block, as a new node does. A node whose slash fork set
+[^crosslink-slash-forks] changes so that the decision it cannot follow is invalid rejoins on the
+chain it holds, unless a proof-of-work block it holds cites a TFC that the changed set makes
+invalid; it then also obtains its chain as a new node does.
 
 | Quantity | Defined by | Kind |
 |---|---|---|

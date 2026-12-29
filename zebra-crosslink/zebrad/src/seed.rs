@@ -314,13 +314,15 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
             // Tenderlink's signing image here records what the missing seed's key signed: restore that
             // seed rather than start a new key beside it.
             let image = zebra_state::new_network::signing_image::image_path_for_seed(&path);
-            if zebra_state::new_network::signing_image::exists(&image) {
+            if zebra_state::new_network::signing_image::has_signed(&image) {
                 let journal = image.with_file_name(zebra_state::new_network::signing_image::JOURNAL_FILE_NAME);
                 bail!(
-                    "seed {} is missing but tenderlink's signing image ({} or {}) is present; restore the seed from backup, not a new identity",
+                    "seed {} is missing but tenderlink's signing image ({}, {}, or a {}* or {} file beside them) is present; restore the seed from backup, not a new identity",
                     path.display(),
                     image.display(),
                     journal.display(),
+                    zebra_state::new_network::signing_image::ASIDE_PREFIX,
+                    zebra_state::new_network::signing_image::FLOOR_FILE_NAME,
                 );
             }
             match fs::read_dir(&config.state.cache_dir) {
