@@ -121,6 +121,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator"
+version = "0.1.0"
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -569,6 +573,12 @@ source = "git+https://github.com/servil-software-factory/blincs?rev=27445c6005f8
 dependencies = [
  "blake3-servil-core",
 ]
+
+[[package]]
+name = "block"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d8c1fef690941d3e7788d328517591fecc684c084084702d6ff1641e993699a"
 
 [[package]]
 name = "block-buffer"
@@ -1159,6 +1169,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "core-graphics-types"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d44a101f213f6c4cdc1853d4b78aef6db6bdfa3468798cc1d9912f4735013eb"
+dependencies = [
+ "bitflags",
+ "core-foundation",
+ "libc",
+]
+
+[[package]]
 name = "core_maths"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1305,6 +1326,57 @@ dependencies = [
  "zcash_primitives",
  "zcash_protocol",
 ]
+
+[[package]]
+name = "crosslink-compact"
+version = "0.1.0"
+
+[[package]]
+name = "crosslink-engine"
+version = "0.1.0"
+dependencies = [
+ "allocator",
+ "anyhow",
+ "bincode",
+ "blake3",
+ "crosslink-compact",
+ "crosslink-metal",
+ "crosslink-proof-hash",
+ "crosslink-sme",
+ "fiat_shamir_prover",
+ "native-blake3",
+ "parallel",
+ "pcs",
+ "pq-statement",
+ "primitives",
+ "rayon",
+ "tracing",
+ "verifier",
+]
+
+[[package]]
+name = "crosslink-host-clmul"
+version = "0.1.0"
+
+[[package]]
+name = "crosslink-metal"
+version = "0.1.0"
+dependencies = [
+ "metal",
+]
+
+[[package]]
+name = "crosslink-proof-hash"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crosslink-compact",
+ "crosslink-sme",
+]
+
+[[package]]
+name = "crosslink-sme"
+version = "0.1.0"
 
 [[package]]
 name = "crosslink-visualizer-link"
@@ -1882,6 +1954,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "fiat_shamir_prover"
+version = "0.1.0"
+dependencies = [
+ "crosslink-proof-hash",
+ "parallel",
+ "primitives",
+ "verifier",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1988,6 +2070,33 @@ checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "foreign-types"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965"
+dependencies = [
+ "foreign-types-macros",
+ "foreign-types-shared",
+]
+
+[[package]]
+name = "foreign-types-macros"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "foreign-types-shared"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
@@ -3356,6 +3465,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "malloc_buf"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3391,6 +3509,21 @@ name = "memuse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d97bbf43eb4f088f8ca469930cde17fa036207c9a5e02ccc5107c4e8b17c964"
+
+[[package]]
+name = "metal"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7047791b5bc903b8cd963014b355f71dc9864a9a0b727057676c1dcae5cbc15"
+dependencies = [
+ "bitflags",
+ "block",
+ "core-graphics-types",
+ "foreign-types",
+ "log",
+ "objc",
+ "paste",
+]
 
 [[package]]
 name = "metrics"
@@ -3505,6 +3638,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a51313c5820b0b02bd422f4b44776fbf47961755c74ce64afc73bfad10226c3"
 dependencies = [
  "getrandom 0.2.17",
+]
+
+[[package]]
+name = "native-blake3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "crosslink-metal",
+ "crosslink-sme",
+ "primitives",
+ "rayon",
 ]
 
 [[package]]
@@ -3630,6 +3775,15 @@ name = "number_prefix"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "830b246a0e5f20af87141b25c173cd1b609bd7779a4617d6ec582abaf90870f3"
+
+[[package]]
+name = "objc"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
+dependencies = [
+ "malloc_buf",
+]
 
 [[package]]
 name = "objc2"
@@ -4005,6 +4159,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "parity-scale-codec"
 version = "3.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4073,10 +4234,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
 name = "pathdiff"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+
+[[package]]
+name = "pcs"
+version = "0.1.0"
+dependencies = [
+ "crosslink-metal",
+ "crosslink-proof-hash",
+ "fiat_shamir_prover",
+ "parallel",
+ "primitives",
+ "tracing",
+ "verifier",
+]
 
 [[package]]
 name = "peer-networking"
@@ -4329,6 +4509,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-blincs"
+version = "0.1.0"
+
+[[package]]
+name = "pq-statement"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "blake3",
+ "pq-blincs",
+ "serde",
+]
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4347,6 +4541,14 @@ dependencies = [
  "fixed-hash",
  "impl-codec",
  "uint 0.9.5",
+]
+
+[[package]]
+name = "primitives"
+version = "0.1.0"
+dependencies = [
+ "parallel",
+ "verifier",
 ]
 
 [[package]]
@@ -7019,6 +7221,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "verifier"
+version = "0.1.0"
+dependencies = [
+ "crosslink-compact",
+ "crosslink-host-clmul",
+ "crosslink-proof-hash",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8518,6 +8729,7 @@ dependencies = [
  "cosmo-build",
  "cosmo-compat",
  "criterion",
+ "crosslink-engine",
  "crosslink-visualizer-link",
  "crosslink-wallet",
  "derive-new",
@@ -8540,6 +8752,7 @@ dependencies = [
  "insta",
  "jsonrpsee-types",
  "lazy_static",
+ "libc",
  "libnghttp2-sys",
  "log",
  "metrics",
@@ -8552,6 +8765,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "pin-project",
+ "pq-statement",
  "proptest",
  "proptest-derive",
  "prost",
