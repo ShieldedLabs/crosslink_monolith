@@ -614,7 +614,7 @@ followed by a version byte, 2. Three tags are used.
 | Tag | Name | Channel | Meaning |
 |---|---|---|---|
 | 0xB0 | Finalizer hello | live | Shows a voting key on the connection ([Peer identity and handshake](#peer-identity-and-handshake)). |
-| 0xB1 | BFT status | live | A hint of where the sender is: 144 bytes. |
+| 0xB1 | BFT status | live | A hint of where the sender is and which votes it holds: 176 bytes. |
 | 0xB2 | BFT frame | live if it holds a single vote and nothing else, else bulk | Votes, with a proposal, certificates or both. |
 
 Tags 0xB3 to 0xBF are reserved, and a node ignores them. The byte layout of the status and the

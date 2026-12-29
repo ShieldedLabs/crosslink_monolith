@@ -67,8 +67,8 @@ def graph(listing: str, lock: dict, project: Path) -> str:
             edges[path[-1]].add(name)
         path.append(name)
     if not path or path[0] != "crosslink-engine" or \
-            nodes[path[0]][2:] != ["engine", "", "default,host-products"]:
-        raise ValueError("Expected the engine default host-products build")
+            nodes[path[0]][2:] != ["engine", "", "default,host-products,jemalloc"]:
+        raise ValueError("Expected the engine's default build")
     lines = [COLUMNS] + [nodes[n] + [",".join(sorted(edges[n]))] for n in sorted(nodes)]
     return "".join("\t".join(x or "-" for x in row) + "\n" for row in lines)
 

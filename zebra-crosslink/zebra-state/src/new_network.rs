@@ -53,7 +53,7 @@ mod tx_relay_state;
 pub use tx_relay_state::STRIKE_BACKOFF_MIN as TX_RELAY_STRIKE_BACKOFF_MIN;
 pub mod fin;
 pub mod flyclient;
-mod proof_program;
+pub mod proof_program;
 pub mod proof_sync;
 mod proof_threads;
 pub mod certificate_sync;

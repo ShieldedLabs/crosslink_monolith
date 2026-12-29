@@ -377,13 +377,17 @@ and the prevote certificate of its round; a prevote, or a precommit for nil, wit
 the round it holds; an entry vote, with the certificate that justified entering. A node MAY obtain
 the bytes of a value by other means that deliver the same bytes; this ZIP does not specify them.
 
-A finalizer SHOULD also send its peers a *status* (tag 0xB1, 144 bytes): a sequence number (8,
+A finalizer SHOULD also send its peers a *status* (tag 0xB1, 176 bytes): a sequence number (8,
 increasing; a receiver drops one no newer than the newest it took), a request (optional, 9), the
 round commitment (32), height (8), round (8), step (1: 0 not started, 1 propose, 2 prevote, 3
 precommit, 4 decided), the value hash of its accepted proposal (optional, 33), its valid round and
-that value hash (optional, 41), whether it counts a quorum of prevotes of any value (1) and whether
-its proposal is justified (1). A status is a hint and never evidence. A peer chooses the largest gap the status
-shows, in order of priority from decision to round, proposal, prevote certificate and votes.
+that value hash (optional, 41), whether it counts a quorum of prevotes of any value (1), whether
+its proposal is justified (1), and whose prevotes (16) and whose precommits (16) of the round it
+holds, each a bitmap in which bit $i \bmod 8$ of byte $\lfloor i/8 \rfloor$ stands for roster
+position $i$. A status is a hint and never evidence. A peer chooses the largest gap the status
+shows, in order of priority from decision to round, prevote certificate, proposal and votes. The
+votes gap is any vote of the round that the peer holds and the status lacks, whoever signed it, so
+votes reach finalizers that have no connection to their signer.
 For a valid request from an authenticated peer within the service limits, a peer that retains
 the evidence MUST serve a complete response for the requested gap. It schedules responses
 within bounded per-peer and total budgets with recurring service for each eligible peer.
@@ -498,8 +502,9 @@ TODO: The Mainnet timeouts.
 
 ### Liveness over a lossy network
 
-A finalizer sends its own round entry vote, prevote and precommit of the current round to its peers
-again at the retransmission period until it leaves the round. A resend uses identical bytes.
+A finalizer sends its own round entry vote, prevote and precommit of the current round again at the
+retransmission period, until it leaves the round, to each peer whose status does not show that it
+holds the vote. A resend uses identical bytes.
 For proposals and decisions a finalizer MAY use either periodic repair or *Guided repair*,
 in which peers request missing evidence. With periodic repair the proposer resends its
 proposal during the round and a decided finalizer resends its decision until its peers
@@ -509,7 +514,8 @@ MUST cover the evidence before live service retires it.
 
 While evidence is needed, a requester rotates among eligible peers and doubles the retry
 delay up to a cap. A heartbeat, unrelated status or partial reply MUST NOT restart the
-retry schedule or discharge the request. Within its storage limits the requester retains
+retry schedule or discharge the request, except that a reply of votes alone ends a request, and the
+requester asks again for the votes it still lacks. Within its storage limits the requester retains
 verified parts and actively requests a missing value body. Before voting for a value,
 deciding it or counting its repair as complete, it MUST finish all validation required
 for that action. An acknowledgement alone gives no credit.

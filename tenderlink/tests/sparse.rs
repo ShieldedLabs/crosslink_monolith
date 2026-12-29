@@ -806,6 +806,8 @@ fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
         polka: None,
         prevote_quorum: false,
         justified: false,
+        prevotes: 0,
+        precommits: 0,
     };
     assert_eq!(e.serve(1, &status, out), Err(Error::Inactive));
     assert_eq!(out.calls, calls, "inactive entry point emitted output");

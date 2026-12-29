@@ -1622,6 +1622,8 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
+        config.state.proof_program = crate::certificate_proofs::program();
+
         if let Some(limit) = self.max_bft_addresses {
             config.state.network_max_bft_addresses = limit;
         }

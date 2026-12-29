@@ -36,7 +36,7 @@ pub const VERSION: u8 = 2;
 pub const BODY_CONTROL_BYTES: usize = 90;
 pub const BODY_RESPONSE_OVERHEAD: usize = BODY_CONTROL_BYTES + 8;
 /// Status has a fixed size, including zero-filled absent optional payloads.
-pub const STATUS_BYTES: usize = 144;
+pub const STATUS_BYTES: usize = 176;
 
 // A vote or header is its content, its tagged signature, then a co-signature flag and, when set,
 // the co-signing key's version and its tagged signature. A signature's tag gives its length.
@@ -125,6 +125,8 @@ pub fn encode_status(status: WireStatus) -> Result<Vec<u8>> {
     put_u64(&mut out, round);
     out.extend_from_slice(&id);
     out.extend_from_slice(&[u8::from(s.prevote_quorum), u8::from(s.justified)]);
+    out.extend_from_slice(&s.prevotes.to_le_bytes());
+    out.extend_from_slice(&s.precommits.to_le_bytes());
     debug_assert_eq!(out.len(), STATUS_BYTES);
     Ok(out)
 }
@@ -169,6 +171,8 @@ pub fn decode_status(bytes: &[u8]) -> Result<WireStatus> {
         polka,
         prevote_quorum: r.boolean()?,
         justified: r.boolean()?,
+        prevotes: u128::from_le_bytes(r.array()?),
+        precommits: u128::from_le_bytes(r.array()?),
     };
     r.finish()?;
     Ok(WireStatus {

@@ -16,9 +16,10 @@
 //! Linux gives transparent huge pages only to ranges that ask for them (`madvise` mode), so jemalloc
 //! asks for its extents: a pass over a large table then walks 2 MiB pages, with fewer TLB misses and
 //! one first-touch fault per huge page.
+//!
+//! Without the `jemalloc` feature the program keeps its own allocator, and [`release`] does nothing.
 
-use std::ptr::null_mut;
-
+#[cfg(feature = "jemalloc")]
 pub use tikv_jemallocator::Jemalloc;
 
 /// jemalloc's configuration, which it reads before its first allocation.
@@ -30,19 +31,23 @@ pub use tikv_jemallocator::Jemalloc;
 /// - A reference to a byte array is that pointer, with no length beside it.
 /// - With the `library` feature, no huge pages: each arena a host thread touches would hold one, and a host calls in
 ///   from many threads.
-#[cfg(all(target_os = "linux", not(feature = "library")))]
+#[cfg(all(feature = "jemalloc", target_os = "linux", not(feature = "library")))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
 static MALLOC_CONF: &[u8; 47] = b"dirty_decay_ms:-1,thp:always,metadata_thp:auto\0";
 
-#[cfg(any(not(target_os = "linux"), feature = "library"))]
+#[cfg(all(feature = "jemalloc", any(not(target_os = "linux"), feature = "library")))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
 static MALLOC_CONF: &[u8; 18] = b"dirty_decay_ms:-1\0";
 
 /// Returns the freed memory that jemalloc keeps to the kernel.
 pub fn release() {
-    // 4096 is `MALLCTL_ARENAS_ALL`: every arena.
-    let purge = c"arena.4096.purge";
-    // SAFETY: `purge` is a C string, and this control takes no value.
-    let status = unsafe { tikv_jemalloc_sys::mallctl(purge.as_ptr(), null_mut(), null_mut(), null_mut(), 0) };
-    debug_assert_eq!(status, 0, "jemalloc has the control `arena.4096.purge`");
+    #[cfg(feature = "jemalloc")]
+    {
+        use std::ptr::null_mut;
+        // 4096 is `MALLCTL_ARENAS_ALL`: every arena.
+        let purge = c"arena.4096.purge";
+        // SAFETY: `purge` is a C string, and this control takes no value.
+        let status = unsafe { tikv_jemalloc_sys::mallctl(purge.as_ptr(), null_mut(), null_mut(), null_mut(), 0) };
+        debug_assert_eq!(status, 0, "jemalloc has the control `arena.4096.purge`");
+    }
 }

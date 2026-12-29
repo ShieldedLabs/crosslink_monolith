@@ -29,7 +29,7 @@ pub enum Gap {
     Proposal,
     /// Peer lacks the polka (valid-round) for the current round.
     Polka,
-    /// Peer is behind in step; our complete vote carries the row evidence.
+    /// Peer lacks votes of the current round that we hold.
     Votes,
 }
 impl Gap {
@@ -80,6 +80,26 @@ pub struct StatusSnapshot {
     /// polka was seen (or it needs none). Bound to that proposal; false when
     /// no proposal is held.
     pub justified: bool,
+    /// Whose prevotes of the current round are held: bit i is roster position i.
+    pub prevotes: u128,
+    /// Whose precommits of the current round are held, in the same way.
+    pub precommits: u128,
+}
+impl StatusSnapshot {
+    /// Whether the peer already holds the vote. Always false for a round entry vote, which a
+    /// status does not cover.
+    pub fn holds(&self, vote: &VoteContent) -> bool {
+        let held = match vote.kind {
+            VoteKind::Enter => 0,
+            VoteKind::Prevote => self.prevotes,
+            VoteKind::Precommit => self.precommits,
+        };
+        (self.height, self.round) == (vote.height, vote.round) && held & signer_bit(vote.signer) != 0
+    }
+}
+/// Zero past the 128 seats a certificate has.
+fn signer_bit(signer: u32) -> u128 {
+    1u128.checked_shl(signer).unwrap_or(0)
 }
 fn step_rank(s: Step) -> u8 {
     match s {
@@ -98,8 +118,14 @@ enum Plan {
     Polka,
     Precommit,
     Prevote,
+    /// The held votes of these signers, alone.
+    Row(VoteKind, u128),
 }
 impl<S: Storage> Engine<S> {
+    fn row_signers(&self, kind: VoteKind) -> u128 {
+        let row = if kind == VoteKind::Prevote { &self.pv } else { &self.pc };
+        row.iter().flatten().fold(0, |signers, v| signers | signer_bit(v.content.signer))
+    }
     /// The status to advertise to peers (None before init or after failure).
     /// Buffered hosts must fence publication before advertising this snapshot;
     /// `view` remains available for inspecting an inactive engine's working copy.
@@ -120,6 +146,8 @@ impl<S: Storage> Engine<S> {
             justified: d.slot.is_some_and(|s| {
                 self.proposal(s).header.content.valid_round.is_none() || d.justified
             }),
+            prevotes: self.row_signers(VoteKind::Prevote),
+            precommits: self.row_signers(VoteKind::Precommit),
         })
     }
     /// For a lower-round peer: current self-carrying evidence jumps it straight
@@ -237,8 +265,8 @@ impl<S: Storage> Engine<S> {
         if mine >= 2 && theirs < 2 && self.own_current(VoteKind::Prevote).is_some() {
             return Ok((Gap::Votes, Plan::Prevote));
         }
-        // Same-step missing row: not every individual missing vote, only when
-        // we hold a prevote quorum row and the peer (already prevoting) lacks one.
+        // Same-step missing row: we hold a prevote quorum row and the peer
+        // (already prevoting) lacks one.
         if mine >= 2
             && theirs >= 2
             && !st.prevote_quorum
@@ -247,7 +275,15 @@ impl<S: Storage> Engine<S> {
         {
             return Ok((Gap::Votes, Plan::Prevote));
         }
-        Err(Skip::NoGap)
+        // Votes travel as bare broadcasts one hop from their signer. In a roster larger than a
+        // node's connections nobody may hear a quorum directly, so holders pass on what they have.
+        let prevotes = (VoteKind::Prevote, self.row_signers(VoteKind::Prevote) & !st.prevotes);
+        let precommits = (VoteKind::Precommit, self.row_signers(VoteKind::Precommit) & !st.precommits);
+        let order = if st.prevote_quorum { [precommits, prevotes] } else { [prevotes, precommits] };
+        match order.into_iter().find(|(_, signers)| *signers != 0) {
+            Some((kind, signers)) => Ok((Gap::Votes, Plan::Row(kind, signers))),
+            None => Err(Skip::NoGap),
+        }
     }
     /// The certificate worth attaching to the current proposal: the retained
     /// polka for the SAME body, and only when its round either justifies the
@@ -316,6 +352,28 @@ impl<S: Storage> Engine<S> {
             Plan::Enter => self.emit_vote_complete(VoteKind::Enter, t, sink)?,
             Plan::Precommit => self.emit_vote_complete(VoteKind::Precommit, t, sink)?,
             Plan::Prevote => self.emit_vote_complete(VoteKind::Prevote, t, sink)?,
+            Plan::Row(kind, signers) => {
+                let row = if kind == VoteKind::Prevote { &self.pv } else { &self.pc };
+                let votes: Vec<Vote> = row
+                    .iter()
+                    .flatten()
+                    .filter(|v| signers & signer_bit(v.content.signer) != 0)
+                    .cloned()
+                    .collect();
+                let groups = [Group {
+                    kind: CertKind::Row { round: self.d().round, kind },
+                    votes: Votes::Dense(&votes),
+                }];
+                sink.send(
+                    t,
+                    Frame {
+                        message: Message::Ordinary,
+                        outer: None,
+                        proposal: None,
+                        groups: &groups,
+                    },
+                );
+            }
             Plan::Polka => {
                 let vc = self.d().vc.ok_or(Error::Corrupt)?;
                 let mut p = self.proposal(vc.proposal);

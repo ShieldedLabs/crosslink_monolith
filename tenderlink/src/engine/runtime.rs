@@ -1206,6 +1206,9 @@ struct Peer {
     /// This session's hello and the key version it was signed with, signed once and resent.
     hello: Option<(u64, Vec<u8>)>,
     last_sequence: Option<u64>,
+    /// The peer's newest status and when it came. A finalizer sends its status only to peers whose
+    /// hello it took.
+    status: Option<(u64, StatusSnapshot)>,
     last_height: BftHeight64,
     last_packet_utc: i64,
     next_control: bool,
@@ -1345,6 +1348,7 @@ struct Network {
     incoming: AdmissionBudget,
     outgoing: Vec<Outgoing>,
     sequence: u64,
+    /// Without its sets of votes.
     last_status: Option<StatusSnapshot>,
     status_at: u64,
     dial_at: u64,
@@ -1476,6 +1480,7 @@ impl Network {
             }
             peer.public = None;
             peer.last_sequence = None;
+            peer.status = None;
             peer.last_hello = None;
         }
         self.outgoing.clear();
@@ -1614,6 +1619,7 @@ impl Network {
                 last_hello: None,
                 hello: None,
                 last_sequence: None,
+                status: None,
                 last_height: BftHeight64(0),
                 last_packet_utc: 0,
                 next_control: true,
@@ -1837,6 +1843,7 @@ impl Network {
                             self.peers[old].member = None;
                             self.peers[old].public = None;
                             self.peers[old].last_sequence = None;
+                            self.peers[old].status = None;
                             self.peers[old].discard_pending(&mut self.rx_usage, config.metrics.as_deref());
                             self.receiver.remove(member as u32);
                             self.responder.remove(member as u32);
@@ -1869,6 +1876,7 @@ impl Network {
                         continue;
                     }
                     peer.last_sequence = Some(status.sequence);
+                    peer.status = Some((now, status.snapshot));
                     peer.last_height = status.snapshot.height;
                     let update = StatusUpdate {
                         peer: member,
@@ -1894,12 +1902,19 @@ impl Network {
                     let Ok(mut decoded) = wire::decode_frame(&bytes, config.limits()) else {
                         continue;
                     };
+                    let request = decoded.request;
+                    let generation = peer.generation;
+                    let mut only_votes = false;
                     decoded.keep_verified_cosigs(engine.c(), engine.keys().watch(), engine.view().map(|d| d.height));
                     // Request tokens classify replies, never gate a late or
                     // unsolicited authenticated complete frame's validity.
                     outcome.processed = decoded.with_frame(|frame| {
+                        only_votes = frame.proposal.is_none();
                         payload::complete(engine, frame, events, &mut self.conflicts, config)
                     })?;
+                    if let Some(sequence) = request.filter(|_| only_votes && outcome.processed) {
+                        self.receiver.answered_with_votes(RequestKey { peer: member, generation, sequence });
+                    }
                 }
                 Some(&wire::OUTLINED_TAG | &wire::BODY_REQUEST_TAG | &wire::BODY_RESPONSE_TAG | &wire::BODY_ACK_TAG
                     | &payload::merkle_wire::HAVE | &payload::merkle_wire::WANT | &payload::merkle_wire::LEAF) => {
@@ -1946,9 +1961,13 @@ impl Network {
         let (proved, addresses) = self.keep_finalizers(config, &mut push, now);
         self.handle.set_finalizers(&proved, addresses);
         for peer in &mut self.peers {
+            // A hello carries a key and a signature, so repeating it to a whole roster is dear. A
+            // peer whose statuses still arrive has ours.
+            let taken = peer.status.is_some_and(|(at, _)| now.saturating_sub(at) < 1_000)
+                && peer.hello.as_ref().is_some_and(|(version, _)| *version == hello_version);
             if peer
                 .last_hello
-                .is_none_or(|old| now.saturating_sub(old) >= 1_000)
+                .is_none_or(|old| now.saturating_sub(old) >= 1_000 && !taken)
             {
                 if peer.hello.as_ref().is_none_or(|(version, _)| *version != hello_version) {
                     peer.hello = Some((hello_version, hello_packet_at(key, hello_version, &peer.handshake)?));
@@ -1972,7 +1991,10 @@ impl Network {
                 PayloadMode::Merkle { .. } => {}, // Shards reserve after all other staged offers below.
             }
             let status = engine.status();
-            if status != self.last_status || now >= self.status_at {
+            // Votes arrive one by one, so a changed set of them waits for the interval: a status to
+            // every peer for each vote would be quadratic traffic at every node.
+            let news = status.map(|s| StatusSnapshot { prevotes: 0, precommits: 0, ..s });
+            if news != self.last_status || now >= self.status_at {
                 if let Some(snapshot) = status {
                     self.sequence = next(self.sequence)?;
                     self.receiver
@@ -1998,7 +2020,7 @@ impl Network {
                         }
                     }
                 }
-                self.last_status = status;
+                self.last_status = news;
                 self.status_at = now
                     .checked_add(millis(config.status_interval)?)
                     .ok_or_else(|| core_error(Error::Exhausted))?;
@@ -2020,7 +2042,13 @@ impl Network {
                     config.limits(),
                 )
                 .map_err(core_error)?;
-                for peer in self.peers.iter().filter(|p| p.member.is_some()) {
+                // The engine repeats its votes until the round ends; only peers without them get them.
+                let config_hash = engine.c().hash();
+                let lacks = |p: &&Peer| {
+                    p.member.is_some()
+                        && !p.status.is_some_and(|(_, s)| s.config == config_hash && s.holds(&vote.content))
+                };
+                for peer in self.peers.iter().filter(lacks) {
                     if let Some(counts) = &mut offered {
                         counts.bare_votes.record(bytes.len());
                     }
@@ -2313,7 +2341,7 @@ pub fn status_packet_wanting_the_proposal(view: &EngineView, height: BftHeight64
     wire::encode_status(wire::WireStatus {
         sequence,
         request: Some(sequence),
-        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false },
+        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false, prevotes: u128::MAX, precommits: u128::MAX },
     })
     .map_err(core_error)
 }
@@ -3417,7 +3445,7 @@ mod tests {
             wire::encode_frame(evidence, None, config.limits()).unwrap();
         }
         assert_eq!(hello_packet(&key, &[0; 64]).len(), 132);
-        assert_eq!(wire::STATUS_BYTES, 144);
+        assert_eq!(wire::STATUS_BYTES, 176);
     }
 
     pub(super) fn metrics_fixture() -> (

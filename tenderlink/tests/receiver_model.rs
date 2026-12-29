@@ -33,6 +33,8 @@ fn status(phase: usize) -> StatusSnapshot {
         polka: None,
         prevote_quorum: false,
         justified: false,
+        prevotes: 0,
+        precommits: 0,
     };
     match phase {
         0 => {}

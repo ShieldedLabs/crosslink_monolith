@@ -196,7 +196,7 @@ fn worker_main(pool: &'static Pool, id: usize, qos: Qos) {
 /// The other joins are read-modify-writes on the same word, so they extend that release sequence.
 fn join(pool: &Pool) -> bool {
     pool.entry
-        .try_update(Ordering::Acquire, Ordering::Relaxed, |entry| {
+        .fetch_update(Ordering::Acquire, Ordering::Relaxed, |entry| {
             (entry & CLOSED == 0).then_some(entry + 1)
         })
         .is_ok()

@@ -42,7 +42,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 ### Node operator
 
-1. Build `zebrad` from `dev`. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
+1. Build `zebrad` from `dev`. On x86-64 it needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ, and names what is missing when it starts. Keep `RUSTFLAGS` unset, or the certificate prover is built many times slower. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
 3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
 4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written. The line without a table stops the node from starting.
@@ -277,8 +277,6 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_public_address` | The address other nodes reach this finalizer at | none |
 | `state.explicit_bft_intent_counter` | Counter that selects the finalizer address's intent secret | searched for by the node |
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
-| `state.certificate_prover` | Path of the `crosslink-proofs` program, with which the node proves certificates. Does nothing in a hybrid build. | `crosslink-proofs` in the folder of `zebrad`, if there is one |
-| `state.certificate_verifier` | Path of the same program, with which the node checks proofs it asks peers for. It then syncs old TFCs and PoW blocks without signatures. | the same |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
 | `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
@@ -359,7 +357,7 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v40`) and names.
 
-A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs with `state.certificate_verifier` set. Nothing deletes a `certificate_signatures` row.
+A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that prove them. A hybrid build never does. Nothing deletes a `certificate_signatures` row.
 
 ### Files beside the seed
 
@@ -986,7 +984,6 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 |---|---|---|
 | Staking period, staking day | `…-staking.md`, `…-finality.md`: 24,192 and 3,456, which are seven days and one day | 150 and 70 in the default (Nightly) build, a short calendar for testing. The draft's values are the commented Featurenet lines. |
 | h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 401 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, closer together than Nightly's wait of 100 blocks, a test value shorter than the draft's, the reorganization limit. |
-| Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
 | Slash window | `…-slash-forks.md`: 44,928 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 
@@ -1014,7 +1011,7 @@ This file was written from the source. Its instructions were not carried out ste
 
 1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
 2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Syncing by proof.** A sync with `state.certificate_verifier` set has not been run on a live network. Keep `crosslink-proofs` out of the folder of `zebrad` on a node you depend on.
+3. **Syncing by proof.** A sync by proof has not been run on a live network.
 4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.

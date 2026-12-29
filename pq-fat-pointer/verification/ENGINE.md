@@ -1,6 +1,6 @@
 # Engine entry points and dependencies
 
-The [node proof program](../engine/src/bin/crosslink-proofs.rs) serves v5
+The [node's proof process](../../zebra-crosslink/zebrad/src/certificate_proofs.rs) serves v5
 flat proofs and partial merges. Follow [v5 verification](../engine/src/flat/v5.rs)
 and the [standalone verifier audit](compact/v5/named-roster/README.md) for
 the verified inputs and specified behavior. The [full-parent experiment](recursion/full/README.md)

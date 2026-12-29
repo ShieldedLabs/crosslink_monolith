@@ -161,7 +161,9 @@ ARG CARGO_HOME
 ARG CARGO_TARGET_DIR
 
 # Strip absolute build paths from the binary so it doesn't depend on the build layout.
-ENV RUSTFLAGS="--remap-path-prefix=${HOME}=/zebra --remap-path-prefix=${CARGO_HOME}=/cargo"
+# RUSTFLAGS would replace the flags in `.cargo/config.toml`. These join them.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--remap-path-prefix=${HOME}=/zebra --remap-path-prefix=${CARGO_HOME}=/cargo"
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--remap-path-prefix=${HOME}=/zebra --remap-path-prefix=${CARGO_HOME}=/cargo"
 
 # The target cache mount is shared by every build on the builder, from any
 # branch. Cargo treats a workspace crate as fresh when its sources are older than
