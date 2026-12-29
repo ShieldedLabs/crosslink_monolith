@@ -361,14 +361,12 @@ A TFC has these fields.
   histories).
 
 The hash of a TFC identifies it. Finalizers vote for that hash. A TFC's BFT height is one more than
-its parent's, and the genesis TFC has height 0. The hash covers the hash of the parent TFC and every
-field but the parent fat pointer, whose round, signers and signatures it covers through the history
-root. A vote for a TFC is therefore a vote for its parent's certificate, its headers, its slash forks
-and its slash fork activation height, and a block producer chooses only which precommits a fat
-pointer carries, never what the TFC holds.
+its parent's, and the genesis TFC has height 0. The hash covers every field, and the signatures of
+the parent fat pointer by their digest. A vote for a TFC is therefore a vote for its parent's
+certificate, its headers, its slash forks and its slash fork activation height, and a block producer
+chooses only which precommits a fat pointer carries, never what the TFC holds.
 
-The hash is a keyed BLAKE3 hash of the hashed part of the encoding below, 32 bytes long. The key is
-the 32-byte output of BLAKE3's key-derivation mode over empty input, with a context string that names
+The hash is a keyed BLAKE3 hash of the encoding below, 32 bytes long. The key is the 32-byte output of BLAKE3's key-derivation mode over empty input, with a context string that names
 the use.
 
 TODO: The final context string of the TFC hash key.
@@ -378,28 +376,19 @@ defines. Version 0 has the fields above.
 
 ### Encoding of a trailing finality certificate
 
-All integers are little-endian. A TFC is written as its hashed part followed by its witness. The
-fields of the hashed part are written in this order.
+All integers are little-endian. The fields of a TFC are written in this order.
 
 | Field | Size | Type | Meaning |
 |---|---|---|---|
 | Version | 4 | unsigned integer | The TFC version. |
 | BFT height | 4 | unsigned integer | The height of this TFC, counted from 0. |
-| Parent hash | 32 | bytes | The hash of the parent TFC, which begins the parent fat pointer. In the genesis TFC, zero bytes. |
+| Parent fat pointer | 92 | bytes | The fixed part and the bitmap of the parent fat pointer, as under Fat pointer, then its 32-byte signature digest, as under Fat-pointer histories. In the genesis TFC, those of the null fat pointer. |
 | Fat-pointer history root | 32 | bytes | The root of the fat-pointer history of the BFT chain through the parent TFC. |
 | Header count | 4 | unsigned integer | The number of carried headers; equal to $\sigma$. |
 | Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header, as under Block header encoding. |
 | Slash fork count | 1 | unsigned integer | The number of slash forks the TFC carries. |
 | Slash forks | variable | slash forks | Each slash fork in order of activation height. See below. |
 | Slash fork activation height | 8 | unsigned integer | The height below which no proof-of-work block names this TFC. |
-
-The witness is the rest of the parent fat pointer and the hashes that tie it to the history root.
-
-| Field | Size | Type | Meaning |
-|---|---|---|---|
-| Parent fat pointer | variable | fat pointer | The parent fat pointer without the TFC hash that begins it, as under Fat pointer. In the genesis TFC, the null fat pointer. |
-| History path count | 1 | unsigned integer | The number of hashes in the history path. |
-| History path | 32 each | bytes | The history path, as under Fat-pointer histories. |
 
 A slash fork is written as
 
@@ -411,18 +400,18 @@ A slash fork is written as
 | Terminated finalizers | 32 each | finalizer identity | Each finalizer's 32-byte identity (finalizers [^crosslink-staking-finalizers]), in ascending order (the slash fork rules [^crosslink-slash-forks-slash-fork-rules]). |
 
 The encoding is canonical: a TFC is valid only if re-encoding its decoded fields gives exactly the
-bytes received, so trailing bytes make it invalid, and only if its history path ties its parent fat
-pointer to its history root. The hash of a TFC thus fixes its whole encoding, and a node refuses
-bytes that fail this without holding the refusal against the hash. The BFT height is 4 bytes in a TFC and 8 bytes in
-a fat pointer, a vote and a slash fork; a BFT height above $2^{32} - 1$ has no TFC.
+bytes received, so trailing bytes make it invalid. The parent signatures of a TFC, the signatures of
+its parent fat pointer in increasing position, each with its scheme tag, travel beside it. A node
+refuses parent signatures whose digest is not the TFC's, without holding the refusal against the
+TFC's hash. The BFT height is 4 bytes in a TFC and 8 bytes in a fat pointer, a vote and a slash
+fork; a BFT height above $2^{32} - 1$ has no TFC.
 
 Bounds a decoder enforces before it allocates: the header count equals $\sigma$ (the field is kept
-so a decoder can refuse early); the slash fork count is at most 255, by its width; the history path
-count is at most 32; the finalizer
+so a decoder can refuse early); the slash fork count is at most 255, by its width; the finalizer
 count of a slash fork is at most $\mathsf{MAX\_TERMINATED}$, a constant of Crosslink: Slash Forks
-[^crosslink-slash-forks-constants]. A TFC is at most $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$
-bytes (Crosslink: BFT Protocol [^crosslink-bft-protocol]), since it is the proposal's
-value.
+[^crosslink-slash-forks-constants]. A TFC and its parent signatures are together at most
+$\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ bytes (Crosslink: BFT Protocol
+[^crosslink-bft-protocol]), since they are the proposal's value.
 
 ### Snapshots and confirmation depth
 
@@ -549,7 +538,7 @@ whatever its own best chain.
 6. **Fat-pointer history.** $B$ carries the root of the fat-pointer history of the BFT chain through
    $P$, with $\mathsf{pfp}(B)$ as its last leaf (see Fat-pointer histories).
 7. **Encoding.** The bytes of $B$ are canonical (see Encoding of a trailing finality certificate),
-   and $B$ is at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes.
+   and $B$ and its parent signatures are together at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes.
 
 Judging a TFC has three outcomes: valid, invalid, or not yet determinable by this node. A rule that
 reads only the bytes of $B$ (Version, Encoding, the header count, the proof of work of each header,
@@ -732,11 +721,7 @@ its fat pointers in order, followed by unoccupied leaves of 32 zero bytes. A nod
 BLAKE2b-256 hash of its left child followed by its right child, personalized with "ZcashCLPoWFPNode"
 in the history of a proof-of-work branch and "ZcashCLBFTFPNode" in the history of the BFT chain.
 
-The history path of a history is the left siblings on the way from its last occupied leaf to the
-root, lowest first. The right siblings on that way are roots of unoccupied subtrees, so the last leaf,
-its position and the path give the root. In a TFC of BFT height $h > 0$ the last leaf is the parent
-fat pointer's, at position $h - 1$ counted from 0, and the path has one hash for each bit set in
-$h - 1$. In the genesis TFC the path is empty and the root is that of an empty history.
+The genesis TFC has the root of an empty history.
 
 TODO: The format of a proof that a fat pointer is in a history.
 

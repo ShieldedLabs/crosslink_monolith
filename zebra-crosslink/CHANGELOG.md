@@ -75,16 +75,17 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 37.2.0: finalizer addresses are 48-byte zfinv2 addresses, a
+- The state database format is 40.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
   stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
   snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
   key, in roster order and whatever slash forks the node is configured with, and the key versions
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
-  certificate history's roots by height and its frontier. A decided TFC or fat pointer whose
+  certificate history's roots by height and its frontier. A decided TFC is stored with the digest
+  of its parent's signatures, which are in the parent's fat pointer row alone. A fat pointer whose
   certificate was taken on a proof is stored with a digest in place of the signatures, in
-  `bft_block_without_signatures_by_height` or `bft_fat_pointer_without_signatures_by_height`, and
-  so is the fat pointer in the row of a PoW block taken on a proof.
-  A 36.x or older database is not opened or converted; the node starts a new one and resyncs.
+  `bft_fat_pointer_without_signatures_by_height`, and so is the fat pointer in the row of a PoW
+  block taken on a proof.
+  A 39.x or older database is not opened or converted; the node starts a new one and resyncs.
 - A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
   A network must leave more than 1000 blocks between the height that picks the first roster and the
   height where BFT starts. A custom test network with a smaller gap does not start. Nightly leaves
@@ -113,10 +114,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   what a finalizer signs in a proposal, have changed. Tenderlink's memory is bounded.
 - A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
   only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
-  one is left in place, unused). `BFT_DECISIONS` items are the height, the block, its parent's
-  certificate and the fat pointer, without the proposal-signature count, the valid round or the
-  proposal signatures. A signature in the parent's certificate that repeats one of the decision
-  before is sent once. The `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix
+  one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
+  pointer, without the proposal-signature count, the valid round or the proposal signatures. The
+  signatures of the first block's parent follow it, and every later block's parent certificate is
+  the decision before. The `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix
   files no longer carry proposal signatures, and a file from an older release does not load. An
   imported prefix TFC above the genesis is admitted on its certificate's quorum. Merge only for a
   new chain.

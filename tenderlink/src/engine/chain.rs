@@ -73,10 +73,10 @@ pub fn decision_fat_pointer(
         return Err(Error::Invalid);
     }
     let mut remaining = proposal.body;
-    let block = BftBlock::zcash_deserialize(&mut remaining).map_err(|_| Error::Invalid)?;
+    let block = BftBlock::read_proposal(&mut remaining).map_err(|_| Error::Invalid)?;
     if !remaining.is_empty()
         || BftHeight64::from(block.height) != height
-        || block.zcash_serialize_to_vec().map_err(|_| Error::Invalid)? != proposal.body
+        || block.to_proposal_bytes().map_err(|_| Error::Invalid)? != proposal.body
     {
         return Err(Error::Invalid);
     }

@@ -144,9 +144,6 @@ impl BftChain {
         if block.version != TFC_VERSION || block.fat_pointer_history_root != next.root() {
             return Err("wrong TFC version or predecessor history root");
         }
-        if block.fat_pointer_history_path != next.path() {
-            return Err("wrong predecessor history path");
-        }
         Ok(next)
     }
 
@@ -764,8 +761,8 @@ fn validate_proposal_body(rules: &BftRules, read_state: &ReadState, bytes: &[u8]
     if bft_is_dropped() {
         return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
-    let Some(block) = tfc_from_canonical_bytes(bytes) else {
-        tracing::error!("tenderlink payload is not a canonically encoded TFC.");
+    let Some(block) = TFC::from_proposal_bytes(bytes) else {
+        tracing::error!("tenderlink payload is not a canonically encoded TFC with its parent's signatures.");
         return (TMStatus::Fail, TMStatusReason::None);
     };
     let chain = BFT_CHAIN.read().unwrap();
@@ -846,19 +843,11 @@ pub async fn validate_tfc(block: TFC) -> Result<(TMStatus, TMStatusReason), Stri
     rx.await.map_err(|_| "new_network dropped the validate reply".to_string())
 }
 
-/// [`TFC::from_canonical_bytes`]: the only bodies whose tenderlink id is the TFC's hash. Any other
-/// that was certified would abort every node that reaches `store_decision`, which checks the
-/// block's hash, so validation refuses it.
-pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
-    TFC::from_canonical_bytes(bytes)
-}
-
-/// `block` made one that [`TFC::from_canonical_bytes`] takes: its parent pointer becomes a
-/// certificate for the height below, keeping the hash, round and signers it can, and the root is
-/// computed over it and `block`'s history path, cut or filled to the length the height has.
+/// `block` with its parent pointer a certificate for the height below, keeping the hash, round and
+/// signers it can.
 #[cfg(test)]
-pub(crate) fn with_parent_certificate(mut block: TFC) -> TFC {
-    use zcash_primitives::bft::{fat_pointer_history::root_from_path, scheme::TaggedSignature};
+fn with_parent_certificate(mut block: TFC) -> TFC {
+    use zcash_primitives::bft::scheme::TaggedSignature;
     let Some(parent) = block.height.0.checked_sub(1) else {
         block.previous_block_fat_ptr = FatPointerToTFC::null();
         block.set_parent_history(&History::new(Layer::Bft));
@@ -876,11 +865,7 @@ pub(crate) fn with_parent_certificate(mut block: TFC) -> TFC {
     } else {
         (pointer.get_vote_template().round as u32 & (u32::MAX >> 1), pointer.certificate.clone())
     };
-    let pointer = FatPointerToTFC::from_parts(hash, BftHeight64(parent.into()), round, certificate);
-    let leaf = Leaf::from_pointer(&pointer).unwrap();
-    block.previous_block_fat_ptr = pointer;
-    block.fat_pointer_history_path.resize(parent.count_ones() as usize, [1; 32]);
-    block.fat_pointer_history_root = root_from_path(Layer::Bft, parent, &leaf, &block.fat_pointer_history_path).unwrap();
+    block.previous_block_fat_ptr = FatPointerToTFC::from_parts(hash, BftHeight64(parent.into()), round, certificate);
     block
 }
 
@@ -2034,11 +2019,9 @@ impl BftRules {
         }
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
-        // catches up behind decisions the sync loop fetched from peers. The hash leaves the parent's
-        // signatures out, so a block carrying others falls through to the checks that refuse it.
-        if chain.hash_to_height.get(&new_block_hash) == Some(&BftHeight64::from(new_block.height))
-            && new_block.history_root_holds_parent_pointer()
-        {
+        // catches up behind decisions the sync loop fetched from peers. The hash covers the digest of
+        // the parent's signatures, so the block carries the ones checked when it was decided.
+        if chain.hash_to_height.get(&new_block_hash) == Some(&BftHeight64::from(new_block.height)) {
             return (TMStatus::Pass, TMStatusReason::None);
         }
 
@@ -3829,7 +3812,7 @@ impl BftRunner {
             if source != Source::Stored && bft_is_suspended() && db.bft_history_from(block.height) {
                 let certified = matches!(source, Source::Fetched | Source::Imported { require_certificate: true });
                 let bootstrap = source == Source::Tenderlink && height == BftHeight64(0) && !self.rules.fetches_genesis();
-                if height != next_height() || !(certified || bootstrap) || !db.bft_repair_matches(block.height, block_hash) {
+                if height != next_height() || !(certified || bootstrap) || !db.bft_repair_matches(block.height, block_hash, fat_pointer) {
                     break 'admit Err(Refusal::refused(format!("cannot establish the original BFT decision at height {height}")));
                 }
             }
@@ -4555,7 +4538,7 @@ impl BftRunner {
                         return None;
                     }
                     rx.await.ok().flatten().map(|block| {
-                        let bytes = block.zcash_serialize_to_vec().unwrap();
+                        let bytes = block.to_proposal_bytes().expect("a proposal carries the tip's certificate with its signatures");
                         network_trace::finality::feedback(|| format!(
                             "Submit {} {} {} {}",
                             zcash_primitives::bft::tfc_body_id(&bytes), block.height,
@@ -4577,14 +4560,14 @@ impl BftRunner {
                 let withheld_at = std::sync::Mutex::new(None);
                 move |bytes| {
                     !bft_is_dropped()
-                        && tfc_from_canonical_bytes(bytes)
+                        && TFC::from_proposal_bytes(bytes)
                             .is_some_and(|block| rules.votes_for(&read_state, &block, &mut withheld_at.lock().unwrap()))
                 }
             })),
             push_decided: tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
                 Box::pin(async move {
                     let permit = Arc::clone(&BFT_HOST_REQUESTS).acquire_owned().await.expect("tenderlink host budget is never closed");
-                    let block = TFC::zcash_deserialize(&block.0[..]).unwrap();
+                    let block = TFC::from_proposal_bytes(&block.0).expect("tenderlink decides only bodies that validation took");
                     let height = BftHeight64::from(block.height);
                     // Subscribe before the hand-off. The existing host admission and
                     // ledger transition remain the sole path for all decisions.
@@ -6140,7 +6123,6 @@ mod tests {
             height: BftHeight(9),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: Vec::new(),
             headers: vec![header; 3],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(11),
@@ -6313,14 +6295,14 @@ mod tests {
             assert!(fixture.read.known_block(snapshot).is_none());
             assert!(MISSING.lock().unwrap().requested.is_empty());
 
-            let canonical = block.zcash_serialize_to_vec().unwrap();
+            let canonical = block.to_proposal_bytes().unwrap();
             let mut trailing = canonical.clone();
             trailing.push(0);
             let truncated = canonical[..canonical.len() - 1].to_vec();
             let mut intrinsic = block.clone();
             intrinsic.headers.last_mut().unwrap().bits = 0x217f_ffff;
-            let intrinsic = intrinsic.zcash_serialize_to_vec().unwrap();
-            assert!(tfc_from_canonical_bytes(&intrinsic).is_some());
+            let intrinsic = intrinsic.to_proposal_bytes().unwrap();
+            assert!(TFC::from_proposal_bytes(&intrinsic).is_some());
 
             let bad_payloads = [&trailing, &truncated, &intrinsic];
             let reject = (TMStatus::Fail, TMStatusReason::None);
@@ -6365,25 +6347,117 @@ mod tests {
         });
     }
 
+    /// The database against a model of it: appending decisions whose TFC commits to the stored
+    /// certificate of its parent or to another quorum's, with signatures or without, writing one
+    /// again, and dropping the top. Every height keeps one certificate, the one its successor commits
+    /// to, and a successor without that certificate's signatures does not take them away.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
-    fn only_the_canonical_encoding_of_a_tfc_is_accepted() {
-        for version in [0, 1] {
-            let block = test_block(version);
-            let bytes = block.zcash_serialize_to_vec().unwrap();
-            assert_eq!(tfc_from_canonical_bytes(&bytes), Some(block.clone()));
+    fn each_height_keeps_the_certificate_its_successor_commits_to() {
+        use rand::{Rng, RngExt, SeedableRng};
+        use zcash_primitives::bft::scheme::TaggedSignature;
 
-            let mut trailing = bytes.clone();
-            trailing.push(0);
-            assert_eq!(TFC::zcash_deserialize(&trailing[..]).unwrap(), block);
-            assert_eq!(tfc_from_canonical_bytes(&trailing), None);
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+        let state = bft_test_state();
+        let db = &state.db;
 
-            assert_eq!(tfc_from_canonical_bytes(&bytes[..bytes.len() - 1]), None);
+        // Genesis has a certificate nobody signed.
+        let certify = |block: &TFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            let mut signed = Vec::new();
+            if block.height.0 != 0 {
+                let first = rng.random_range(0..100usize);
+                for position in first..first + rng.random_range(1..5) {
+                    let mut signature = [0; 64];
+                    rng.fill_bytes(&mut signature);
+                    signed.push((position, TaggedSignature::ed25519(signature)));
+                }
+            }
+            FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64::from(block.height), rng.random_range(0..3), Certificate::from_signers(signed).unwrap())
+        };
+        let some_unsigned = |mut pointer: FatPointerToTFC, rng: &mut rand_chacha::ChaCha20Rng| {
+            if rng.random_range(0..3) == 0 {
+                pointer.certificate = pointer.certificate.without_signatures();
+            }
+            pointer
+        };
+        // The TFCs, and the certificate each height should have.
+        let (mut blocks, mut rows): (Vec<TFC>, Vec<FatPointerToTFC>) = Default::default();
+        let (mut replaced, mut kept_signed, mut rewritten, mut dropped) = (0, 0, 0, 0);
+        for step in 0..1500 {
+            let context = format!("seed {seed} step {step}");
+            match rng.random_range(0..12) {
+                0 if !blocks.is_empty() => {
+                    let from = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
+                    db.drop_bft_decisions_from(BftHeight(from as u32)).unwrap();
+                    blocks.truncate(from);
+                    rows.truncate(from);
+                    dropped += 1;
+                }
+                1 | 2 if !blocks.is_empty() => {
+                    let at = rng.random_range(blocks.len().saturating_sub(4)..blocks.len());
+                    rows[at] = some_unsigned(rows[at].clone(), &mut rng);
+                    db.write_bft_decision(blocks[at].height, &blocks[at], &rows[at]).unwrap();
+                    if at > 0 && blocks[at].previous_block_fat_ptr.certificate.holds_signatures() {
+                        rows[at - 1] = blocks[at].previous_block_fat_ptr.clone();
+                    }
+                    rewritten += 1;
+                }
+                _ => {
+                    let mut block = TFC { height: BftHeight(blocks.len() as u32), previous_block_fat_ptr: FatPointerToTFC::null(), ..test_block(TFC_VERSION) };
+                    rng.fill_bytes(&mut block.headers[0].nonce);
+                    if let (Some(parent), Some(row)) = (blocks.last(), rows.last_mut()) {
+                        let carried = if rng.random_bool(0.5) { row.clone() } else { certify(parent, &mut rng) };
+                        let carried = some_unsigned(carried, &mut rng);
+                        if !row.is_same(&carried) {
+                            replaced += 1;
+                            *row = carried.clone();
+                        } else if carried.certificate.holds_signatures() {
+                            *row = carried.clone();
+                        } else if row.certificate.holds_signatures() {
+                            kept_signed += 1;
+                        }
+                        block.previous_block_fat_ptr = carried;
+                    }
+                    let own = certify(&block, &mut rng);
+                    let own = some_unsigned(own, &mut rng);
+                    db.write_bft_decision(block.height, &block, &own).unwrap();
+                    blocks.push(block);
+                    rows.push(own);
+                }
+            }
 
-            // The parent's certificate at another round: the same hash, other bytes.
-            let mut swapped = block.clone();
-            swapped.previous_block_fat_ptr.vote_for_block_without_finalizer_public_key[40] ^= 1;
-            assert_eq!(swapped.blake3_hash(), block.blake3_hash());
-            assert_eq!(tfc_from_canonical_bytes(&swapped.zcash_serialize_to_vec().unwrap()), None);
+            for at in blocks.len().saturating_sub(6)..blocks.len() {
+                let (height, hash) = (blocks[at].height, blocks[at].blake3_hash());
+                let read = db.bft_decision(height).unwrap();
+                assert_eq!(read.fat_pointer, rows[at], "{context}: height {at}");
+                let mut expected = blocks[at].clone();
+                if at > 0 {
+                    expected.previous_block_fat_ptr = rows[at - 1].clone();
+                }
+                assert_eq!(read.block, expected, "{context}: height {at}");
+                assert_eq!(read.block.blake3_hash(), hash);
+                let certificate = &rows[at].certificate;
+                assert_eq!(
+                    db.bft_certificate_with_signatures(height, certificate.signatures_digest()).as_ref(),
+                    Some(certificate).filter(|certificate| certificate.holds_signatures()),
+                );
+                assert!(db.bft_repair_matches(height, hash, &rows[at]), "{context}: height {at}");
+                let other = certify(&blocks[at], &mut rng);
+                let is_tip = at + 1 == blocks.len();
+                assert_eq!(db.bft_repair_matches(height, hash, &other), is_tip || other.is_same(&rows[at]), "{context}: height {at}");
+            }
+            assert!(db.bft_decision(BftHeight(blocks.len() as u32)).is_none());
+            assert!(!db.bft_history_from(BftHeight(blocks.len() as u32)), "{context}");
+        }
+        assert_eq!(db.bft_chain().len(), blocks.len());
+        for count in [replaced, kept_signed, rewritten, dropped] {
+            assert!(count > 40, "seed {seed}: each case comes up often: {count}");
         }
     }
 
@@ -6989,7 +7063,7 @@ mod tests {
             exists, last_signed, tear_last_replacement, SigningImageFile, ASIDE_PREFIX, FLOOR_FILE_NAME, IMAGE_FILE_NAME, JOURNAL_FILE_NAME,
         };
         use crate::service::finalized_state::{
-            bft::{BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT},
+            bft::BFT_BLOCK_BY_HEIGHT,
             disk_format::RawBytes,
             TypedColumnFamily,
         };
@@ -7064,14 +7138,18 @@ mod tests {
         fn scheduled(rules: &[SlashForkConfig], height: u32) -> Vec<SlashForkConfig> {
             rules.iter().filter(|hf| hf.bft_certificate_height.0 == u64::from(height)).cloned().collect()
         }
-        fn random_block(height: usize, rules: &[SlashForkConfig], rng: &mut ChaCha20Rng) -> TFC {
-            let height = u32::try_from(height).unwrap();
-            let mut block = TFC { height: BftHeight(height), slashforks: scheduled(rules, height), ..test_block(TFC_VERSION) };
+        fn random_block(parent: Option<&TFC>, rules: &[SlashForkConfig], rng: &mut ChaCha20Rng) -> TFC {
+            let height = parent.map_or(0, |parent| parent.height.0 + 1);
+            let previous_block_fat_ptr = parent.map_or_else(FatPointerToTFC::null, pointer_to);
+            let mut block = TFC { height: BftHeight(height), previous_block_fat_ptr, slashforks: scheduled(rules, height), ..test_block(TFC_VERSION) };
             rng.fill_bytes(&mut block.headers[0].nonce);
-            with_parent_certificate(block)
+            block
         }
+        /// The one certificate these tests give `block`.
         fn pointer_to(block: &TFC) -> FatPointerToTFC {
-            FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64::from(block.height), 0, Certificate::EMPTY)
+            let hash = block.blake3_hash();
+            let signed = (block.height.0 != 0).then(|| (0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([hash.0[0]; 64])));
+            FatPointerToTFC::from_parts(hash, BftHeight64::from(block.height), 0, Certificate::from_signers(signed).unwrap())
         }
 
         /// What the database holds, or should.
@@ -7102,15 +7180,9 @@ mod tests {
         }
         /// Deletes or garbles the row of the TFC stored at `height`.
         fn damage_decision(db: &ZebraDb, height: BftHeight, delete: bool) {
-            for column in [BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT] {
-                let cf = TypedColumnFamily::<BftHeight, RawBytes>::new(db.db(), column).unwrap();
-                if !cf.zs_contains(&height) {
-                    continue;
-                }
-                let batch = cf.new_batch_for_writing();
-                let batch = if delete { batch.zs_delete(&height) } else { batch.zs_insert(&height, &RawBytes::new_raw_bytes(vec![0])) };
-                batch.write_batch().unwrap();
-            }
+            let batch = TypedColumnFamily::<BftHeight, RawBytes>::new(db.db(), BFT_BLOCK_BY_HEIGHT).unwrap().new_batch_for_writing();
+            let batch = if delete { batch.zs_delete(&height) } else { batch.zs_insert(&height, &RawBytes::new_raw_bytes(vec![0])) };
+            batch.write_batch().unwrap();
         }
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
@@ -7370,15 +7442,12 @@ mod tests {
                         if rng.random_range(0..6) == 0 {
                             break;
                         }
-                        let mut block = random_block(model.decided.len(), &rules, &mut rng);
-                        if next.0 > 1 && rng.random_bool(0.3) {
-                            block.previous_block_fat_ptr.certificate = block.previous_block_fat_ptr.certificate.without_signatures();
-                        }
+                        let block = random_block(model.decided.last(), &rules, &mut rng);
                         db.write_bft_decision(block.height, &block, &pointer_to(&block)).unwrap();
                         model.decided.push(block);
                     }
                     if rng.random_range(0..6) == 0 {
-                        let block = random_block(model.decided.len(), &rules, &mut rng);
+                        let block = random_block(model.decided.last(), &rules, &mut rng);
                         db.write_bft_pending(&block, &pointer_to(&block)).unwrap();
                         model.parked = Some(block);
                     }

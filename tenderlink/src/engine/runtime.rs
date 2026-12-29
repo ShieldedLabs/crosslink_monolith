@@ -67,13 +67,13 @@ fn canonical_body(bytes: &[u8], height: BftHeight64, max_body: usize) -> bool {
         return false;
     }
     let mut remaining = bytes;
-    let Ok(block) = BftBlock::zcash_deserialize(&mut remaining) else {
+    let Ok(block) = BftBlock::read_proposal(&mut remaining) else {
         return false;
     };
     remaining.is_empty()
         && BftHeight64::from(block.height) == height
         && block
-            .zcash_serialize_to_vec()
+            .to_proposal_bytes()
             .is_ok_and(|encoded| encoded == bytes)
 }
 
@@ -3010,12 +3010,11 @@ mod tests {
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: vec![],
             headers: vec![],
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
-        .zcash_serialize_to_vec()
+        .to_proposal_bytes()
         .unwrap()
     }
 

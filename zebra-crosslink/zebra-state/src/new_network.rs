@@ -809,24 +809,14 @@ fn heights_from(from: u64) -> impl Iterator<Item = zcash_primitives::bft::BftHei
     (from..).map(zcash_primitives::bft::BftHeight64)
 }
 
-/// The answer to a request for `count` decisions from `from` on without their signatures, of the
-/// `available` this node has decided from there. Each decision goes with the certificate the next
-/// TFC carries for it, where there is a next one: that is the one proofs cover.
-fn decisions_without_signatures(
-    db: &crate::service::finalized_state::ZebraDb,
-    from: zcash_primitives::bft::BftHeight,
-    count: u32,
-    available: u64,
-) -> Option<Vec<u8>> {
-    let with_next = u64::from(count).saturating_add(1).min(available) as u32;
-    let decisions = db.bft_decisions(from, with_next, BFT_WITHOUT_SIGNATURES_READ_BUDGET);
-    // The last one read is sent only with nothing after it to read, or nothing else to send.
-    let last_too = decisions.len() == 1 || decisions.len() as u64 == available;
-    let sent = (decisions.len() - usize::from(!last_too && !decisions.is_empty())).min(count as usize);
-    (sent > 0).then(|| {
-        let carried = |i: usize| decisions.get(i + 1).map_or(&decisions[i].fat_pointer, |next| &next.block.previous_block_fat_ptr);
+/// The answer to a request for `count` decisions from `from` on without their signatures. Each goes
+/// with the certificate stored for it, which below the tip is the one the next TFC commits to and
+/// proofs cover.
+fn decisions_without_signatures(db: &crate::service::finalized_state::ZebraDb, from: zcash_primitives::bft::BftHeight, count: u32) -> Option<Vec<u8>> {
+    let decisions = db.bft_decisions(from, count, BFT_WITHOUT_SIGNATURES_READ_BUDGET);
+    (!decisions.is_empty()).then(|| {
         bft_sync::bft_decisions_without_signatures_packet(
-            heights_from(u64::from(from.0)).zip(0..sent).map(|(height, i)| (height, &decisions[i].block, carried(i))),
+            heights_from(u64::from(from.0)).zip(&decisions).map(|(height, d)| (height, &d.block, &d.fat_pointer)),
         )
     })
 }
@@ -3125,7 +3115,7 @@ pub fn sync(
             let count = u64::from(count).min(available) as u32;
             let db = &block_writer.finalized_state.db;
             let packet = if without_signatures {
-                decisions_without_signatures(db, from_height, count, available)
+                decisions_without_signatures(db, from_height, count)
             } else {
                 let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
                 // This node may have taken a certificate on a proof. It answers with the heights below

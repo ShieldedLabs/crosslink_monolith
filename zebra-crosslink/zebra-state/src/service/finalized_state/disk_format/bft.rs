@@ -27,22 +27,22 @@ impl FromDisk for BftHeight {
     }
 }
 
-/// A decided TFC, in its network serialization.
+/// A TFC with its parent's signatures after it, as [`TFC::to_proposal_bytes`] writes it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredTFC(pub TFC);
+pub struct StoredProposal(pub TFC);
 
-impl IntoDisk for StoredTFC {
+impl IntoDisk for StoredProposal {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.0.zcash_serialize_to_vec().expect("a decided TFC serializes")
+        self.0.to_proposal_bytes().expect("the TFC has its parent's signatures")
     }
 }
 
-impl FromDisk for StoredTFC {
+impl FromDisk for StoredProposal {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        StoredTFC(
-            TFC::zcash_deserialize(bytes.as_ref())
+        StoredProposal(
+            TFC::read_proposal(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }

@@ -65,7 +65,6 @@ fn block(version: u32, height: u32) -> BftBlock {
         height: zcash_primitives::bft::BftHeight(height),
         previous_block_fat_ptr: parent,
         fat_pointer_history_root: [0; 32],
-        fat_pointer_history_path: vec![],
         headers: vec![],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
@@ -239,10 +238,10 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
         for version in [1, 2] {
             for height in [0, 7] {
                 let b = block(version, height);
-                let bytes = b.zcash_serialize_to_vec().unwrap();
+                let bytes = b.to_proposal_bytes().unwrap();
                 assert_eq!(c.body_id(&bytes), b.blake3_hash().0);
                 let mut ledger = Vec::new();
-                b.write_ledger_bytes(&mut ledger).unwrap();
+                b.zcash_serialize(&mut ledger).unwrap();
                 assert_eq!(c.body_id(&bytes), HashKeys::default().value_id.hash(&ledger));
                 for round in [0, 17, MAX_ROUND] {
                     let h = header(&c, u64::from(height), round, &bytes);
@@ -293,7 +292,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
 #[test]
 fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     let c = config([12; 32], &[4, 2, 1, 1]);
-    let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 7).to_proposal_bytes().unwrap();
     let h = header(&c, 7, 1, &bytes);
     let votes = precommits(&c, &h, &[0, 1]); // six of eight is a strict quorum
     let p = Proposal {
@@ -380,15 +379,15 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         Err(Error::Invalid)
     );
     let mut too_many_headers = bytes.clone();
-    // The header count follows the version, height, parent hash and history root.
-    too_many_headers[4 + 4 + 32 + 32 + 2] = 1;
+    // The header count follows the version, height, parent fat pointer and history root.
+    too_many_headers[4 + 4 + 92 + 32 + 2] = 1;
     let mut trailing = bytes.clone();
     trailing.push(0);
     for bad_body in [
         too_many_headers,
         trailing,
         vec![1, 2, 3],
-        block(2, 8).zcash_serialize_to_vec().unwrap(),
+        block(2, 8).to_proposal_bytes().unwrap(),
     ] {
         let bad_header = header(&c, 7, 1, &bad_body);
         let bad_votes = precommits(&c, &bad_header, &[0, 1]);
@@ -493,7 +492,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
             Err(Error::Invalid)
         );
     }
-    let bytes = block(2, 0).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 0).to_proposal_bytes().unwrap();
     let h = header(&c, 0, 0, &bytes);
     for content in [
         ProposalContent {
@@ -600,7 +599,7 @@ fn engine_decisions_and_recovery_use_keyed_bodies_and_original_signatures() {
     for namespace in [[0; 32], [32; 32]] {
         let c = config(namespace, &[1]);
         let (mut e, mut s) = engine(&c, 7);
-        let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
+        let bytes = block(2, 7).to_proposal_bytes().unwrap();
         let before = e.storage().clone();
         let first_write = before.writes;
         e.supply_proposal(e.proposal_tag().unwrap(), &bytes, Status::Valid, &mut s)
@@ -693,7 +692,7 @@ fn configuration_banks_rebuild_the_mode_and_recovery_rejects_invalid_rounds() {
 fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
     let c = config([43; 32], &[1, 1, 1, 1]);
     let (mut e, mut sink) = engine(&c, 7);
-    let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 7).to_proposal_bytes().unwrap();
     let h = header(&c, 7, 9, &bytes);
     let votes = precommits(&c, &h, &[0, 1, 2]);
     let groups = [decision(&h, &votes)];
@@ -752,7 +751,7 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
         .collect();
     let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
     let b = block(2, 3);
-    let bytes = b.zcash_serialize_to_vec().unwrap();
+    let bytes = b.to_proposal_bytes().unwrap();
     let content = ProposalContent {
         height: BftHeight64(3),
         round: 0,
@@ -1137,7 +1136,7 @@ fn a_co_signed_vote_at_the_engines_height_verifies_after_two_decisions_between_t
 #[test]
 fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
     let (keys, c) = rotating_roster();
-    let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 3).to_proposal_bytes().unwrap();
     let proposer = c.proposer(BftHeight64(3), 0);
     assert_ne!(proposer, 0, "a peer proposes");
     let content = ProposalContent { height: BftHeight64(3), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
@@ -1177,7 +1176,7 @@ fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
 #[test]
 fn a_refused_proposal_is_not_installed_and_the_node_prevotes_nil_at_the_deadline() {
     let (keys, c) = rotating_roster();
-    let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 3).to_proposal_bytes().unwrap();
     let proposer = c.proposer(BftHeight64(3), 0);
     assert_ne!(proposer, 0, "a peer proposes");
     let content = ProposalContent { height: BftHeight64(3), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
@@ -1218,7 +1217,7 @@ fn certificate_assembled_from_co_signed_votes_reaches_quorum() {
     e.init(&c, BftHeight64(7), 0, &mut s).unwrap();
     keys[0].watch().set_published_hot_keys(BftHeight64(7), (1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
     let rotated: Vec<_> = (0..4).map(|i| newest_at(i, 1)).collect();
-    let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
+    let bytes = block(2, 7).to_proposal_bytes().unwrap();
     let proposer = c.proposer(BftHeight64(7), 0);
     assert_ne!(proposer, 0, "a peer proposes");
     let h = Header::try_sign(&c, &rotated[proposer], ProposalContent { height: BftHeight64(7), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 }).unwrap();

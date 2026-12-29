@@ -855,12 +855,11 @@ fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
         height: zcash_primitives::bft::BftHeight(0),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         fat_pointer_history_root: History::new(Layer::Bft).root(),
-        fat_pointer_history_path: vec![],
         headers: vec![],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     };
-    let body = block.zcash_serialize_to_vec().unwrap();
+    let body = block.to_proposal_bytes().unwrap();
     let original_chain_id = tfc_body_id(&body).0;
     assert_eq!(original_chain_id, block.blake3_hash().0);
     let tree = Tree::new(&body, DEFAULT_LEAF_BYTES, MAX_BODY).unwrap();

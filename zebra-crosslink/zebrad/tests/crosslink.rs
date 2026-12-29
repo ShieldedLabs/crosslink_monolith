@@ -2084,7 +2084,6 @@ fn pos_from_headers(
         height: BftHeight(bft_height),
         previous_block_fat_ptr: parent_fat_ptr,
         fat_pointer_history_root: [0; 32],
-        fat_pointer_history_path: Vec::new(),
         headers: pow_blocks
             .iter()
             .map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref()))
@@ -3252,12 +3251,10 @@ terminated_finalizers = ["{}"]
         with_full_parent.previous_block_fat_ptr = alternate.clone();
         assert_eq!(intrinsic.blake3_hash(), with_full_parent.blake3_hash());
         assert_eq!(intrinsic.fat_pointer_history_root, valid.fat_pointer_history_root);
-        assert_eq!(intrinsic.fat_pointer_history_path, valid.fat_pointer_history_path);
-        let mut digest_bytes = Vec::new();
-        intrinsic.write_without_signatures(&mut digest_bytes).expect("fixture serializes");
-        assert_eq!(TFC::from_canonical_bytes_without_signatures(&digest_bytes), Some(intrinsic.clone()));
-        let full_bytes = with_full_parent.zcash_serialize_to_vec().unwrap();
-        assert_eq!(TFC::from_canonical_bytes(&full_bytes), Some(with_full_parent));
+        assert_eq!(TFC::from_canonical_bytes(&intrinsic.zcash_serialize_to_vec().unwrap()), Some(intrinsic.clone()));
+        assert!(intrinsic.to_proposal_bytes().is_err(), "a proposal needs its parent's signatures");
+        let proposal = with_full_parent.to_proposal_bytes().unwrap();
+        assert_eq!(TFC::from_proposal_bytes(&proposal), Some(with_full_parent));
         if let Some(kind) = header_count_kind {
             println!("P121 HeaderCount {kind} {sigma} {} {}", intrinsic.headers.len(), valid.headers.len());
         } else {
@@ -3293,12 +3290,7 @@ terminated_finalizers = ["{}"]
         );
     }
     let check_digest = |tf: &mut TF, candidate: &TFCAndFatPointerToItWrap, flags| {
-        let mut bytes = Vec::new();
-        candidate
-            .0
-            .block
-            .write_without_signatures(&mut bytes)
-            .expect("fixture serializes");
+        let bytes = candidate.0.block.zcash_serialize_to_vec().expect("fixture serializes");
         tf.push_instr_ex(TFInstr::CHECK_POS, flags, &bytes, [1, 0]);
     };
     if contextual {
@@ -6053,7 +6045,7 @@ fn bft_proposal(
 
 /// The bytes a proposer sends for `block`: what tenderlink carries as the proposal value.
 fn bft_proposal_value(block: &TFC) -> Vec<u8> {
-    block.zcash_serialize_to_vec().expect("a TFC serializes")
+    block.to_proposal_bytes().expect("the parent's certificate has its signatures")
 }
 
 /// The fat pointer finalizers make by precommitting `block` at BFT `height` and `round`: one
@@ -6140,7 +6132,7 @@ fn signed_fat_pointer_verifies_under_its_own_namespace_only() {
     let block = bft_proposal(&HARNESS_PARAMETERS, 0, FatPointerToTFC::null(), 0, &pow[1..1 + sigma]);
     assert_eq!(block.version, TFC_VERSION);
     let value = bft_proposal_value(&block);
-    assert_eq!(TFC::zcash_deserialize(&value[..]).expect("the value parses as a TFC"), block);
+    assert_eq!(TFC::from_proposal_bytes(&value).expect("the value parses as a proposal"), block);
 
     let seeds: [&[u8]; 3] = [b"finalizer-0", b"finalizer-1", b"finalizer-2"];
     for seed in seeds {
@@ -10000,10 +9992,9 @@ fn crosslink_pointer_histories_across_reorg_and_restart() {
         tf.push_instr_expect_pos_chain_length(2, 0);
     }
     let cert = signed_fat_pointer(&second, 2, 0, &scene.roster(), &keys[..9], &namespace(2));
-    // B's certificate in A's place leaves the hash, and so the votes, as they are. Refusing it
-    // must not count against the TFC with that hash.
+    // The hash binds the parent's certificate, so B's in A's place makes a TFC that nobody signed.
     let swapped = TFC { previous_block_fat_ptr: b.clone(), ..second.clone() };
-    assert_eq!(swapped.blake3_hash(), second.blake3_hash());
+    assert_ne!(swapped.blake3_hash(), second.blake3_hash());
     push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
         block: swapped, fat_ptr: cert.clone(),
     }), SHOULD_FAIL);

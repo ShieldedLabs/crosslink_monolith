@@ -353,13 +353,13 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 39 (`39.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 40 (`40.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v39`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v40`) and names.
 
-The database can store a block or a TFC without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
+A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. The signatures are in the parent's `bft_fat_pointer_by_height` row alone. The database can store a block or a fat pointer without its signatures. A node does so when it syncs with `state.certificate_verifier` set.
 
 ### Files beside the seed
 
@@ -572,7 +572,7 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each certificate as its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
 | Messages `0x4B` and `0x4C` | | a request for signatures by BFT height and digest, and the certificates with them. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
 | Messages `0x4D` and `0x4E` | | the block request `0x03` and block chunk `0x02` with another type byte, for a block whose certificate is its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<4`. A node that holds a block only in that form does not answer `0x03` for it. | `zebra-crosslink/zebra-state/src/new_network.rs` |
-| Message `0x42` | each decision is its height, TFC and fat pointer, then its proposal signatures | each decision is its height; the TFC with nobody signed in its parent's certificate; a 16-byte bitmap of that certificate's signatures that are the ones in the fat pointer of the decision before; the certificate of its other signers; and the fat pointer. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
+| Message `0x42` | each decision is its height, TFC and fat pointer, then its proposal signatures | each decision is its height, its TFC and its fat pointer. The signatures of the first TFC's parent follow that TFC, inside its length; the parent of each later TFC is the fat pointer before it. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 
@@ -646,18 +646,16 @@ Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src
 |---|---|---|---|
 | 1 | version, u32 LE | by upgrade | 0 (`TFC_VERSION`) |
 | 2 | height, u32 LE | height + 1 below version 2, height from version 2 | height, counted from 0 |
-| 3 | previous TFC | its fat pointer, old format | its hash (32), the first 32 bytes of its fat pointer |
+| 3 | previous TFC | its fat pointer, old format | 92 bytes of its fat pointer: hash (32), height (8), round (4), bitmap (16), digest of the signatures (32) |
 | 4 | `fat_pointer_history_root`, 32 bytes | | always |
 | 5 | reserved, u32 LE | 0 | |
 | 6 | header count, u32 LE | 4 | 4 |
 | 7 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
 | 8 | slash fork count, u8, then slash forks | from version 2 | always |
 | 9 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
-| 10 | the rest of the previous TFC's fat pointer | | from byte 32 of the new format on: height, round, bitmap, signatures |
-| 11 | history path: count, u8, then that many 32-byte hashes | | always |
 
-- TFC hash = BLAKE3 in keyed mode over fields 1 to 9 (old: over all of the bytes). The signatures in field 10 are outside the hash; the history root commits to them. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
-- The history path holds the left siblings on the way from the previous TFC's leaf, at position height − 1, up to the history root, lowest first: one for each bit set in height − 1. It is empty in the genesis TFC. Where: `root_from_path` in `librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs`.
+- TFC hash = BLAKE3 in keyed mode over these bytes. The digest in field 3 is the one in the [certificate history](#block-format)'s leaf. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- The signatures of the previous TFC's certificate travel beside the TFC. A proposal's value is the TFC and then those signatures, lowest position first, each with its scheme tag; a finalizer refuses it unless their digest is the one in field 3.
 - The finalized PoW block (the snapshot) is the block that the first header names as its previous block.
 - The genesis TFC has height 0, round 0 and no signatures. Every node derives it from its own PoW chain.
 - A TFC's snapshot is strictly above its parent's snapshot, except in a child of the genesis TFC, which may repeat it.
@@ -942,13 +940,13 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 
 ### E. A whole TFC and its certificate
 
-1. Parse the TFC. Serialize it again; the bytes must be equal. Rebuild the history root from the previous fat pointer and the history path; it must equal `fat_pointer_history_root`. Skip this and a changed signature goes unnoticed, since the hash leaves signatures out.
+1. Parse the TFC. Serialize it again; the bytes must be equal.
 2. Compute the TFC hash (see [TFC](#tfc)). It must equal the first 32 bytes of the fat pointer.
 3. The fat pointer's height must equal the TFC's height, and its precommit bit must be set.
 4. Every set bit must be below the roster's length.
 5. Verify each signature with list C. One bad signature makes the certificate invalid.
 6. Add up the stake of the signers. Require `3 × signed > 2 × total`, where total is the stake of the voting roster (at most 100 members).
-7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and verify that one the same way.
+7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and that its 92 bytes are those of the certificate you hold for that TFC. Verify that one the same way.
 8. Check the four headers: each names the one before it, each has valid proof of work.
 9. Check `fat_pointer_history_root` against the BFT certificate history through the previous TFC.
 10. Stop at the genesis TFC (height 0). It has no signatures. Derive it yourself: its headers are the PoW headers at heights h1 + 1 to h1 + 4.

@@ -7,22 +7,19 @@ use zebra_chain::block::{self, Height};
 use crate::service::finalized_state::{
     disk_db::DiskWriteBatch,
     disk_format::RawBytes,
-    disk_format::bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
+    disk_format::bft::{BftConflictKey, BftHeight, StoredProposal, StoredFatPointer},
     disk_format::fin::{FinKey, FinMarker},
     zebra_db::ZebraDb,
     FromDisk, IntoDisk, TypedColumnFamily,
 };
 
-/// The name of the decided TFC by BFT height column family.
+/// The name of the decided TFC by BFT height column family. A TFC's row has the digest of its
+/// parent's signatures; the signatures are in the parent's own fat pointer row.
 pub const BFT_BLOCK_BY_HEIGHT: &str = "bft_block_by_height";
 
-/// The name of the BFT fat pointer by BFT height column family.
+/// The name of the BFT fat pointer by BFT height column family. A height's row is the certificate the
+/// next stored TFC commits to, so for every height but the tip all nodes keep the same one.
 pub const BFT_FAT_POINTER_BY_HEIGHT: &str = "bft_fat_pointer_by_height";
-
-/// The decided TFCs whose parent certificate is without its signatures, by BFT height, as
-/// [`TFC::write_without_signatures`] writes them. Such a height has no row in
-/// [`BFT_BLOCK_BY_HEIGHT`].
-pub const BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT: &str = "bft_block_without_signatures_by_height";
 
 /// The fat pointers whose certificate is without its signatures, by BFT height, as
 /// [`FatPointerToTFC::to_bytes_without_signatures`] writes them. Such a height has no row in
@@ -80,7 +77,7 @@ impl ZebraDb {
             .expect("column family was created when database was created")
     }
 
-    fn pending_block_cf(&self) -> TypedColumnFamily<'_, BftPendingKey<1>, StoredTFC> {
+    fn pending_block_cf(&self) -> TypedColumnFamily<'_, BftPendingKey<1>, StoredProposal> {
         TypedColumnFamily::new(&self.db, CROSSLINK_BFT_DROPPED)
             .expect("column family was created when database was created")
     }
@@ -128,14 +125,10 @@ impl ZebraDb {
         TypedColumnFamily::new(&self.db, column).expect("decision columns exist")
     }
 
+    // The parent's certificate comes out without its signatures.
     fn stored_tfc(&self, height: BftHeight) -> Option<(TFC, usize)> {
-        let (block, bytes) = match self.decision_bytes(BFT_BLOCK_BY_HEIGHT).zs_get(&height) {
-            Some(bytes) => (TFC::from_canonical_bytes(bytes.raw_bytes())?, bytes),
-            None => {
-                let bytes = self.decision_bytes(BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT).zs_get(&height)?;
-                (TFC::from_canonical_bytes_without_signatures(bytes.raw_bytes())?, bytes)
-            }
-        };
+        let bytes = self.decision_bytes(BFT_BLOCK_BY_HEIGHT).zs_get(&height)?;
+        let block = TFC::from_canonical_bytes(bytes.raw_bytes())?;
         (block.height == height && !block.headers.is_empty()).then_some((block, bytes.raw_bytes().len()))
     }
 
@@ -156,34 +149,42 @@ impl ZebraDb {
         [
             BFT_BLOCK_BY_HEIGHT,
             BFT_FAT_POINTER_BY_HEIGHT,
-            BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
             BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
         ].into_iter()
             .any(|column| self.decision_bytes(column).zs_next_key_value_from(&height).is_some())
     }
 
-    /// A peer can supply the missing certificate or body, but cannot choose a
-    /// different history. Also require continuity with a readable successor.
-    pub(crate) fn bft_repair_matches(&self, height: BftHeight, hash: TFCHash) -> bool {
+    /// A peer can supply the missing certificate or body, but cannot choose a different history: the
+    /// TFC is the one this database names, and `fat_pointer` is the certificate a readable successor
+    /// commits to.
+    pub(crate) fn bft_repair_matches(&self, height: BftHeight, hash: TFCHash, fat_pointer: &FatPointerToTFC) -> bool {
         let successor = height.0.checked_add(1).and_then(|n| self.stored_tfc(BftHeight(n)))
-            .map(|(block, _)| block.previous_block_hash());
+            .map(|(block, _)| block.previous_block_fat_ptr);
         let expected = self.stored_tfc(height).map(|(block, _)| block.blake3_hash())
-            .or(successor)
+            .or_else(|| successor.as_ref().map(|parent| parent.points_at_block_hash()))
             .or_else(|| self.stored_pointer(height).map(|(p, _)| p.points_at_block_hash()));
-        expected == Some(hash) && successor.is_none_or(|parent| parent == hash)
+        expected == Some(hash)
+            && fat_pointer.points_at_block_hash() == hash
+            && successor.is_none_or(|parent| parent.is_same(fat_pointer))
     }
 
     /// Read a complete, structurally linked pair. A recovery caller must also
-    /// check [`Self::bft_history_from`] before treating `None` as the tip.
+    /// check [`Self::bft_history_from`] before treating `None` as the tip. The TFC has its parent's
+    /// signatures if the parent's row has them.
     pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
         self.stored_pair(height).map(|(pair, _)| pair)
     }
 
     // The columns use the network encodings. Reuse their checked lengths
     // when limiting replies rather than serializing the whole answer again.
+    // The TFC is read before its parent's row: the write that stored the TFC put the certificate it
+    // commits to there, so the two are never from different sides of a write.
     fn stored_pair(&self, height: BftHeight) -> Option<(StoredDecision, usize)> {
-        let (block, block_bytes) = self.stored_tfc(height)?;
+        let (mut block, block_bytes) = self.stored_tfc(height)?;
         let (fat_pointer, pointer_bytes) = self.stored_pointer(height)?;
+        if let Some((parent, _)) = height.0.checked_sub(1).and_then(|parent| self.stored_pointer(BftHeight(parent))) {
+            block.give_parent(&parent);
+        }
         (fat_pointer.points_at_block_hash() == block.blake3_hash())
             .then_some((StoredDecision { block, fat_pointer }, block_bytes + pointer_bytes))
     }
@@ -206,42 +207,33 @@ impl ZebraDb {
         decisions
     }
 
-    /// The certificate of `height` whose signatures have this digest, if this node has its
-    /// signatures: the one stored for that height, or the one the next TFC carries.
+    /// The certificate of `height` whose signatures have this digest, if it is the one stored and
+    /// this node has its signatures.
     pub fn bft_certificate_with_signatures(&self, height: BftHeight, signatures_digest: [u8; 32]) -> Option<Certificate> {
-        let is_it = |certificate: &Certificate| certificate.holds_signatures() && certificate.signatures_digest() == signatures_digest;
-        let stored = self.stored_pointer(height).map(|(pointer, _)| pointer.certificate);
-        stored.filter(is_it).or_else(|| {
-            let (child, _) = self.stored_tfc(BftHeight(height.0.checked_add(1)?))?;
-            Some(child.previous_block_fat_ptr.certificate).filter(is_it)
-        })
+        self.stored_pointer(height)
+            .map(|(pointer, _)| pointer.certificate)
+            .filter(|certificate| certificate.holds_signatures() && certificate.signatures_digest() == signatures_digest)
     }
 
-    /// Write one decided BFT height, each half in the column of the form its certificate is in.
+    /// Write one decided BFT height, and the certificate the TFC commits to for its parent as the
+    /// parent's. The one stored there until then may have other signers: each node's tip has the
+    /// quorum that node saw.
     /// The roster is not stored: it is recomputed from the bonds at the block's snapshot on every
     /// load.
     pub fn write_bft_decision(&self, height: BftHeight, block: &TFC, fat_pointer: &FatPointerToTFC) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
-        let block_columns = [BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT];
-        let pointer_columns = [BFT_FAT_POINTER_BY_HEIGHT, BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT];
-        let block_row = if block.previous_block_fat_ptr.certificate.holds_signatures() {
-            (block_columns, block.zcash_serialize_to_vec().expect("writing to a Vec does not fail"))
-        } else {
-            let mut bytes = Vec::new();
-            block.write_without_signatures(&mut bytes).expect("writing to a Vec does not fail");
-            ([block_columns[1], block_columns[0]], bytes)
-        };
-        let pointer_row = if fat_pointer.certificate.holds_signatures() {
-            (pointer_columns, fat_pointer.to_bytes())
-        } else {
-            ([pointer_columns[1], pointer_columns[0]], fat_pointer.to_bytes_without_signatures().to_vec())
-        };
-        for ([column, other_column], bytes) in [block_row, pointer_row] {
-            // Each writes into the batch and returns it; the batch is committed below.
-            let _ = self.decision_bytes(column)
-                .with_batch_for_writing(&mut batch)
-                .zs_insert(&height, &RawBytes::new_raw_bytes(bytes));
-            let _ = self.decision_bytes(other_column).with_batch_for_writing(&mut batch).zs_delete(&height);
+        // Each writes into the batch and returns it; the batch is committed below.
+        let _ = self.decision_bytes(BFT_BLOCK_BY_HEIGHT)
+            .with_batch_for_writing(&mut batch)
+            .zs_insert(&height, &RawBytes::new_raw_bytes(block.zcash_serialize_to_vec().expect("writing to a Vec does not fail")));
+        self.write_bft_pointer(&mut batch, height, fat_pointer);
+        let parent = &block.previous_block_fat_ptr;
+        if let Some(parent_height) = height.0.checked_sub(1).map(BftHeight) {
+            // A parent without its signatures must not replace the same certificate with them.
+            let stored = self.stored_pointer(parent_height).is_some_and(|(stored, _)| stored.is_same(parent));
+            if parent.certificate.holds_signatures() || !stored {
+                self.write_bft_pointer(&mut batch, parent_height, parent);
+            }
         }
         // Only the exact parked TFC may clear its warning. Clearing it and
         // storing the decision are one durable transition.
@@ -253,19 +245,26 @@ impl ZebraDb {
         self.db.write_synced(batch)
     }
 
-    /// Calls `visit` with every decided TFC this database stores and can read, one column after
-    /// the other, so out of height order.
+    // Puts the fat pointer in the column of the form its certificate is in, and out of the other.
+    fn write_bft_pointer(&self, batch: &mut DiskWriteBatch, height: BftHeight, fat_pointer: &FatPointerToTFC) {
+        let mut columns = [BFT_FAT_POINTER_BY_HEIGHT, BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT];
+        let bytes = if fat_pointer.certificate.holds_signatures() {
+            fat_pointer.to_bytes()
+        } else {
+            columns.reverse();
+            fat_pointer.to_bytes_without_signatures().to_vec()
+        };
+        let _ = self.decision_bytes(columns[0])
+            .with_batch_for_writing(batch)
+            .zs_insert(&height, &RawBytes::new_raw_bytes(bytes));
+        let _ = self.decision_bytes(columns[1]).with_batch_for_writing(batch).zs_delete(&height);
+    }
+
+    /// Calls `visit` with every decided TFC this database stores and can read.
     pub(crate) fn for_each_bft_tfc(&self, mut visit: impl FnMut(&TFC)) {
-        for column in [BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT] {
-            for (height, bytes) in self.decision_bytes(column).zs_forward_range_iter(..) {
-                let block = if column == BFT_BLOCK_BY_HEIGHT {
-                    TFC::from_canonical_bytes(bytes.raw_bytes())
-                } else {
-                    TFC::from_canonical_bytes_without_signatures(bytes.raw_bytes())
-                };
-                if let Some(block) = block.filter(|block| block.height == height) {
-                    visit(&block);
-                }
+        for (height, bytes) in self.decision_bytes(BFT_BLOCK_BY_HEIGHT).zs_forward_range_iter(..) {
+            if let Some(block) = TFC::from_canonical_bytes(bytes.raw_bytes()).filter(|block| block.height == height) {
+                visit(&block);
             }
         }
     }
@@ -279,7 +278,6 @@ impl ZebraDb {
         for column in [
             BFT_BLOCK_BY_HEIGHT,
             BFT_FAT_POINTER_BY_HEIGHT,
-            BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
             BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
         ] {
             // Each writes into the batch and returns it; the batch is committed below.
@@ -333,7 +331,7 @@ impl ZebraDb {
         let mut batch = DiskWriteBatch::new();
         let _ = self.pending_block_cf()
             .with_batch_for_writing(&mut batch)
-            .zs_insert(&BftPendingKey, &StoredTFC(block.clone()));
+            .zs_insert(&BftPendingKey, &StoredProposal(block.clone()));
         let _ = self.pending_pointer_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&BftPendingKey, &StoredFatPointer(pointer.clone()));

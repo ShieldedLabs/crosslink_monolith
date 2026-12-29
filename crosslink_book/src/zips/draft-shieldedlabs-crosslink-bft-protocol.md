@@ -260,8 +260,9 @@ with that bit set.
 
 ### Proposals
 
-A proposal carries $h$, the round, the value (a canonical TFC of height $h$, of at most
-$\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ bytes, whose TFC hash is the value hash), the valid
+A proposal carries $h$, the round, the value (a canonical TFC of height $h$, whose TFC hash is the
+value hash, followed by its parent signatures, together at most
+$\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ bytes), the valid
 round $v < $ round or none, the proposer's roster position and a signature by the proposer's hot
 key. A proposal with a valid round is accompanied by the prevote certificate for the value in that
 round. The signature is a hot signature, under the context string `Crosslink/BFT/proposal/v1`, over
@@ -295,9 +296,8 @@ round commitment, since a signature made under any other does not count.
 
 A proposal is accepted if its height is $h$, its round is the current round, its proposer position
 is that of the proposer of its round, its signature verifies, the value is canonical (it decodes as
-a TFC of height $h$, encodes back to the same bytes, and its history path ties its parent fat pointer
-to its history root), within the size limit and has the value
-hash, and its valid round is below its round. A finalizer holds at most one accepted proposal for a
+a TFC of height $h$ and the parent signatures that the TFC has the digest of, and encodes back to
+the same bytes), within the size limit and has the value hash, and its valid round is below its round. A finalizer holds at most one accepted proposal for a
 round: the first. A different proposal of that round replaces it only when the finalizer counts a
 quorum of prevotes, or a quorum of precommits, for the new proposal's value and counts neither for
 the old one's.

@@ -51,8 +51,7 @@ use crate::{
         },
         zebra_db::{
             bft::{
-                BFT_BLOCK_BY_HEIGHT, BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
-                BFT_CONFLICTING_CERTIFICATES, BFT_FAT_POINTER_BY_HEIGHT,
+                BFT_BLOCK_BY_HEIGHT, BFT_CONFLICTING_CERTIFICATES, BFT_FAT_POINTER_BY_HEIGHT,
                 BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT, CROSSLINK_BFT_DROPPED,
             },
             bond::{
@@ -822,7 +821,6 @@ const CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS: &[&str] = &[
     FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION,
     BFT_BLOCK_BY_HEIGHT,
     BFT_FAT_POINTER_BY_HEIGHT,
-    BFT_BLOCK_WITHOUT_SIGNATURES_BY_HEIGHT,
     BFT_FAT_POINTER_WITHOUT_SIGNATURES_BY_HEIGHT,
     BFT_CONFLICTING_CERTIFICATES,
     CROSSLINK_BFT_DROPPED,
@@ -834,7 +832,7 @@ const CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS: &[&str] = &[
 /// As `state_column_families_are_unique_registered_and_exercised`, with Crosslink's column
 /// families too: every family in `STATE_COLUMN_FAMILIES_IN_CODE` is registered once, and is
 /// either populated by the genesis blocks or written and read back through its production writer,
-/// Crosslink's 15 among them.
+/// Crosslink's 14 among them.
 #[test]
 fn crosslink_column_families_are_registered_and_exercised() {
     let _init_guard = zebra_test::init();
@@ -1014,7 +1012,7 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
     );
 }
 
-/// Two decided heights, one with its certificates' signatures and one without, and a
+/// Two decided heights, one with its certificate's signatures and one without, and a
 /// conflicting certificate.
 fn exercise_bft_columns(db: &ZebraDb) {
     use zcash_primitives::{
@@ -1035,30 +1033,29 @@ fn exercise_bft_columns(db: &ZebraDb) {
         nonce: [6; 32],
         solution: vec![7; 1344],
     };
-    let block_at = |height: u32| {
-        crate::new_network::bft::with_parent_certificate(TFC {
-            version: 0,
-            height: BftHeight(height),
-            previous_block_fat_ptr: FatPointerToTFC::null(),
-            fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: Vec::new(),
-            headers: vec![header.clone(); 3],
-            slashforks: Vec::new(),
-            do_not_include_until_bc_height: BlockHeight64(0),
-        })
+    let block_at = |height: u32, previous_block_fat_ptr: FatPointerToTFC| TFC {
+        version: 0,
+        height: BftHeight(height),
+        previous_block_fat_ptr,
+        fat_pointer_history_root: [0; 32],
+        headers: vec![header.clone(); 3],
+        slashforks: Vec::new(),
+        do_not_include_until_bc_height: BlockHeight64(0),
     };
     let signed = Certificate::from_signers([(0, TaggedSignature::ed25519([8; 64]))])
         .expect("one signer forms a certificate");
 
-    let with_signatures = block_at(1);
+    let genesis_pointer =
+        FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, Certificate::EMPTY);
+    let with_signatures = block_at(1, genesis_pointer);
     let with_signatures_pointer =
         FatPointerToTFC::from_parts(with_signatures.blake3_hash(), BftHeight64(1), 0, signed.clone());
     db.write_bft_decision(BftHeight(1), &with_signatures, &with_signatures_pointer)
         .expect("writing a decision with signatures should succeed");
 
-    let mut without_signatures = block_at(2);
-    without_signatures.previous_block_fat_ptr.certificate =
-        without_signatures.previous_block_fat_ptr.certificate.without_signatures();
+    let mut parent_without_signatures = with_signatures_pointer.clone();
+    parent_without_signatures.certificate = signed.without_signatures();
+    let without_signatures = block_at(2, parent_without_signatures);
     let without_signatures_pointer = FatPointerToTFC::from_parts(
         without_signatures.blake3_hash(),
         BftHeight64(2),
@@ -1077,6 +1074,7 @@ fn exercise_bft_columns(db: &ZebraDb) {
     let decision = db.bft_decision(BftHeight(2)).expect("the decision without signatures reads back");
     assert!(!decision.holds_signatures());
     assert_eq!(decision.block.blake3_hash(), without_signatures.blake3_hash());
+    assert_eq!(decision.block.previous_block_fat_ptr, with_signatures_pointer, "the parent's row has its signatures");
     assert_eq!(
         db.bft_conflicting_certificates().len(),
         1,

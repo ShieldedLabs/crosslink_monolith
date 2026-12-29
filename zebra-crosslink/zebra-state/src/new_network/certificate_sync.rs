@@ -250,7 +250,6 @@ mod tests {
     };
     use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 
-    use super::super::bft::with_parent_certificate;
     use super::super::bft_sync::{
         bft_decisions_packet, bft_decisions_without_signatures_packet, read_bft_decisions, read_bft_decisions_without_signatures,
     };
@@ -294,16 +293,15 @@ mod tests {
                         solution: vec![7; 1344],
                     })
                     .collect();
-                let block = with_parent_certificate(TFC {
+                let block = TFC {
                     version: 0,
                     height: BftHeight(height),
                     previous_block_fat_ptr: parent.clone(),
                     fat_pointer_history_root: [0; 32],
-                    fat_pointer_history_path: Vec::new(),
                     headers,
                     slashforks: Vec::new(),
                     do_not_include_until_bc_height: BlockHeight64(rng.random()),
-                });
+                };
                 let height = BftHeight64::from(BftHeight(height));
                 parent = FatPointerToTFC::from_parts(block.blake3_hash(), height, rng.random_range(0..9), any_certificate(rng));
                 WireDecision { height, block, fat_pointer: parent.clone() }

@@ -861,9 +861,9 @@ fn one_source_rotates_pending_interests_and_repairs_the_body_it_retains() {
     let mut sender = Node::new();
     sender.network.peers.truncate(1);
     let a = body(1);
-    let mut block = super::super::BftBlock::zcash_deserialize(&mut &a[..]).unwrap();
+    let mut block = super::super::BftBlock::read_proposal(&mut &a[..]).unwrap();
     block.do_not_include_until_bc_height = zcash_primitives::bft::BlockHeight64(1);
-    let b = block.zcash_serialize_to_vec().unwrap();
+    let b = block.to_proposal_bytes().unwrap();
     assert!(canonical_body(&a, BftHeight64(1), receiver.config.max_body));
     assert!(canonical_body(&b, BftHeight64(1), receiver.config.max_body));
     assert_ne!(a, b);

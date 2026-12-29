@@ -2097,7 +2097,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         TFInstr::CHECK_POS => {
             let block = match instr.val[0] {
                 0 => TFCAndFatPointerToItWrap::zcash_deserialize(instr.data_slice(bytes)).ok()?.0.block,
-                1 => TFC::from_canonical_bytes_without_signatures(instr.data_slice(bytes))?,
+                1 => TFC::from_canonical_bytes(instr.data_slice(bytes))?,
                 _ => return None,
             };
             Some(TestInstr::CheckPoS(block))
@@ -2673,15 +2673,15 @@ pub(crate) async fn handle_instr(
                 Ok(view) => {
                     let key = synthetic_finalizer_key(finalizer);
                     let value = if flags & TF_BFT_ON_NODE_TIP != 0 {
-                        match TFC::zcash_deserialize(&value[..]) {
-                            Ok(mut block) => {
+                        match TFC::from_proposal_bytes(&value) {
+                            Some(mut block) => {
                                 let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
                                 block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
                                 let history = chain.next_history(&block.previous_block_fat_ptr).expect("the tip's own certificate extends its history");
                                 block.set_parent_history(&history);
-                                block.zcash_serialize_to_vec().expect("a TFC serializes")
+                                block.to_proposal_bytes().expect("the tip's certificate has its signatures")
                             }
-                            Err(_) => value,
+                            None => value,
                         }
                     } else {
                         value
@@ -4673,7 +4673,7 @@ fn record_snapshot_proposal(packet: &[u8], limits: tenderlink::engine::wire::Lim
     fn observation(frame: tenderlink::engine::Frame<'_>) -> Option<String> {
         let proposal = frame.proposal?;
         let mut bytes = proposal.body;
-        let tfc = TFC::zcash_deserialize(&mut bytes).ok()?;
+        let tfc = TFC::read_proposal(&mut bytes).ok()?;
         let at = proposal.header.content;
         if !bytes.is_empty() || u64::from(tfc.height.0) != at.height.0 {
             return None;
@@ -5313,9 +5313,9 @@ fn pointer_history_audit_input(instr: &TestInstr) -> Option<serde_json::Value> {
             input["certificate"] = pointer_history_audit_certificate(fat_ptr).into();
             Some(input)
         }
-        TestInstr::BftRecvProposal { value, .. } => TFC::zcash_deserialize(value.as_slice())
-            .ok()
-            .map(|block| pointer_history_audit_tfc(&block)),
+        TestInstr::BftRecvProposal { value, .. } => {
+            TFC::from_proposal_bytes(value).map(|block| pointer_history_audit_tfc(&block))
+        }
         _ => None,
     }
 }
@@ -5825,7 +5825,6 @@ mod tests {
             height: BftHeight(1),
             previous_block_fat_ptr: FatPointerToTFC::null(),
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: Vec::new(),
             headers: Vec::new(),
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),

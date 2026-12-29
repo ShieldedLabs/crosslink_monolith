@@ -293,14 +293,13 @@ fn body(
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: vec![],
             headers: lengths.into_iter().enumerate()
                 .map(|(i, bytes)| padded_header(height, i, bytes))
                 .collect(),
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
-        .zcash_serialize_to_vec()?,
+        .to_proposal_bytes()?,
     );
     if value.0.len() > c.max_body || (c.body_bytes > 0 && value.0.len() != c.body_bytes) {
         return Err(invalid("serialized mock body does not match its validated target"));
@@ -348,7 +347,7 @@ fn checked_body_payload(
         return None;
     }
     let mut bytes = &value.0[..];
-    let block = BftBlock::zcash_deserialize(&mut bytes).ok()?;
+    let block = BftBlock::read_proposal(&mut bytes).ok()?;
     let lengths = solution_lengths(&block.previous_block_fat_ptr, c).ok()?;
     if !bytes.is_empty()
         || block.version != 0
@@ -358,7 +357,7 @@ fn checked_body_payload(
         || block.headers.len() != c.headers
         || !block.headers.iter().zip(lengths).enumerate()
             .all(|(i, (h, length))| *h == padded_header(block.height.0, i, length))
-        || block.zcash_serialize_to_vec().ok().as_deref() != Some(value.0.as_slice())
+        || block.to_proposal_bytes().ok().as_deref() != Some(value.0.as_slice())
     {
         return None;
     }
@@ -1203,7 +1202,7 @@ mod tests {
     fn exact_bodies_roundtrip_with_null_quorum_and_full_roster_parents() {
         use super::super::tests::pointer;
         let members = roster(7);
-        for target in [6727, 8192, 65536, 1024 * 1024, 10 * 1024 * 1024, BENCH_MAX_BODY] {
+        for target in [6758, 8192, 65536, 1024 * 1024, 10 * 1024 * 1024, BENCH_MAX_BODY] {
             let c = byte_config(target);
             c.validate().unwrap();
             let first = body(1, FatPointerToBftBlock::null(), &c).unwrap();
@@ -1218,13 +1217,13 @@ mod tests {
                 let value = body(height, parent, &c).unwrap();
                 assert_eq!(value.0.len(), target);
                 let mut bytes = value.0.as_slice();
-                let decoded = BftBlock::zcash_deserialize(&mut bytes).unwrap();
+                let decoded = BftBlock::read_proposal(&mut bytes).unwrap();
                 assert!(bytes.is_empty());
-                assert_eq!(decoded.zcash_serialize_to_vec().unwrap(), value.0);
+                assert_eq!(decoded.to_proposal_bytes().unwrap(), value.0);
                 assert!(valid_body(&value, height.into(), id, &c, &members));
-                assert_eq!(payload_bytes(&decoded).unwrap() as usize, target - 114 - 65 * signatures);
+                assert_eq!(payload_bytes(&decoded).unwrap() as usize, target - 145 - 65 * signatures);
                 assert_eq!(checked_body_payload(&value, height.into(), id, &c, &members),
-                    Some((target - 114 - 65 * signatures) as u64));
+                    Some((target - 145 - 65 * signatures) as u64));
                 if target == BENCH_MAX_BODY {
                     assert!(decoded.headers.iter().all(|h| h.solution.len() > 1344));
                 }
@@ -1252,7 +1251,7 @@ mod tests {
         assert!(solution_lengths(&null, &c).is_err());
         assert!(body(1, null.clone(), &c).is_err());
         // Exact unchanged Vector limit accepted, next byte rejected arithmetically.
-        c.body_bytes = 114 + 185 + 4 + 32 * 1024 * 1024;
+        c.body_bytes = 145 + 185 + 4 + 32 * 1024 * 1024;
         c.validate().unwrap();
         assert_eq!(solution_lengths(&null, &c).unwrap(), vec![32 * 1024 * 1024]);
         c.body_bytes += 1;
@@ -1286,7 +1285,7 @@ mod tests {
             ("max_body", BENCH_MAX_BODY + 1), ("max_body", 0),
             ("max_body", 8191), ("headers", 0), ("headers", 2049),
             ("nodes", 0), ("nodes", 33), ("solution_bytes", 1),
-            ("body_bytes", 6726),
+            ("body_bytes", 6757),
         ] {
             let mut json = serde_json::to_value(byte_config(8192)).unwrap();
             json[field] = serde_json::json!(value);
@@ -1299,14 +1298,14 @@ mod tests {
         let id = ValueId::from(tfc_body_id(&first.0));
         let parent = pointer(7, &[0, 1, 2, 3, 4], 1, id);
         let value = body(2, parent.clone(), &c).unwrap();
-        let mut decoded = BftBlock::zcash_deserialize(value.0.as_slice()).unwrap();
+        let mut decoded = BftBlock::read_proposal(value.0.as_slice()).unwrap();
         decoded.headers[0].solution[0] ^= 1;
-        let bad = BlockValue(decoded.zcash_serialize_to_vec().unwrap());
+        let bad = BlockValue(decoded.to_proposal_bytes().unwrap());
         assert_eq!(bad.0.len(), c.body_bytes);
         assert!(!valid_body(&bad, 2, id, &c, &members));
         decoded.headers[0].solution[0] ^= 1;
         decoded.headers[0].solution.pop();
-        assert!(!valid_body(&BlockValue(decoded.zcash_serialize_to_vec().unwrap()), 2, id, &c, &members));
+        assert!(!valid_body(&BlockValue(decoded.to_proposal_bytes().unwrap()), 2, id, &c, &members));
         let bad_parent = super::super::with_first_signature_flipped(parent);
         assert!(!valid_body(&body(2, bad_parent, &c).unwrap(), 2, id, &c, &members));
         let short = pointer(7, &[0, 1, 2, 3], 1, id);
@@ -1318,7 +1317,7 @@ mod tests {
         assert!(!valid_body(&trailing, 2, id, &c, &members));
         // Valid at full-roster height2 but not representable at height1: reject
         // before launch rather than returning no proposal later.
-        let mut gap = byte_config(114 + 185 + 65538);
+        let mut gap = byte_config(145 + 185 + 65538);
         gap.headers = 1;
         assert!(gap.validate().is_err());
     }
