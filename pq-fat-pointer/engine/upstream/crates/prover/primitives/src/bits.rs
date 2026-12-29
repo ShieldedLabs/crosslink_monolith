@@ -16,25 +16,35 @@
 /// - Elsewhere: the same rounds on a gathered word per column.
 #[inline]
 pub fn bit_transpose_64bytes(input: &[u8; 64], output: &mut [u8; 64]) {
-    cfg_select! {
-        all(target_arch = "x86_64", target_feature = "avx512vbmi", target_feature = "gfni") => {
-            // SAFETY: the features are enabled at compile time.
-            unsafe { bit_transpose_64bytes_gfni(input, output) }
-        }
-        all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni") => {
-            // SAFETY: the features are enabled at compile time.
-            unsafe { bit_transpose_64bytes_gfni_avx2(input, output) }
-        }
-        all(target_arch = "x86_64", target_feature = "avx2") => {
-            // SAFETY: the feature is enabled at compile time.
-            unsafe { bit_transpose_64bytes_avx2(input, output) }
-        }
-        target_arch = "aarch64" => {
-            // SAFETY: aarch64 always has NEON.
-            unsafe { bit_transpose_64bytes_neon(input, output) }
-        }
-        _ => bit_transpose_64bytes_portable(input, output),
+    // Exactly one of these is compiled. `cfg_select!` would say so, and needs Rust 1.95.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512vbmi", target_feature = "gfni"))]
+    // SAFETY: the features are enabled at compile time.
+    unsafe {
+        bit_transpose_64bytes_gfni(input, output)
     }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "gfni",
+        not(target_feature = "avx512vbmi")
+    ))]
+    // SAFETY: the features are enabled at compile time.
+    unsafe {
+        bit_transpose_64bytes_gfni_avx2(input, output)
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(target_feature = "gfni")))]
+    // SAFETY: the feature is enabled at compile time.
+    unsafe {
+        bit_transpose_64bytes_avx2(input, output)
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: aarch64 always has NEON.
+    unsafe {
+        bit_transpose_64bytes_neon(input, output)
+    }
+    // AVX-512 VBMI implies AVX2.
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "avx2"), target_arch = "aarch64")))]
+    bit_transpose_64bytes_portable(input, output);
 }
 
 /// Transpose the 8x8 bit matrix whose byte `r` is row `r` (Hacker's Delight, section 7-3).
