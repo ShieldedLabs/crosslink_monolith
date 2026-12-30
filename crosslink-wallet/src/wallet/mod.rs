@@ -1759,12 +1759,12 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
 
     let txid = new_tx.txid;
     // find if there's an existing height/transaction for this txid
-    // NOTE: we ignore staking here because we don't track if they're ours properly without
-    // signatures, and we always spend for fee or receive in orchard with them
     let new_totals = new_tx.totals(false);
+    // `read_full_tx` leaves a staking action on a transaction only if the action is ours.
     if (new_totals.spent_note_count == 0 &&
         new_totals.recv_note_count == 0 &&
-        new_totals.sent_note_count == 0)
+        new_totals.sent_note_count == 0 &&
+        new_tx.staking_action.is_none())
     {
         // not our transaction; ignore
         return;
@@ -1896,6 +1896,9 @@ pub struct ManualAccount {
     pub fully_detected_h: BlockHeight,
     pub fully_decoded_h: BlockHeight,
     pub ufvk: UnifiedFullViewingKey,
+    /// Tells our bonds from everyone else's: a viewing key can't, as nothing public ties a bond's
+    /// key to the account that derived it.
+    pub bond_sk: Option<BondSpendingKey>,
     pub birthday: BlockHeight,
     pub balance_changes: Vec<(BlockHeight, data_api::AccountBalance)>, // TODO: account for mempool
 
@@ -3716,6 +3719,14 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         }
     }
 
+    // A staking action is ours if it creates a bond whose key we derive, or if this wallet built the
+    // tx: it spent our coin or note, or our OVK opens one of its outputs (a claim's change). A tx
+    // that only pays us is not ours (#295).
+    let we_built_it = t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0;
+    let bond_sk = wallet.accounts[account_i].bond_sk.as_ref();
+    let staking_action = tx.staking_action().filter(|action| we_built_it || action.bond_terms().zip(bond_sk).is_some_and(
+        |((target, amount_zats, bond_salt), bond_sk)| bond_sk.recover_signing_key(&target, amount_zats, &bond_salt, action.unique_pubkey()).is_some()));
+
     let new_tx = WalletTx {
         account_id: 0,
         txid,
@@ -3727,9 +3738,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         memo,
         is_coinbase,
         status,
-        // Keep the staking action only if this wallet built the tx: it spent our coin or note, or our
-        // OVK opens one of its outputs (a claim's change). A tx that only pays us is not ours (#295).
-        staking_action: tx.staking_action().filter(|_| t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0),
+        staking_action,
     };
 
     update_insert_i(&wallet.txs, insert_i, block_h);
@@ -4230,6 +4239,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         let account = ManualAccount {
             ufvk: usk.to_unified_full_viewing_key(),
+            bond_sk: usk.bond().cloned(),
             birthday: BlockHeight(0),
             balance_changes: vec![(BlockHeight(0), data_api::AccountBalance::ZERO)],
             fully_decoded_h: BlockHeight(0),
@@ -6648,7 +6658,7 @@ mod tests {
         let rseed = (0u8..=255).find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option()).unwrap();
         let note = orchard::Note::from_parts(recipient, orchard::value::NoteValue::from_raw(1_000_000_000), rho, rseed, orchard::note::NoteVersion::V3).unwrap();
         let account = ManualAccount {
-            ufvk, birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk, bond_sk: usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
@@ -7565,7 +7575,7 @@ mod tests {
         let bond = bond_tx.staking_action().unwrap();
 
         let account = ManualAccount {
-            ufvk: victim_usk.to_unified_full_viewing_key(), birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk: victim_usk.to_unified_full_viewing_key(), bond_sk: victim_usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
@@ -7607,6 +7617,118 @@ mod tests {
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
         assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
         assert!(claimed.staking_action.is_some());
+    }
+
+    /// Wallets restored from their seeds read transactions that hold a Create or a Convert and no
+    /// coin or note that they know of, except that some pay one of them. Exactly the owner of each
+    /// bond keeps its action, recovers its signing key and shows its stake. A bond whose published
+    /// terms are not the ones its key was derived from has no owner.
+    #[test]
+    fn a_restored_wallet_finds_its_bonds_from_the_action_alone() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        println!("a_restored_wallet_finds_its_bonds_from_the_action_alone seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let usks: Vec<UnifiedSpendingKey> = (0..4).map(|_| UnifiedSpendingKey::from_seed(&TEST_NETWORK, &rng.random::<[u8; 32]>(), zip32::AccountId::ZERO).unwrap()).collect();
+        let mut wallets: Vec<(ManualWallet, PreparedKeys)> = usks.iter().map(|usk| {
+            let (mut wallet, _, _, _) = note_fixture();
+            wallet.accounts[0].ufvk = usk.to_unified_full_viewing_key();
+            wallet.accounts[0].bond_sk = usk.bond().cloned();
+            let keys = PreparedKeys::from_ufvk_all(&wallet.accounts[0].ufvk);
+            (wallet, keys)
+        }).collect();
+        let mut owned = vec![Vec::new(); usks.len()];
+        let (mut creates, mut converts, mut altered_terms, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0);
+        for i in 0..200u32 {
+            let owner = rng.random_range(0..usks.len());
+            let mut finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let mut bond_salt = BondSalt(rng.random());
+            let create = rng.random();
+            let amount_zats = if create { 10u64.pow(rng.random_range(0..=12)) } else { rng.random_range(1..=1_000_000_000_000) };
+            let signing_key = usks[owner].bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, amount_zats, &bond_salt);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let altered = rng.random_ratio(1, 5);
+            if altered {
+                let bit = 1u8 << rng.random_range(0..8);
+                let byte = rng.random_range(0..32);
+                if rng.random() { finalizer.cold_key_hash[byte] ^= bit; } else { bond_salt.0[byte] ^= bit; }
+            }
+            let signature = bft::BondSignature::NIL;
+            let action = if create {
+                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }
+            } else {
+                StakingAction::ConvertFinalizerReward {
+                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats,
+                    last_conversion: TxId::from_bytes(rng.random()), finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
+                }
+            };
+
+            // One of the wallets' seeds pays, from a coin that no wallet was told of. The payment is
+            // transparent, so the transaction needs no proof.
+            let payer = &usks[rng.random_range(0..usks.len())];
+            let (pubkey, privkey) = transparent_keys_from_usk(payer, 0).unwrap();
+            let mut t_keys = TransparentSigningSet::new();
+            t_keys.add_key(privkey);
+            let paid = rng.random_ratio(1, 2).then(|| rng.random_range(0..usks.len()));
+            let dst = match paid {
+                Some(paid) => p2pkh_from_ufvk(&wallets[paid].0.accounts[0].ufvk, 0).unwrap(),
+                None => TransparentAddress::PublicKeyHash(rng.random()),
+            };
+            let t_outputs = vec![ProposedTransparentOutput { dst, zats: Zatoshis::from_u64(rng.random_range(1..1_000_000_000)).unwrap() }];
+            let fee = zip317_fee([InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V7))], &t_outputs, 0, 0, true).unwrap().into_u64();
+            let coin = Zatoshis::from_u64(t_outputs[0].zats.into_u64() + if create { amount_zats } else { 0 } + fee).unwrap();
+            let coin = TxOut::new(coin, p2pkh_from_ufvk(&payer.to_unified_full_viewing_key(), 0).unwrap().script().into());
+            let prep = BuildPrep {
+                block_h: FUNDED_TIP + 1,
+                build_config: BuildConfig::Standard {
+                    sapling_anchor: None, orchard_anchor: None, ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                    orchard_padding: BundlePadding::DEFAULT, ironwood_padding: BundlePadding::DEFAULT,
+                },
+                t_keys, s_keys: vec![], o_keys: vec![],
+                t_inputs: vec![TransparentInputInfo::from_parts(OutPoint::new(rng.random(), i), coin, SpendInfo::P2pkh { pubkey }).unwrap()],
+                t_outputs, o_inputs: vec![], o_outputs: vec![],
+                staking_action: Some(action), staking_signing_key: Some(signing_key),
+            };
+            let built = ManualWallet::build_tx_from_prep(TEST_NETWORK, prep).unwrap();
+            let tx = built.transaction();
+
+            let mined_h = BlockHeight(FUNDED_TIP + 1 + rng.random_range(0..50));
+            let in_mempool_first = rng.random_ratio(1, 3);
+            for (w, (wallet, keys)) in wallets.iter_mut().enumerate() {
+                if in_mempool_first {
+                    read_full_tx(wallet, 0, keys, BlockHeight::MEMPOOL, tx, &mut 0, TxStatus::OnBc).unwrap();
+                }
+                read_full_tx(wallet, 0, keys, mined_h, tx, &mut 0, TxStatus::OnBc).unwrap();
+                let kept: Vec<&WalletTx> = wallet.txs.iter().filter(|kept| kept.txid == tx.txid()).collect();
+                let bond_sk = usks[w].bond().unwrap();
+                if w == owner && !altered {
+                    assert_eq!(kept.len(), 1, "wallet {w} keeps its own bond once");
+                    assert_eq!((kept[0].h, &kept[0].staking_action), (mined_h, &tx.staking_action()));
+                    let recovered = wallet.bond_signing_key(unique_pubkey, bond_sk).unwrap();
+                    assert_eq!(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&recovered)), unique_pubkey.0);
+                    owned[w].push((unique_pubkey.0, amount_zats));
+                } else {
+                    assert_eq!(kept.len(), usize::from(paid == Some(w)), "wallet {w} keeps the transaction only if it is paid");
+                    assert!(kept.iter().all(|kept| kept.staking_action.is_none()), "wallet {w} took a bond that is not its own");
+                    assert!(wallet.bond_signing_key(unique_pubkey, bond_sk).is_err());
+                    paid_a_stranger_to_the_bond += usize::from(paid == Some(w));
+                }
+            }
+            creates += usize::from(create && !altered);
+            converts += usize::from(!create && !altered);
+            altered_terms += usize::from(altered);
+        }
+        for ((wallet, _), owned) in wallets.iter().zip(&mut owned) {
+            let (bonded, unbonding) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
+            let mut shown: Vec<_> = bonded.iter().map(|(bond, _, zats)| (bond.pk.0, *zats)).collect();
+            shown.sort();
+            owned.sort();
+            assert_eq!(&shown, owned);
+            assert!(unbonding.is_empty());
+        }
+        let counts = format!("creates {creates}, converts {converts}, altered terms {altered_terms}, paid a stranger to the bond {paid_a_stranger_to_the_bond}");
+        println!("{counts}");
+        assert!(creates > 40 && converts > 40 && altered_terms > 10 && paid_a_stranger_to_the_bond > 20, "{counts}");
     }
 
     #[test]
