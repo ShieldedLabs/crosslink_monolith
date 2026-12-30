@@ -1,6 +1,6 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
-- **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. The heights and names of the default build are those of the Nightly lines that `dev` has active; the tables give the Featurenet lines beside them.
+- **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
 - **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
 - **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show HEAD:<path>` the new one with `dev` checked out, and `git diff 21782f00f HEAD -- <path>` the change.
 
@@ -62,7 +62,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Connect a wallet app that is allowed to control the node: put the wallet's STP address or public key in `[stp] control_keys`.
 5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)).
 6. Publish a hot key: send the staking action `PublishHotKey` with `key_version` 1. A finalizer with no published hot key is left off the voting roster, whatever its stake.
-7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1` (300 on the default build).
+7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032.
 8. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
 
 ### Block explorer or indexer
@@ -73,7 +73,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Show every action kind: Create, Redelegate, Unbond, Withdraw, ConvertFinalizerReward and PublishHotKey.
 5. Remove any limit of 12 finalizers. The voting roster holds up to 100. Draw all of them, and design tables, charts and signer lists for 100 rows. The roster RPCs return every finalizer with stake, past 100 as well.
 6. Read `finalizer_address` as an optional `zfin…` string. Key your finalizer table by identity (`pub_key`).
-7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (150 on the default build), and `0x42e13092` below it.
+7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (48,384), and `0x42e13092` below it.
 8. Raise your block size limit from 100,000 to 2,000,000 bytes.
 9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
 10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
@@ -84,7 +84,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 2. Rename the staking request variants and the reply's `kind` values. See [Staking requests](#staking-requests).
 3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
 4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
-5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (150 on the default build), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
+5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (48,384), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
 6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
 
@@ -102,20 +102,18 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 ### Which network a build joins
 
-The source holds two sets of constants on adjacent lines marked `// @Nightly` and `// @Featurenet`. One is active and the other is commented out. `main` has the Featurenet lines active. `dev` has the Nightly lines active. To build a Featurenet node from `dev`, someone has to switch those lines; find them with `git grep -n -E '@(Nightly|Featurenet)'`.
+The source holds two sets of constants on adjacent lines marked `// @Nightly` and `// @Featurenet`. A build uses one whole set, and the other is commented out. The featurenet is the public network. Nightly is Shielded Labs' own network for testing `dev`, and it restarts often. Find the lines with `git grep -n -E '@(Nightly|Featurenet)'` and see which set is active before you build. To build for the other network, switch every pair.
 
-| Item | Old (`main`, Featurenet active) | New (`dev`, Nightly active) | Commented Featurenet line on `dev` | Where in the repo |
+| Item | Old featurenet (`main`) | New featurenet | Nightly | Where in the repo |
 |---|---|---|---|---|
-| Network magic in the default build | `ClT1` | `CNi7` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Nightly magic | `CNi1` | `CNi7` | | same file, `CROSSLINK_NIGHTLYNET` |
-| Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20270101` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
-| Chain directory name in the wallet app | | `crosslink_nightly_20270101` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
-| Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
+| Network magic | `ClT1` | `ClT2` | `CNi7` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270101` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | the same as the node's | the same as the node's | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | none | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
 
-Finalizers' hot keys on this network are BLINCS, so `cargo build -p zebrad --release` needs no feature arguments. The feature `expensive-signatures` of `zebrad`, `crosslink-wallet` and `crosslink-cold-signer` makes them Ed25519 with ML-DSA-44; a build with it is called a hybrid build here. A hybrid build and a default build refuse each other's blocks, so the magics built into a hybrid build have the top bit of the last byte set (53 becomes 181). Leave the network out of a hybrid network's configs too: each build uses its own magic. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
+Finalizers' hot keys on this network are BLINCS, so `cargo build -p zebrad --release` needs no feature arguments. The feature `expensive-signatures` of `zebrad`, `crosslink-wallet` and `crosslink-cold-signer` makes them Ed25519 with ML-DSA-44; a build with it is called a hybrid build here. A hybrid build and a default build refuse each other's blocks, so the magics built into a hybrid build have the top bit of the last byte set (for `ClT2`, 50 becomes 178). Leave the network out of a hybrid network's configs too: each build uses its own magic. Build every program of one network the same way. The chain directory has the same name in both, so give each its own `state.cache_dir` on one machine.
 
 The wallet app and `crosslink-cold-signer` have no magic. The wallet reaches the network through the node or light wallet server in its config, and the cold signer works offline.
 
@@ -127,7 +125,7 @@ What the config's `[network]` table does to the network the node joins (`load_wi
 | `network = "Testnet"` and a `[network.testnet_parameters]` table whose `network_magic` is `CNi` or `ClT` and any last byte | The one built into the program. The line and the whole table are ignored, with the warning `ignored these config keys`. The same holds for a `[network.network]` table, which is how `zebrad generate` writes them. |
 | `network = "Testnet"` and a `[network.testnet_parameters]` table with another magic | The one the table describes. Every key the table leaves out takes a default that can differ from the built-in network's. |
 | `network = "Testnet"` alone, or `ZEBRA_NETWORK__NETWORK=Testnet` with no table | None: the node refuses to start, and the error names the line to delete and the network the program was built for. |
-| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 150` under `[network.testnet_parameters.activation_heights]`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
+| `network = "Regtest"`, with or without a table | Regtest, with the table's parameters. With no upgrade heights in the config, every upgrade through Canopy activates at block 1 and no later one does, Crosslink included, and the node gives no error. For a Crosslink Regtest put `NU8 = 1` and `Crosslink = 48384` under `[network.testnet_parameters.activation_heights]`. That height is the built-in one, and without a `[network.testnet_parameters.crosslink]` table the node accepts no other. For a shorter calendar, copy that table from `zebra-crosslink/dilated_regtest/node0.toml.in`. If the config sets `bootstrap_activation_height` under `[network.testnet_parameters.crosslink]`, leave the `Crosslink` line out: it takes that height. |
 
 Write the table only for a private network of your own. It has to state all of the following to have the same rules as the built-in network. Replace `network_magic` with four numbers of your own that do not begin with 67, 78, 105 or 67, 108, 84, and list your network's nodes in `state.network_initial_peers`.
 
@@ -164,7 +162,7 @@ addresses = ["tmB55gaBchs8a1EgEz65Gw333KLp9reCDCq"]
 | `network_magic` | The node refuses to start: `incompatible testnet parameters require network_magic distinct from public Testnet` |
 | `initial_testnet_peers` in `[network]` | The node refuses to start: `cannot use default initial peers with incompatible testnet` |
 
-The built-in peers are in `crosslink_default` in the same file: `state.network_initial_peers` for the STP network and `network.initial_testnet_peers`. In the default build they are the Nightly nodes. A node with neither key in its config needs no peer list.
+The built-in peers are in `crosslink_default` in the same file: `state.network_initial_peers` for the STP network and `network.initial_testnet_peers`. In a featurenet build they are the featurenet's nodes. A node with neither key in its config needs no peer list.
 
 ### Values that stay the same
 
@@ -172,7 +170,6 @@ The built-in peers are in `crosslink_default` in the same file: `state.network_i
 |---|---|---|
 | Genesis block hash | `05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38` | `zebra-crosslink/zebra-chain/src/parameters/network/testnet.rs` |
 | Transaction version for staking | 7 (the version group and the format differ, see [Action bodies](#action-bodies)) | `V7_TX_VERSION` |
-| Confirmation depth σ (headers a TFC carries) | 4 | `librustzcash/zcash_primitives/src/bft.rs` |
 | `FINALITY_LIVENESS_ALLOWANCE` | 3 | `librustzcash/zcash_primitives/src/bft.rs` |
 
 The old and new chains share a genesis hash. Tell them apart by the network magic, or by the hash of a later block. Never use the genesis hash for that.
@@ -181,33 +178,34 @@ The old and new chains share a genesis hash. Tell them apart by the network magi
 
 | Item | Old | New | What to do |
 |---|---|---|---|
-| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, every upgrade through Nu8 at 1, `Crosslink` at 150 (2 × period on the commented Featurenet line) | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
-| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x42e13092` (Nu8) from 1, `0xc9c6a952` (Crosslink) from 150 | Delete the five IDs. Pick the ID by block height. |
+| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, every upgrade through Nu8 at 1, `Crosslink` at 48,384 | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
+| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x42e13092` (Nu8) from 1, `0xc9c6a952` (Crosslink) from 48,384 | Delete the five IDs. Pick the ID by block height. |
 
 Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
 
 ### Activation heights and staking calendar
 
-| Constant | Meaning | Old (Featurenet) | New (Nightly, default build) | Commented Featurenet line on `dev` |
+| Constant | Meaning | Old featurenet | New featurenet | Nightly |
 |---|---|---|---|---|
-| `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 150 | 2 × period |
-| `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 150, so h1 is 300 | period + window |
-| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 251, so h2 is 401 | 3 × period / 2 |
-| `finality_wait` | h2 − h1 must be more than this many blocks | the reorganization limit | 100, a test value shorter than the reorganization limit | the reorganization limit |
-| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 24,192 |
-| `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
-| `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
-| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 44,928 |
-| `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | |
+| `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 48,384, which is 2 × period | 150 |
+| `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 27,648, which is period + window, so h1 is 76,032 | 150, so h1 is 300 |
+| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 36,288, which is 3 × period / 2, so h2 is 84,672 | 251, so h2 is 401 |
+| `finality_wait` | h2 − h1 must be more than this many blocks | the reorganization limit | 1,000, the reorganization limit | 100 |
+| `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 24,192, seven days at 25 seconds a block | 150 |
+| `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 3,456, one day | 70 |
+| `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 3,457 | 71 |
+| `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 44,928 | 230 |
+| `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | 100 |
 
 Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/staking.rs`.
 
-What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`.
+What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`. Staking opens at h0, so the staking days that the calendar gives at heights 0 and 24,192 take no staking actions. The first two that do are heights 48,384 to 51,839 and 72,576 to 76,031. Both come before h1.
 
 ### Other consensus limits
 
 | Item | Old | New | Where in the repo | What to do |
 |---|---|---|---|---|
+| Confirmation depth σ (PoW headers a TFC carries) | 4 | Not decided yet. The code says 4, and the release will have a higher value. | `bc_confirmation_depth_sigma` in `librustzcash/zcash_primitives/src/bft.rs` | Read σ from the code of the release. Do not hard-code 4. |
 | Deepest reorganization a node follows (`MAX_BLOCK_REORG_HEIGHT`) | 99 blocks | 1,000 blocks | `librustzcash/components/zcash_protocol/src/consensus.rs` | Be able to undo 1,000 blocks. |
 | Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
 | Largest transaction the mempool takes (`MAX_STANDARD_TX_SIZE`) | no limit below the block's | 320,000 bytes | `zebra-crosslink/zebra-consensus/src/transaction/check.rs` | Split a larger transaction. A block may still hold one. |
@@ -219,7 +217,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 | Blocks that the difficulty is averaged over | 17 | 102 at every height (`POST_NU7_POW_AVERAGING_WINDOW`). Blocks up to height 102 have the network's easiest difficulty. | `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs` | Change any code that computes the next difficulty. |
 | Quorum of a certificate | strict rule from `FeaturenetUpgrade2` | always `3 × signed stake > 2 × roster stake` | `zebra-crosslink/zebra-state/src/new_network/bft.rs` | Use the strict test at every height. |
 
-If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 150 to 219, or 300, on the default build), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
+If you start a chain of your own, someone has to stake before h1. Create a bond in a staking day at or after h0 and at or below h1 (heights 48,384 to 51,839 or 72,576 to 76,031), and have the finalizer's hot key on chain by h1. With no stake at h1 the BFT chain does not run, and the log says `has an empty roster`. From h2 on, a node stops with `owes a staking share of` … `and nothing is at stake to receive it` when a block has nobody to pay the staking half to. Where: `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`.
 
 ### End of support
 
@@ -304,7 +302,7 @@ A slash fork terminates finalizers by operator decision and burns bonds delegate
 | Field | Old | New |
 |---|---|---|
 | Table | `[[crosslink.slashforks]]` | `[[state.slashforks]]` |
-| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD` | same rule; `STAKING_PERIOD` is 150 on the default build |
+| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD` | same rule; `STAKING_PERIOD` is 24,192 |
 | `bft_certificate_height` | BFT height from which it takes effect | same |
 | `terminated_finalizers` | 64 hex characters (key, byte-reversed) or a 134-character `zfinv1` address | 64 hex characters (identity, byte-reversed). At least 1, at most 4,096, no repeats. |
 
@@ -646,7 +644,7 @@ Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src
 | 3 | previous TFC | its fat pointer, old format | 92 bytes of its fat pointer: hash (32), height (8), round (4), bitmap (16), digest of the signatures (32) |
 | 4 | `fat_pointer_history_root`, 32 bytes | | always |
 | 5 | reserved, u32 LE | 0 | |
-| 6 | header count, u32 LE | 4 | 4 |
+| 6 | header count, u32 LE | 4 | σ (see [Other consensus limits](#other-consensus-limits)) |
 | 7 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
 | 8 | slash fork count, u8, then slash forks | from version 2 | always |
 | 9 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
@@ -944,9 +942,9 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 5. Verify each signature with list C. One bad signature makes the certificate invalid.
 6. Add up the stake of the signers. Require `3 × signed > 2 × total`, where total is the stake of the voting roster (at most 100 members).
 7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and that its 92 bytes are those of the certificate you hold for that TFC. Verify that one the same way.
-8. Check the four headers: each names the one before it, each has valid proof of work.
+8. Check the σ headers: each names the one before it, each has valid proof of work.
 9. Check `fat_pointer_history_root` against the BFT certificate history through the previous TFC.
-10. Stop at the genesis TFC (height 0). It has no signatures. Derive it yourself: its headers are the PoW headers at heights h1 + 1 to h1 + 4.
+10. Stop at the genesis TFC (height 0). It has no signatures. Derive it yourself: its headers are the PoW headers at heights h1 + 1 to h1 + σ.
 
 ### F. That a PoW block commits to its fat pointer
 
@@ -982,9 +980,6 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 
 | Subject | Draft says | Code does |
 |---|---|---|
-| Staking period, staking day | `…-staking.md`, `…-finality.md`: 24,192 and 3,456, which are seven days and one day | 150 and 70 in the default (Nightly) build, a short calendar for testing. The draft's values are the commented Featurenet lines. |
-| h0, h1, h2 | `…-finality.md`: 48,384, then h0 + P + D = 76,032 and h0 + 3P/2 = 84,672 | 150, 300, 401 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, closer together than Nightly's wait of 100 blocks, a test value shorter than the draft's, the reorganization limit. |
-| Slash window | `…-slash-forks.md`: 44,928 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |
 
 Left open as `TODO` in the drafts, and stated in this file from the code: the scheme tags and signature lengths; the size and encoding of the cold key and cold signature; the derivation of the identity; the derivation of the bond secret and its context strings; the hybrid scheme's signed bytes; how a block marks that it carries a fat pointer.
@@ -1009,13 +1004,12 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 
 This file was written from the source. Its instructions were not carried out step by step on a node, with one exception: a node built from `dev` with no peers in its config connects to the built-in peers and syncs.
 
-1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
-2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Syncing by proof.** A sync by proof has not been run on a live network.
-4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
-5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
-6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
-7. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
-8. **Deploylink.** Its config template, `seed_file` handling and `init.sh` were read. No server was created with the version that names no network.
-9. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
-10. **The hand-written `[network.testnet_parameters]` table.** It was put together from `crosslink_default` and the config parser. No node was started with it.
+1. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
+2. **Syncing by proof.** A sync by proof has not been run on a live network.
+3. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
+4. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
+5. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
+6. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
+7. **Deploylink.** Its config template, `seed_file` handling and `init.sh` were read. No server was created with the version that names no network.
+8. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
+9. **The hand-written `[network.testnet_parameters]` table.** It was put together from `crosslink_default` and the config parser. No node was started with it.
