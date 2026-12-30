@@ -1,8 +1,8 @@
 # Migrating Crosslink tooling from `main` to `dev`
 
 - **What this is:** a list of everything that tooling and nodes built against branch `main` have to change to work with branch `dev`, which is to be deployed onto `main` as a featurenet. It is written for operators and for a coding agent that has a checkout of this repository. Unless a line says otherwise, heights, names and peers are those of a featurenet build, which has the `// @Featurenet` lines of the source active. See [Which network a build joins](#which-network-a-build-joins).
-- **Commit range:** Old = `main` at `21782f00fcc8304b5f2e45c630a60831c40164e2`. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
-- **Check any claim yourself:** `git show 21782f00f:<path>` prints the old file, `git show HEAD:<path>` the new one with `dev` checked out, and `git diff 21782f00f HEAD -- <path>` the change.
+- **Commit range:** Old = release `v23`, commit `d3e79b7d4d928c375806709bd244418472e72637`. Below, `main` means that release. New = the commit of `dev` that holds this file, which is built on Zebra 8.0.1 and librustzcash 0.32.0.
+- **Check any claim yourself:** `git show v23:<path>` prints the old file, `git show HEAD:<path>` the new one with `dev` checked out, and `git diff v23 HEAD -- <path>` the change.
 
 Conventions:
 
@@ -44,13 +44,13 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 
 1. Build `zebrad` from `dev`. On x86-64 it needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ, and names what is missing when it starts. Keep `RUSTFLAGS` unset, or the certificate prover is built many times slower. Decide which network you build for: see [Which network a build joins](#which-network-a-build-joins).
 2. Stop the old node. Keep its `secret.seed`. Its chain database cannot be reused; the new node starts an empty one and syncs from genesis.
-3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration). A leftover `[crosslink]` table stops the node from starting.
+3. Delete the whole `[crosslink]` table from `zebrad.toml`. Move its keys using the table in [Node configuration](#node-configuration), except `[[crosslink.slashforks]]`: delete that one. Its rule is for the old chain, and the node refuses to start with it. A leftover `[crosslink]` table stops the node from starting.
 4. In `zebrad.toml`, delete the line `network = "Testnet"` from `[network]`. Delete the whole `[network.testnet_parameters]` table, with every table whose name starts with `network.testnet_parameters`. Keep the other keys of `[network]`, such as `listen_addr`. Unset the environment variable `ZEBRA_NETWORK__NETWORK`. The node then uses the network built into the program. A node also starts with an old line and table left in: when the table's `network_magic` is one of Crosslink's (`CNi` or `ClT` and any last byte), it ignores both, uses the built-in network, and prints a warning that begins `ignored these config keys`. Delete them anyway. A table with any other magic is used as written. The line without a table stops the node from starting.
 5. Delete the keys `initial_testnet_peers` from `[network]` and `network_initial_peers` from `[state]`. The node then uses the peers built into the program. A list that is left in replaces the built-in one, and a list copied from a `main` node names nodes of the old network.
 6. If `state.cache_dir` is set, set `state.seed_file` to an absolute path outside it.
-7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone.
+7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone. Take the address from the new wallet app: the same seed gives other addresses than before, and the new wallet does not show coins paid to an old one. See [Wallet addresses](#wallet-addresses).
 8. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
-9. Open the new ports you need: light wallet server and STP wallet endpoint. See [Ports](#ports).
+9. Set `state.network_local_port` to a UDP port of your choice and open it in the firewall, so that other nodes can connect to yours. Left out, the port changes at every start. To serve wallets on other machines, open two more ports. See [Ports](#ports).
 10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4.
 11. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
 
@@ -87,6 +87,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (48,384), `0x42e13092` below it. Transaction version 7 stays, with version group `0x8787A320` and the ZIP 248 format.
 6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
+8. Replace every stored address of a Crosslink wallet. The same seed or phrase gives new ones. See [Wallet addresses](#wallet-addresses).
 
 ### Deploy scripts, monitoring and faucet
 
@@ -225,11 +226,11 @@ A node warns, then stops, when the chain passes a height computed from its relea
 
 | Item | Old | New |
 |---|---|---|
-| `ESTIMATED_RELEASE_HEIGHT` | 269,800 | 0 |
-| Days before it warns | 14 (`EOS_WARN_AFTER`) | 7 (`EOS_WARN_DAYS`) |
-| Days before it stops (`EOS_PANIC_AFTER`) | 21 | 14 |
-| First height at which it warns | above 318,184 | above 24,192 |
-| First height at which it stops | above 342,376 | above 48,384 |
+| `ESTIMATED_RELEASE_HEIGHT` | 292,450 | 0 |
+| Days before it warns | 7 (`EOS_WARN_AFTER`) | 7 (`EOS_WARN_DAYS`) |
+| Days before it stops (`EOS_PANIC_AFTER`) | 14 | 14 |
+| First height at which it warns | above 316,642 | above 24,192 |
+| First height at which it stops | above 340,834 | above 48,384 |
 
 Where: `zebra-crosslink/zebrad/src/components/sync/end_of_support.rs`. What to do: alert on the log text `Your Zebra release is too old and it will stop running`. The stop message starts with `Zebra refuses to run`. The RPC `getdeprecationinfo` gives the height at which the node stops. A supervisor that restarts the node will loop until you install a newer release.
 
@@ -254,7 +255,7 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.public_lightwallet_server` | `lightwalletd.public` | Move the value. |
 | `crosslink.lightwallet_server_listen_addr` | `lightwalletd.listen_addr` | Move the value. |
 | `crosslink.lightwallet_server_ready_port` | `lightwalletd.ready_port` | Move the value. |
-| `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Rename the table array to `[[state.slashforks]]`. |
+| `crosslink.slashforks`, alias `crosslink.hardforks` | `state.slashforks` | Delete every rule made for the old chain. The new chain starts with none. See [Slash fork entries](#slash-fork-entries). |
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
 | `network.network = "Testnet"` | deleted, for the built-in network | Delete the line. It is ignored when an old table is beside it; alone it stops the node from starting. See [Which network a build joins](#which-network-a-build-joins). |
 | `[network.testnet_parameters]` (whole table) | deleted, for the built-in network | Delete the table and its sub-tables. One with a Crosslink magic is ignored with a warning. The rows below that name it are for a network that needs the table. |
@@ -277,13 +278,13 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `state.bft_payload_mode` | How a proposal's body travels: `"inline"`, `"outlined"` or `"merkle:<32768..1048576>"`. All finalizers of a network must use the same one. | `"inline"` |
 | `state.slashforks` | Array of slash forks. See below. | empty |
 | `lightwalletd.public` | Serve light wallets that are not on this machine | off |
-| `lightwalletd.listen_addr` | Address of the light wallet server | P2P port + 10001 |
-| `lightwalletd.ready_port` | Readiness port | P2P port + 10000 |
+| `lightwalletd.listen_addr` | Address of the light wallet server | port of `network.listen_addr` + 10001 |
+| `lightwalletd.ready_port` | Readiness port | port of `network.listen_addr` + 10000 |
 | `lightwalletd.plaintext` | Serve without TLS. Allowed only on a loopback `listen_addr`. | off |
 | `lightwalletd.tls_cert_file`, `lightwalletd.tls_key_file` | Your own certificate and key | self-signed certificate |
 | `lightwalletd.tls_server_name` | Name that clients check | see [gRPC](#grpc-light-wallet-server) |
 | `lightwalletd.advertised_port` | Port told to wallet apps when it differs from the listening port | none |
-| `stp.listen_addr` | Endpoint for wallet apps and visualizers (STP is the encrypted UDP transport) | P2P port + 10002 |
+| `stp.listen_addr` | Endpoint for wallet apps and visualizers (STP is the encrypted UDP transport) | port of `network.listen_addr` + 10002 |
 | `stp.seed` | Text from which the endpoint's key is derived | random, kept in `crosslink_stp_seed.txt` in the state directory |
 | `stp.control_keys` | Clients allowed to control the node: STP address, base64 key or 64 hex characters | empty |
 | `rpc.rpc_user`, `rpc.rpc_password`, `rpc.rpc_password_file` | A fixed user name and password for the JSON-RPC server (HTTP Basic). Give the password or the file. | none |
@@ -299,10 +300,12 @@ Where: `zebra-crosslink/zebra-state/src/config.rs`, `zebra-crosslink/zebrad/src/
 
 A slash fork terminates finalizers by operator decision and burns bonds delegated to them. Every node of a network must have the same list.
 
+A rule belongs to one chain. Delete the rule that `v23` operators added for the old chain, with `pow_activation_height` 311,040: the new chain starts from genesis with new finalizer identities. If the rule is moved to `[[state.slashforks]]`, the node refuses to start, because 311,040 is not a multiple of 24,192. A rule made for the new chain goes in `[[state.slashforks]]`:
+
 | Field | Old | New |
 |---|---|---|
 | Table | `[[crosslink.slashforks]]` | `[[state.slashforks]]` |
-| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD` | same rule; `STAKING_PERIOD` is 24,192 |
+| `pow_activation_height` | above 0 and a multiple of `STAKING_PERIOD`, 10,368 | above 0 and a multiple of `STAKING_PERIOD`, 24,192 |
 | `bft_certificate_height` | BFT height from which it takes effect | same |
 | `terminated_finalizers` | 64 hex characters (key, byte-reversed) or a 134-character `zfinv1` address | 64 hex characters (identity, byte-reversed). At least 1, at most 4,096, no repeats. |
 
@@ -310,13 +313,28 @@ Encoding of one slash fork, used in a TFC and in the vote namespace: `pow_activa
 
 ### Ports
 
-| Service | Default port | Protocol |
-|---|---|---|
-| Peers | set in the config; `Network::default_port` gives 18233 for test networks | STP over UDP |
-| Light wallet readiness | peer port + 10000 | TCP |
-| Light wallet server | peer port + 10001 | gRPC over TLS (old: plaintext HTTP/2) |
-| Wallet and visualizer endpoint | peer port + 10002 | STP over UDP (new) |
-| Wallet app JSON-RPC | `127.0.0.1:18237` | HTTP (new, served by the wallet app) |
+| Service | Default port | Protocol | Open it in the firewall |
+|---|---|---|---|
+| Peers | `state.network_local_port`; unset or 0, a random port from 2,000 to 47,868 at each start | STP over UDP | Yes, after you set it |
+| Light wallet readiness | base + 10000, on loopback only | TCP | No |
+| Light wallet server | base + 10001 | gRPC over TLS, on TCP (old: plaintext HTTP/2) | Only to serve wallets on other machines |
+| Wallet and visualizer endpoint | base + 10002 | STP over UDP (new) | Only to serve wallets on other machines |
+| Wallet app JSON-RPC | `127.0.0.1:18237` | HTTP (new, served by the wallet app) | No |
+
+**Peer port.** Set it in `zebrad.toml`, then allow that UDP port in. The number is your choice:
+
+```toml
+[state]
+network_local_port = 8233
+```
+
+The log line `NewNet: Bound to port` shows the port in use. The key and its default are the same on `main`.
+
+**Base.** The base is the port of `network.listen_addr`. It is only a number to count from: the TCP peer network that `listen_addr` belongs to is off unless `network.legacy_network` is on. A `listen_addr` with no port, or none at all, gives base 8233, so the defaults are 18233, 18234 and 18235. On `main`, a config with `network = "Testnet"` and no port had base 18233, and so 28233 and 28234. Deleting that line moves these ports. To keep the old ones, write the port out: `listen_addr = "[::]:18233"`.
+
+**Serving other machines.** The light wallet server and the wallet endpoint listen on loopback unless `lightwalletd.public = true`. `lightwalletd.listen_addr`, `lightwalletd.ready_port` and `stp.listen_addr` replace the defaults.
+
+Where: `zebra-crosslink/zebrad/src/commands/start.rs` (`lightwallet_server_listen`), `zebra-crosslink/zebrad/src/crosslink/stp_service.rs` (`default_listen`), `zebra-crosslink/zebra-state/src/new_network.rs`, `zebra-crosslink/zebra-network/src/config.rs`.
 
 ### Minimal example
 
@@ -361,7 +379,7 @@ A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent
 
 | Old | New | What to do |
 |---|---|---|
-| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img`, `tenderlink.journal`, and any `tenderlink.floor` and `tenderlink.aside.*` files together. |
+| `tenderlink.wal`, and `tenderlink.aside` where a slash fork set votes aside | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img`, `tenderlink.journal`, and any `tenderlink.floor` and `tenderlink.aside.*` files together. |
 
 These two files (the signing image) record what the finalizer's key signed. Never delete them to make a stuck node sign: that can make the key sign one height twice, which a slash fork can punish. A node whose seed is missing refuses to create a new seed while either file is there. Where: `FINALIZER_RECOVERY.md`, `tenderlink/src/engine/durable.rs`.
 
@@ -433,7 +451,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
 | `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
-| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; the first 60 bytes of `fat_pointer_to_bft_block` are placed after the header, right before the transaction count, and its signatures after the last transaction. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
+| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; the first 60 bytes of `fat_pointer_to_bft_block` are placed after the header, right before the transaction count, and its signatures after the last transaction. The coinbase transaction has version 7. The node gives no template until it has had a peer and has caught up with the chain. Until then it answers with error -10, `Zebra has not synced to the chain tip`. On `main` a test network node gave templates at once. Regtest still does. | Mining software that assembles blocks: see [Block format](#block-format). Treat error -10 as "wait", and ask again. A node that never had a peer never gives a template, so check its peers if the error stays. |
 | `getblock` with verbosity 0 | the raw block | the raw block in the new layout, which has no finalizer signatures. The indexer's gRPC sends the same bytes. | Read 60 bytes of fat pointer after the header, then the transaction count. |
 | `submitblock`, and `getblocktemplate` in proposal mode | block of at most 100,000 bytes | block of at most 2,000,000 bytes in the new layout, then the signatures of its fat pointer, which do not count toward the limit: lowest position first, each with its scheme tag. Without them the node looks for them among those it has, and holds the block if it finds none. The reply of `submitblock` is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout with the signatures. Treat `inconclusive` as not decided yet. |
 | `getblocksubsidy` | one funding stream | `fundingstreams` has two entries, labelled `Electric Coin Company` and `Zcash Community Grants NU6`. The labels come from Zebra; both addresses belong to the test network. `miner` leaves out the staking half. | Read the list, and do not key on the labels. |
@@ -552,6 +570,16 @@ Renamed visualizer fields (`crosslink-visualizer-link/src/viz.rs`):
 |---|---|---|
 | `staking_bonded_pool_balance` | `staking_delegated_pool_balance` | Zats in active bonds |
 | `staking_unbonded_pool_balance` | `staking_undelegated_pool_balance` | Zats in bonds that are unbonding |
+
+### Wallet addresses
+
+The same `secret.seed` file, or the same 24-word phrase, gives different keys and addresses than on `main`. The phrase turns into a 64-byte BIP 39 seed. The old wallet used the first 32 bytes of it. The new one uses all 64, as other Zcash wallets do.
+
+- Replace an old address wherever you saved it: `mining.miner_address`, a faucet, a payout list.
+- Coins paid on the new chain to an address of the old wallet do not appear in the new wallet.
+- With `mining.miner_address` unset, the node mines to the new transparent address of its own `secret.seed`. A wallet app with the same seed shows those coins.
+
+Where: `stuff_from_seed_phrase` in `crosslink-wallet/src/wallet/mod.rs` and in `wallet/src/lib.rs` (main); `default_p2pkh_from_entropy` in `zebra-crosslink/zebrad/src/components/miner.rs`.
 
 ## Peer network and transport
 
@@ -810,9 +838,9 @@ Known answers: `librustzcash/zcash_primitives/src/transaction/staking_tests.rs`.
 
 Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `librustzcash/zcash_keys/src/keys/bond.rs`.
 
-| Step | Old context string | New context string | Input, same on both |
+| Step | Old context string | New context string | Input |
 |---|---|---|---|
-| root = `derive_key` | `Crosslink delegation bond root v1` | `Crosslink bond root v1` | wallet seed ‖ account u32 LE |
+| root = `derive_key` | `Crosslink delegation bond root v1` | `Crosslink bond root v1` | wallet seed ‖ account u32 LE. The wallet seed is the BIP 39 seed: its first 32 bytes on `main`, all 64 on `dev`. |
 | signing seed = `derive_key` | `Crosslink delegation bond key v1` | `Crosslink bond key v1` | root ‖ target 32 ‖ amount u64 LE ‖ salt 32 |
 
 `target`: on `main` the finalizer's public key. On `dev`, K of the target address for Create, and the finalizer identity for ConvertFinalizerReward. Use the values of the action that created the bond, even after a Redelegate.
