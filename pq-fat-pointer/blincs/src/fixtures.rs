@@ -1,16 +1,11 @@
-use super::{PK_BYTES, SIG_BYTES};
+use super::{CONTEXT, PK_BYTES, SIG_BYTES};
 
-/// Test fixture only. Reuse the computed top tree for key export and signing.
-pub struct FixtureKey(reference::SigningKey);
+/// A key for tests and timing only, made in milliseconds. See `reference::Fixture`.
+pub struct FixtureKey(reference::Fixture);
 
 impl FixtureKey {
     pub fn new(seed: [u8; 32]) -> Self {
-        let mut expanded = [0; 64];
-        blake3::Hasher::new_derive_key("crosslink-pq-blincs-fixture-v1")
-            .update(&seed)
-            .finalize_xof()
-            .fill(&mut expanded);
-        Self(reference::SigningKey::from_seed(&expanded))
+        Self(reference::Fixture::new(&seed))
     }
 
     pub fn public(&self) -> [u8; PK_BYTES] {
@@ -18,7 +13,7 @@ impl FixtureKey {
     }
 
     pub fn sign(&self, msg: &[u8; 32]) -> [u8; SIG_BYTES] {
-        self.0.sign(msg, &[0; 32]).try_into().unwrap()
+        self.0.sign(CONTEXT, msg).try_into().unwrap()
     }
 }
 
