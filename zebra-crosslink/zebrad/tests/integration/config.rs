@@ -1021,7 +1021,7 @@ recipients = [{{ receiver = "MajorGrants", numerator = 20, addresses = ["t27tjLa
     assert_ne!(custom, built_in);
 
     // Regtest with parameters, as the dilated regtest has it, and the public Testnet with a table.
-    let regtest = load("[network]\nnetwork = \"Regtest\"\n[network.testnet_parameters.crosslink]\nstaking_action_delay = 75\n");
+    let regtest = load("[network]\nnetwork = \"Regtest\"\n[network.testnet_parameters.crosslink]\nstaking_day_window = 70\nstaking_action_delay = 75\n");
     assert!(regtest.network.is_regtest());
     assert!(load(&format!("{testnet}[network.testnet_parameters]\ncheckpoints = true\n")).network.is_default_testnet());
 

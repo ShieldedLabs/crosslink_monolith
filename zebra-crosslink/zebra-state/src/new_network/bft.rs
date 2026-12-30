@@ -5381,7 +5381,9 @@ mod tests {
     fn slash_fork_citation_obeys_immutable_activation_height() {
         const NAME: &str = "slash_fork_citation_obeys_immutable_activation_height";
         isolated_host_test(NAME, || {
-            let activation = zcash_primitives::transaction::STAKING_PERIOD;
+            // A fixed height that `host_pow_block` has a block for. A staking period can be longer than
+            // that chain, and nothing under test reads the calendar.
+            let activation: u32 = 150;
             let mut fixture = HostFixture::new(activation);
             let rule = SlashForkConfig {
                 bft_certificate_height: BftHeight64(1),
