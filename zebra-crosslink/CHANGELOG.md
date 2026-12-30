@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- A TFC carries 30 PoW headers above the block it finalizes, where it carried 4, so finality trails
+  the tip by 31 blocks or more, about 13 minutes. A TFC takes about 45 KB. Merge only for a new
+  chain.
 - Post-quantum finalizer keys change the consensus rules; merge only for a new chain. A hot-key
   certificate is valid only if its hot key is a hybrid Ed25519 and ML-DSA-44 key whose Ed25519
   half decodes and is not of small order; a certificate for any other key is refused. A block may

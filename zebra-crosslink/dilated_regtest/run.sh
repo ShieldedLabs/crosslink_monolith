@@ -228,7 +228,7 @@ for k in 0 1; do
   need=$(( secs / 2 ))
   [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs in the $secs s since activation, expected at least $need"
   fin=$(rpc $k get_tfl_final_block_height_and_hash | jq -r '.result.height // 0')
-  [ $((T0 - fin)) -le 40 ] || fail "node$k final height $fin lags tip $T0 by more than 40"
+  [ $((T0 - fin)) -le 66 ] || fail "node$k final height $fin lags tip $T0 by more than 66"
 done
 if [ $FAIL = 0 ]; then echo "PASS: dilated regtest to height $T0 in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi
 exit $FAIL

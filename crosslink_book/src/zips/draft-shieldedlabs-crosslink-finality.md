@@ -442,7 +442,7 @@ and proof of work may orphan them later.
 
 | Constant | Value |
 |---|---|
-| $\sigma$ | Mainnet: TODO. Crosslink test network: 4. |
+| $\sigma$ | Mainnet: TODO. Crosslink test network: 30. |
 
 TODO: How is the value of $\sigma$ chosen for Mainnet?
 
@@ -1181,7 +1181,7 @@ TODO: Encoding of the bootstrap configuration, which depends on the post-quantum
 
 | Parameter | Mainnet | Crosslink test network |
 |---|---|---|
-| $\sigma$ | TODO | 4 |
+| $\sigma$ | TODO | 30 |
 | $P$ | 24,192 | 24,192 |
 | $D$ | 3,456 | 3,456 |
 | Roster size | TODO | 100 |

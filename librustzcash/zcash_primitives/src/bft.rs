@@ -730,7 +730,7 @@ impl ZcashCrosslinkParameters {
 ///
 /// <div class="warning">No verification has been done on the security or performance of these parameters.</div>
 pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameters {
-    bc_confirmation_depth_sigma: 4,
+    bc_confirmation_depth_sigma: 30,
     bootstrap: BftBootstrap::FromChain {
         activation_height: zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT,
         // The nightly calendar is too short for offsets derived from it, which fall within

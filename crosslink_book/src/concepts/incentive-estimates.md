@@ -144,7 +144,7 @@ The second row is really a coalition of a wallet and a finalizer. It is listed b
 | Choice | Scenario | Estimate | Uncertainty | Directness |
 |---|---|---|---|---|
 | Send a transaction | Any | -0.00002 `ZEC` at the minimum fee | Certain | Direct |
-| `wait-final` rather than `accept-confirmed` | _Steady_ | Locks the payment for about 2 minutes or more, with `σ` = 4 on the Crosslink test network | Random: block timing | Direct |
+| `wait-final` rather than `accept-confirmed` | _Steady_ | Locks the payment for about 13 minutes or more, with `σ` = 30 on the Crosslink test network | Random: block timing | Direct |
 | `wait-final` rather than `accept-confirmed` | _Stall_ | Locks the payment until finality resumes | Length unknown | Direct |
 | `accept-confirmed` rather than `wait-final` | _Unfinalized Rollback_ | Up to the whole payment is lost | Strategic | Direct for the choice, None for whether a rollback happens |
 | `adopt` rather than `decline` | _Pending Slash Fork_ | No protocol income. Funds received on a chain that loses support may be worthless. | Unknown | Social |
