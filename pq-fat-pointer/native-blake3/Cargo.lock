@@ -145,7 +145,6 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "fiat_shamir_prover"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
  "keccak256",
  "parallel",
@@ -189,7 +188,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 [[package]]
 name = "keccak256"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
+dependencies = [
+ "rust_compat",
+]
 
 [[package]]
 name = "libc"
@@ -260,7 +261,6 @@ version = "0.1.0"
 [[package]]
 name = "parallel"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
  "libc",
 ]
@@ -274,7 +274,6 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 [[package]]
 name = "pcs"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
  "fiat_shamir_prover",
  "parallel",
@@ -292,10 +291,10 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "primitives"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
 dependencies = [
  "keccak256",
  "parallel",
+ "rust_compat",
  "verifier",
 ]
 
@@ -336,6 +335,10 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "rust_compat"
+version = "0.1.0"
 
 [[package]]
 name = "rustversion"
@@ -397,4 +400,3 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "verifier"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
