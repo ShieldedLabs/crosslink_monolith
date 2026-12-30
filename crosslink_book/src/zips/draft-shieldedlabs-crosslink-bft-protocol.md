@@ -175,8 +175,8 @@ Nothing in the protocol touches shielded transactions.
 ## Overview
 
 The finalizers of the voting roster for a BFT height run Tenderlink to decide one TFC for that
-height. Each BFT height is decided on its own: it starts when the previous height is decided, with no
-delay. The genesis TFC, at BFT height 0, is decided without votes; the first height with votes is 1.
+height. Each BFT height is decided on its own: after the previous height is decided, a finalizer
+starts its first round as soon as its best chain holds a snapshot the height could decide. The genesis TFC, at BFT height 0, is decided without votes; the first height with votes is 1.
 A height whose voting roster is empty has no quorum and is never decided.
 
 The rules are those of Algorithm 1 of [^tendermint], with these differences, each given below:
@@ -446,12 +446,16 @@ $\mathsf{quorum}(\mathsf{pw}(\mathit{kind}, \mathrm{any}))$. "Signs" ends with t
 one precommit per round, and none after reaching the precommit step, other than the resends of
 [Liveness over a lossy network](#liveness-over-a-lossy-network).
 
-**0. Height start.** $\mathit{lockedRound}, \mathit{validRound} \gets -1$; start round 0. The
-finalizer starts a height once the previous one is decided and the roster is known.
+**0. Height start.** Once the previous height is decided and the roster is known, the finalizer takes
+up the height: $\mathit{lockedRound}, \mathit{validRound} \gets -1$. It starts round 0 once the block
+$\sigma$ deep in its best chain is higher than the snapshot of the last decided TFC, at once if it
+already is. Until then it signs nothing at the height; it still decides by rule 12, and it keeps the
+proposal, prevotes and precommits of round 0 it receives, which count when the round starts. Once
+started, a round 0 stays started if the best chain changes.
 
 **1. Round start.** $r \gets r_{\mathrm{new}}$; $\mathit{step} \gets \mathsf{propose}$; sign and
-send the round entry vote; start the propose timer; if proposer, propose by rule 2. The round
-restarts with no proposal and no counted votes; the lock and the valid value stay.
+send the round entry vote; start the propose timer; if proposer, propose by rule 2. A round
+after round 0 starts with no proposal and no counted votes; the lock and the valid value stay.
 
 **2. Proposal.** If $\mathit{validRound} \ge 0$ and $\mathsf{votes}(\mathit{validValue})$, the
 proposer sends $\langle\mathsf{PROPOSAL}, h, r, \mathit{validValue}, \mathit{validRound}\rangle$ with
@@ -694,6 +698,16 @@ identity order, so that a small change of stakes moves every point and every sea
 small fraction. A remainder modulo the stake left would give an unrelated draw after a change of one
 unit, and seats laid out by stake would exchange places when two near-equal stakes cross. The draw
 takes no other input a proposer can choose; the hash of the parent TFC would be one.
+
+A height's first round waits for a snapshot to decide. Without one, every finalizer would time out
+round after round until the next proof-of-work block, signing three votes in each, and the height
+would usually be decided in a later round, where turns are further from the stakes. The wait holds back
+no vote for a value: the voting rule asks for a snapshot at least $\sigma$ deep in the finalizer's best
+chain, and validity for one above the last decided TFC's, so a finalizer that could vote for a
+proposal has already started. Finalizers that see a block at different moments start round 0 at
+different moments, by about the time a block takes to spread, and a late one receives the votes and
+the proposal again under [Liveness over a lossy network](#liveness-over-a-lossy-network). A proposer
+gains nothing by claiming to have no snapshot: its round times out, as when it is silent.
 
 Anyone who knows a height's roster can compute its order in advance. A staker can therefore choose an
 identity whose place in the draw favours it at a few heights it picks; over many heights its share of

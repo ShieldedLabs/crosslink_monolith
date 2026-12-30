@@ -215,6 +215,7 @@ async fn script() -> (Vec<Observation>, Vec<&'static str>, Vec<Vec<u8>>) {
             }
         })),
         votes_for: Default::default(),
+        has_candidate: Default::default(),
         access: AccessEngine(Arc::new({
             let disk = disk.clone();
             let log = log.clone();

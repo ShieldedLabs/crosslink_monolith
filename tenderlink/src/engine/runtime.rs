@@ -12,8 +12,8 @@
 //! does NOT make an STP-held copy count as a released end-to-end K_tx slot.
 use super::{
     BodyTag, Config, Emission, Engine, Error, Frame, Group, Header, Id, Member, Message, Proposal,
-    ProposalContent, ProposalTag, Sink, Status, Step, Storage, Target, Timeouts, Vote, VoteContent,
-    VoteKind,
+    ProposalContent, ProposalTag, Sink, Status, Step, Storage, Target, Timeouts, UNTIL_BEGUN, Vote,
+    VoteContent, VoteKind,
     atomic::AtomicBlockStore,
     chain, durable,
     gossip::{
@@ -566,10 +566,25 @@ impl Default for VotesFor {
         Self(Arc::new(|_| true))
     }
 }
+/// Whether some value could get this node's vote at this height now. Round 0 waits for a yes, so
+/// a height with nothing to decide times out no rounds and signs no votes for them. The host
+/// must say yes whenever `VotesFor` could say yes to a valid proposal, or that vote is held
+/// back. Called synchronously, on every pass until the round starts.
+#[derive(Clone)]
+pub struct HasCandidate(pub Arc<dyn Fn(BftHeight64) -> bool + Send + Sync + 'static>);
+impl Default for HasCandidate {
+    fn default() -> Self {
+        Self(Arc::new(|_| true))
+    }
+}
+fn start_delay(host: &HostCallbacks, height: BftHeight64) -> u64 {
+    if (host.has_candidate.0)(height) { 0 } else { UNTIL_BEGUN }
+}
 pub struct HostCallbacks {
     pub propose: ClosureToProposeNewBlock,
     pub validate: ClosureToValidateProposedBlock,
     pub votes_for: VotesFor,
+    pub has_candidate: HasCandidate,
     pub push_decided: ClosureToPushDecidedBlock,
     pub read_tip: ClosureToReadDecidedTip,
     pub update_peers: ClosureToUpdatePeers,
@@ -2532,7 +2547,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                         fresh
                     };
                     attached
-                        .init(agreed, height, 0, &mut events)
+                        .init(agreed, height, start_delay(&host, height), &mut events)
                         .map_err(core_error)?;
                     engine = Some(attached);
                     last_tick = now;
@@ -2596,8 +2611,16 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
             events = Events::new(&config, host.votes_for.clone());
             network.reset_scope(&config);
             engine
-                .init(agreed, height, 0, &mut events)
+                .init(agreed, height, start_delay(&host, height), &mut events)
                 .map_err(core_error)?;
+            last_tick = now;
+        }
+        if engine
+            .view()
+            .is_some_and(|d| d.step == Step::PreRound && (host.has_candidate.0)(d.height))
+        {
+            engine.begin(&mut events).map_err(core_error)?;
+            // The time spent waiting is no part of round 0.
             last_tick = now;
         }
         // Consume the elapsed interval before this tick's inputs can arm new
@@ -3249,6 +3272,7 @@ mod tests {
             })),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
+            has_candidate: HasCandidate::default(),
             access: AccessEngine::default(),
         };
         let mut work = HostWork::default();
@@ -4475,6 +4499,7 @@ mod tests {
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
+            has_candidate: HasCandidate::default(),
             access: AccessEngine::default(),
         };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -4533,6 +4558,7 @@ mod tests {
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
+            has_candidate: HasCandidate::default(),
             access: AccessEngine::default(),
         };
         (host, release, calls)

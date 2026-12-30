@@ -131,6 +131,7 @@ async fn scripted(
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: VotesFor::default(),
+        has_candidate: HasCandidate::default(),
         access: AccessEngine(Arc::new({
             let access = access.clone();
             let script = script.clone();

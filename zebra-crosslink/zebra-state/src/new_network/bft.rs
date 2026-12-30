@@ -1893,6 +1893,21 @@ fn best_chain_depth(
     tip_height.0.checked_sub(snapshot_height.0).map(u64::from)
 }
 
+/// Whether the best chain holds a snapshot `sigma` deep above the final one, so that BFT height
+/// `height` can decide something. The voting rule approves no valid proposal without one: a
+/// proposal's snapshot lies above the final one and, for a vote, `sigma` deep in the best chain.
+fn has_candidate(chain: &BftChain, best_tip: Option<Height>, sigma: u64, height: BftHeight64) -> bool {
+    // The chain has moved past the height tenderlink asks about.
+    if BftHeight64::from_index(chain.blocks.len()) != height {
+        return true;
+    }
+    let Some(deep) = best_tip.and_then(|tip| u64::from(tip.0).checked_sub(sigma)) else {
+        return false;
+    };
+    // An unknown final height rules nothing out.
+    chain.bft_final_snapshot().and_then(|s| s.height).is_none_or(|h| deep > u64::from(h.0))
+}
+
 /// The node's fixed BFT rules: what validating a block reads besides the BFT and PoW chains.
 /// Cloned into the tenderlink validator thread, which validates proposals off the sync thread.
 #[derive(Clone)]
@@ -4570,6 +4585,10 @@ impl BftRunner {
                         && TFC::from_proposal_bytes(bytes)
                             .is_some_and(|block| rules.votes_for(&read_state, &block, &mut withheld_at.lock().unwrap()))
                 }
+            })),
+            has_candidate: tenderlink::engine::runtime::HasCandidate(Arc::new({
+                let (sigma, read_state) = (self.rules.params.bc_confirmation_depth_sigma, self.read_state.clone());
+                move |height| has_candidate(&BFT_CHAIN.read().unwrap(), read_state.best_tip().map(|(tip, _)| tip), sigma, height)
             })),
             push_decided: tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
                 Box::pin(async move {

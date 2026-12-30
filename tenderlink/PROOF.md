@@ -221,6 +221,21 @@ after its own T for that body (36), so in the service interval its host
 answers yes, it proposes validValue with validRound, and the entry-validRound
 steps of A4 and A5 below hold as they stand.
 
+The host also ends the start delay (`HostCallbacks::has_candidate`): round 0
+starts once its best chain holds a snapshot the height could decide, sigma deep
+and above the last final one. The window's premise that every correct
+participant's start delay has expired at s already covers this, and asks no more
+than the validity premises do: M9d needs a correct proposer's host to have a
+fresh candidate, and M9e and M9f need every correct host to hold the
+proof-of-work blocks below it, and each such host has ended its delay. While
+proof of work gives no new block no such s exists, and no height could decide.
+The wait withholds no value vote: a yes from the voting rule for a valid body
+implies `has_candidate`. A waiting process signs nothing, not even ENTER, which
+the source's start delay already allows for any finite time, so safety is
+unaffected. Its durable descriptor is the PreRound one, with no intent, so a
+restart signs nothing either and asks the host again. A process that starts
+late is one more case of entry skew before s.
+
 Without M9f this theorem gives no termination bound: a height whose proposals
 the hosts of a third of the weight do not vote for decides nothing.
 

@@ -732,6 +732,8 @@ pub struct Certified {
     pub proposal: SlotRef,
     pub certificate: RegionRef,
 }
+/// The start delay of a height that waits for `Engine::begin`.
+pub const UNTIL_BEGUN: u64 = u64::MAX;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     pub height: BftHeight64,
@@ -1359,6 +1361,9 @@ impl<S: Storage> Engine<S> {
         }
         r
     }
+    /// Takes up a height. Its round 0 starts after `tau`, or once `begin` is called where `tau`
+    /// is `UNTIL_BEGUN`. A waiting engine signs nothing. It keeps the proposal, prevotes and
+    /// precommits of round 0 that arrive, and can decide on a decision message.
     pub fn init(
         &mut self,
         config: &Config,
@@ -1368,6 +1373,20 @@ impl<S: Storage> Engine<S> {
     ) -> Result<bool> {
         let r = self.init_inner(config, height, tau, sink);
         self.finish(r)
+    }
+    /// Starts round 0 of a height that still waits for it, and does nothing at any other.
+    pub fn begin(&mut self, sink: &mut impl Sink) -> Result<()> {
+        let r = self.begin_inner(sink);
+        self.finish(r)
+    }
+    fn begin_inner(&mut self, sink: &mut impl Sink) -> Result<()> {
+        self.check()?;
+        self.drive(sink)?;
+        if self.d().step == Step::PreRound {
+            self.start(0, None, true, sink)?;
+            self.drive(sink)?;
+        }
+        Ok(())
     }
     fn init_inner(
         &mut self,

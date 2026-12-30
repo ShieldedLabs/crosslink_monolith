@@ -177,6 +177,7 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
+        has_candidate: Default::default(),
         access: AccessEngine::default(),
     }
 }
@@ -1181,6 +1182,7 @@ fn localhost_heights_with_hot_keys(
                 })),
                 update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
                 votes_for: Default::default(),
+                has_candidate: Default::default(),
                 access: AccessEngine::default(),
             };
             tasks.push(tokio::spawn(runtime::run(keys[i].clone(), disk, config, callbacks)));

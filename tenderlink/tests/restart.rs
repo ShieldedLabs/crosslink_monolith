@@ -1,6 +1,6 @@
 //! Finalizers that crash, restart, lose packets, split into partitions, fail to
-//! write their signing image and change their minds about which values they vote
-//! for, in random combinations.
+//! write their signing image, change their minds about which values they vote for
+//! and wait for proof-of-work blocks, in random combinations.
 //!
 //! CROSSLINK_FUZZ_SEED replays a run and CROSSLINK_FUZZ_CASES sizes one.
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
@@ -180,6 +180,8 @@ struct Coverage {
     disputed_values_offered_again: usize,
     disputed_values_replaced: usize,
     refused_locks: usize,
+    waits: usize,
+    calm_waits: usize,
 }
 
 struct World<'a> {
@@ -205,10 +207,39 @@ struct World<'a> {
     disputed: BTreeSet<Id>,
     /// Values some correct host does not vote for in the calm.
     refused: BTreeSet<Id>,
+    /// The proof-of-work blocks each height's value needs. None: every height has one at once.
+    blocks: Option<Blocks>,
+}
+/// Proof-of-work blocks that arrive at random times, and at each host at its own.
+struct Blocks {
+    rng: ChaCha20Rng,
+    /// The longest usual time between two blocks, and between two hosts' sight of one.
+    gap: u64,
+    skew: u64,
+    last: u64,
+    /// When each host holds the block of each height.
+    at: Vec<Vec<u64>>,
 }
 type Check = std::result::Result<(), String>;
 
 impl World<'_> {
+    /// Whether node `i`'s host holds the block height `height` decides on.
+    fn holds_block(&mut self, i: usize, height: u64) -> bool {
+        let Some(blocks) = &mut self.blocks else {
+            return true;
+        };
+        while blocks.at.len() as u64 <= height {
+            // Proof of work sometimes stalls for far longer than it usually takes.
+            let gap = if blocks.rng.random_bool(0.05) { 2_000 } else { blocks.gap };
+            blocks.last += blocks.rng.random_range(0..=gap);
+            let seen = (0..self.nodes.len())
+                .map(|_| blocks.last + blocks.rng.random_range(0..=blocks.skew))
+                .collect();
+            blocks.at.push(seen);
+        }
+        blocks.at[height as usize][i] <= self.now
+    }
+
     fn post(&mut self, from: usize, to: usize, event: Event) {
         let copies = if self.storm && self.rng.random_bool(self.drop) {
             0
@@ -262,6 +293,9 @@ impl World<'_> {
             if let Some(vote) = &packet.outer {
                 let v = vote.content;
                 if honest && v.signer as usize == i {
+                    if !self.holds_block(i, v.height.0) {
+                        return Err(format!("finalizer {i} signed with nothing to decide: {v:?}"));
+                    }
                     let slot = (i, v.height.0, v.round, v.kind);
                     let first = *self.votes.entry(slot).or_insert(v.id);
                     if first != v.id {
@@ -471,6 +505,7 @@ impl World<'_> {
     fn start(&mut self, i: usize) -> Check {
         let tau = self.rng.random_range(0..10);
         let config = self.config.clone();
+        let wait = self.blocks.as_ref().map(|_| UNTIL_BEGUN);
         let node = &mut self.nodes[i];
         let key = node.key.clone();
         let store = DurableStore::open_buffered(node.disk.clone(), LIMITS)
@@ -485,7 +520,7 @@ impl World<'_> {
             let height = node.chain.len() as u64;
             Engine::boot(store, key, config.clone()).and_then(|mut engine| {
                 engine.set_emission(Emission::Guided);
-                engine.init(&config, BftHeight64(height), tau, &mut node.outbox)?;
+                engine.init(&config, BftHeight64(height), wait.unwrap_or(tau), &mut node.outbox)?;
                 Ok(engine)
             })
         };
@@ -508,12 +543,32 @@ impl World<'_> {
         if step == Step::Decided && next > height && self.rng.random_bool(0.2) {
             let config = self.config.clone();
             let tau = self.rng.random_range(0..10);
+            let tau = self.blocks.as_ref().map_or(tau, |_| UNTIL_BEGUN);
             self.call(i, |e, out| e.init(&config, BftHeight64(next), tau, out).map(|_| ()))?;
+        }
+        let waiting = |node: &Node| {
+            let d = node.engine.as_ref().and_then(|e| e.view());
+            d.filter(|d| d.step == Step::PreRound && d.height_remaining > 10).map(|d| d.height.0)
+        };
+        if let Some(height) = waiting(&self.nodes[i]) {
+            if self.holds_block(i, height) {
+                self.call(i, |e, out| e.begin(out))?;
+            } else {
+                self.seen.waits += 1;
+                self.seen.calm_waits += usize::from(!self.storm);
+            }
         }
         // Each attempt offers a new body, as a host does whose chain has moved on.
         let mut body = vec![0u8; self.rng.random_range(1..=LIMITS.max_body)];
         self.rng.fill_bytes(&mut body);
-        let ready = self.rng.random_bool(0.4);
+        let holds = match self.nodes[i].engine.as_ref().and_then(|e| e.view()) {
+            Some(d) => {
+                let height = d.height.0;
+                self.holds_block(i, height)
+            }
+            None => false,
+        };
+        let ready = holds && self.rng.random_bool(0.4);
         self.call(i, |e, out| match e.proposal_tag() {
             Some(tag) if ready => e.supply_proposal(tag, &body, Status::Valid, out),
             _ => Ok(()),
@@ -524,7 +579,7 @@ impl World<'_> {
             1
         };
         self.call(i, |e, out| e.elapse(ticks, out))?;
-        if self.rng.random_bool(0.5) {
+        if holds && self.rng.random_bool(0.5) {
             self.answer(i)?;
         }
         if self.rng.random_bool(0.05) {
@@ -586,7 +641,9 @@ impl World<'_> {
                 self.call(to, |e, out| e.serve(from as u32, &status, out).map(|_| ()))
             }
             Event::Frame(packet) => {
-                let status = self.rng.random_bool(0.7).then_some(Status::Valid);
+                let height = self.nodes[to].engine.as_ref().and_then(|e| e.view()).unwrap().height.0;
+                let holds = self.holds_block(to, height);
+                let status = (holds && self.rng.random_bool(0.7)).then_some(Status::Valid);
                 self.call(to, |e, out| {
                     let groups: Vec<_> = packet
                         .groups
@@ -786,6 +843,13 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
             faulty_weight += weights[i];
         }
     }
+    let blocks = rng.random_bool(0.6).then(|| Blocks {
+        rng: ChaCha20Rng::seed_from_u64(rng.next_u64()),
+        gap: rng.random_range(1..=300),
+        skew: rng.random_range(0..=60),
+        last: 0,
+        at: Vec::new(),
+    });
     let fickle = rng.random_bool(0.7);
     let nodes = keys
         .into_iter()
@@ -837,6 +901,7 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
         fresh: BTreeSet::new(),
         disputed: BTreeSet::new(),
         refused: BTreeSet::new(),
+        blocks,
     };
     for _ in 0..storm_ticks {
         world.disturb(crash, split, fail);
@@ -936,6 +1001,8 @@ fn covered(seen: &Coverage) -> bool {
         && seen.disputed_heights > 0
         && seen.disputed_values_offered_again > 0
         && seen.disputed_values_replaced > 0
+        && seen.waits > 1_000
+        && seen.calm_waits > 100
 }
 
 /// Correct finalizers holding more than two thirds of the weight never sign two
@@ -945,6 +1012,9 @@ fn covered(seen: &Coverage) -> bool {
 /// the crashes and losses stop and each host's answers hold still, every correct
 /// finalizer keeps deciding, though the hosts disagree about a valid value, unless
 /// so many are locked on such values that the rest cannot decide without them.
+/// Where heights wait for proof-of-work blocks, no correct finalizer signs a vote at
+/// a height before its host holds the block, and all keep deciding however late the
+/// blocks come and however unevenly.
 #[test]
 fn finalizers_survive_crashes_restarts_and_partitions() {
     let seed = seed();

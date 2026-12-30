@@ -1240,6 +1240,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),
+        has_candidate: Default::default(),
         access: AccessEngine(Arc::new(move |snapshot, _| {
             let mut c = cohort.lock().unwrap();
             if snapshot.height.0 == c.committed + 1 {

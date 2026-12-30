@@ -25,13 +25,14 @@ Duration(params, timer, round) ==
 
 \* ## Rule 1. Enter round zero or a later round in the propose step.
 \* Lock, valid certificate and pending decision survive. No counted votes
-\* or proposal carry over. Only a roster member signs the entry vote.
+\* or proposal carry over from a round. Round zero keeps the inputs that arrived
+\* while the height waited to start. Only a roster member signs the entry vote.
 RoundStart(before, after, params) ==
     /\ after.step = "Propose"
     /\ IF before.step = "PreRound" THEN after.round = 0
        ELSE after.round > before.round
     /\ after.roles = before.roles
-    /\ ~after.proposal /\ after.votes = <<>>
+    /\ before.step = "PreRound" \/ (~after.proposal /\ after.votes = <<>>)
     /\ after.own = IF after.me = 0 THEN <<>>
                    ELSE <<[signer |-> after.me, round |-> after.round, phase |-> "E", value |-> 0]>>
     /\ params[4] > params[6] /\ params[6] > params[5] /\ params[5] > 0

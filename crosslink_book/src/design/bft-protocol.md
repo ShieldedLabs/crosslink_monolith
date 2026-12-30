@@ -4,7 +4,7 @@ Finalizers agree on one trailing finality certificate (TFC) for each BFT height 
 
 ## What the finalizers decide
 
-Proof of work orders transactions. The BFT protocol decides only which snapshots of the proof-of-work chain are final, so the value a height decides is a TFC: a snapshot of the proof-of-work chain, given as a short run of block headers (see [Chain Rules](./trailing-finality/chain-rules.md)). Each height is decided on its own. It starts when the previous height is decided, with no delay, and it ends with a decision that any node can check from signatures alone, without having taken part.
+Proof of work orders transactions. The BFT protocol decides only which snapshots of the proof-of-work chain are final, so the value a height decides is a TFC: a snapshot of the proof-of-work chain, given as a short run of block headers (see [Chain Rules](./trailing-finality/chain-rules.md)). Each height is decided on its own. Once the previous height is decided, its first round starts as soon as the proof-of-work chain holds a new snapshot to decide, and it ends with a decision that any node can check from signatures alone, without having taken part.
 
 Tendermint fits this job. It is a leader-based protocol for a small known set of voters. Its safety needs no assumption about timing, its liveness needs only that the network is eventually well behaved, and a decision is a single quorum of signed precommits, which fits in the fat pointer of a proof-of-work block.
 

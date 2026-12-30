@@ -2981,16 +2981,17 @@ directory = "formal/consensus/rounds"
 requirement = """
 The node must enter round zero or advance to a later round in the propose step. It must retain
 its lock, valid value and certificate, and any pending decision. It must clear the proposal and
-vote table, start the propose timer, and sign the entry vote if it is on the roster."""
+vote table of the round it leaves, start the propose timer, and sign the entry vote if it is on the
+roster. Round zero keeps the inputs that arrived while the height waited to start."""
 assumptions = [
-    "The node starts immediately at a new height. Configuration parameters are in online time units.",
+    "The host says when a new height has something to decide. Configuration parameters are in online time units.",
 ]
 proof = """
 Compare state before and after entry. Check the round-dependent duration and each
 recorded online decrement against the four stored timer slots."""
 limitation = """
-The node sets the initial wait to zero. A delayed test initialization can already
-have round-zero inputs at entry. Replay checks signing. Network delivery and the
+The node waits for its host before round zero, for any time, and the model does not say how
+long. Replay checks signing. Network delivery and the
 mapping from real time to online time are separate questions."""
 
 [property.rule]

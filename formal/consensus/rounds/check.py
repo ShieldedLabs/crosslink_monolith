@@ -11,7 +11,7 @@ from checks import engine_capture, expect, scene, tla, tlc
 
 SPEC = HERE.parent / "spec"
 SOURCES = (SPEC / "Timing.tla", SPEC / "Voting.tla")
-STATES = {0: 360, 1: 128, 5: 720, 6: 192, 9: 360, 10: 1440}
+STATES = {0: 360, 1: 256, 5: 720, 6: 192, 9: 360, 10: 1440}
 CASES = (
     "later_certificate_unlocks_a_conflicting_prevote",
     "replacement_and_two_decision_rounds",
