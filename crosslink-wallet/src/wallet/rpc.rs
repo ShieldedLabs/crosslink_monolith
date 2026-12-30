@@ -182,7 +182,7 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
         }
 
         "wallet_staking_positions" => {
-            let (active, withdrawable) = ctx.rpc.staking_positions.lock().unwrap().clone();
+            let (active, unbonding, withdrawable) = ctx.rpc.staking_positions.lock().unwrap().clone();
             // Present each (bond, latest value) pair as one flat JSON object, as zebrad did.
             let position = |(bond, latest_zats): &(_, u64)| {
                 let mut val = serde_json::to_value(bond).expect("ScanBond serializes to an object");
@@ -210,6 +210,13 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
             Ok(json!({
                 "active": active_json,
                 "finalizer_addresses": finalizer_addresses,
+                "unbonding": unbonding.into_iter().map(|(bond, latest_zats, from_h)| {
+                    let mut val = position(&(bond, latest_zats));
+                    val.as_object_mut().unwrap().insert("withdrawable_from".to_string(), from_h.into());
+                    val
+                }).collect::<Vec<_>>(),
+                // By the staking calendar alone: the node also wants the unbonding final, and
+                // does not tell the wallet what is final.
                 "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
                 // A bond whose create the wallet has not seen has no value to show.
                 "burned": burned.iter().filter(|(bond, latest_zats)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX).map(position).collect::<Vec<_>>(),

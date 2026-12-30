@@ -96,7 +96,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
         ```
 
     3. Keep the node running until `get_tfl_roster_zats` shows almost no `voting_power` for your identity. Until then the quorum counts on your vote. The rewards earned since step 1 stay as a very small stake.
-    4. On a later staking day, send `{"Withdraw":{"bond_key":"..."}}` for each bond. It needs `STAKING_ACTION_DELAY` blocks after the unbond, and the unbond must be final. `withdrawable` in `wallet_staking_positions` lists every unbonded bond, including those that still have to wait.
+    4. On a later staking day, send `{"Withdraw":{"bond_key":"..."}}` for each bond. It needs `STAKING_ACTION_DELAY` blocks after the unbond, and the unbond must be final. `wallet_staking_positions` lists a bond that still has to wait for its staking day under `unbonding`, with the first block it can be withdrawn in as `withdrawable_from`, and one that can go into the next block under `withdrawable`. The wallet does not see finality: the node refuses a withdrawal while the unbond is not final, so send it again later.
 
 ### Block explorer or indexer
 
@@ -573,7 +573,7 @@ To convert rewards with a signature made offline:
 3. `crosslink-cold-signer convert` signs, with the hot key version the finalizer last published.
 4. `wallet_staking_action` with `ConvertFinalizerRewardSigned` sends it: the same finalizer address and amount, the `bond_salt` of step 2, the `last_conversion` of step 1, and the signature file's content.
 
-`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. `dev` adds `burned`, the bonds a slash burned, in the form of `withdrawable`, with the last value the wallet saw. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
+`wallet_staking_positions` returns `{"active", "finalizer_addresses", "withdrawable"}` on both branches. `dev` adds `burned`, the bonds a slash burned, in the form of `withdrawable`, with the last value the wallet saw. On `main`, `withdrawable` lists every unbonded bond. On `dev`, it lists those the staking calendar lets into the next block, and `unbonding` lists the rest in the same form plus `withdrawable_from`, the first height the calendar allows. On `dev`, the keys of `active` and `finalizer_addresses` are identities, and the addresses are `zfin…` text.
 
 ## gRPC (light wallet server)
 

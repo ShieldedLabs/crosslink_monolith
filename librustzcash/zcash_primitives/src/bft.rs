@@ -1866,11 +1866,12 @@ impl WalletStakingActionReply {
 
 /// Wallet staking positions. The u64 paired with each bond is its last-observed on-chain
 /// value in zats, incl. accumulated rewards (initial_val until refreshed).
-/// Withdrawable bonds are no longer targeted at a finalizer, so they are a flat list.
+/// Unbonded bonds are no longer targeted at a finalizer, so they are flat lists.
 /// BTreeMap so serialized order is deterministic.
 pub type WalletStakingPositions = (
     std::collections::BTreeMap<PubKeyID, Vec<(ScanBond, u64)>>, // active, by target finalizer
-    Vec<(ScanBond, u64)>,                                       // withdrawable
+    Vec<(ScanBond, u64, u32)>, // unbonding: the staking calendar allows a withdrawal from this height
+    Vec<(ScanBond, u64)>,      // withdrawable: the staking calendar allows it in the next block
 );
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
