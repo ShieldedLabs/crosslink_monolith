@@ -582,7 +582,8 @@ mod tests {
             decisions[at].block.previous_block_fat_ptr = other;
             // The first block's parent is not in the message, so any will do there.
             let sent = if at == 0 { decisions.len() } else { at };
-            prop_assert_eq!(read_bft_decisions(&encode(&decisions)[1..]).as_deref(), Some(&decisions[..sent]));
+            let read = read_bft_decisions(&encode(&decisions)[1..]);
+            prop_assert_eq!(read.as_deref(), Some(&decisions[..sent]));
             prop_assert_eq!(read_bft_decisions(&assembled(&decisions)[1..]).is_some(), at == 0);
         }
 
