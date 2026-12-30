@@ -3623,7 +3623,7 @@ mod tests {
         config.max_receive_per_tick = 1;
         network.rx_limit = ReceiveUsage {
             messages: 2,
-            bytes: 300,
+            bytes: 2 * wire::STATUS_BYTES,
         };
         network.rx_peer_limit = network.rx_limit;
         for (index, peer) in network.peers.iter_mut().enumerate() {
@@ -4049,7 +4049,7 @@ mod tests {
             snapshot.processed,
             MessageCounts {
                 messages: 1,
-                bytes: 144
+                bytes: wire::STATUS_BYTES as u64
             }
         );
         assert_eq!(
@@ -4309,7 +4309,7 @@ mod tests {
             offered.status,
             MessageCounts {
                 messages: 2,
-                bytes: 288
+                bytes: 2 * wire::STATUS_BYTES as u64
             }
         );
         // INIT's ENTER and the explicit PREVOTE each have two recipients.
