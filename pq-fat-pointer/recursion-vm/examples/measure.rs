@@ -56,20 +56,18 @@ fn main() -> anyhow::Result<()> {
         let now = Instant::now();
         let next = Chain::extend(chain.as_ref(), &st, &quorum)?;
         step_s += now.elapsed().as_secs_f64();
-        if height == 1 || height == 8 || height == length {
-            let now = Instant::now();
-            for _ in 0..10 {
-                verify_chain(next.list.commitment(), &next.proof)?;
-            }
-            println!(
-                "seats={seats} length={height} quorum_bytes={} chain_bytes={} verify_ms={:.1} mean_quorum_s={:.3} mean_step_s={:.3}",
-                quorum.len(),
-                next.proof.len(),
-                now.elapsed().as_secs_f64() * 100.0,
-                quorum_s / height as f64,
-                step_s / height as f64,
-            );
+        let now = Instant::now();
+        for _ in 0..10 {
+            verify_chain(next.list.commitment(), &next.proof)?;
         }
+        println!(
+            "seats={seats} length={height} quorum_bytes={} chain_bytes={} verify_ms={:.1} mean_quorum_s={:.3} mean_step_s={:.3}",
+            quorum.len(),
+            next.proof.len(),
+            now.elapsed().as_secs_f64() * 100.0,
+            quorum_s / height as f64,
+            step_s / height as f64,
+        );
         chain = Some(next);
     }
     Ok(())
