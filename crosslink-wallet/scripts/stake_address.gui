@@ -6,6 +6,10 @@ settle 300
 click "Stake"
 expect "No finalizer address pasted"
 shot stake_empty
+# The mock chain is below the height staking opens at, and a stake button's tooltip says so.
+hover "Stake 1 cTAZ"
+expect "Staking has not opened yet"
+shot stake_not_open
 clipboard zfintest1notanaddress
 click "Paste Address"
 expect "not bech32m"

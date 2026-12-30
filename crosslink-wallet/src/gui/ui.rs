@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
-use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::consensus::{CROSSLINK_ACTIVATION_HEIGHT, NetworkType};
 use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
@@ -2055,7 +2055,19 @@ pub fn ui_left_pane(ui: &mut Context,
     const deemph_mul: f32 = 0.6;
     let grey: (u8, u8, u8, u8) = WHITE.mul(deemph_mul);
 
-    let is_staking_day = viz.bc_tip_height % STAKING_PERIOD < STAKING_DAY_WINDOW;
+    let tip_h = viz.bc_tip_height;
+    let staking_from_h = u64::from(CROSSLINK_ACTIVATION_HEIGHT);
+    let is_staking_day = tip_h >= staking_from_h && tip_h % STAKING_PERIOD < STAKING_DAY_WINDOW;
+    let syncing = viz.node_sync.target.height().is_some();
+    let no_staking_tooltip = |action: &str| {
+        if tip_h >= staking_from_h || tip_h == 0 { // A tip of 0 is unknown.
+            format!("You can only {action} during Staking Day.")
+        } else if syncing { // The tip is an old one, so the time left cannot be told from it.
+            format!("Staking has not opened yet. It opens at block {staking_from_h}.")
+        } else {
+            format!("Staking has not opened yet. It opens at block {staking_from_h}, in {}.", str_from_blocks(staking_from_h - tip_h))
+        }
+    };
     data.finalizer_banks = viz.finalizer_banks.clone();
 
     // USER STAKING POSITIONS
@@ -2843,7 +2855,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             // TODO: finish new version
 
                             if !can && !is_staking_day && hover {
-                                set_tooltip_text!(data, "You can only stake during Staking Day.");
+                                set_tooltip_text!(data, "{}", no_staking_tooltip("stake"));
                             }
                             let stakes = [
                                 ("0.01", ONE_cTAZ / 100),
@@ -2902,7 +2914,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         }
 
                         if !can && !is_staking_day && hover {
-                            set_tooltip_text!(data, "You can only stake during Staking Day.");
+                            set_tooltip_text!(data, "{}", no_staking_tooltip("stake"));
                         }
                     }
                 }
@@ -3342,7 +3354,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     wallet_state.lock().unwrap().unstake_from_finalizer(bond_key);
                                                 }
                                                 if !can && !is_staking_day && ui.hovered(id) {
-                                                    set_tooltip_text!(data, "You can only unstake during Staking Day.");
+                                                    set_tooltip_text!(data, "{}", no_staking_tooltip("unstake"));
                                                 }
                                             }
                                             // left-right icon
