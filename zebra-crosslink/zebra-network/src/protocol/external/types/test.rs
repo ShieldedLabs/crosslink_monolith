@@ -47,6 +47,7 @@ fn version_extremes_testnet() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn nu7_peer_versions_support_public_and_configured_activation() {
     use zebra_chain::parameters::{test_networks, testnet::ConfiguredActivationHeights};
 
@@ -97,6 +98,7 @@ fn nu7_peer_versions_support_public_and_configured_activation() {
 
 /// ZIP 280's NU8 minimum versions apply from the public Testnet activation height.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn nu8_peer_versions_follow_zip_280() {
     let testnet = Network::new_default_testnet();
 
@@ -163,6 +165,7 @@ fn version_consistent_mainnet() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn version_consistent_testnet() {
     version_consistent(&Network::new_default_testnet())
 }

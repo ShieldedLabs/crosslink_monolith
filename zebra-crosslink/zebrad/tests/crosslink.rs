@@ -8394,6 +8394,7 @@ fn crosslink_live_precommit_is_completed_by_historical_peer_decisions() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "gives each node its own address with network_bind_ip, which only Linux supports")]
 fn crosslink_native_archive_repairs_a_lagging_node() {
     set_test_name(function_name!());
     native_repair::run();
@@ -8402,6 +8403,7 @@ fn crosslink_native_archive_repairs_a_lagging_node() {
 /// Fetch three archived decisions, then decide the next height through live
 /// Tenderlink input and restore the resulting prefix after an abrupt restart.
 #[test]
+#[cfg_attr(windows, ignore = "gives each node its own address with network_bind_ip, which only Linux supports")]
 fn crosslink_native_archive_hands_over_to_live_round() {
     set_test_name(function_name!());
     native_repair::run_handover();
@@ -8409,6 +8411,7 @@ fn crosslink_native_archive_hands_over_to_live_round() {
 
 /// Feed the live proposal and all three precommits over one authenticated STP session.
 #[test]
+#[cfg_attr(windows, ignore = "gives each node its own address with network_bind_ip, which only Linux supports")]
 fn crosslink_native_archive_hands_over_to_live_wire() {
     set_test_name(function_name!());
     native_repair::run_wire_handover();
@@ -8417,6 +8420,7 @@ fn crosslink_native_archive_hands_over_to_live_wire() {
 /// Continue ordinary native archive fetching on the replacement session after
 /// restoring the first fixed prefix, then restore the extended prefix once more.
 #[test]
+#[cfg_attr(windows, ignore = "gives each node its own address with network_bind_ip, which only Linux supports")]
 fn crosslink_native_archive_continues_after_receiver_restart() {
     set_test_name(function_name!());
     native_repair::run_continuation();

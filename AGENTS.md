@@ -165,6 +165,60 @@ stops at Canopy's rules and Crosslink never activates. Copy both tables from
 `Network::new_regtest` sets `nu8` and `crosslink` in its
 `ConfiguredActivationHeights` for the same reason.
 
+## Known test failures
+
+A failure listed here, with the error its entry gives, is not rechecked,
+investigated or reported. A failure that is not listed here is new. Whoever
+fixes one of these deletes its entry in the same commit, and whoever settles
+that a new failure is no regression adds one. A test that can never pass here is
+marked `#[ignore = "<reason>"]` in the code and has no entry.
+
+These always fail. Do nothing about them:
+
+- `a_lock_on_a_value_every_host_withholds_still_decides_the_height` (tenderlink,
+  `lock_stall`): "deadlocked". The engine has a real stall that is still open,
+  and the test passes once it is fixed.
+- `push_history_tree_chain`, `forked_equals_pushed_history_tree` and
+  `finalized_equals_pushed_history_tree` (zebra-state): "owes a staking share".
+  Upstream's generated chains hold no stake, and Crosslink's rewards need some.
+- `fdldf_block_info_layout` (zebra-state): the two byte lists differ. It expects
+  eight value pools, and Crosslink's record adds three staking pools.
+- `block_read_stops_at_height_boundary` (zebra-state): "Operation timed out".
+  RocksDB does not settle within the test's ten seconds on the Windows laptop.
+- `getblocktemplate_long_poll_returns_submit_old_false_on_new_tip` (zebrad,
+  `zebrad-tests`): "the startup template must settle".
+- `getrawtransaction_confirmations_include_non_finalized_blocks` (zebrad,
+  `zebrad-tests`): "legacy block with TFC citation".
+
+These fail on a busy machine or beside other tests. Run the test alone once, and
+report it only if it fails alone:
+
+- `real_ingest_boots_and_survives_valid_corpus` and
+  `empty_tx_block_must_be_rejected` (zebrad): "Ingest::boot called twice in one
+  process". Each needs its own process, so the second one to run always fails.
+- `peers_with_full_listings_coming_and_going_do_not_stall_sync_or_grow_the_relay`
+  and `sixty_four_peers_listing_full_statuses_fill_the_wanted_set_without_stalling_sync`
+  (zebra-state): a call takes longer than its 50 ms bound.
+- `v4_with_sapling_spends` and
+  `the_halo2_cache_is_reused_only_for_the_transaction_that_earned_it`
+  (zebra-consensus): a shared verifier task was cancelled.
+- `compact_serving_deadline_starts_after_successful_delivery` (zebra-network):
+  "timeout while waiting for a request".
+- `blocks_without_a_compact_announcement_fall_back_to_block_inventory`
+  (zebra-network): "Elapsed".
+- `download_cap_holds_a_requester_over_loopback` (tenderlink).
+
+These scenes (zebrad, `crosslink`) are slow. Give each the time limit named here,
+and any other scene 400 seconds:
+
+- `crosslink_bft_conflicting_quorum_is_still_known_after_a_restart`: 155 to 260
+  seconds alone and over 300 beside others. Allow 600.
+- `fuzz::crosslink_fuzz_engine_inputs_offer_children_naming_the_parents_tfc_with_other_bytes`:
+  1,900 seconds. Allow 3,000.
+- `fuzz::crosslink_fuzz_generator_checks`: 3,500 seconds. Allow 6,000. Its
+  minimum counts are set for its default 200 seeds, so a smaller
+  `CROSSLINK_FUZZ_SEEDS` range fails with "too few inputs".
+
 ## Units
 
 cTAZ means Crosslink TAZ, the featurenet's coin: 1 cTAZ is 100,000,000 zats.

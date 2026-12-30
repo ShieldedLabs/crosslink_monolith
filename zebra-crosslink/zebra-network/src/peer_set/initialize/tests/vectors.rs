@@ -2248,6 +2248,7 @@ async fn listener_bans_zcashd_compat_peer_before_reserved_slot() {
 /// so that IPv4 peers arriving as IPv4-mapped IPv6 addresses are keyed the same way as
 /// the ban set, the recent-IP limiter, and the peer set.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "needs an IPv6 listener that takes IPv4 connections, and Windows refuses them by default")]
 async fn listener_canonicalizes_ipv4_mapped_inbound_addrs() {
     let _init_guard = zebra_test::init();
 
@@ -2349,6 +2350,7 @@ async fn listener_canonicalizes_ipv4_mapped_inbound_addrs() {
 /// Test that a ban on an IPv4 address is enforced against an inbound connection that
 /// presents the IPv4-mapped IPv6 form of that address on a dual-stack listener.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "needs an IPv6 listener that takes IPv4 connections, and Windows refuses them by default")]
 async fn listener_bans_ipv4_mapped_inbound_connection() {
     let _init_guard = zebra_test::init();
 
@@ -2415,6 +2417,7 @@ async fn listener_bans_ipv4_mapped_inbound_connection() {
 /// Uses the real listener, a real TCP connection, a real handshake, and the real
 /// misbehaviour channel returned by [`init()`].
 #[tokio::test]
+#[cfg_attr(windows, ignore = "needs an IPv6 listener that takes IPv4 connections, and Windows refuses them by default")]
 async fn banned_connected_inbound_peer_is_dropped_from_peer_set() {
     let _init_guard = zebra_test::init();
 

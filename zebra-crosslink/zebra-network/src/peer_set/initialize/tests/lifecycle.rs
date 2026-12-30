@@ -291,6 +291,7 @@ async fn dropping_network_handles_stops_owned_tasks() {
         initial_testnet_peers: IndexSet::new(),
         cache_dir: CacheDir::disabled(),
         peerset_initial_target_size: 1,
+        legacy_network: true,
         ..Config::default()
     };
     let (network, address_book, misbehavior, advertiser) = timeout(

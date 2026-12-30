@@ -176,6 +176,7 @@ fn funding_streams_serialization_roundtrip() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn empty_funding_streams_survive_configuration_roundtrip() {
     let _init_guard = zebra_test::init();
     let config = Config {
@@ -223,6 +224,7 @@ extend_funding_stream_addresses_as_required = true
 /// Checks that a configured Testnet's temporary Orchard-disabling soft fork height
 /// survives a serialization round-trip.
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn temporary_orchard_disabling_soft_fork_height_serialization_roundtrip() {
     let _init_guard = zebra_test::init();
 
@@ -393,6 +395,7 @@ fn nsm_reissuance_configuration_is_validated() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn public_nsm_seed_survives_config_roundtrip_and_rejects_override() {
     for (configuration, is_public_testnet) in [
         ("network = 'Testnet'", true),
@@ -430,6 +433,7 @@ fn public_nsm_seed_survives_config_roundtrip_and_rejects_override() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn incompatible_testnet_requires_isolated_magic() {
     let _init_guard = zebra_test::init();
     let uppercase_seed = Config::default()
@@ -487,6 +491,7 @@ fn incompatible_testnet_requires_isolated_magic() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn legacy_public_testnet_overrides_require_migration() {
     let public: Config = toml::from_str(
         "network = 'Testnet'\ninitial_testnet_peers = []\n\
@@ -545,6 +550,7 @@ fn legacy_public_testnet_overrides_require_migration() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn empty_funding_ranges_allow_address_auto_extension() {
     for network in ["Testnet", "Regtest"] {
         let config: Config = toml::from_str(&format!(
@@ -580,6 +586,7 @@ fn empty_funding_ranges_allow_address_auto_extension() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn empty_funding_streams_reject_legacy_declarations() {
     let _init_guard = zebra_test::init();
 
@@ -614,6 +621,7 @@ fn empty_funding_streams_reject_legacy_declarations() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn legacy_funding_streams_combine_with_disjoint_nonempty_lists() {
     let _init_guard = zebra_test::init();
 
@@ -646,6 +654,7 @@ fn legacy_funding_streams_combine_with_disjoint_nonempty_lists() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn legacy_post_nu6_defaults_do_not_depend_on_pre_nu6_streams() {
     let defaults = testnet::Parameters::default();
     let expected = &defaults.funding_streams()[1];
@@ -690,6 +699,7 @@ fn incompatible_testnet_rejects_public_seed_aliases() {
 }
 
 #[test]
+#[ignore = "tests Zcash's public Testnet, and the default Testnet here is Crosslink's"]
 fn configured_testnets_have_isolated_peer_caches() {
     let cache = crate::config::CacheDir::custom_path("cache");
     let networks = [0, 1].map(|byte| {
