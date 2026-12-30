@@ -6770,38 +6770,62 @@ mod tests {
         assert_eq!(wallet.accounts[0].spent_orchard_notes[0].position, 0.into());
     }
 
-    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
-    /// stranger and the rest less the fee back to us, and its compact form. It carries no real
-    /// proof or signatures: the wallet reads transactions and never verifies them.
-    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+    fn random_orchard_fvk(rng: &mut rand_chacha::ChaCha20Rng) -> orchard::keys::FullViewingKey {
+        loop {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.random()).into_option() {
+                break orchard::keys::FullViewingKey::from(&sk);
+            }
+        }
+    }
+
+    fn random_note(addr: orchard::Address, zats: u64, rng: &mut rand_chacha::ChaCha20Rng) -> orchard::Note {
+        loop {
+            let Some(rho) = orchard::note::Rho::from_bytes(&rng.random()).into_option() else { continue; };
+            let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.random(), &rho).into_option() else { continue; };
+            if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(zats), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
+                break note;
+            }
+        }
+    }
+
+    /// An Ironwood bundle that spends the `note` of `fvk`, at tree position 0, and pays `outputs`.
+    /// It carries no real proof or signatures: the wallet reads transactions and never verifies them.
+    fn unproven_ironwood_bundle(
+        fvk: &orchard::keys::FullViewingKey, note: orchard::Note, outputs: &[(Option<orchard::keys::OutgoingViewingKey>, orchard::Address, u64)],
+        rng: &mut rand_chacha::ChaCha20Rng,
+    ) -> orchard::Bundle<orchard::bundle::Authorized, ZatBalance> {
         use incrementalmerkletree::Hashable;
         use orchard::primitives::redpallas;
-        let fvk = keys.orchard_fvk.clone().unwrap();
-        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
-        let stranger = loop {
-            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.random()).into_option() {
-                break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
-            }
-        };
         let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
         let path = orchard::tree::MerklePath::from_parts(0, [orchard::tree::MerkleHashOrchard::empty_leaf(); 32]);
         let version = orchard::bundle::BundleVersion::ironwood_v3();
         let mut builder = orchard::builder::Builder::new(orchard::builder::BundleType::DEFAULT, version, version.default_flags(), path.root(cmx)).unwrap();
         builder.add_spend(fvk.clone(), note, path).unwrap();
-        let change = note.value().inner() - sent - 2 * marginal_fee();
-        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
-        builder.add_output(ovk.clone(), stranger, orchard::value::NoteValue::from_raw(sent), [0; 512]).unwrap();
-        builder.add_output(ovk, ours, orchard::value::NoteValue::from_raw(change), [0; 512]).unwrap();
+        for (ovk, addr, zats) in outputs {
+            builder.add_output(ovk.clone(), *addr, orchard::value::NoteValue::from_raw(*zats), [0; 512]).unwrap();
+        }
         let (bundle, _) = builder.build::<ZatBalance>(&mut *rng).unwrap().unwrap();
         let actions = bundle.actions().len();
-        let bundle = bundle.map_authorization(
+        bundle.map_authorization(
             &mut (),
             |_, _, _| redpallas::Signature::<redpallas::SpendAuth>::from([0; 64]),
             |_, _| orchard::bundle::Authorized::from_parts(
                 orchard::Proof::new(vec![0; orchard::Proof::expected_proof_size(actions)]),
                 redpallas::Signature::<redpallas::Binding>::from([0; 64]),
             ),
-        );
+        )
+    }
+
+    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
+    /// stranger and the rest less the fee back to us, and its compact form. Its bundle is an
+    /// [unproven_ironwood_bundle].
+    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+        let fvk = keys.orchard_fvk.as_ref().unwrap();
+        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let stranger = random_orchard_fvk(rng).address_at(0u32, orchard::keys::Scope::External);
+        let change = note.value().inner() - sent - 2 * marginal_fee();
+        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
+        let bundle = unproven_ironwood_bundle(fvk, note, &[(ovk.clone(), stranger, sent), (ovk, ours, change)], rng);
         let branch = BranchId::for_height(&TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000));
         let tx = TransactionData::<Authorized>::from_parts_v6(branch, 0, LRZBlockHeight::from_u32(1_000_000), None, None, None, Some(bundle)).freeze().unwrap();
         let mut bytes = Vec::new();
@@ -6839,13 +6863,7 @@ mod tests {
         let (empty_wallet, keys, _, addr) = note_fixture();
         let sends: Vec<_> = (0..6).map(|_| {
             let value = rng.random_range(100_000..10_000_000_000u64);
-            let note = loop {
-                let Some(rho) = orchard::note::Rho::from_bytes(&rng.random()).into_option() else { continue; };
-                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.random(), &rho).into_option() else { continue; };
-                if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
-                    break note;
-                }
-            };
+            let note = random_note(addr, value, &mut rng);
             let sent = rng.random_range(1..value - 2 * marginal_fee());
             let (tx, compact) = unproven_send(&keys, note, sent, &mut rng);
             (note, tx, compact)
@@ -7748,8 +7766,38 @@ mod tests {
         assert!(claimed.staking_action.is_some());
     }
 
+    /// The transaction of `action` whose costs and `fee` an unproven `bundle` pays, as a wallet reads
+    /// it from the node's bytes. It passes every consensus rule that needs neither the chain nor a
+    /// proof or signature.
+    fn unproven_staking_tx(action: &StakingAction, bundle: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>, fee: u64) -> Transaction {
+        use zcash_primitives::transaction::bytes::{V7AuthBundleBytes, V7EffectBundleBytes};
+        use zcash_primitives::transaction::uninterpreted;
+        use zcash_primitives::transaction::zip248::{BundleId, BundleType, BundleVariant, ValuePoolDeltas};
+        let h = LRZBlockHeight::from_u32(FUNDED_TIP + 1);
+        let branch = BranchId::for_height(&TEST_NETWORK, h);
+        let mut deltas = action.value_pool_deltas().unwrap();
+        deltas.push((BundleType::IRONWOOD, *bundle.value_balance()));
+        deltas.push((BundleType::FEE, -Zatoshis::from_u64(fee).unwrap()));
+        let deltas = deltas.into_iter().map(|(ty, value)| (BundleId::new(ty, BundleVariant::DEFAULT), value));
+        let bundle_type = action.bundle_type();
+        let staking = uninterpreted::Bundle::from_parts(
+            V7EffectBundleBytes::Staking(action.unsigned()),
+            Some(V7AuthBundleBytes::Staking { bundle_type, signature: action.signature() }),
+        ).unwrap();
+        let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+            TxVersion::V7, branch, 0, h + 100, ValuePoolDeltas::from_entries(deltas).unwrap(),
+            None, None, None, None, Some(bundle), None, BTreeMap::from([(bundle_type, staking)]),
+        ).unwrap().freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let tx = Transaction::read(&bytes[..], branch).unwrap();
+        tx.check_v7_contextual_rules(&TEST_NETWORK, h).unwrap();
+        assert_eq!(tx.staking_action().as_ref(), Some(action));
+        tx
+    }
+
     /// Wallets restored from their seeds read transactions that hold a Create or a Convert and no
-    /// coin or note that they know of, except that some pay one of them. Exactly the owner of each
+    /// note that they know of, except that some pay one of them. Exactly the owner of each
     /// bond keeps its action, recovers its signing key and shows its stake. A bond whose published
     /// terms are not the ones its key was derived from has no owner.
     #[test]
@@ -7768,7 +7816,7 @@ mod tests {
         }).collect();
         let mut owned = vec![Vec::new(); usks.len()];
         let (mut creates, mut converts, mut altered_terms, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0);
-        for i in 0..200u32 {
+        for _ in 0..200 {
             let owner = rng.random_range(0..usks.len());
             let mut finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
             let mut bond_salt = BondSalt(rng.random());
@@ -7782,7 +7830,7 @@ mod tests {
                 let byte = rng.random_range(0..32);
                 if rng.random() { finalizer.cold_key_hash[byte] ^= bit; } else { bond_salt.0[byte] ^= bit; }
             }
-            let signature = bft::BondSignature::NIL;
+            let signature = bft::BondSignature(rng.random());
             let action = if create {
                 StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }
             } else {
@@ -7792,34 +7840,18 @@ mod tests {
                 }
             };
 
-            // One of the wallets' seeds pays, from a coin that no wallet was told of. The payment is
-            // transparent, so the transaction needs no proof.
-            let payer = &usks[rng.random_range(0..usks.len())];
-            let (pubkey, privkey) = transparent_keys_from_usk(payer, 0).unwrap();
-            let mut t_keys = TransparentSigningSet::new();
-            t_keys.add_key(privkey);
+            // A stranger pays, so no wallet knows the transaction by its spend or its outgoing key.
+            let payer = random_orchard_fvk(&mut rng);
             let paid = rng.random_ratio(1, 2).then(|| rng.random_range(0..usks.len()));
-            let dst = match paid {
-                Some(paid) => p2pkh_from_ufvk(&wallets[paid].0.accounts[0].ufvk, 0).unwrap(),
-                None => TransparentAddress::PublicKeyHash(rng.random()),
-            };
-            let t_outputs = vec![ProposedTransparentOutput { dst, zats: Zatoshis::from_u64(rng.random_range(1..1_000_000_000)).unwrap() }];
-            let fee = zip317_fee([InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V7))], &t_outputs, 0, 0, true).unwrap().into_u64();
-            let coin = Zatoshis::from_u64(t_outputs[0].zats.into_u64() + if create { amount_zats } else { 0 } + fee).unwrap();
-            let coin = TxOut::new(coin, p2pkh_from_ufvk(&payer.to_unified_full_viewing_key(), 0).unwrap().script().into());
-            let prep = BuildPrep {
-                block_h: FUNDED_TIP + 1,
-                build_config: BuildConfig::Standard {
-                    sapling_anchor: None, orchard_anchor: None, ironwood_anchor: Some(orchard::Anchor::empty_tree()),
-                    orchard_padding: BundlePadding::DEFAULT, ironwood_padding: BundlePadding::DEFAULT,
-                },
-                t_keys, s_keys: vec![], o_keys: vec![],
-                t_inputs: vec![TransparentInputInfo::from_parts(OutPoint::new(rng.random(), i), coin, SpendInfo::P2pkh { pubkey }).unwrap()],
-                t_outputs, o_inputs: vec![], o_outputs: vec![],
-                staking_action: Some(action), staking_signing_key: Some(signing_key),
-            };
-            let built = ManualWallet::build_tx_from_prep(TEST_NETWORK, prep).unwrap();
-            let tx = built.transaction();
+            let outputs: Vec<_> = paid.iter().map(|&paid| {
+                let addr = wallets[paid].1.orchard_fvk.as_ref().unwrap().address_at(0u32, orchard::keys::Scope::External);
+                (None, addr, rng.random_range(1..1_000_000_000u64))
+            }).collect();
+            let fee = ironwood_fee(1, true);
+            let spent = outputs.iter().map(|(_, _, zats)| zats).sum::<u64>() + if create { amount_zats } else { 0 } + fee;
+            let note = random_note(payer.address_at(0u32, orchard::keys::Scope::External), spent, &mut rng);
+            let bundle = unproven_ironwood_bundle(&payer, note, &outputs, &mut rng);
+            let tx = &unproven_staking_tx(&action, bundle, fee);
 
             let mined_h = BlockHeight(FUNDED_TIP + 1 + rng.random_range(0..50));
             let in_mempool_first = rng.random_ratio(1, 3);
