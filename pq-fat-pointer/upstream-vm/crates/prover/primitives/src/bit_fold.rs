@@ -107,7 +107,7 @@ fn lookup_tables(weights: &[F192]) -> Vec<Table> {
             let mut sums: Table = [F192::ZERO; _];
             // Each entry adds its lowest set bit's weight to an entry already built.
             for v in 1..256usize {
-                let low = (v & v.wrapping_neg());
+                let low = v & v.wrapping_neg();
                 sums[v] = sums[v ^ low] + w[low.trailing_zeros() as usize];
             }
             sums

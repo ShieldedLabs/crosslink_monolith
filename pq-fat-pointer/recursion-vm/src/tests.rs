@@ -196,7 +196,8 @@ fn random_quorums() -> Result<()> {
     init();
     let mut rng = Rng::new();
     for round in 0..setting("ROUNDS").unwrap_or(12) {
-        let seats = 1 + rng.below([8, 40, 200][rng.below(3)]);
+        let most = [8, 40, 200][rng.below(3)];
+        let seats = 1 + rng.below(most);
         let finalizers = roster(&mut rng, seats);
         let batch = certificate(&mut rng, &finalizers, true);
         let st = batch.check().map_err(anyhow::Error::msg)?;

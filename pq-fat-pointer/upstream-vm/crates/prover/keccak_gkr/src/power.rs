@@ -18,7 +18,7 @@ pub type Element = [u64; 3];
 /// A row kernel's vector form, where one is compiled and its first argument (a row's or a run's width) is whole
 /// vectors of it, else `portable`. The caller bounds every row.
 macro_rules! row_kernel {
-    ($width:expr, $kernel:ident($($arg:expr),*), $portable:expr) => {
+    ($width:expr, $kernel:ident($($arg:expr),*), $portable:expr) => {{
         rust_compat::cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx2", target_feature = "pclmulqdq") => {
                 if $width.is_multiple_of(x86::STEP) {
@@ -38,7 +38,7 @@ macro_rules! row_kernel {
             }
             _ => $portable,
         }
-    };
+    }};
 }
 
 pub struct PowerField {
