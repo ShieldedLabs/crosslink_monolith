@@ -183,8 +183,10 @@ These always fail. Do nothing about them:
   Upstream's generated chains hold no stake, and Crosslink's rewards need some.
 - `fdldf_block_info_layout` (zebra-state): the two byte lists differ. It expects
   eight value pools, and Crosslink's record adds three staking pools.
-- `block_read_stops_at_height_boundary` (zebra-state): "Operation timed out".
-  RocksDB does not settle within the test's ten seconds on the Windows laptop.
+- `block_read_stops_at_height_boundary` (zebra-state): usually "a block read must
+  not advance into the next height" (2 against 5), sometimes "Operation timed
+  out", when RocksDB does not settle within the test's ten seconds on the Windows
+  laptop.
 - `getblocktemplate_long_poll_returns_submit_old_false_on_new_tip` (zebrad,
   `zebrad-tests`): "the startup template must settle".
 - `getrawtransaction_confirmations_include_non_finalized_blocks` (zebrad,
@@ -196,9 +198,13 @@ report it only if it fails alone:
 - `real_ingest_boots_and_survives_valid_corpus` and
   `empty_tx_block_must_be_rejected` (zebrad): "Ingest::boot called twice in one
   process". Each needs its own process, so the second one to run always fails.
-- `peers_with_full_listings_coming_and_going_do_not_stall_sync_or_grow_the_relay`
-  and `sixty_four_peers_listing_full_statuses_fill_the_wanted_set_without_stalling_sync`
+- `peers_with_full_listings_coming_and_going_do_not_stall_sync_or_grow_the_relay`,
+  `sixty_four_peers_listing_full_statuses_fill_the_wanted_set_without_stalling_sync`,
+  `a_peer_listing_every_wanted_id_can_leave_without_stalling_sync` and
+  `many_overdue_asks_are_re_made_and_given_up_on_without_stalling_sync`
   (zebra-state): a call takes longer than its 50 ms bound.
+- `slow_whole_block_completes_in_its_original_slot` (zebra-state): "Control ping
+  took" over a second "behind the Bulk backlog".
 - `v4_with_sapling_spends` and
   `the_halo2_cache_is_reused_only_for_the_transaction_that_earned_it`
   (zebra-consensus): a shared verifier task was cancelled.

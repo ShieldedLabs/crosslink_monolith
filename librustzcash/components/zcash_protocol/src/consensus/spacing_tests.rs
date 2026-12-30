@@ -53,6 +53,7 @@ fn in_activation_order(activations: &[Option<BlockHeight>]) -> bool {
 }
 
 #[test]
+#[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
 fn target_spacings_match_the_zip_208_and_zip_218_values() {
     /// The target spacing before Blossom activation defined by ZIP 208, in seconds.
     const PRE_BLOSSOM_SECS: u64 = 150;
@@ -99,6 +100,7 @@ fn nu7_spacing_ratio_relates_the_post_blossom_and_post_nu7_spacings() {
 }
 
 #[test]
+#[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
 fn pow_target_spacing_changes_at_blossom_and_nu7_on_testnet() {
     let blossom = TEST_NETWORK
         .activation_height(NetworkUpgrade::Blossom)
@@ -132,6 +134,7 @@ fn pow_target_spacing_changes_at_blossom_and_nu7_on_testnet() {
 }
 
 #[test]
+#[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
 fn target_time_between_uses_the_spacing_of_each_later_block() {
     let blossom = TEST_NETWORK
         .activation_height(NetworkUpgrade::Blossom)

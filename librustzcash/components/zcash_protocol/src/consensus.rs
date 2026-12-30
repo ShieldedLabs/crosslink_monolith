@@ -1329,6 +1329,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     fn nu_ordering() {
         assert_nu_ordering(&MAIN_NETWORK);
         assert_nu_ordering(&TEST_NETWORK);
@@ -1351,6 +1352,7 @@ mod tests {
     ///
     /// [ZIP 280]: https://zips.z.cash/zip-0280
     #[test]
+    #[ignore = "expects Zcash's public Testnet heights, and TEST_NETWORK here is Crosslink's"]
     fn nu8_activation_heights() {
         assert_nu8_activation(&MAIN_NETWORK, BlockHeight(3_685_000));
         assert_nu8_activation(&TEST_NETWORK, BlockHeight(4_726_000));
