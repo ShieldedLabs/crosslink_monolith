@@ -5,8 +5,19 @@ use crate::hints::Hints;
 use anyhow::{Result, ensure};
 use native_blake3::Call;
 
-/// Compressions in one signature check.
-pub(crate) const CALLS: usize = 561;
+/// Compressions in one signature check: the 405 of BLINCS, then the one of the finalizer's message.
+pub(crate) const CALLS: usize = 406;
+/// The hash that ends in the finalizer's key.
+pub(crate) const KEY: usize = 404;
+/// The message the finalizer signs, which is a hash of the vote and the finalizer's name.
+pub(crate) const VOTE: usize = 405;
+
+// CHUNK_START, CHUNK_END and ROOT, and the same with KEYED_HASH.
+const PLAIN: u32 = 11;
+const KEYED: u32 = 27;
+const IV: Key = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
 
 type Node = [u32; 4];
 type Key = [u32; 8];
@@ -20,52 +31,54 @@ struct Trace<'a> {
     calls: Vec<Call>,
 }
 
+fn compression(key: Key, input: &[u32], counter: u64, flags: u32) -> Call {
+    let mut call = [0; 36];
+    call[..8].copy_from_slice(&key);
+    call[8..][..input.len()].copy_from_slice(input);
+    call[24] = counter as u32;
+    call[25] = (counter >> 32) as u32;
+    call[26] = 4 * input.len() as u32;
+    call[27] = flags;
+    let answer = native_blake3::compress(call[..28].try_into().unwrap());
+    call[28..].copy_from_slice(&answer);
+    call
+}
+
 impl Trace<'_> {
     /// The first 32 bytes of block `counter` of the keyed hash of a one-block input.
     fn hash(&mut self, key: Key, input: &[u32], counter: u64) -> Key {
-        // CHUNK_START, CHUNK_END, ROOT and KEYED_HASH.
-        const FLAGS: u32 = 27;
-        let mut call = [0; 36];
-        call[..8].copy_from_slice(&key);
-        call[8..][..input.len()].copy_from_slice(input);
-        call[24] = counter as u32;
-        call[25] = (counter >> 32) as u32;
-        call[26] = 4 * input.len() as u32;
-        call[27] = FLAGS;
-        let answer = native_blake3::compress(call[..28].try_into().unwrap());
-        call[28..].copy_from_slice(&answer);
+        let call = compression(key, input, counter, KEYED);
         self.calls.push(call);
-        answer
+        call[28..].try_into().unwrap()
     }
 
     fn node(&mut self, key: Key, input: &[u32], counter: u64) -> Node {
         self.hash(key, input, counter)[..4].try_into().unwrap()
     }
 
-    fn climb(
+    /// The root over the node at `heap`, which is 1 at the root.
+    fn climb<'a>(
         &mut self,
         key: Key,
         mut node: Node,
-        mut index: u64,
-        path: &[u8],
+        mut heap: u64,
+        path: impl Iterator<Item = &'a [u8]>,
         base: u64,
-        shift: u32,
     ) -> Node {
-        for (level, bytes) in path.as_chunks::<16>().0.iter().enumerate() {
+        for bytes in path {
             let sibling = words(bytes);
-            let pair = if index & 1 == 0 {
+            let pair = if heap & 1 == 0 {
                 [node, sibling]
             } else {
                 [sibling, node]
             };
-            index >>= 1;
-            let counter = base | ((level as u64 + 1) << shift) | index;
-            node = self.node(key, pair.as_flattened(), counter);
+            heap >>= 1;
+            node = self.node(key, pair.as_flattened(), base | heap);
         }
         node
     }
 
-    fn wots(&mut self, key: Key, node: Node, base: u64, pk_base: u64, sig: &[u8]) -> Node {
+    fn wots(&mut self, key: Key, node: Node, base: u64, mut fold: u64, sig: &[u8]) -> Node {
         let digest = (node.into_iter().rev()).fold(0u128, |n, w| (n << 32) | u128::from(w));
         let digits = digits(digest);
         let mut ranks = Vec::with_capacity(18);
@@ -82,11 +95,11 @@ impl Trace<'_> {
                 nodes[c] = self.node(key, &nodes[c], base | ((c as u64) << 2) | step);
             }
         }
-        for (level, groups) in [16, 4, 1].into_iter().enumerate() {
+        for groups in [16, 4, 1] {
             for group in 0..groups {
-                let counter = pk_base | ((level as u64) << 4) | group as u64;
                 let block: [Node; 4] = nodes[4 * group..][..4].try_into().unwrap();
-                nodes[group] = self.node(key, block.as_flattened(), counter);
+                nodes[group] = self.node(key, block.as_flattened(), fold);
+                fold += 1;
             }
         }
         nodes[0]
@@ -138,66 +151,91 @@ pub(crate) fn digits(mut digest: u128) -> [u8; 64] {
     out
 }
 
+const fn role(n: u64) -> u64 {
+    1 << 54 | n << 51
+}
+
 /// Check `sig` as the finalizer's signature on the vote and return its compressions.
 pub(crate) fn trace(
     hints: &mut Hints,
     vote: &[u8; 32],
     finalizer: &[u8; 32],
-    pk: &[u8; 48],
+    pk: &[u8; pq_blincs::PK_BYTES],
     sig: &[u8],
 ) -> Result<Vec<Call>> {
-    ensure!(sig.len() == 6656, "wrong signature length");
+    const SHAPE: u32 = 1 << 27 | 20 << 8 | 14 << 2 | 1;
+    const TREES: usize = 11;
+    ensure!(
+        sig.len() == pq_blincs::SIG_BYTES && words(sig) == [SHAPE],
+        "wrong signature length or shape"
+    );
     let mut t = Trace {
         hints,
         calls: Vec::with_capacity(CALLS),
     };
-    let key: Key = words(pk);
-    let msg = t.hash(words(vote), &words::<8>(finalizer), 0);
-    let msg_key = t.hash(key, &words::<8>(sig), 1 << 54);
-    let inner = t.hash(msg_key, &msg, 0);
-    let digest = t.hash(key, &inner, 2 << 54);
+    let (header, nodes) = sig.split_at(68);
+    let key: Key = words(&header[4..]);
+    let salt: Key = words(&header[36..]);
+    let name = compression(words(vote), &words::<8>(finalizer), 0, KEYED);
 
-    // The first 176 bits select sixteen FORS leaves. The next 30 bits
-    // select one hypertree path across layers of height 8, 8 and 14.
-    let ht = u64::from((digest[5] >> 16) | ((digest[6] & 0x3fff) << 16));
-    let mut roots = [[0; 4]; 16];
+    let input = [&salt[..], &words::<6>(pk), &[SHAPE]].concat();
+    let msg_key = t.hash(key, &input, role(5) | 0xc << 47);
+    let mut frame = [0; 16];
+    frame[1] = pq_blincs::CONTEXT.len() as u8;
+    frame[2..].copy_from_slice(pq_blincs::CONTEXT);
+    let inner = t.hash(msg_key, &[&words::<4>(&frame), &name[28..]].concat(), 0);
+    let digest = t.hash(key, &[inner, salt].concat(), role(5) | 1 << 47);
+
+    // Each of the first eleven 16-bit words selects a FORS leaf by its low 12 bits. The last 64
+    // bits hold the position of the few-time key in the hypertree.
+    let mut position = (u64::from(digest[7]) << 32 | u64::from(digest[6])) & ((1 << 34) - 1);
+    let (fors, mut rest) = nodes.split_at(16 * TREES * 13);
+    let mut roots = [[0; 4]; TREES];
     for (tree, root) in roots.iter_mut().enumerate() {
-        let bit = 11 * tree;
-        let i = bit / 32;
-        let window = u64::from(digest[i]) | (u64::from(digest[i + 1]) << 32);
-        let index = (window >> (bit % 32)) & 0x7ff;
-        let chunk = &sig[32 + 192 * tree..][..192];
-        let tree = tree as u64;
-        let counter = (5 << 54) | (ht << 15) | (tree << 11) | index;
-        let leaf = t.node(key, &words::<4>(chunk), counter);
-        let base = (6 << 54) | (ht << 19) | (tree << 15);
-        *root = t.climb(key, leaf, index, &chunk[16..], base, 11);
+        let index = u64::from(digest[tree / 2] >> (16 * (tree % 2)) & 0xfff);
+        let at = position << 16 | (tree as u64) << 12;
+        let mut column = fors[16 * tree..].chunks(16).step_by(TREES);
+        let leaf = words::<4>(column.next().unwrap());
+        let leaf = t.node(key, &leaf, 2 << 56 | at | index);
+        *root = t.climb(key, leaf, 1 << 12 | index, column, 3 << 56 | at);
     }
-    for (level, groups) in [4, 1].into_iter().enumerate() {
-        for group in 0..groups {
-            let counter = (7 << 54) | (ht << 4) | ((level as u64) << 2) | group as u64;
-            let block: [Node; 4] = roots[group * 4..][..4].try_into().unwrap();
-            roots[group] = t.node(key, block.as_flattened(), counter);
-        }
+    let base = role(3) | position << 4;
+    let mut folds = [[0; 4]; 3];
+    for (g, group) in roots.chunks(4).enumerate() {
+        folds[g] = t.node(key, group.as_flattened(), base | g as u64);
     }
+    let mut node = t.node(key, folds.as_flattened(), base | 3);
 
-    let mut node = roots[0];
-    let mut rem = ht;
-    let mut rest = &sig[32 + 16 * 192..];
-    for (layer, height) in [8, 8, 14].into_iter().enumerate() {
-        let layer = layer as u64;
-        let leaf = rem & ((1 << height) - 1);
-        rem >>= height;
-        let base = (9 << 54) | (layer << 44) | (rem << 22) | (leaf << 8);
-        let pk_base = (10 << 54) | (layer << 42) | (rem << 20) | (leaf << 6);
+    for (layer, height) in [14, 20].into_iter().enumerate() {
+        let layer = (layer as u64) << 49;
         let (chains, tail) = rest.split_at(1024);
         let (path, tail) = tail.split_at(16 * height);
-        let public = t.wots(key, node, base, pk_base, chains);
-        let base = (11 << 54) | (layer << 40) | (rem << 18);
-        node = t.climb(key, public, leaf, path, base, 14);
         rest = tail;
+        let public = t.wots(
+            key,
+            node,
+            role(0) | layer | position << 8,
+            role(2) | layer | position << 9,
+            chains,
+        );
+        let tree = position >> height;
+        let heap = 1 << height | (position - (tree << height));
+        let base = role(4) | layer >> 9 | tree << height;
+        node = t.climb(key, public, heap, path.chunks(16), base);
+        position = tree;
     }
-    ensure!(node == words::<4>(&pk[32..]), "invalid BLINCS signature");
+    let block = [&words::<3>(b"BLINCS-VK-v1")[..], &key, &node, &[SHAPE]].concat();
+    let last = compression(IV, &block, 0, PLAIN);
+    ensure!(last[28..34] == words::<6>(pk), "invalid BLINCS signature");
+    t.hints.digits(
+        "words",
+        &[
+            key.map(u32::to_le_bytes).as_flattened(),
+            node.map(u32::to_le_bytes).as_flattened(),
+        ]
+        .concat(),
+    );
+    t.calls.extend([last, name]);
     ensure!(t.calls.len() == CALLS, "unexpected compression count");
     Ok(t.calls)
 }

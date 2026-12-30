@@ -99,10 +99,7 @@ pub(super) fn compression_hints(
 /// the `2^kbc`-instruction inner program at the sizes the `summary` the `verifier` crate read out of the child's proof
 /// announces, and from what its replay read: the scalars and each query's whole Merkle path. Nothing here says the
 /// child verifies: the guest's run does.
-pub(super) fn gen_verify(
-    kbc: usize,
-    summary: &verifier::Summary,
-) -> Result<SubHints> {
+pub(super) fn gen_verify(kbc: usize, summary: &verifier::Summary) -> Result<SubHints> {
     let rows = std::array::from_fn(|t| summary.table_rows[t] as usize);
     let layout = layout_of(kbc, summary.log_memory, rows);
     let taus = layout.taus;

@@ -7,13 +7,13 @@ use super::claim_pool::{
     ClaimSite, claim_pool, coord_difference, coord_kind, coord_scale, push_coord_terms,
 };
 use super::deferred::RECURSION_AGG_LABEL;
-use verifier::MIN_LOG_INV_RATE;
 use fiat_shamir_prover::RATE_SCALARS;
 use lean_vm_core::cpu::{layout_of, to_scalar};
 use lean_vm_core::keccak::{MIN_SHAPE as KECCAK_MIN_SHAPE, SLOT_LOG};
 use lean_vm_core::leaf::{self, Block, Coord};
 use primitives::field::{F64, F192, g_pow};
 use std::collections::BTreeMap;
+use verifier::MIN_LOG_INV_RATE;
 use verifier::layout::{self, BUS_BITS};
 use verifier::layout::{
     GLOBAL_COLUMN_BASES, KeccakColumn, N_TABLES, NUM_GLOBAL_COLUMNS, QKECCAK, TABLE_LOG_FLOORS,

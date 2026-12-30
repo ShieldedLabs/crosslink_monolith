@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const STATEMENT: usize = 238;
-pub const ROW: usize = 88;
+pub const ROW: usize = 64;
 pub const HINT: usize = 80;
-pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (97 + 6664);
+pub const BATCH_LIMIT: usize = 214 + (MAX as usize) * (9 + ROW + 8 + pq_blincs::SIG_BYTES);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Member {
-    pub key: [u8; 48],
+    pub key: [u8; pq_blincs::PK_BYTES],
     pub stake: u64,
     pub finalizer: [u8; 32],
 }
@@ -23,18 +23,18 @@ pub struct Member {
 impl Member {
     pub fn wire(self) -> [u8; ROW] {
         let mut row = [0; ROW];
-        row[..48].copy_from_slice(&self.key);
-        row[48..56].copy_from_slice(&self.stake.to_le_bytes());
-        row[56..].copy_from_slice(&self.finalizer);
+        row[..24].copy_from_slice(&self.key);
+        row[24..32].copy_from_slice(&self.stake.to_le_bytes());
+        row[32..].copy_from_slice(&self.finalizer);
         row
     }
 
     pub fn parse(row: &[u8]) -> Check<Self> {
         let row: &[u8; ROW] = row.try_into().map_err(|_| "bad member length")?;
         Ok(Self {
-            key: row[..48].try_into().unwrap(),
-            stake: u64::from_le_bytes(row[48..56].try_into().unwrap()),
-            finalizer: row[56..].try_into().unwrap(),
+            key: row[..24].try_into().unwrap(),
+            stake: u64::from_le_bytes(row[24..32].try_into().unwrap()),
+            finalizer: row[32..].try_into().unwrap(),
         })
     }
 }
@@ -193,13 +193,13 @@ impl Batch {
         length(&mut data, context.seats.into())?;
         let mut rows = Vec::with_capacity(context.seats.into());
         for _ in 0..context.seats {
-            length(&mut data, 48)?;
+            length(&mut data, pq_blincs::PK_BYTES as u64)?;
             let member = Member::parse(take(&mut data, ROW)?)?;
             let signature = match take(&mut data, 1)?[0] {
                 0 => None,
                 1 => {
-                    length(&mut data, 6656)?;
-                    Some(take(&mut data, 6656)?.to_vec())
+                    length(&mut data, pq_blincs::SIG_BYTES as u64)?;
+                    Some(take(&mut data, pq_blincs::SIG_BYTES)?.to_vec())
                 }
                 _ => return Err("bad signature tag"),
             };

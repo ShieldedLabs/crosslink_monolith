@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 native-blake3 = { path = "../native-blake3" }
 anyhow = "1"
+pq-blincs = { path = "../blincs" }
 pq-statement = { path = "../statement" }
 tracing = "0.1"
 isa = { path = "../upstream-vm/crates/isa" }

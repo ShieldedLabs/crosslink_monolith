@@ -27,8 +27,6 @@ pub(crate) struct Tree<'a> {
     pub(crate) batch: &'a Batch,
     pub(crate) vote: Hash,
     pub(crate) nodes: Vec<Node>,
-    /// The first compression of each seat's roster row.
-    pub(crate) heads: Vec<Call>,
     /// By node, the compression that ends in its roster digest.
     pub(crate) calls: Vec<Call>,
 }
@@ -55,7 +53,11 @@ fn answer(call: &Call) -> [u32; 8] {
 }
 
 fn hash_of(words: [u32; 8]) -> Hash {
-    *words.map(u32::to_le_bytes).as_flattened().as_array().unwrap()
+    *words
+        .map(u32::to_le_bytes)
+        .as_flattened()
+        .as_array()
+        .unwrap()
 }
 
 /// The digest of the signer bitmap over the seats of `node`, a tree of the same shape as the roster's.
@@ -134,7 +136,6 @@ impl<'a> Tree<'a> {
             batch,
             vote: ctx.vote.identity(),
             nodes: vec![Node::default(); 2 * width],
-            heads: vec![dummy(); width],
             calls: vec![dummy(); 2 * width],
         };
         let (leaf_key, node_key) = (roster_key("leaf"), roster_key("node"));
@@ -154,19 +155,14 @@ impl<'a> Tree<'a> {
                 selected == row.signature.is_some(),
                 "signature bitmap mismatch"
             );
-            let wire = member.wire();
-            // DERIVE_KEY_MATERIAL with CHUNK_START, then with CHUNK_END and ROOT.
-            let head = call(leaf_key, &wire[..64], 64, 65);
-            let last = call(answer(&head), &wire[64..], 24, 74);
-            tree.heads[seat] = head;
-            tree.calls[at] = last;
-            tree.nodes[at].root = hash_of(answer(&last));
+            // CHUNK_START, CHUNK_END, ROOT and DERIVE_KEY_MATERIAL.
+            tree.calls[at] = call(leaf_key, &member.wire(), 64, 75);
+            tree.nodes[at].root = hash_of(answer(&tree.calls[at]));
             tree.nodes[at].total = member.stake;
             tree.nodes[at].signed = if selected { member.stake } else { 0 };
         }
         for at in (1..width).rev() {
             let (a, b) = (tree.nodes[2 * at], tree.nodes[2 * at + 1]);
-            // All four flags of a one-block input: 1 + 2 + 8 + 64.
             tree.calls[at] = call(node_key, &[a.root, b.root].concat(), 64, 75);
             tree.nodes[at] = Node {
                 root: hash_of(answer(&tree.calls[at])),

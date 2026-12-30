@@ -1,5 +1,5 @@
 //! A sumcheck that holds the cells of a batch of calls to a circuit: which are public, which repeat
-//! the output of another call, and which are the prover's own.
+//! a cell of another call, and which are the prover's own.
 //!
 //! A cell is two 64-bit words of a call, `lo + Y*hi`. Cells 0 and 1 are the key, 2 to 5 the message,
 //! 6 the counter with the length and flags, 7 and 8 the output. Every constraint is weighted by its
@@ -21,7 +21,7 @@ pub enum Wire {
     #[default]
     Free,
     Public,
-    Output {
+    Copy {
         row: u32,
         cell: u8,
     },
@@ -38,9 +38,9 @@ pub fn check(calls: &[Call], wires: &[Wires]) -> Result<()> {
     ensure!(calls.len() == wires.len(), "one row of wires a call");
     for (i, row) in wires.iter().enumerate() {
         for (m, wire) in row.iter().enumerate() {
-            if let Wire::Output { row, cell } = *wire {
+            if let Wire::Copy { row, cell } = *wire {
                 let (row, cell) = (row as usize, usize::from(cell));
-                ensure!(row < calls.len() && matches!(cell, 7 | 8), "no such output");
+                ensure!(row < calls.len() && cell < CELLS, "no such cell");
                 ensure!(
                     cell_words(&calls[row], cell) == cell_words(&calls[i], m),
                     "cell {m} of call {i} differs from its source"
@@ -67,7 +67,7 @@ pub(crate) fn prove(
             if *wire != Wire::Free {
                 let w = eq[i] * columns[m];
                 weights[m][i] += w;
-                if let Wire::Output { row, cell } = *wire {
+                if let Wire::Copy { row, cell } = *wire {
                     weights[usize::from(cell)][row as usize] += w;
                 }
             }

@@ -1,21 +1,21 @@
-# The equality tensor of ten coordinates, as far as the rows of a seat go.
+# The equality tensor of nine coordinates, as far as the rows of a seat go.
 def local_rows(coords, out):
     low = HeapBuf(62)
-    high = HeapBuf(62)
+    high = HeapBuf(30)
     eqtree(coords, low, 5)
-    eqtree(coords * GEN ** 5, high, 5)
-    for x in mul_range(1, GEN ** 18):
+    eqtree(coords * GEN ** 5, high, 4)
+    for x in mul_range(1, GEN ** 13):
         dst = out * x ** 32
-        top = high[x * GEN ** 30]
+        top = high[x * GEN ** 14]
         for j in unroll(0, 32):
             dst[GEN ** j] = low[GEN ** (30+j)] * top
     return
 
 # The rows of a Merkle path. The bit of a level says which message cell repeats the node
 # below, and leaves the other to the prover. `carry` gets what the path's index bits add to
-# the counters.
+# the counters, which count the nodes of a tree from 1 at its root.
 @inline
-def path_rows(tab, eq, ca, carry, acc, ctr, start: Const, height: Const, bit: Const, base: Const, step: Const, lz2, l23, x2, x23):
+def path_rows(tab, eq, ca, carry, acc, ctr, start: Const, height: Const, bit: Const, base: Const, lz2, l23, x2, x23):
     word = 0
     total = 0
     for h in unroll(0, height):
@@ -24,7 +24,7 @@ def path_rows(tab, eq, ca, carry, acc, ctr, start: Const, height: Const, bit: Co
         below = r * tab[GEN ** (T_EQ+start+h-1)]
         acc = acc + rr * lz2 + below * x2
         ca[GEN ** (bit+h)] = rr * l23 + below * x23
-        ctr = ctr + r * const(base + (h+1)*step)
+        ctr = ctr + r * const(base + 2 ** (height-h-1))
         total = total + r
         carry[h] = word
         word = word * GEN + r
@@ -52,56 +52,65 @@ def signature_tables(tab, eq, wire, t0, t1):
     l23 = l[2] + l[3]
     x23 = x7[2] + x7[3]
     pair = x7[2] + x8[3]
-    ca = HeapBuf(208)
-    cv = HeapBuf(208)
+    ca = HeapBuf(168)
+    cv = HeapBuf(168)
 
+    # The message key takes the salt, which is the prover's, and the selector repeats it.
     r0 = eq[1]
     r1 = eq[GEN]
     r2 = eq[GEN ** 2]
-    r3 = eq[GEN ** 3]
     e0 = el[1]
     e1 = el[GEN]
-    e2 = el[GEN ** 2]
-    acc = r0 * e0 * full + r1 * e1 * lz
-    acc = acc + r2 * (e2 * full + (x7[0] + x8[1]) * e1 + pair * e0)
-    acc = acc + r3 * (el[GEN ** 3] * (full + l[7] + l[8]) + pair * e2)
-    ctr = r1 * GEN ** 54 + r3 * GEN ** 55
+    name = eq[GEN ** ROW_NAME]
+    ename = el[GEN ** ROW_NAME]
+    key = eq[GEN ** ROW_KEY]
+    acc = r0 * e0 * lz + name * ename * full
+    acc = acc + r1 * (e1 * full + (x7[0] + x8[1]) * e0 + (x7[3] + x8[4]) * ename)
+    acc = acc + r2 * (el[GEN ** 2] * (full + l[7] + l[8]) + pair * e1 + (col[GEN ** 4] * cell[GEN ** 2] + col[GEN ** 5] * cell[GEN ** 3]) * e0)
+    acc = acc + key * el[GEN ** ROW_KEY] * (full + l[7] + l[8])
+    ctr = r0 * const(2**54 + 5 * 2**51 + 12 * 2**47) + r2 * const(2**54 + 5 * 2**51 + 2**47)
     short = 0
-    long = r0 + r1 + r2 + r3
-    wide = 0
+    long = 0
+    mid = 0
+    wide = r2
 
     index = 0
-    for t in unroll(0, 16):
-        at = const(ROW_FORS + 12*t)
+    for t in unroll(0, 11):
+        at = const(ROW_FORS + 13*t)
         r = eq[GEN ** at]
         acc = acc + r * el[GEN ** at] * lc
-        ctr = ctr + r * const(5 * 2**54 + t * 2**11)
+        ctr = ctr + r * const(2 * 2**56 + t * 2**12)
         short = short + r
-        carry = StackBuf(11)
-        acc, ctr, total = path_rows(tab, eq, ca, carry, acc, ctr, at+1, 11, 11*t, 6 * 2**54 + t * 2**15, 2**11, lz2, l23, x7[2], x23)
+        carry = StackBuf(12)
+        acc, ctr, total = path_rows(tab, eq, ca, carry, acc, ctr, at+1, 12, 12*t, 3 * 2**56 + t * 2**12, lz2, l23, x7[2], x23)
         long = long + total
-        index = index + r * GEN ** 15 + total * GEN ** 19
-        for i in unroll(0, 11):
-            cv[GEN ** (11*t+i)] = r * GEN ** i + carry[i]
-    for g in unroll(0, 5):
-        r = eq[GEN ** (ROW_QUADS+g)]
-        part = el[GEN ** (ROW_QUADS+g)] * full
-        for i in unroll(0, 4):
-            if const(g == 4):
-                part = part + x7[2+i] * el[GEN ** (ROW_QUADS+i)]
-            else:
-                part = part + x7[2+i] * el[GEN ** (48*g + 12*i + 15)]
+        index = index + (r + total) * GEN ** 16
+        for i in unroll(0, 12):
+            cv[GEN ** (12*t+i)] = r * GEN ** i + carry[i]
+    for g in unroll(0, 4):
+        r = eq[GEN ** (ROW_FOLDS+g)]
+        part = el[GEN ** (ROW_FOLDS+g)] * full
+        if const(g // 2 == 0):
+            for i in unroll(0, 4):
+                part = part + x7[2+i] * el[GEN ** (52*g + 13*i + 15)]
+            wide = wide + r
+        else:
+            for i in unroll(0, 3):
+                if const(g == 3):
+                    part = part + x7[2+i] * el[GEN ** (ROW_FOLDS+i)]
+                else:
+                    part = part + x7[2+i] * el[GEN ** (52*g + 13*i + 15)]
+            mid = mid + r
         acc = acc + r * part
-        ctr = ctr + r * const(7 * 2**54 + g)
-        wide = wide + r
-        index = index + r * 16
-    acc = acc + eq[GEN ** (ROW_QUADS+4)] * el[GEN ** (ROW_QUADS+4)] * l[7]
+        ctr = ctr + r * const(2**54 + 3 * 2**51 + g)
+        index = index + r * GEN ** 4
+    acc = acc + eq[GEN ** (ROW_FOLDS+3)] * el[GEN ** (ROW_FOLDS+3)] * l[7]
 
-    chains = StackBuf(3)
-    quads = StackBuf(3)
-    paths = StackBuf(3)
-    carries = StackBuf(42)
-    for y in unroll(0, 3):
+    chains = StackBuf(2)
+    quads = StackBuf(2)
+    paths = StackBuf(2)
+    carries = StackBuf(40)
+    for y in unroll(0, 2):
         at = LAYER_AT[y]
         height = LAYER_HEIGHT[y]
         total = 0
@@ -126,7 +135,7 @@ def signature_tables(tab, eq, wire, t0, t1):
         tab[GEN ** (T_SUM+at+89)] = total
         chains[y] = total
         short = short + total
-        ctr = ctr + total * const(9 * 2**54 + y * 2**44)
+        ctr = ctr + total * const(2**54 + y * 2**49)
 
         quad = 0
         for g in unroll(0, 21):
@@ -134,16 +143,12 @@ def signature_tables(tab, eq, wire, t0, t1):
             rr = r * el[GEN ** (at+89+g)]
             acc = acc + rr * full
             quad = quad + r
+            ctr = ctr + r * const(2**54 + 2 * 2**51 + y * 2**49 + g)
             if const(g // 16 == 0):
-                ctr = ctr + r * const(10 * 2**54 + y * 2**42 + g)
                 for i in unroll(0, 4):
                     tab[GEN ** (T_SLOT + 64*y + 4*g + i)] = rr * l[2+i]
                     tab[GEN ** (T_FROM + 64*y + 4*g + i)] = r * x7[2+i]
             else:
-                if const(g == 20):
-                    ctr = ctr + r * const(10 * 2**54 + y * 2**42 + 32)
-                else:
-                    ctr = ctr + r * const(10 * 2**54 + y * 2**42 + g)
                 part = 0
                 for i in unroll(0, 4):
                     part = part + x7[2+i] * el[GEN ** (at + 89 + 4*(g-16) + i)]
@@ -151,32 +156,32 @@ def signature_tables(tab, eq, wire, t0, t1):
         quads[y] = quad
         wide = wide + quad
 
-        carry = StackBuf(14)
-        acc, ctr, total = path_rows(tab, eq, ca, carry, acc, ctr, at+110, height, 176 + LAYER_BIT[y], 11 * 2**54 + y * 2**40, 2**14, lz2, l23, x7[2], x23)
+        carry = StackBuf(20)
+        acc, ctr, total = path_rows(tab, eq, ca, carry, acc, ctr, at+110, height, 132 + LAYER_BIT[y], 2**54 + 4 * 2**51 + y * 2**40, lz2, l23, x7[2], x23)
         for i in unroll(0, height):
-            carries[14*y+i] = carry[i]
+            carries[20*y+i] = carry[i]
         paths[y] = total
         long = long + total
         acc = acc + eq[GEN ** (at+109+height)] * el[GEN ** (at+109+height)] * l[7]
 
-    # The hypertree index is bits 176 to 205 of the digest.
-    for b in unroll(0, 30):
+    # Bits 192 to 225 of the digest are the position in the hypertree. A layer's leaf is the
+    # position without the bits of the layers below.
+    for b in unroll(0, 34):
         v = index * GEN ** b
-        for y in unroll(0, 3):
+        for y in unroll(0, 2):
             low = LAYER_BIT[y]
             high = LAYER_BIT[y] + LAYER_HEIGHT[y]
-            if const(b // (low+1) != 0):
+            if const((b+1) // (low+1) != 0):
+                v = v + (chains[y] * GEN ** 8 + quads[y] * GEN ** 9) * GEN ** (b-low)
                 if const(b // high == 0):
-                    v = v + (chains[y] * GEN ** 8 + quads[y] * GEN ** 6) * GEN ** (b-low) + carries[14*y+b-low]
+                    v = v + carries[20*y+b-low]
                 else:
-                    v = v + (chains[y] * GEN ** 22 + quads[y] * GEN ** 20 + paths[y] * GEN ** 18) * GEN ** (b-high)
-            elif const(b == low):
-                v = v + chains[y] * GEN ** 8 + quads[y] * GEN ** 6 + carries[14*y]
-        cv[GEN ** (176+b)] = v
-    for b in unroll(206, 208):
+                    v = v + paths[y] * GEN ** (b-low)
+        cv[GEN ** (132+b)] = v
+    for b in unroll(166, 168):
         ca[GEN ** b] = 0
         cv[GEN ** b] = 0
-    for x in mul_range(1, GEN ** 52):
+    for x in mul_range(1, GEN ** 42):
         bits_a = ca * x ** 4
         bits_v = cv * x ** 4
         sum_a = tab * GEN ** T_NA * x ** 16
@@ -193,33 +198,44 @@ def signature_tables(tab, eq, wire, t0, t1):
     con[GEN ** K_PRODUCT] = wire[GEN ** W_PRODUCT]
     con[GEN ** K_COUNTER] = col[GEN ** 6]
     con[GEN ** K_A] = acc
-    con[GEN ** K_V] = ctr + Y_TOWER * (short * const(16 + 27 * 2**32) + long * const(32 + 27 * 2**32) + wide * const(64 + 27 * 2**32))
-    keyed = short + long + wide + r0 + r2
+    lengths = short * const(16 + 27 * 2**32) + (long + name) * const(32 + 27 * 2**32) + (mid + r1) * const(48 + 27 * 2**32)
+    lengths = lengths + r0 * const(60 + 27 * 2**32) + wide * const(64 + 27 * 2**32) + key * const(64 + 11 * 2**32)
+    con[GEN ** K_V] = ctr + Y_TOWER * lengths
+    keyed = r0 + short + long + mid + wide
     con[GEN ** K_KEY0] = col[1] * keyed
     con[GEN ** K_KEY1] = col[GEN] * keyed
-    con[GEN ** K_WHO0] = r0 * col[GEN ** 2]
-    con[GEN ** K_WHO1] = r0 * col[GEN ** 3]
-    con[GEN ** K_DIGEST0] = r3 * col[GEN ** 7]
-    con[GEN ** K_DIGEST1] = r3 * col[GEN ** 8]
-    con[GEN ** K_NODE0] = eq[GEN ** 200] * col[GEN ** 7]
-    con[GEN ** K_NODE1] = eq[GEN ** 318] * col[GEN ** 7]
-    con[GEN ** K_NODE2] = eq[GEN ** 436] * col[GEN ** 7]
-    con[GEN ** K_TOP] = eq[GEN ** 560] * col[GEN ** 7]
-    con[GEN ** K_VOTE] = r0 * (col[1] * t0 + col[GEN] * t1)
+    con[GEN ** K_ID0] = r0 * col[GEN ** 4] + key * col[GEN ** 7]
+    con[GEN ** K_ID1] = r0 * col[GEN ** 5]
+    con[GEN ** K_TAIL] = key * col[GEN ** 8]
+    con[GEN ** K_NAME0] = name * col[GEN ** 2]
+    con[GEN ** K_NAME1] = name * col[GEN ** 3]
+    con[GEN ** K_DIGEST0] = r2 * col[GEN ** 7]
+    con[GEN ** K_DIGEST1] = r2 * col[GEN ** 8]
+    con[GEN ** K_NODE0] = eq[GEN ** (ROW_FOLDS+3)] * col[GEN ** 7]
+    con[GEN ** K_NODE1] = eq[GEN ** (LAYER_AT[1]-1)] * col[GEN ** 7]
+    con[GEN ** K_TOP] = eq[GEN ** (ROW_KEY-1)] * col[GEN ** 7]
+    # The key's hash takes three words of its tag, the eight of P, the four of the root and the shape.
+    for n in unroll(0, 12):
+        m = const((n+3) // 4)
+        place = const((n+3) % 4)
+        con[GEN ** (K_WORD+n)] = key * col[GEN ** (2+m)] * const(2 ** (32*place))
+    fixed = key * (col[GEN ** 2] * KEY_TAG + col[GEN ** 5] * const(SHAPE * 2**96))
+    # The initial value of BLAKE3.
+    plain_key = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    k0, k1 = pack_words(plain_key)
+    fixed = fixed + key * (col[1] * k0 + col[GEN] * k1)
+    fixed = fixed + r0 * col[GEN ** 5] * const(SHAPE * 2**64) + r1 * col[GEN ** 2] * VOTE_TAG
+    con[GEN ** K_FIXED] = fixed + name * (col[1] * t0 + col[GEN] * t1)
 
-    # The two rows of a member and the row of a node, all with the derive-material flag.
+    # The row of a member and the row of a node, both with the derive-material flag.
     leaf_key = LEAF_KEY_PLACEHOLDER
     k0, k1 = pack_words(leaf_key)
-    r = eq[GEN ** ROW_HEAD]
-    e = el[GEN ** ROW_HEAD]
-    last = eq[GEN ** ROW_LAST]
-    con[GEN ** K_SEAT_A] = r * e * full + last * (el[GEN ** ROW_LAST] * full + (x7[0] + x8[1]) * e)
-    con[GEN ** K_SEAT_V] = r * (col[1] * k0 + col[GEN] * k1) + col[GEN ** 6] * Y_TOWER * (r * const(64 + 65 * 2**32) + last * const(24 + 74 * 2**32))
+    r = eq[GEN ** ROW_LEAF]
+    con[GEN ** K_LEAF] = el[GEN ** ROW_LEAF]
+    con[GEN ** K_SEAT_A] = r * el[GEN ** ROW_LEAF] * full
+    con[GEN ** K_SEAT_V] = r * (col[1] * k0 + col[GEN] * k1 + col[GEN ** 6] * Y_TOWER * const(64 + 75 * 2**32))
     for i in unroll(0, 4):
         con[GEN ** (K_HEAD+i)] = r * col[GEN ** (2+i)]
-    con[GEN ** K_LAST0] = last * col[GEN ** 2]
-    con[GEN ** K_LAST1] = last * col[GEN ** 3]
-    con[GEN ** K_LEAF] = el[GEN ** ROW_LAST]
     node_key = NODE_KEY_PLACEHOLDER
     k0, k1 = pack_words(node_key)
     r = eq[GEN ** ROW_NODE]
@@ -302,9 +318,28 @@ def wots_rows(tab, table, message, a, v, y: Const):
     assert r3 == rd
     return a, v
 
+# P and the root in the 32-bit words that the hash of the key takes across its cells.
+@inline
+def key_words(lut, con, rec):
+    digits = StackBuf(48)
+    hint_witness(digits, "words")
+    words = StackBuf(12)
+    v = 0
+    for n in unroll(0, 12):
+        word = 0
+        for i in unroll(0, 4):
+            digit = digits[4*n+i]
+            assert log(digit) < 256
+            word = word + lut[digit] * GEN ** (8*i)
+        words[n] = word
+        v = v + con[GEN ** (K_WORD+n)] * word
+    for i in unroll(0, 3):
+        assert rec[GEN ** (SEAT_P+i)] == words[4*i] + words[4*i+1] * GEN ** 32 + Y_TOWER * (words[4*i+2] + words[4*i+3] * GEN ** 32)
+    return v
+
 # What a signature's rows come to, less its seat's weights: a part to scale by the seat's
-# weight at the closing point, and the public part.
-def signature(tab, table, rec):
+# weight at the closing point, and the public part. `id1` is the last third of the key.
+def signature(tab, table, lut, rec, id1):
     nibbles = StackBuf(64)
     hint_witness(nibbles, "nibbles")
     con = tab * GEN ** T_CONST
@@ -319,22 +354,29 @@ def signature(tab, table, rec):
             assert log(nibble) < 16
             row = tab * nibble
             word = word * 16 + row[GEN ** T_RAW]
-            if const(i // 52 == 0):
-                a = a + row[GEN ** (T_NA + 16*i)]
-                v = v + row[GEN ** (T_NV + 16*i)]
+            # Nibbles 0 to 43 select leaves, three of every four, and 48 to 56 the position.
+            if const(i // 44 == 0):
+                if const(i % 4 != 3):
+                    a = a + row[GEN ** (T_NA + 16*(3*(i//4) + i%4))]
+                    v = v + row[GEN ** (T_NV + 16*(3*(i//4) + i%4))]
+            elif const(i // 48 == 1):
+                if const(i // 57 == 0):
+                    a = a + row[GEN ** (T_NA + 16*(i-15))]
+                    v = v + row[GEN ** (T_NV + 16*(i-15))]
         limbs[limb] = word
     d0 = limbs[0] + Y_TOWER * limbs[1]
     d1 = limbs[2] + Y_TOWER * limbs[3]
     assert rec[GEN ** SEAT_DIGEST] == d0
     assert rec[GEN ** (SEAT_DIGEST+1)] == d1
-    for y in unroll(0, 3):
+    for y in unroll(0, 2):
         a, v = wots_rows(tab, table, rec[GEN ** (SEAT_NODES+y)], a, v, y)
-    v = v * con[GEN ** K_COUNTER] + con[GEN ** K_VOTE]
-    v = v + con[GEN ** K_KEY0] * rec[GEN ** 2] + con[GEN ** K_KEY1] * rec[GEN ** 3] + con[GEN ** K_TOP] * rec[GEN ** 4]
-    v = v + con[GEN ** K_WHO0] * rec[GEN ** 5] + con[GEN ** K_WHO1] * rec[GEN ** 6]
+    v = v * con[GEN ** K_COUNTER] + con[GEN ** K_FIXED] + key_words(lut, con, rec)
+    v = v + con[GEN ** K_ID0] * rec[GEN ** 2] + con[GEN ** K_ID1] * id1 + con[GEN ** K_TAIL] * rec[GEN ** 3]
+    v = v + con[GEN ** K_NAME0] * rec[GEN ** 4] + con[GEN ** K_NAME1] * rec[GEN ** 5]
     v = v + con[GEN ** K_DIGEST0] * d0 + con[GEN ** K_DIGEST1] * d1
-    for y in unroll(0, 3):
-        v = v + con[GEN ** (K_NODE0+y)] * rec[GEN ** (SEAT_NODES+y)]
+    for y in unroll(0, 2):
+        v = v + con[GEN ** (K_NODE0+y)] * rec[GEN ** (SEAT_NODES+y)] + con[GEN ** (K_KEY0+y)] * rec[GEN ** (SEAT_P+y)]
+    v = v + con[GEN ** K_TOP] * rec[GEN ** (SEAT_P+2)]
     return a, v
 
 # A stake below 2^52 as a power of g, so 1,024 of them stay below the 62 bits of
@@ -384,15 +426,12 @@ def circuit_seat(tab, table, lut, rec, at, node, end, r, e, weights, bitmaps, su
         sums[GEN ** 4] = sums[GEN] * power
         sums[GEN ** 5] = sums[GEN ** 2] * (1 + selected * (1 + power))
         weights[at] = e * con[GEN ** K_LEAF]
-        w0, w1 = split_limbs(rec[GEN ** 5])
-        w2, w3 = split_limbs(rec[GEN ** 6])
-        v = con[GEN ** K_SEAT_V] + con[GEN ** (K_HEAD+3)] * (stake + Y_TOWER * w0)
-        for i in unroll(0, 3):
-            v = v + con[GEN ** (K_HEAD+i)] * rec[GEN ** (2+i)]
-        v = v + con[GEN ** K_LAST0] * (w1 + Y_TOWER * w2) + con[GEN ** K_LAST1] * w3
+        id1, unused = split_limbs(rec[GEN ** 3])
+        v = con[GEN ** K_SEAT_V] + con[GEN ** K_HEAD] * rec[GEN ** 2] + con[GEN ** (K_HEAD+1)] * (id1 + Y_TOWER * stake)
+        v = v + con[GEN ** (K_HEAD+2)] * rec[GEN ** 4] + con[GEN ** (K_HEAD+3)] * rec[GEN ** 5]
         both = StackBuf(2)
         if selected == 1:
-            sa, sv = signature(tab, table, rec)
+            sa, sv = signature(tab, table, lut, rec, id1)
             both[0] = sa
             both[1] = sv
         else:
@@ -517,23 +556,24 @@ def circuit(lut, index, width, end, t0, t1, k: Const):
     seed = StackBuf(2)
     keccak_cells(hashes[0:2 * 2 ** k + 4], seed)
     wire = HeapBuf(W_LEN)
-    circuit_verify(wire, seed[0], seed[1], k)
+    # A lone seat has the rows of two.
+    circuit_verify(wire, seed[0], seed[1], const(k - (k+7)//8))
 
     tab = HeapBuf(T_LEN)
-    eq = HeapBuf(576)
+    eq = HeapBuf(416)
     local_rows(wire * GEN ** W_ROW, eq)
     local_rows(wire * GEN ** W_END, tab * GEN ** T_EQ)
     signature_tables(tab, eq, wire, t0, t1)
     r_tree = HeapBuf(GEN ** (2 * 2 ** k))
     e_tree = HeapBuf(GEN ** (2 * 2 ** k))
     if const(k == 0):
-        r_tree[1] = 1
-        e_tree[1] = 1
+        r_tree[1] = 1 + wire[GEN ** (W_ROW+9)]
+        e_tree[1] = 1 + wire[GEN ** (W_END+9)]
         r_seat = r_tree
         e_seat = e_tree
     else:
-        eqtree(wire * GEN ** (W_ROW+10), r_tree, k)
-        eqtree(wire * GEN ** (W_END+10), e_tree, k)
+        eqtree(wire * GEN ** (W_ROW+9), r_tree, k)
+        eqtree(wire * GEN ** (W_END+9), e_tree, k)
         r_seat = r_tree * GEN ** (2 ** k - 2)
         e_seat = e_tree * GEN ** (2 ** k - 2)
 
@@ -564,13 +604,13 @@ def circuit(lut, index, width, end, t0, t1, k: Const):
         bitmaps[left] = bitmap[0]
         bitmaps[left * GEN] = bitmap[1]
 
-    # The output of the top node, or of a lone seat's last row, is the roster's digest.
+    # The output of the top node, or of a lone seat's roster row, is the roster's digest.
     c7 = wire[GEN ** (W_COL+7)]
     c8 = wire[GEN ** (W_COL+8)]
     output = weights[GEN] * (c7 * wire[GEN ** (W_CELL+7)] + c8 * wire[GEN ** (W_CELL+8)])
     output = output + wire[GEN ** W_PRODUCT] * (c7 * root[0] + c8 * root[1])
     if const(k == 0):
-        top = eq[GEN ** ROW_LAST]
+        top = r_seat[1] * eq[GEN ** ROW_LEAF]
     else:
         top = r_seat[GEN] * eq[GEN ** ROW_NODE]
     total = sums[GEN ** (3 * 2 ** k)] + nodes[GEN ** (2 ** k)] + top * output

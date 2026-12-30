@@ -4,26 +4,27 @@
 use super::*;
 use crate::quorum::{LEAF_SEATS, Tree};
 use native_blake3::{Call, Wire, Wires};
-use signature::CALLS;
+use signature::{CALLS, KEY, VOTE};
 
 /// Rows of a seat, the first of them those of its signature.
-const SEAT_ROWS: usize = 1024;
-const HEAD: usize = CALLS;
-const LAST: usize = CALLS + 1;
-const NODE: usize = CALLS + 2;
+const SEAT_ROWS: usize = 512;
+/// The fewest rows native-blake3 proves.
+const MIN_ROWS: usize = 1024;
+const LEAF: usize = CALLS;
+const NODE: usize = CALLS + 1;
 
 /// First row and Merkle path height of each layer. Its 89 chain rows come first, then the quads.
-const LAYERS: [(usize, usize); 3] = [(201, 8), (319, 8), (437, 14)];
+const LAYERS: [(usize, usize); 2] = [(150, 14), (274, 20)];
 
-fn output(row: usize, cell: u8) -> Wire {
-    Wire::Output {
+fn copy(row: usize, cell: u8) -> Wire {
+    Wire::Copy {
         row: row as u32,
         cell,
     }
 }
 
-/// The nodes the three WOTS layers sign, which the guest must know to know the chains' lengths.
-fn signed_nodes(rows: &[Call]) -> [[u32; 4]; 3] {
+/// The nodes the two WOTS layers sign, which the guest must know to know the chains' lengths.
+fn signed_nodes(rows: &[Call]) -> [[u32; 4]; 2] {
     LAYERS.map(|(at, _)| rows[at - 1][28..32].try_into().unwrap())
 }
 
@@ -34,20 +35,22 @@ fn signature_wires(rows: &[Call], base: usize) -> Vec<Wires> {
     const INPUT: Wires = [
         Public, Public, Public, Public, Public, Public, Public, Free, Free,
     ];
-    let digest: [u32; 8] = rows[3][28..].try_into().unwrap();
+    let digest: [u32; 8] = rows[2][28..].try_into().unwrap();
     let bit = |i: usize| digest[i / 32] >> (i % 32) & 1 == 1;
-    let from = |row: usize| output(base + row, 7);
+    let from = |row: usize| copy(base + row, 7);
     let mut wires = vec![INPUT; CALLS];
 
-    // The message, the randomizer, the keyed message and the digest.
-    wires[1][2..4].fill(Free);
-    for (to, source) in [(0, 1), (2, 0)] {
-        wires[2][to] = output(base + source, 7);
-        wires[2][to + 1] = output(base + source, 8);
+    // The message key, the framed message and the digest. The salt goes into the first and the last.
+    wires[0][2..4].fill(Free);
+    for i in 0..2 {
+        let side = i as u8;
+        wires[1][i] = copy(base, 7 + side);
+        wires[1][3 + i] = copy(base + VOTE, 7 + side);
+        wires[2][2 + i] = copy(base + 1, 7 + side);
+        wires[2][4 + i] = copy(base, 2 + side);
     }
-    wires[3][2] = output(base + 2, 7);
-    wires[3][3] = output(base + 2, 8);
-    wires[3][7..].fill(Public);
+    wires[2][7..].fill(Public);
+    wires[KEY][7..].fill(Public);
 
     let mut path = |first: usize, height: usize, first_bit: usize| {
         for h in 0..height {
@@ -56,21 +59,21 @@ fn signature_wires(rows: &[Call], base: usize) -> Vec<Wires> {
             wires[first + h][3 - side] = Free;
         }
     };
-    for tree in 0..16 {
-        path(5 + 12 * tree, 11, 11 * tree);
+    for tree in 0..11 {
+        path(4 + 13 * tree, 12, 16 * tree);
     }
-    let mut first_bit = 176;
+    let mut first_bit = 192;
     for (at, height) in LAYERS {
         path(at + 110, height, first_bit);
         first_bit += height;
     }
 
-    for tree in 0..16 {
-        wires[4 + 12 * tree][2] = Free;
-        wires[196 + tree / 4][2 + tree % 4] = from(15 + 12 * tree);
+    for tree in 0..11 {
+        wires[3 + 13 * tree][2] = Free;
+        wires[146 + tree / 4][2 + tree % 4] = from(15 + 13 * tree);
     }
-    for i in 0..4 {
-        wires[200][2 + i] = from(196 + i);
+    for i in 0..3 {
+        wires[149][2 + i] = from(146 + i);
     }
     for ((at, height), node) in LAYERS.into_iter().zip(signed_nodes(rows)) {
         wires[at - 1][7] = Public;
@@ -130,7 +133,7 @@ impl Tree<'_> {
         let real = self.batch.rows.len();
         let mut h = self.start(index);
         h.cells("depth", vec![cells::count(width.ilog2() as usize)]);
-        let mut calls = vec![quorum::dummy(); width * SEAT_ROWS];
+        let mut calls = vec![quorum::dummy(); MIN_ROWS.max(width * SEAT_ROWS)];
         let mut wires = vec![Wires::default(); calls.len()];
         let mut hashes = Vec::with_capacity(32 * width + 64);
         for (local, seat) in (first..first + width).enumerate() {
@@ -140,35 +143,30 @@ impl Tree<'_> {
             if let Some(row) = self.batch.rows.get(seat) {
                 let member = row.member().map_err(anyhow::Error::msg)?;
                 record.push(F192::new(member.stake, 0, 0));
-                record.extend(cells::pack_bytes(&member.key));
+                let mut key = [0; 32];
+                key[..24].copy_from_slice(&member.key);
+                record.extend(cells::pack_bytes(&key));
                 record.extend(cells::pack_bytes(&member.finalizer));
                 h.digits("stake_digits", &member.stake.to_le_bytes()[..7]);
-                calls[base + HEAD] = self.heads[seat];
-                calls[base + LAST] = self.calls[self.seats() + seat];
-                wires[base + HEAD][..7].fill(Wire::Public);
-                wires[base + LAST][..7].fill(Wire::Public);
-                wires[base + LAST][0] = output(base + HEAD, 7);
-                wires[base + LAST][1] = output(base + HEAD, 8);
+                calls[base + LEAF] = self.calls[self.seats() + seat];
+                wires[base + LEAF][..7].fill(Wire::Public);
                 if let Some(sig) = &row.signature {
-                    let rows = signature::trace(
-                        &mut h,
-                        &self.vote,
-                        &member.finalizer,
-                        &member.key,
-                        sig,
-                    )?;
-                    let digest = &rows[3][28..];
+                    let rows =
+                        signature::trace(&mut h, &self.vote, &member.finalizer, &member.key, sig)?;
+                    let digest = &rows[2][28..];
                     let nibbles: Vec<u8> = (0..64)
                         .map(|i| (digest[i / 8] >> (4 * (i % 8)) & 15) as u8)
                         .collect();
                     h.digits("nibbles", &nibbles);
+                    record[3] = cells_of(&rows[KEY][32..])[0];
                     record.extend(cells_of(digest));
                     record.extend(cells_of(signed_nodes(&rows).as_flattened()));
+                    record.extend(cells_of(&rows[KEY][11..23]));
                     wires[base..][..CALLS].copy_from_slice(&signature_wires(&rows, base));
                     calls[base..][..CALLS].copy_from_slice(&rows);
                 }
             }
-            record.resize(12, F192::ZERO);
+            record.resize(13, F192::ZERO);
             hashes.extend(keccak256::hash(&cells::cell_bytes(record.iter().copied())));
             h.cells("seat", record);
         }
@@ -182,15 +180,15 @@ impl Tree<'_> {
                 let source = if child < width {
                     child * SEAT_ROWS + NODE
                 } else if first + child - width < real {
-                    (child - width) * SEAT_ROWS + LAST
+                    (child - width) * SEAT_ROWS + LEAF
                 } else {
                     continue;
                 };
-                wires[row][2 + 2 * side] = output(source, 7);
-                wires[row][3 + 2 * side] = output(source, 8);
+                wires[row][2 + 2 * side] = copy(source, 7);
+                wires[row][3 + 2 * side] = copy(source, 8);
             }
         }
-        let top = if width == 1 { LAST } else { SEAT_ROWS + NODE };
+        let top = if width == 1 { LEAF } else { SEAT_ROWS + NODE };
         wires[top][7..].fill(Wire::Public);
 
         let root = &self.nodes[index];

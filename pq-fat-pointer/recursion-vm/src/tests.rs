@@ -225,6 +225,7 @@ fn random_quorums() -> Result<()> {
             &[
                 "kdigits",
                 "ranks",
+                "words",
                 "totals",
                 "slack",
                 "weight",
@@ -246,7 +247,7 @@ fn random_quorums() -> Result<()> {
         match rng.below(3) {
             0 => changed.rows[at].stake ^= 1 << rng.below(20),
             1 => changed.rows[at].finalizer[rng.below(32)] ^= 1,
-            _ => changed.rows[at].key[rng.below(48)] ^= 1,
+            _ => changed.rows[at].key[rng.below(24)] ^= 1,
         }
         if (1..=MAX_STAKE).contains(&changed.rows[at].stake) && seats <= LEAF_SEATS {
             changed.context.bitmap[at / 32] &= !(1 << (at % 32));
@@ -299,7 +300,10 @@ fn random_circuits() -> Result<()> {
         let tree = Tree::new(&batch)?;
         let circuit = tree.circuit(1)?;
         if !is_quorum(tree.nodes[1].signed, tree.nodes[1].total) {
-            assert!(circuit.job()?.execute().is_err(), "accepted {signers} of {seats}");
+            assert!(
+                circuit.job()?.execute().is_err(),
+                "accepted {signers} of {seats}"
+            );
             eprintln!("{seats} seats, {signers} signers: refused, short of a quorum");
             continue;
         }
@@ -326,6 +330,7 @@ fn random_circuits() -> Result<()> {
                 "nibbles",
                 "ranks",
                 "kdigits",
+                "words",
                 "roster_root",
                 "totals",
                 "slack",
@@ -364,7 +369,10 @@ fn random_circuits() -> Result<()> {
             native_blake3::Wire::Free => native_blake3::Wire::Public,
             _ => native_blake3::Wire::Free,
         };
-        assert!(circuit.job()?.execute().is_err(), "accepted another circuit");
+        assert!(
+            circuit.job()?.execute().is_err(),
+            "accepted another circuit"
+        );
     }
     Ok(())
 }
@@ -582,7 +590,9 @@ fn chain_child(chain: &Chain) -> Result<Child> {
 
 fn attack(rng: &mut Rng, foreign: &Foreign, steps: &[Step]) -> Result<()> {
     let (last, before) = steps.split_last().unwrap();
-    let old = before.last().map_or_else(List::default, |s| s.chain.list.clone());
+    let old = before
+        .last()
+        .map_or_else(List::default, |s| s.chain.list.clone());
     let children = |q: Child| -> Result<Vec<Child>> {
         let mut children = vec![q];
         if let Some(step) = before.last() {
@@ -640,23 +650,41 @@ fn attack(rng: &mut Rng, foreign: &Foreign, steps: &[Step]) -> Result<()> {
     let mut list = old.clone();
     list.push(line(&st)?)?;
     let kids = children(quorum_child(last)?)?;
-    refused("another certificate's line", chain::step(&old, &st, &list, kids)?)?;
+    refused(
+        "another certificate's line",
+        chain::step(&old, &st, &list, kids)?,
+    )?;
 
     if let Some(step) = before.last() {
         // The list grows from the one that was proven: with none left out, repeated or put elsewhere.
         let other = &steps[rng.below(steps.len())];
         if other.chain.list != old {
             let kids = vec![quorum_child(last)?, chain_child(&other.chain)?];
-            refused("another chain's proof", chain::step(&old, &last.st, new, kids)?)?;
+            refused(
+                "another chain's proof",
+                chain::step(&old, &last.st, new, kids)?,
+            )?;
         }
         let kids = vec![quorum_child(last)?];
-        refused("a list with no proof", chain::step(&old, &last.st, new, kids)?)?;
+        refused(
+            "a list with no proof",
+            chain::step(&old, &last.st, new, kids)?,
+        )?;
         let kids = vec![quorum_child(step)?, chain_child(&step.chain)?];
-        refused("another quorum's proof", chain::step(&old, &last.st, new, kids)?)?;
+        refused(
+            "another quorum's proof",
+            chain::step(&old, &last.st, new, kids)?,
+        )?;
         let kids = vec![chain_child(&step.chain)?, quorum_child(last)?];
-        refused("children in the wrong order", chain::step(&old, &last.st, new, kids)?)?;
+        refused(
+            "children in the wrong order",
+            chain::step(&old, &last.st, new, kids)?,
+        )?;
         let kids = vec![quorum_child(last)?, quorum_child(step)?];
-        refused("a quorum as the chain", chain::step(&old, &last.st, new, kids)?)?;
+        refused(
+            "a quorum as the chain",
+            chain::step(&old, &last.st, new, kids)?,
+        )?;
     }
 
     // Part of a roster is no certificate, even with a line that says what the part holds.
