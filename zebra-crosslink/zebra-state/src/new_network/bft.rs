@@ -4836,7 +4836,7 @@ mod tests {
                 cumulative_stake: *cumulative })
         }).collect();
         let block = test_block(0);
-        let body = block.zcash_serialize_to_vec().unwrap();
+        let body = block.to_proposal_bytes().unwrap();
         let height = BftHeight64::from(block.height);
         for namespace in [[0; 32], [31; 32]] {
             let config = engine::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,

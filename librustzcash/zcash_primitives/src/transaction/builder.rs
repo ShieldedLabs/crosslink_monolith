@@ -5017,6 +5017,7 @@ mod tests {
             orchard_builder: None,
             orchard_bundle_version: None,
             ironwood_builder: None,
+            staking_action: None,
             _progress_notifier: (),
         };
 
@@ -5077,6 +5078,7 @@ mod tests {
             orchard_builder: None,
             orchard_bundle_version: None,
             ironwood_builder: None,
+            staking_action: None,
             _progress_notifier: (),
         };
 
