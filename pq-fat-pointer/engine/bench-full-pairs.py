@@ -107,7 +107,7 @@ def trial(args, i, order, engine, output):
         require(available and int(available[1]) >= 5700000, "Insufficient available memory")
     record, stats = run(args.pi_cpus, [engine, args.kind, *prove])
     if args.kind == "flat":
-        require(record["signatures"] == "1024" and record["calls"] == "574464", "Incomplete vote")
+        require(record["signatures"] == "1024" and record["calls"] == "415744", "Incomplete vote")
     else:
         require(record["children"] == "2", "Expected two children")
         # Different wire formats use different opening proof engines.

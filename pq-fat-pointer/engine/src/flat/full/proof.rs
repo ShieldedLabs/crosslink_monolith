@@ -336,7 +336,7 @@ impl Staging {
         // of two reserve the top region without inspecting witness values.
         let group = arith::Group {
             rows: 1024,
-            words: 19558,
+            words: 13686,
             ..Default::default()
         };
         Layout::new(Size {
@@ -1222,34 +1222,28 @@ mod layout_tests {
     }
 
     #[test]
-    fn full_fixture_uses_the_predicted_bands() -> Result<()> {
-        let g = arith::Group {
-            rows: 1024,
-            words: 19558,
-            ..Default::default()
+    fn sizes_near_a_full_pair_use_the_predicted_bands() -> Result<()> {
+        let size = |calls, words, row| {
+            let group = arith::Group {
+                rows: 1024,
+                words: row,
+                ..Default::default()
+            };
+            Layout::new(Size {
+                calls,
+                words,
+                groups: [group; 2],
+                ..Default::default()
+            })
         };
-        let actual = Layout::new(Size {
-            calls: 33330,
-            words: 2015416,
-            groups: [g; 2],
-            ..Default::default()
-        })?;
-        let predicted = Staging::full_layout()?;
-        assert_eq!(predicted.bands, actual.bands);
-        assert_eq!(
-            predicted.shape.committed_len(),
-            actual.shape.committed_len()
-        );
-        // These concrete addresses are reduced by FullStaging.lean.
-        for (layout, stride, top_end) in [
-            (&predicted, 36864usize, 44040192usize),
-            (&actual, 36864usize, 43958456usize),
+        for layout in [
+            Staging::full_layout()?,
+            size(32000, 1850000, 13569)?,
+            size(33400, 2050000, 13824)?,
         ] {
-            assert_eq!(layout.top, 33554432);
+            assert_eq!(layout.top, 0);
             assert_eq!(layout.start, 8388608);
-            assert_eq!(layout.top + layout.start + layout.size.words, top_end);
-            assert_eq!(layout.groups() << layout.block_log(), stride);
-            assert_eq!(layout.shape.committed_len(), 51380224);
+            assert_eq!(layout.shape.committed_len(), 38797312);
             let bands = layout.bands.each_ref().map(|group| {
                 group
                     .iter()
@@ -1260,16 +1254,16 @@ mod layout_tests {
                 bands,
                 [
                     vec![
-                        (0, 16384, 0),
-                        (16384, 2048, 44040192),
-                        (18432, 1024, 48234496),
-                        (19456, 128, 50331648)
+                        (0, 8192, 16777216),
+                        (8192, 4096, 12582912),
+                        (12288, 1024, 10485760),
+                        (13312, 512, 37748736)
                     ],
                     vec![
-                        (0, 16384, 16777216),
-                        (16384, 2048, 46137344),
-                        (18432, 1024, 49283072),
-                        (19456, 128, 50462720)
+                        (0, 8192, 25165824),
+                        (8192, 4096, 33554432),
+                        (12288, 1024, 11534336),
+                        (13312, 512, 38273024)
                     ],
                 ]
             );

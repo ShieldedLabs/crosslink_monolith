@@ -166,7 +166,7 @@ mod tests {
     fn supported_inputs_and_every_scalar_failure() {
         let mut seen = BTreeSet::new();
         for signers in 1usize..=1024 {
-            let calls = 561 * signers;
+            let calls = 406 * signers;
             let log = ((calls - 1).ilog2() as usize + 1).max(10);
             let block = (log - 4).max(10);
             let groups = calls.div_ceil(1 << block);

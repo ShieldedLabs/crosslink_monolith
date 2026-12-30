@@ -96,7 +96,10 @@ pub(super) fn prove(
     let columns: Row = ps.sample_vec(IO).try_into().unwrap();
     // Store only active rows. Each contains nine weights followed by
     // nine values. The high half can be shorter on the first pass.
-    let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+    // One signature leaves part of the low half unused as well, and
+    // prove_dot reads that half whole.
+    let width = 1 << (log - 1);
+    let words = ctx.active().max(width) * (size_of::<GroupedRow>() / size_of::<u64>());
     let mut local;
     let table: &mut [GroupedRow] = if let Some(buf) = scratch.get_mut(..words) {
         primitives::cast_slice_mut(buf)
@@ -104,9 +107,9 @@ pub(super) fn prove(
         local = zeroed_words(words);
         primitives::cast_slice_mut(&mut local)
     };
+    table[ctx.active()..].fill([[F::ZERO; wiring::GROUPS]; 2]);
     // A low row without a high partner contributes the same dot product
     // to both coefficients. Accumulate these rows while they are hot.
-    let width = 1 << (log - 1);
     let high = table.len() - width;
     let unpaired = table
         .par_chunks_exact_mut(CALLS)
@@ -348,7 +351,7 @@ mod tests {
         let paths = ctx.paths.clone();
         // Repeating two schedules exercises arbitrary partial halves and
         // both allocation paths without proving any additional signatures.
-        for n in [1, 2, 3, 7, 8, 11, 14, 15, 31, 152] {
+        for n in [1, 2, 3, 7, 8, 11, 14, 15, 31, 192] {
             ctx.paths = paths.iter().copied().cycle().take(n).collect();
             let rows: Vec<[u64; 64]> = (0..ctx.active())
                 .map(|i| {
@@ -361,7 +364,8 @@ mod tests {
             let mut expected = init();
             let point = dense(&mut expected, &ctx, &rows);
             let transcript = expected.into_proof();
-            let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+            let len = ctx.active().max(1 << (ctx.log() - 1));
+            let words = len * (size_of::<GroupedRow>() / size_of::<u64>());
             let mut dirty = vec![u64::MAX; words + 1];
             for scratch in [&mut [][..], &mut dirty[..]] {
                 let mut actual = init();

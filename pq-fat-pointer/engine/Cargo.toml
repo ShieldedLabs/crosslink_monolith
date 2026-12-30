@@ -34,6 +34,7 @@ crosslink-sme = { path = "sme" }
 [dev-dependencies]
 crosslink-sme = { path = "sme" }
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
+reference = { path = "../blincs/reference", package = "pq-blincs-reference" }
 pq-statement = { path = "../statement", features = ["fixtures"] }
 
 [[example]]

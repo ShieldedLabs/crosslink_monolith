@@ -127,7 +127,7 @@ enum Linear {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PortRoles {
     pub common: std::ops::Range<usize>,
-    pub counters: [std::ops::Range<usize>; 3],
+    pub counters: [std::ops::Range<usize>; 2],
 }
 
 #[derive(Default)]
@@ -304,13 +304,13 @@ impl Tape {
             Shifted,
         }
         use Class::*;
-        // Fail closed on any new direct-port schedule. There are 20
+        // Fail closed on any new direct-port schedule. There are 25
         // per-row path words, 44 common ports (18 + 18 + 1 + 7),
-        // three (8 counter bits + 2 unrestricted heads) groups and
+        // two (8 counter bits + 2 unrestricted heads) groups and
         // one unrestricted terminal before the factor ports.
-        if roles.common != (20..64)
-            || roles.counters != [64..72, 74..82, 84..92]
-            || group.ports != 95 + factors::PORTS
+        if roles.common != (25..69)
+            || roles.counters != [69..77, 79..87]
+            || group.ports != 90 + factors::PORTS
         {
             return None;
         }
@@ -1492,7 +1492,7 @@ mod tests {
     #[test]
     fn compact_dots_reuse_scratch_and_match_wire_products() -> Result<()> {
         let mut buffer = Vec::new();
-        for n in [0, 1, 561, 0, 17] {
+        for n in [0, 1, 406, 0, 17] {
             let run = |buf: Option<&mut Vec<[F; 2]>>| -> Result<_> {
                 let b = Builder::new(Mode::Row);
                 let pairs = (0..n)

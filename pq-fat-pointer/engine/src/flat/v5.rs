@@ -1,5 +1,5 @@
-//! Experimental BLINCS-128 flat profile with 64-bit stakes. Version 5
-//! changes both the envelope and transcript domain. No legacy fallback.
+//! Flat profile for BLINCS votes with layers of height 14 and 20 and
+//! 64-bit stakes. No fallback to any other signature shape.
 //! The extracted portable driver lives in engine/compact. Its native
 //! cryptographic backend below still needs separate correspondence proofs.
 use super::*;
@@ -54,7 +54,7 @@ fn decode_statement(raw: &[u8]) -> Option<Statement> {
     })
 }
 
-const _: () = assert!(paths::ROW == ROW && paths::HINT == HINT);
+const _: () = assert!(paths::ROW == ROW && paths::HINT == wire::HINT);
 
 fn instance(st: &Statement, rows: &[u8], hints: &[u8]) -> Result<Instance> {
     st.context.check().map_err(anyhow::Error::msg)?;
@@ -121,16 +121,26 @@ pub(super) fn witness(batch: &wire::Batch) -> Result<(Statement, Vec<u8>, Signat
                 .map(|sig| crate::signature_trace::finalizer_calls(&row.key, identity, &row.finalizer, sig))
         })
         .collect::<Result<_>>()?;
-    for calls in &signatures {
-        ensure!(calls.len() == CALLS, "wrong signature trace length");
-        // Digest, FORS root and the first two hypertree roots, in order.
-        for (index, n) in [(3, 8), (200, 4), (318, 4), (436, 4)] {
-            for word in &calls[index][28..28 + n] {
-                data.extend(word.to_le_bytes());
-            }
-        }
+    let signed = batch.rows.iter().filter_map(|row| row.signature.as_ref());
+    for (sig, calls) in signed.zip(&signatures) {
+        push_hint(&mut data, sig, calls)?;
     }
     Ok((st, data, signatures))
+}
+
+/// P and the salt, then the outputs of the selector, the last FORS fold and
+/// the last node of each layer.
+pub(super) fn push_hint(data: &mut Vec<u8>, signature: &[u8], calls: &[Call]) -> Result<()> {
+    ensure!(calls.len() == CALLS, "wrong signature trace length");
+    let (p, salt, _) = crate::signature_trace::parts(signature)?;
+    data.extend(p);
+    data.extend(salt);
+    for (index, n) in [(3, 8), (150, 4), (274, 4), (404, 4)] {
+        for word in &calls[index][28..28 + n] {
+            data.extend(word.to_le_bytes());
+        }
+    }
+    Ok(())
 }
 
 /// Generate the flat proof. Always verify the returned bytes independently.

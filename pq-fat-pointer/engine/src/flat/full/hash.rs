@@ -37,15 +37,18 @@ fn call<'a>(cv: H<'a>, m: Block<'a>, counter: u64, count: usize, flags: u64) -> 
     b.compress(io)
 }
 
-/// Both roster derivation contexts are public and fit a single block.
-/// The material is 88 bytes for a leaf or 64 for an internal node.
-pub(super) fn roster<'a>(bytes: &[W<'a>]) -> H<'a> {
-    let b = bytes[0].builder();
-    let ctx: &[u8] = match bytes.len() {
-        11 => b"crosslink_zkp_epoch 2026-12-18 roster leaf v1",
-        8 => b"crosslink_zkp_epoch 2026-12-18 roster node v1",
-        _ => unreachable!(),
-    };
+pub(super) fn leaf(row: Block<'_>) -> H<'_> {
+    derive(b"crosslink_zkp_epoch 2026-12-18 roster leaf v1", row)
+}
+
+pub(super) fn node<'a>(left: H<'a>, right: H<'a>) -> H<'a> {
+    derive(b"crosslink_zkp_epoch 2026-12-18 roster node v1", pair(left, right))
+}
+
+/// The derivation context is public and fits a single block, as does the
+/// material of a leaf or an internal node.
+fn derive<'a>(ctx: &[u8], material: Block<'a>) -> H<'a> {
+    let b = material[0].builder();
     let mut buf = [0; 64];
     buf[..ctx.len()].copy_from_slice(ctx);
     let mut public = [0; 28];
@@ -59,17 +62,8 @@ pub(super) fn roster<'a>(bytes: &[W<'a>]) -> H<'a> {
     public[26] = ctx.len() as u32;
     public[27] = (CONTEXT | START | END | ROOT) as u32;
     let key = native_blake3::compress(&public).map(u32::to_le_bytes);
-    let mut cv = constant(b, key.as_flattened().first_chunk().unwrap());
-    let last = bytes.len().div_ceil(8) - 1;
-    for (j, chunk) in bytes.chunks(8).enumerate() {
-        let mut m = [b.zero(); 8];
-        m[..chunk.len()].copy_from_slice(chunk);
-        let flags = MATERIAL
-            | if j == 0 { START } else { 0 }
-            | if j == last { END | ROOT } else { 0 };
-        cv = low(call(cv, m, 0, chunk.len() * 8, flags));
-    }
-    cv
+    let cv = constant(b, key.as_flattened().first_chunk().unwrap());
+    low(call(cv, material, 0, 64, MATERIAL | START | END | ROOT))
 }
 
 /// One nonempty chunk with complete blocks. Needed for transcript frames,

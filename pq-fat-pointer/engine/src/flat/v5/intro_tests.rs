@@ -55,7 +55,7 @@ fn compare_all(exhaustive: bool) {
     let mut cuts = 0;
     for n in 1usize..=1024 {
         // Independent original ilog2 geometry. No translated helper here.
-        let calls = 561 * n;
+        let calls = 406 * n;
         let log = ((calls - 1).ilog2() as usize + 1).max(10);
         let block = (log - 4).max(10);
         let groups = calls.div_ceil(1 << block);
@@ -118,8 +118,8 @@ fn compare_all(exhaustive: bool) {
             }
         }
     }
-    assert_eq!(seen.len(), 57);
-    assert_eq!(cuts, if exhaustive { 425496 } else { 570 });
+    assert_eq!(seen.len(), 53);
+    assert_eq!(cuts, if exhaustive { 393792 } else { 530 });
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn native_prelude() {
 }
 
 #[test]
-#[ignore = "exhaustive comparison of 425,496 short native transcripts"]
+#[ignore = "exhaustive comparison of 393,792 short native transcripts"]
 fn native_prelude_every_byte() {
     compare_all(true);
 }

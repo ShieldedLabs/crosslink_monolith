@@ -145,7 +145,7 @@ impl Workspace {
     // witness. All other plans retain the original gate pairs.
     fn storage_pairs(&self, active: usize) -> usize {
         let columns = cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni"))
-            && self.tier == 0 && active == 1024 * 561;
+            && self.tier == 0 && active == 1024 * 406;
         active.div_ceil(64) * if columns { USED_BITS / 2 } else { CARRY_BITS }
     }
 
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn transposed_storage_requires_a_full_tier_zero_batch() {
-        const FULL: usize = 1024 * 561;
+        const FULL: usize = 1024 * 406;
         let mut workspace = Workspace::default();
         for level in 0..=2 {
             workspace.set_low_memory(level);

@@ -51,7 +51,7 @@ use verifier::{Digest, E, Transcript};
 use wiring::{CALLS, Path};
 
 const MAX_BYTES: usize = 1 << 20;
-const HINT: usize = 80;
+const HINT: usize = v5::paths::HINT;
 
 fn samples(t: &mut Transcript<'_>, n: usize) -> Vec<F> {
     t.samples(n).into_iter().map(from_scalar).collect()
@@ -555,10 +555,9 @@ mod tests {
     fn witness_stack_matches_scalar_rows_for_every_padding_length() -> Result<()> {
         let (_, _, calls) = v5::witness(&pq_statement::compact::fixture_pair())?;
         let calls: Vec<_> = calls.into_iter().cycle().take(8).collect();
-        // Each signer adds 561 rows, so the eight sizes cover every tail
-        // length, including groups that cross from one signer to another.
-        for count in 1..=8 {
-            let active = count * CALLS;
+        // Whole signers only reach even tail lengths, so stop anywhere in the
+        // last one. Groups also cross from one signer to another.
+        for active in (1..=8).flat_map(|n| n * CALLS - 7..=n * CALLS) {
             let stride = stack_shape(active).committed_len() / 192;
             let stack = witness_stack(&calls, active, stride)?;
             let strips = primitives::cast_slice::<_, [u64; 64]>(&stack[..]);
