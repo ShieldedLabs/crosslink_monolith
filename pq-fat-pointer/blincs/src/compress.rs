@@ -1,5 +1,19 @@
-//! Specialization of keyed BLAKE3 to the single-block XOF calls of BLINCS.
-//! The counter selects the output block. The verifier only needs its first 8 words.
+//! BLAKE3 for one block of whole words, which is every hash that BLINCS makes for a vote.
+
+pub(super) const IV: [u32; 8] = [
+    0x6A09_E667,
+    0xBB67_AE85,
+    0x3C6E_F372,
+    0xA54F_F53A,
+    0x510E_527F,
+    0x9B05_688C,
+    0x1F83_D9AB,
+    0x5BE0_CD19,
+];
+/// CHUNK_START, CHUNK_END and ROOT.
+pub(super) const PLAIN: u32 = 0x0b;
+/// The same with KEYED_HASH.
+pub(super) const KEYED: u32 = 0x1b;
 
 #[inline(always)]
 fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) {
@@ -33,26 +47,19 @@ fn permute(m: &[u32; 16]) -> [u32; 16] {
 // Generate one routine per block length. Keep zero message words constant and
 // avoid a dynamic permutation in each round on the native verifier.
 #[inline(never)]
-pub(super) fn xof<const N: usize>(key: &[u32; 8], block: &[u32; N], counter: u64) -> [u32; 8] {
-    const FLAGS: u32 = 0x1b; // KEYED_HASH | CHUNK_START | CHUNK_END | ROOT
-    let mut s = [
-        key[0],
-        key[1],
-        key[2],
-        key[3],
-        key[4],
-        key[5],
-        key[6],
-        key[7],
-        0x6A09_E667,
-        0xBB67_AE85,
-        0x3C6E_F372,
-        0xA54F_F53A,
-        counter as u32,
-        (counter >> 32) as u32,
-        (4 * N) as u32,
-        FLAGS,
-    ];
+pub(super) fn compress<const N: usize>(
+    key: &[u32; 8],
+    block: &[u32; N],
+    counter: u64,
+    flags: u32,
+) -> [u32; 8] {
+    let mut s = [0; 16];
+    s[..8].copy_from_slice(key);
+    s[8..12].copy_from_slice(&IV[..4]);
+    s[12] = counter as u32;
+    s[13] = (counter >> 32) as u32;
+    s[14] = (4 * N) as u32;
+    s[15] = flags;
     let mut m = [0; 16];
     m[..N].copy_from_slice(block);
     round(&mut s, &m);
