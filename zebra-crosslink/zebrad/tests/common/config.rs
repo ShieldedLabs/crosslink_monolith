@@ -140,9 +140,9 @@ pub fn live_peers(network: &Network) -> IndexSet<String> {
 /// checks an ephemeral node's fresh seed against that node's state. A config cloned for a
 /// restart keeps both; a test that sets its own cache directory still sets it.
 ///
-/// Each seed has a directory of its own, as a node keeps its signing image, its lock and its
-/// cold key's salt beside the seed. Both directories start empty: a later run whose process
-/// reuses this one's id must not find what this run's node left.
+/// Each seed has a directory of its own, as a node keeps its signing image and its lock
+/// beside the seed. Both directories start empty: a later run whose process reuses this one's id
+/// must not find what this run's node left.
 fn test_node_paths() -> (PathBuf, PathBuf) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = env::temp_dir().join("zebrad-test-nodes");

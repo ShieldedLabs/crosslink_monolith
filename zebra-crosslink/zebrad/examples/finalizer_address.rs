@@ -26,13 +26,7 @@ fn main() {
     };
     let chain_id = zebra_chain::block::Hash::from_str(genesis).expect(usage).0;
 
-    // The salt path is where a running node keeps its cold key's signing state; nothing is
-    // signed here, so nothing is written there.
-    let keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(
-        &secret,
-        chain_id,
-        std::env::temp_dir().join("finalizer_address_example.salt"),
-    );
+    let keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&secret, chain_id);
     let address = zcash_primitives::bft::FinalizerAddress::of(&keys.cold_identity);
     println!("address  {}", address.encode(network));
     println!("identity {}", keys.identity());

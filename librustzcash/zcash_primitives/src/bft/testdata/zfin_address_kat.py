@@ -3,7 +3,7 @@
 bech32m: the BIP 350 reference code (sipa/bech32 ref/python/segwit_addr.py: bech32_polymod,
 bech32_hrp_expand, bech32_create_checksum, bech32_encode, convertbits), with BECH32M_CONST
 0x2bc830a3 and no 90-character limit (ZIP 316's extension). BLAKE3: Python's `blake3` 1.0.12.
-Address: K of BLINCS's published KAT key tagged 0x04, r the first passing candidate of cold seed
+Address: K of pq-fat-pointer/blincs/tests/vote.json's key tagged 0x04, r the first passing candidate of cold seed
 0x33 x 32 on chain 0x11 x 32 (identity/tests.rs), version byte 0x02.
 
 Run: python3 -m pip install blake3==1.0.12 && python3 zfin_address_kat.py
@@ -60,10 +60,10 @@ def dk(context, material, n=32):
     return blake3.blake3(material, derive_key_context=context).digest(length=n)
 
 
-PK = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf6f0a0da6f408a013220ab7bbba9c00bb")
+PK = bytes.fromhex("65d46666a8ad6c70a1c7ce4b5c6b73e449a743113374af6f")
 CHAIN = bytes([0x11]) * 32
 K = dk("Crosslink cold key v1", b"\x04" + PK)
-R = bytes.fromhex("f19dcdc3923a90100fb96021b737c547")
+R = bytes.fromhex("797f84e9747998808604d939e4fdc4fc")
 stamp = dk("Crosslink zfin v2", CHAIN + K + R)
 assert stamp[0] == 0 and stamp[1] == 0 and stamp[2] & 0xF0 == 0
 identity = dk("Crosslink identity v1", CHAIN + K + dk("Crosslink intent v1", R))

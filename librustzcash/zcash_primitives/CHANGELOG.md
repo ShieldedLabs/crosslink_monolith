@@ -26,12 +26,13 @@ workspace.
   composite_message, HYBRID_LABEL, HYBRID_ED25519_CONTEXT, HYBRID_ML_DSA_CONTEXT,
   HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES}`: the Ed25519 + ML-DSA-44 hybrid.
 - `bft::scheme::{Scheme::Blincs, Scheme::is_cold, ColdPublicKey, ColdSignature, ColdSecretKey,
-  BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SEED_CONTEXT, Error::ColdSalt,
-  Error::NoBlincsSigner}`: BLINCS cold keys. `ColdSecretKey` is behind the new `blincs-signing`
-  feature.
-- `bft::scheme::{PublicKey::Blincs, Signature::Blincs, SecretKey::Blincs, BlincsHotKey,
-  blincs_vote_message, BLINCS_VOTE_CONTEXT, BLINCS_HOT_SEED_CONTEXT,
-  BLINCS_HOT_RANDOMNESS_CONTEXT}`: BLINCS hot keys, whose secret keys are behind `blincs-signing`.
+  BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SHAPE, BLINCS_SEED_CONTEXT,
+  BLINCS_COLD_RANDOMNESS_CONTEXT, Error::BadBlincsSignature, Error::NoBlincsSigner}`: BLINCS cold
+  keys. `ColdSecretKey` is behind the new `blincs-signing` feature.
+- `bft::scheme::{PublicKey::Blincs, Signature::Blincs, SecretKey::Blincs, BlincsSecretKey,
+  BLINCS_TREE_BYTES, blincs_vote_message, BLINCS_VOTE_CONTEXT, BLINCS_VOTE_SIGNATURE_CONTEXT,
+  BLINCS_HOT_SEED_CONTEXT, BLINCS_HOT_RANDOMNESS_CONTEXT}`: BLINCS hot keys, whose secret keys are
+  behind `blincs-signing`.
 - The feature `expensive-signatures`, which makes `bft::hot_key::NODE_HOT_KEY_SCHEME` the hybrid
   in place of BLINCS.
 - `bft::identity`: `K`, the intent commitment, the identity and the zfinv2 work stamp.

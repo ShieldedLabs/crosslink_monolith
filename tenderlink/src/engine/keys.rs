@@ -5,7 +5,7 @@
 //! the decided BFT chain carries a newer one, co-signs with that too. Every signature binds a
 //! context naming what it signs, so a vote's signature is never a proposal's or a hello's.
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -389,13 +389,21 @@ impl CoSig {
     }
 }
 
+/// A version's key once it is derived: `None` if the version has no key.
+type Held = Arc<OnceLock<Option<(Arc<SecretKey>, PublicKey)>>>;
+
+fn held(key: SecretKey) -> Held {
+    let public = key.public_key();
+    Arc::new(OnceLock::from(Some((Arc::new(key), public))))
+}
+
 struct Inner {
     identity: Id,
     /// Where keys of versions not yet held come from.
     seed: Option<(Scheme, [u8; 32])>,
-    /// Each version's secret key, derived on first use (tens of milliseconds for a
-    /// BLINCS key).
-    keys: Mutex<Vec<(u64, Arc<SecretKey>, PublicKey)>>,
+    /// Each version's key, derived on first use. A BLINCS key takes seconds, so the lock is let go
+    /// meanwhile: a node goes on voting with one key while it derives the next.
+    keys: Mutex<Vec<(u64, Held)>>,
     /// The version these keys hold before any certificate: what `newest` falls back to.
     base: u64,
     newest: AtomicU64,
@@ -430,11 +438,10 @@ impl HotKeys {
 
     /// An identity holding one key, of version `key_version`.
     pub fn with_key(identity: Id, key_version: u64, key: SecretKey) -> HotKeys {
-        let public = key.public_key();
         HotKeys(Arc::new(Inner {
             identity,
             seed: None,
-            keys: Mutex::new(vec![(key_version, Arc::new(key), public)]),
+            keys: Mutex::new(vec![(key_version, held(key))]),
             base: key_version,
             newest: AtomicU64::new(key_version),
             published: AtomicU64::new(0),
@@ -540,19 +547,38 @@ impl HotKeys {
         std::time::Duration::from_nanos(self.0.signing_nanos.load(Ordering::Relaxed))
     }
 
-    fn key(&self, version: u64) -> Option<(Arc<SecretKey>, PublicKey)> {
+    /// Holds `key` as the key of `key_version`, in place of deriving it. The caller answers for its
+    /// being the key the seed gives.
+    pub fn hold(&self, key_version: u64, key: SecretKey) {
         let mut keys = self.0.keys.lock().unwrap();
-        if let Some((_, key, public)) = keys.iter().find(|(v, ..)| *v == version) {
-            return Some((key.clone(), public.clone()));
+        keys.retain(|(version, _)| *version != key_version);
+        keys.push((key_version, held(key)));
+    }
+
+    fn key(&self, version: u64) -> Option<(Arc<SecretKey>, PublicKey)> {
+        let held = {
+            let mut keys = self.0.keys.lock().unwrap();
+            let known = keys.iter().find(|(v, _)| *v == version).map(|(_, held)| held.clone());
+            known.unwrap_or_else(|| {
+                let held = Held::default();
+                keys.push((version, held.clone()));
+                held
+            })
+        };
+        if let Some(key) = held.get() {
+            return key.clone();
         }
-        let (scheme, seed) = self.0.seed?;
-        // Deriving a key blocks for milliseconds, and every way to a key (signing, `signs_as`,
-        // `public_key`, a hello) passes here.
-        let key = blocking_safe(|| SecretKey::derive(scheme, &seed, u32::try_from(version).ok()?).ok())?;
-        let public = key.public_key();
-        let key = Arc::new(key);
-        keys.push((version, key.clone(), public.clone()));
-        Some((key, public))
+        // Every way to a key (signing, `signs_as`, `public_key`, a hello) passes here. A caller that
+        // finds the key being derived waits for it.
+        blocking_safe(|| {
+            held.get_or_init(|| {
+                let (scheme, seed) = self.0.seed?;
+                let key = SecretKey::derive(scheme, &seed, u32::try_from(version).ok()?).ok()?;
+                let public = key.public_key();
+                Some((Arc::new(key), public))
+            })
+            .clone()
+        })
     }
 
     pub fn public_key(&self, version: u64) -> Option<PublicKey> {
@@ -661,8 +687,8 @@ impl Member {
     }
 }
 
-/// Runs `work`, which may block (a post-quantum signature takes from about 0.6 ms to many
-/// milliseconds, and a BLINCS key's first takes longer still), where blocking is safe. On a worker
+/// Runs `work`, which may block (a BLINCS signature takes tens of milliseconds on every thread,
+/// and making a BLINCS key takes seconds), where blocking is safe. On a worker
 /// of a multi-thread tokio runtime, where tenderlink runs as a task of the node's runtime, it runs
 /// under `block_in_place`, so the worker's other tasks move to another thread meanwhile; anywhere
 /// else (a current-thread runtime, a plain thread) it runs directly, as the caller is the only

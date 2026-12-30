@@ -1153,7 +1153,7 @@ fn crosslink_kat_signed_staked_scene() {
     // The fat pointers: the vote template (hash, height, round with the commit bit), then the
     // certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature, whose scheme tag (4, BLINCS) is the last byte shown. A BLINCS signature is
-    // 6,657 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
+    // 4,949 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
     let recorded_fat_pointers = [
         (
             "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c00000000000000000000008000000000000000000000000000000000",
@@ -10677,8 +10677,7 @@ fn with_fixture_certificates(
     certified: &mut Vec<PubKeyID>,
     txs: &[Arc<Transaction>],
 ) -> Vec<Arc<Transaction>> {
-    // Sign the certificates this block needs at once, on every core: a fixture's first signature
-    // with given randomness builds BLINCS's small-cache signer, about 0.3 s each.
+    // Sign the certificates this block needs at once.
     let fixtures: Vec<_> = {
         let held = FIXTURE_FINALIZERS.lock().unwrap();
         txs.iter()
@@ -10851,7 +10850,7 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
 #[test]
 #[ignore]
 fn crosslink_print_fixture_intent_counters() {
-    use zcash_primitives::bft::{hot_key::node_cold_seed, identity::ColdIdentity, scheme::ColdSecretKey};
+    use zcash_primitives::bft::{cold_sign::ColdSigner, hot_key::node_cold_seed, identity::ColdIdentity};
     let chain_id = zebrad::crosslink::test_format::test_chain_id();
     let secrets = zebrad::crosslink::test_format::kept_fixture_secrets();
     let lines: Vec<String> = std::thread::scope(|scope| {
@@ -10860,8 +10859,8 @@ fn crosslink_print_fixture_intent_counters() {
             .map(|secret| {
                 scope.spawn(move || {
                     let cold_seed = node_cold_seed(secret);
-                    let cold = ColdSecretKey::from_cold_seed(&cold_seed);
-                    let counter = ColdIdentity::derive(&cold_seed, &chain_id, &cold.public_key()).intent_counter;
+                    let cold_key = zebrad::crosslink::test_format::test_node_finalizer_keys(secret).cold_signer.cold_key();
+                    let counter = ColdIdentity::derive(&cold_seed, &chain_id, &cold_key).intent_counter;
                     format!("    ({:?}, {counter}),", <[u8; 8]>::try_from(&secret[..8]).unwrap())
                 })
             })
@@ -10878,16 +10877,16 @@ fn crosslink_print_fixture_intent_counters() {
 /// table to print again.
 #[test]
 fn crosslink_fixture_intent_counters_pass_the_stamp() {
-    use zcash_primitives::bft::{hot_key::node_cold_seed, identity::ColdIdentity, scheme::ColdSecretKey};
+    use zcash_primitives::bft::{cold_sign::ColdSigner, hot_key::node_cold_seed, identity::ColdIdentity};
     let chain_id = zebrad::crosslink::test_format::test_chain_id();
     let secrets = zebrad::crosslink::test_format::kept_fixture_secrets();
     std::thread::scope(|scope| {
         for secret in &secrets {
             scope.spawn(move || {
                 let cold_seed = node_cold_seed(secret);
-                let cold = ColdSecretKey::from_cold_seed(&cold_seed);
+                let cold_key = zebrad::crosslink::test_format::test_node_finalizer_keys(secret).cold_signer.cold_key();
                 let kept = zebrad::crosslink::test_format::fixture_intent_counter(secret, chain_id)
-                    .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold.public_key(), counter));
+                    .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key, counter));
                 assert!(
                     kept.is_some(),
                     "no kept counter passes for the fixture secret {}: print FIXTURE_INTENT_COUNTERS again \
@@ -10970,10 +10969,7 @@ fn cold_sign_request_scene(name: &'static str, control: bool) {
     let bonded = bond_to_fixture(&mut tf, &mut gen, &key, SEED);
 
     let keys = test_finalizer_keys_on(SEED, chain_id);
-    let custody = SeedColdSigner::new(
-        zcash_primitives::bft::hot_key::node_cold_seed(&test_finalizer_secret(SEED)),
-        std::env::temp_dir().join("crosslink-test-blincs.salt"),
-    );
+    let custody = SeedColdSigner::new(zcash_primitives::bft::hot_key::node_cold_seed(&test_finalizer_secret(SEED)));
     assert!(custody.knows_identity(chain_id, keys.cold_identity), "the custody holds the fixture's cold seed");
     let request = keys.prepare_hot_key_certificate(2).unwrap();
     let certificate = if control {
@@ -11149,13 +11145,14 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
         }
         let keys = zebrad::crosslink::test_format::test_finalizer_keys(synthetic_finalizer_seed(finalizers[0].into()).as_bytes());
         assert_eq!(keys.chain_id, chain_id, "fixtures are on the scenes' chain");
-        let certificate = zebrad::crosslink::test_format::test_cold_certificate(
+        let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
             chain_id,
             1,
             hot_public.clone(),
             keys.cold_signer.key(),
             keys.cold_identity.intent_commitment,
-        );
+        )
+        .expect("the cold key signs");
         vec![hot_key_tx(upgrade, certificate)]
     };
     let scene = bft_rounds_scene_with_txs(&mut tf, &[false], BFT_ROUNDS_ACTIVATION, &certificate_tx);
@@ -11660,13 +11657,14 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let certified = if fourth_certifies { 4 } else { 3 };
     let certificates: Vec<Arc<Transaction>> = (0..certified)
         .map(|i| {
-            let certificate = zebrad::crosslink::test_format::test_cold_certificate(
+            let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
                 chain_id,
                 0,
                 hots[i].public_key(),
                 &colds[i],
                 cold_identities[i].intent_commitment,
-            );
+            )
+            .expect("the cold key signs");
             hot_key_tx(gen.next_upgrade(), certificate)
         })
         .collect();

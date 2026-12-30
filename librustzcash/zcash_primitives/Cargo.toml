@@ -31,13 +31,11 @@ serde-big-array = "0.5.1"
 blake3 = "1.8.2"
 # BLAKE3 for the post-quantum design's hashes (`bft::scheme::derive`): the fork BLINCS depends on.
 # Pinned exactly, as BLINCS pins it.
-blake3-servil-core = "=0.20.0"
-# BLINCS (SLINCS-128[BLAKE3], revision 2026-12-10-r2) for hot and cold keys in `bft::scheme`:
-# `blincs-verify` (no_std) verifies; `blincs` signs, only behind `blincs-signing` (nodes and
-# signing tools, never a verifier). Unreleased, so pinned to a git revision; both pin
-# `blake3-servil-core` =0.20.0, as above.
-blincs-verify = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
-blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865", optional = true }
+blake3-servil-core = "=0.21.0"
+# BLINCS (Option 3 with Design X) for hot and cold keys in `bft::scheme`, which signs by itself,
+# as BLINCS's own signer has no keys of the finalizers' shape. Unreleased, so pinned to a git
+# revision, the one `pq-fat-pointer/blincs` follows.
+blincs-verify = { git = "https://github.com/servil-software-factory/blincs", rev = "226c9583008a50903562e66bcf203bb862a2c3fa" }
 byteorder = "1.5.0"
 
 equihash.workspace = true
@@ -118,8 +116,8 @@ zip32.workspace = true
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa44"] }
 # The quorum prover's own reader and checker of its inputs, for `bft::proof_input`'s tests.
 pq-statement = { path = "../../pq-fat-pointer/statement" }
-# BLINCS signing for the tests, as `blincs-signing` enables it.
-blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
+# BLINCS keys made in milliseconds and worthless as keys, for the same tests.
+pq-blincs = { path = "../../pq-fat-pointer/blincs", features = ["fixtures"] }
 zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"] }
 
 [target.'cfg(unix)'.dev-dependencies]
@@ -168,7 +166,7 @@ test-dependencies = [
 
 ## Signing with BLINCS hot and cold keys (`bft::scheme::{SecretKey::Blincs, ColdSecretKey}`): for
 ## nodes and offline signing tools. Verification never needs it.
-blincs-signing = ["dep:blincs"]
+blincs-signing = []
 
 ## Hot keys are the hybrid of Ed25519 and ML-DSA-44, in place of BLINCS
 ## (`bft::hot_key::NODE_HOT_KEY_SCHEME`). A network's nodes and wallets are all built with it or

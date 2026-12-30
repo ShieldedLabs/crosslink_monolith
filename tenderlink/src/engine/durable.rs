@@ -85,7 +85,7 @@ const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
 // The four headers (three slots and the own header) and the three own votes are counted
-// apart, at their longest: with BLINCS signatures each is about 13 KB co-signed, past the 4 KB.
+// apart, at their longest: with BLINCS signatures each is about 10 KB co-signed, past the 4 KB.
 const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
 // Identity, tagged hot key, key version and weight.
 const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;

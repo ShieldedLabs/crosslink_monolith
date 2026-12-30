@@ -14,7 +14,7 @@ use crate::methods::{types::zec::Zec, GetBondInfoResponse, GetFinalizerRewardBal
 
 /// A mainnet finalizer address's text form (`zcash_primitives::bft::address`'s known answer). JSON
 /// carries the text the RPC wrote; it does not decode it.
-const ADDRESS_TEXT: &str = "zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl";
+const ADDRESS_TEXT: &str = "zfin1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflqd2cms6";
 
 /// A 2-signer pointer with fixed placeholder signatures at positions 0 and 1; JSON does not check
 /// them.
@@ -70,7 +70,7 @@ fn kat_json_roster_members() {
             finalizer_address: Some(ADDRESS_TEXT.to_string()),
         },
     ];
-    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl"}]"#);
+    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfin1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflqd2cms6"}]"#);
 }
 
 /// `get_tfl_fat_pointer_to_bft_chain_tip`, null and 2-signer: the template as a byte array and
@@ -129,7 +129,7 @@ fn kat_json_tfl_recency_status() {
         status: status.clone(),
         finalizer_addresses: [(PubKeyID([0x01; 32]), address)].into_iter().collect(),
     };
-    assert_eq!(serde_json::to_string(&response(Some(address))).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}],"finalizer_addresses":{"0101010101010101010101010101010101010101010101010101010101010101":"zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl"}}"#);
+    assert_eq!(serde_json::to_string(&response(Some(address))).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}],"finalizer_addresses":{"0101010101010101010101010101010101010101010101010101010101010101":"zfin1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflqd2cms6"}}"#);
     // An address the chain has not revealed is null.
     let unrevealed = serde_json::to_value(response(None)).unwrap();
     assert_eq!(unrevealed["finalizer_addresses"], serde_json::json!({ "0101010101010101010101010101010101010101010101010101010101010101": null }));

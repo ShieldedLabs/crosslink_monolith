@@ -548,32 +548,23 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c228752fe5d5886ec5c7ac3b915c969931eb6e5cb340631e3348f8f281726dc"
+checksum = "b7173f591124b0ee96a21fb6375b0ed80b3dddab4274fb6a815f429bbdaa07c9"
 dependencies = [
  "blake3-servil-version",
 ]
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "925ffc479a6f7190cda725b45a2794895a695a5486fc216d61e6c6e897cbae16"
-
-[[package]]
-name = "blincs"
-version = "0.1.0"
-source = "git+https://github.com/servil-software-factory/blincs?rev=27445c6005f8f8a7702078a77452e01ce71db865#27445c6005f8f8a7702078a77452e01ce71db865"
-dependencies = [
- "blake3-servil-core",
- "blincs-verify",
-]
+checksum = "bb05a352a9cf0b5d22e9b0ab8ec3ceffa74c79e789070dff543f46cf61cd4eb0"
 
 [[package]]
 name = "blincs-verify"
 version = "0.1.0"
-source = "git+https://github.com/servil-software-factory/blincs?rev=27445c6005f8f8a7702078a77452e01ce71db865#27445c6005f8f8a7702078a77452e01ce71db865"
+source = "git+https://github.com/servil-software-factory/blincs?rev=226c9583008a50903562e66bcf203bb862a2c3fa#226c9583008a50903562e66bcf203bb862a2c3fa"
 dependencies = [
  "blake3-servil-core",
 ]
@@ -8282,7 +8273,6 @@ dependencies = [
  "blake2b_simd",
  "blake3",
  "blake3-servil-core",
- "blincs",
  "blincs-verify",
  "byteorder",
  "corez",

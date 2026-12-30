@@ -3742,10 +3742,8 @@ mod staking_pool_fuzz {
                     let hot_keys: Vec<SecretKey> = (0..HOT_KEYS)
                         .map(|version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x70 + i; 32], version as u32).expect("the scheme derives"))
                         .collect();
-                    let salt = std::env::temp_dir().join(format!("zebra-state-replay-fuzz-{}-{i}.salt", std::process::id()));
-                    let signed = HotKeyCertificate::sign(*chain_id, 0, hot_keys[0].public_key(), &cold, cold_identity.intent_commitment, &salt)
+                    let signed = HotKeyCertificate::sign(*chain_id, 0, hot_keys[0].public_key(), &cold, cold_identity.intent_commitment)
                         .expect("the cold key signs");
-                    let _ = std::fs::remove_file(&salt);
                     let certificates = hot_keys
                         .iter()
                         .zip(0..)

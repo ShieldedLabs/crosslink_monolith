@@ -637,14 +637,17 @@ mod tests {
 
     /// The signers of the test block's certificate: a roster position, and the key that signs
     /// there, one of each scheme.
-    fn signers() -> Vec<(usize, scheme::SecretKey)> {
-        [(0, scheme::Scheme::MlDsa44Ed25519), (5, scheme::Scheme::Ed25519), (9, scheme::Scheme::Blincs)]
-            .into_iter()
-            .map(|(position, scheme)| {
-                let key = scheme::SecretKey::derive(scheme, &[position as u8 + 1; 32], 0).unwrap();
-                (position, key)
-            })
-            .collect()
+    fn signers() -> &'static [(usize, scheme::SecretKey)] {
+        static SIGNERS: std::sync::OnceLock<Vec<(usize, scheme::SecretKey)>> = std::sync::OnceLock::new();
+        SIGNERS.get_or_init(|| {
+            [(0, scheme::Scheme::MlDsa44Ed25519), (5, scheme::Scheme::Ed25519), (9, scheme::Scheme::Blincs)]
+                .into_iter()
+                .map(|(position, scheme)| {
+                    let key = scheme::SecretKey::derive(scheme, &[position as u8 + 1; 32], 0).unwrap();
+                    (position, key)
+                })
+                .collect()
+        })
     }
 
     /// Each signer's identity on the test roster: the hash of its tagged key.
@@ -657,11 +660,11 @@ mod tests {
     /// known: that block's header with version 5, then the `bft_info` of [`cited_vote`] and the
     /// bitmap of [`signers`], then 415,000's transactions.
     fn crosslink_block_415000() -> (Vec<u8>, Certificate) {
-        let signed = signers().into_iter().map(|(position, key)| {
-            let vote = Vote { validator_address: identity(&key), ..cited_vote() };
+        let signed = signers().iter().map(|(position, key)| {
+            let vote = Vote { validator_address: identity(key), ..cited_vote() };
             let signed_bytes = VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes());
             let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap();
-            (position, scheme::TaggedSignature::from(&signature))
+            (*position, scheme::TaggedSignature::from(&signature))
         });
         let certificate = Certificate::from_signers(signed).unwrap();
 

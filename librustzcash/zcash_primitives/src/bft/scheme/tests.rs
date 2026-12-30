@@ -1,10 +1,36 @@
 use std::string::String;
+use std::sync::Mutex;
 use std::{eprintln, format, vec};
 
 use super::*;
 
 const SEED: [u8; 32] = [7; 32];
 const SCHEMES: [Scheme; 3] = [Scheme::Ed25519, Scheme::MlDsa44Ed25519, Scheme::Blincs];
+
+/// `SecretKey::derive`'s key, made once a run, as a BLINCS key takes seconds.
+pub(in crate::bft) fn hot_key(scheme: Scheme, seed: [u8; 32], index: u32) -> &'static SecretKey {
+    static KEYS: Mutex<Vec<((Scheme, [u8; 32], u32), &'static SecretKey)>> = Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().unwrap();
+    let id = (scheme, seed, index);
+    if let Some((_, key)) = keys.iter().find(|(known, _)| *known == id) {
+        return *key;
+    }
+    let key: &'static SecretKey = Box::leak(Box::new(SecretKey::derive(scheme, &seed, index).unwrap()));
+    keys.push((id, key));
+    key
+}
+
+/// The cold key of `cold_seed`, made once a run.
+pub(in crate::bft) fn cold_key(cold_seed: [u8; 32]) -> &'static ColdSecretKey {
+    static KEYS: Mutex<Vec<([u8; 32], &'static ColdSecretKey)>> = Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().unwrap();
+    if let Some((_, key)) = keys.iter().find(|(known, _)| *known == cold_seed) {
+        return *key;
+    }
+    let key: &'static ColdSecretKey = Box::leak(Box::new(ColdSecretKey::from_cold_seed(&cold_seed)));
+    keys.push((cold_seed, key));
+    key
+}
 
 fn hex_of(bytes: &[u8]) -> String {
     hex::encode(bytes)
@@ -17,8 +43,8 @@ fn unhex(text: &str) -> Vec<u8> {
 #[test]
 fn a_signature_verifies_only_for_its_key_message_and_context() {
     for scheme in SCHEMES {
-        let key = SecretKey::derive(scheme, &SEED, 0).unwrap();
-        let other = SecretKey::derive(scheme, &SEED, 1).unwrap();
+        let key = hot_key(scheme, SEED, 0);
+        let other = hot_key(scheme, SEED, 1);
         let public = key.public_key();
         let sig = key.sign(b"vote", b"height 5").unwrap();
         assert_eq!(sig.scheme(), scheme);
@@ -34,7 +60,7 @@ fn a_signature_verifies_only_for_its_key_message_and_context() {
 #[test]
 fn keys_and_signatures_read_back_from_their_tagged_bytes_and_nothing_else_does() {
     for scheme in SCHEMES {
-        let key = SecretKey::derive(scheme, &SEED, 0).unwrap();
+        let key = hot_key(scheme, SEED, 0);
         let public = key.public_key();
         let sig = key.sign(b"c", b"m").unwrap();
         let (public_bytes, sig_bytes) = (public.to_bytes(), sig.to_bytes());
@@ -71,14 +97,14 @@ fn hybrid_sizes_are_the_drafts() {
     assert_eq!((ML_DSA_44_PUBLIC_KEY_BYTES, ML_DSA_44_SIGNATURE_BYTES), (1312, 2420));
     assert_eq!((HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES), (1344, 2484));
     // The longest key is the hybrid's and the longest signature BLINCS's.
-    assert_eq!((MAX_TAGGED_PUBLIC_KEY_BYTES, MAX_TAGGED_SIGNATURE_BYTES), (1345, 6657));
+    assert_eq!((MAX_TAGGED_PUBLIC_KEY_BYTES, MAX_TAGGED_SIGNATURE_BYTES), (1345, 4949));
 }
 
 /// What a BLINCS hot key signs for a vote is what `pq-fat-pointer` proves. `prover_message` is
 /// `Vote::finalizer_message` of `pq-fat-pointer/statement/src/lib.rs`, written out here with the
-/// reference `blake3` crate. Votes, namespaces and keys are random; a signature of a random vote
-/// verifies over the prover's 32 bytes alone, and refuses a change to any field, the signer's
-/// identity included.
+/// reference `blake3` crate. Votes, namespaces and the key are random; a signature of a random vote
+/// verifies in the prover's own verifier over the prover's 32 bytes, and refuses a change to any
+/// field, the signer's identity included.
 #[test]
 fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     use crate::bft::{BftHeight64, PubKeyID, TFCHash, Vote, VoteNamespace, VOTE_SIGNATURE_CONTEXT};
@@ -112,31 +138,28 @@ fn fuzz_a_blincs_hot_key_signs_votes_as_the_prover_proves_them() {
     }
 
     let mut refused = [0u32; 6];
+    let key = SecretKey::derive(Scheme::Blincs, &rng.random(), rng.random()).unwrap();
+    let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
     while refused.iter().any(|&count| count < 8) {
-        let key = SecretKey::derive(Scheme::Blincs, &rng.random(), rng.random()).unwrap();
-        let PublicKey::Blincs(public) = key.public_key() else { unreachable!() };
-        for _ in 0..4 {
-            let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.random()));
-            let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
-            let Signature::Blincs(body) = &signature else { unreachable!() };
-            let id = blincs_verify::SignetId::from_bytes(&public);
-            assert!(id.verify(&prover_message(&vote, &namespace.0), body).is_ok());
-            let verifies = |vote: &Vote, namespace: &VoteNamespace| {
-                key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
-            };
-            assert!(verifies(&vote, &namespace));
-            let changed = rng.random_range(0..refused.len());
-            match changed {
-                0 => vote.value.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
-                1 => vote.height.0 ^= 1 << rng.random_range(0..64),
-                2 => vote.round ^= 1 << rng.random_range(0..31),
-                3 => vote.typ = !vote.typ,
-                4 => vote.validator_address.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
-                _ => namespace.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
-            }
-            assert!(!verifies(&vote, &namespace), "field {changed}");
-            refused[changed] += 1;
+        let (mut vote, mut namespace) = (random_vote(&mut rng), VoteNamespace(rng.random()));
+        let signature = key.sign(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes())).unwrap();
+        let Signature::Blincs(body) = &signature else { unreachable!() };
+        assert!(pq_blincs::verify(&public, &prover_message(&vote, &namespace.0), body));
+        let verifies = |vote: &Vote, namespace: &VoteNamespace| {
+            key.public_key().verify(VOTE_SIGNATURE_CONTEXT, &namespace.signed_vote_bytes(&vote.to_bytes()), &signature)
+        };
+        assert!(verifies(&vote, &namespace));
+        let changed = rng.random_range(0..refused.len());
+        match changed {
+            0 => vote.value.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
+            1 => vote.height.0 ^= 1 << rng.random_range(0..64),
+            2 => vote.round ^= 1 << rng.random_range(0..31),
+            3 => vote.typ = !vote.typ,
+            4 => vote.validator_address.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
+            _ => namespace.0[rng.random_range(0..32)] ^= 1 << rng.random_range(0..8),
         }
+        assert!(!verifies(&vote, &namespace), "field {changed}");
+        refused[changed] += 1;
     }
 }
 
@@ -406,143 +429,134 @@ fn derivations_match_the_reference_blake3_crate() {
     }
 }
 
-/// BLINCS's published known answers (`test_vectors/blincs_v2_kat.json` at the pinned revision,
-/// copied into `testdata/blincs_v2_kat.json`): the keypair seed gives the published key, each of
-/// the three published signatures verifies under `blincs-verify` (the crate consensus verifies
-/// with) and signing with the published per-signature randomness gives the published signature
-/// byte for byte. A flipped bit at each of the wire offsets BLINCS's own KAT test flips (its
-/// 22 offsets across every section), a flipped key, root or message, is refused.
+/// The known answers of `pq-fat-pointer/blincs/tests/vote.json`, which its own tests hold to a
+/// reference signer: the seed gives the key, and signing gives each signature byte for byte. Any
+/// changed bit of a signature, key or message is refused, and so is a signature that names any
+/// shape but the finalizers'.
 #[test]
-fn blincs_published_known_answers() {
-    const KAT: &str = include_str!("../testdata/blincs_v2_kat.json");
-    // SHA-256 of the file as published at the pinned revision, per its README.
-    const KAT_SHA256: &str = "f2a8d7e4235166fdfaa677e485e45e3ab5ed11b23de1ea829a4465437a5d6cb3";
-    use sha2::Digest;
-    assert_eq!(hex_of(&sha2::Sha256::digest(KAT.as_bytes())), KAT_SHA256);
-    let kat: serde_json::Value = serde_json::from_str(KAT).unwrap();
-    assert_eq!(kat["suite"], "SLINCS-128[BLAKE3]");
-    assert_eq!(kat["revision"], "2026-12-10-r2");
-    let seed: [u8; blincs::SEED_LEN] = unhex(kat["keypair_seed"].as_str().unwrap()).try_into().unwrap();
-    let public: [u8; BLINCS_PUBLIC_KEY_BYTES] = unhex(kat["pk"].as_str().unwrap()).try_into().unwrap();
-    assert_eq!(blincs::Signet::from_seed(&seed).id().as_bytes(), &public);
-    let id = blincs_verify::SignetId::from_bytes(&public);
-    // The cache `CompactSignet` signs from, read back by slot.
-    let mut cache = vec![[0u8; 16]; blincs::TOP_CACHE_SLOTS];
-    let compact = blincs::CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| cache[slot] = *node);
-    assert_eq!(compact.id().as_bytes(), &public);
-    const FLIPPED_OFFSETS: [usize; 22] =
-        [0, 15, 31, 32, 47, 48, 223, 224, 1500, 3103, 3104, 4127, 4128, 4255, 4256, 5279, 5280, 5407, 5408, 6431, 6432, 6655];
-    let vectors = kat["vectors"].as_array().unwrap();
+fn blincs_known_answers() {
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
+    let seed: u64 = rand::random();
+    eprintln!("seed {seed}");
+    let mut rng = StdRng::seed_from_u64(seed);
+
+    let kat: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../pq-fat-pointer/blincs/tests/vote.json")).unwrap();
+    let vectors = kat.as_array().unwrap();
     assert_eq!(vectors.len(), 3);
+    let field = |vector: &serde_json::Value, name: &str| unhex(vector[name].as_str().unwrap());
+    // Every vector is of one seed.
+    let seed: [u8; 32] = field(&vectors[0], "seed").try_into().unwrap();
+    let signer = blincs_signer::BlincsSigner::from_seed(&seed);
+    let public = *signer.public_key();
     for vector in vectors {
-        let message = unhex(vector["msg_hex"].as_str().unwrap());
-        let signature: [u8; BLINCS_SIGNATURE_BYTES] = unhex(vector["sig_hex"].as_str().unwrap()).try_into().unwrap();
-        assert!(id.verify(&message, &signature).is_ok(), "vector {}", vector["id"]);
-        let opt_rand: [u8; 32] = unhex(vector["opt_rand"].as_str().unwrap()).try_into().unwrap();
-        let mut signed = [0u8; BLINCS_SIGNATURE_BYTES];
-        compact.imprint_into(&opt_rand, &message, |slot| cache[slot], &mut signed);
-        assert_eq!(hex_of(&signed), hex_of(&signature), "vector {}: signed with its randomness", vector["id"]);
-        for offset in FLIPPED_OFFSETS {
-            let mut bad = signature;
-            bad[offset] ^= 1;
-            assert!(id.verify(&message, &bad).is_err(), "vector {} offset {offset}", vector["id"]);
+        assert_eq!((field(vector, "shape4"), field(vector, "seed")), (BLINCS_SHAPE.to_vec(), seed.to_vec()));
+        assert_eq!(field(vector, "vk"), public);
+        let (context, message, signature) = (field(vector, "ctx"), field(vector, "msg"), field(vector, "sig"));
+        let opt_rand: [u8; 32] = field(vector, "opt_rand").try_into().unwrap();
+        assert_eq!(hex_of(&signer.sign(&opt_rand, &context, &message)[..]), hex_of(&signature), "{}", vector["name"]);
+        assert!(blincs_verifies(&public, &context, &message, &signature));
+
+        for _ in 0..200 {
+            let (mut key, mut message, mut signature) = (public, message.clone(), signature.clone());
+            let field: &mut [u8] = match rng.random_range(0..4) {
+                0 => &mut key,
+                1 if !message.is_empty() => &mut message,
+                _ => &mut signature,
+            };
+            let bit = rng.random_range(0..8 * field.len());
+            field[bit / 8] ^= 1 << (bit % 8);
+            assert!(!blincs_verifies(&key, &context, &message, &signature), "{} bit {bit}", vector["name"]);
         }
-        for byte in [0, 32] {
-            let mut bad_key = public;
-            bad_key[byte] ^= 1;
-            assert!(blincs_verify::SignetId::from_bytes(&bad_key).verify(&message, &signature).is_err(), "key byte {byte}");
+        const OTHER_SHAPES: [([u8; 4], &str); 9] = [
+            ([0x31, 0x16, 0x00, 0x08], "[12, 22]"),
+            ([0x29, 0x18, 0x00, 0x08], "[10, 24]"),
+            ([0x21, 0x1a, 0x00, 0x08], "[8, 26]"),
+            ([0x51, 0x0e, 0x00, 0x08], "[20, 14]"),
+            ([0x3a, 0x54, 0x00, 0x08], "[14, 20, 1]"),
+            ([0x39, 0x54, 0x00, 0x08], "a height for a third layer it lacks"),
+            ([0x39, 0x14, 0x00, 0x0c], "bit 26"),
+            ([0x39, 0x14, 0x00, 0x00], "version 0"),
+            ([0x39, 0x14, 0x00, 0x10], "version 2"),
+        ];
+        for (shape, name) in OTHER_SHAPES {
+            let mut signature = signature.clone();
+            signature[..4].copy_from_slice(&shape);
+            assert!(!blincs_verifies(&public, &context, &message, &signature), "{name}");
         }
-        let mut bad_message = message.clone();
-        match bad_message.first_mut() {
-            Some(first) => *first ^= 1,
-            None => bad_message.push(0),
-        }
-        assert!(id.verify(&bad_message, &signature).is_err(), "vector {}: another message", vector["id"]);
     }
 }
 
 /// A cold key signs with its context bound as an Ed25519 hot key's is, and its signature
-/// verifies only for its key, message and context. Two signatures of one message differ (BLINCS
-/// is randomised) and both verify.
+/// verifies only for its key, message and context. One message gives one signature.
 #[test]
 fn a_cold_signature_verifies_only_for_its_key_message_and_context() {
-    let cold = ColdSecretKey::from_cold_seed(&SEED);
-    let other = ColdSecretKey::from_cold_seed(&[8; 32]);
+    let cold = cold_key(SEED);
+    let other = cold_key([8; 32]);
     let public = cold.public_key();
-    let sig = cold.sign(test_salt(), b"cert", b"version 5").unwrap();
+    let sig = cold.sign(b"cert", b"version 5").unwrap();
     assert!(public.verify(b"cert", b"version 5", &sig));
     assert!(!public.verify(b"cert", b"version 6", &sig), "another message");
     assert!(!public.verify(b"cerT", b"version 5", &sig), "another context");
     assert!(!other.public_key().verify(b"cert", b"version 5", &sig), "another key");
-    let again = cold.sign(test_salt(), b"cert", b"version 5").unwrap();
-    assert_ne!(again, sig);
-    assert!(public.verify(b"cert", b"version 5", &again));
-    // The bytes BLINCS is given: the context bound as for Ed25519, not hashed first.
+    assert_eq!(cold.sign(b"cert", b"version 5").unwrap(), sig);
+    // BLINCS itself is given the context and the message.
     let ColdPublicKey::Blincs(key) = public;
     let ColdSignature::Blincs(body) = &sig;
-    let mut framed = vec![0, 4];
-    framed.extend_from_slice(b"cert");
-    framed.extend_from_slice(b"version 5");
-    assert!(blincs_verify::SignetId::from_bytes(&key).verify(&framed, body).is_ok());
-    assert!(matches!(cold.sign(test_salt(), &[0; MAX_CONTEXT_BYTES + 1], b"x"), Err(Error::ContextTooLong)));
-    assert!(public.verify(&[1; MAX_CONTEXT_BYTES], b"m", &cold.sign(test_salt(), &[1; MAX_CONTEXT_BYTES], b"m").unwrap()));
+    assert!(blincs_verify::VerifyingKey::from_bytes(key).verify(b"cert", b"version 5", &body[..]).is_ok());
+    assert!(matches!(cold.sign(&[0; MAX_CONTEXT_BYTES + 1], b"x"), Err(Error::ContextTooLong)));
+    assert!(public.verify(&[1; MAX_CONTEXT_BYTES], b"m", &cold.sign(&[1; MAX_CONTEXT_BYTES], b"m").unwrap()));
     assert!(!public.verify(&[1; MAX_CONTEXT_BYTES + 1], b"m", &sig));
 }
 
-/// Signing with given randomness repeats: one key, context, message and randomness give one
-/// signature, which verifies; other randomness gives another, which verifies too.
+/// A hot or cold key made from its seed and its tree is the key made from the seed alone. Another
+/// key's tree gives no key, and a damaged one a key that never gives out a signature its public
+/// key refuses.
 #[test]
-fn a_cold_signature_with_given_randomness_repeats_and_verifies() {
-    let cold = ColdSecretKey::from_cold_seed(&SEED);
-    let public = cold.public_key();
-    let sig = cold.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap();
-    assert_eq!(cold.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap(), sig);
-    assert!(public.verify(b"cert", b"m", &sig));
-    let other = cold.sign_with_randomness(&[2; 32], b"cert", b"m").unwrap();
-    assert_ne!(other, sig);
-    assert!(public.verify(b"cert", b"m", &other));
-    assert!(!public.verify(b"cert", b"n", &sig));
-    assert!(matches!(cold.sign_with_randomness(&[1; 32], &[0; MAX_CONTEXT_BYTES + 1], b"m"), Err(Error::ContextTooLong)));
-}
+fn a_key_made_from_its_tree_signs_as_the_seed_does() {
+    let cold = cold_key(SEED);
+    let kept = ColdSecretKey::from_cold_seed_and_tree(&SEED, cold.tree()).unwrap();
+    assert_eq!(kept.public_key(), cold.public_key());
+    assert_eq!(kept.sign(b"cert", b"m").unwrap(), cold.sign(b"cert", b"m").unwrap());
 
-/// A key made from its seed and its public key, without a signing cache, signs as the key made
-/// from the seed alone; given another key's public key, it refuses to sign.
-#[test]
-fn a_cold_key_given_its_public_key_signs_as_the_seed_does() {
-    let cold = ColdSecretKey::from_cold_seed(&SEED);
-    let public = cold.public_key();
-    let deferred = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &public);
-    assert_eq!(deferred.public_key(), public);
-    assert_eq!(
-        deferred.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap(),
-        cold.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap()
-    );
-    let deferred = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &public);
-    assert!(public.verify(b"cert", b"m", &deferred.sign(test_salt(), b"cert", b"m").unwrap()));
+    let hot = hot_key(Scheme::Blincs, SEED, 1);
+    let kept = SecretKey::derive_from_tree(&SEED, 1, hot.blincs_tree().unwrap()).unwrap();
+    assert_eq!(kept.public_key(), hot.public_key());
+    assert_eq!(kept.sign(b"c", b"m").unwrap(), hot.sign(b"c", b"m").unwrap());
 
-    let other = ColdSecretKey::from_cold_seed(&[8; 32]).public_key();
-    let wrong = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &other);
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrong.sign(test_salt(), b"cert", b"m"))).is_err());
-    let wrong = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &other);
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrong.sign_with_randomness(&[1; 32], b"cert", b"m"))).is_err());
+    assert!(ColdSecretKey::from_cold_seed_and_tree(&SEED, &cold.tree()[1..]).is_none(), "short");
+    let mut damaged = cold.tree().to_vec();
+    // Every other node. The first is checked against the seed when the key is made.
+    for byte in damaged.iter_mut().skip(16).step_by(32) {
+        *byte ^= 1;
+    }
+    assert!(ColdSecretKey::from_cold_seed_and_tree(&SEED, cold_key([8; 32]).tree()).is_none(), "another key's");
+    let wrong = ColdSecretKey::from_cold_seed_and_tree(&SEED, &damaged).unwrap();
+    assert_ne!(wrong.public_key(), cold.public_key());
+    for i in 0..16u8 {
+        match wrong.sign(b"cert", &[i]) {
+            Ok(sig) => assert!(wrong.public_key().verify(b"cert", &[i], &sig)),
+            Err(error) => assert!(matches!(error, Error::BadBlincsSignature), "{error:?}"),
+        }
+    }
 }
 
 /// BLINCS's tag is 4, for hot and cold keys alike, and the cold-key parsers take no other.
 #[test]
 fn cold_keys_are_blincs_alone() {
-    let cold = ColdSecretKey::from_cold_seed(&SEED);
+    let cold = cold_key(SEED);
     let public = cold.public_key();
-    let sig = cold.sign(test_salt(), b"c", b"m").unwrap();
+    let sig = cold.sign(b"c", b"m").unwrap();
     let (public_bytes, sig_bytes) = (public.to_bytes(), sig.to_bytes());
-    assert_eq!((public_bytes[0], public_bytes.len()), (4, 49));
-    assert_eq!((sig_bytes[0], sig_bytes.len()), (4, 6657));
+    assert_eq!((public_bytes[0], public_bytes.len()), (4, 25));
+    assert_eq!((sig_bytes[0], sig_bytes.len()), (4, 4949));
     assert_eq!(Scheme::from_tag(4), Some(Scheme::Blincs));
     assert_eq!(ColdPublicKey::from_bytes(&public_bytes), Some(public));
     assert_eq!(ColdSignature::from_bytes(&sig_bytes), Some(sig.clone()));
     assert_eq!(ColdSignature::from_bytes(&sig_bytes[..sig_bytes.len() - 1]), None, "short");
-    assert_eq!(ColdPublicKey::tagged_len(4), Some(49));
-    assert_eq!(ColdSignature::tagged_len(4), Some(6657));
-    assert_eq!((Scheme::tagged_public_key_len(4), Scheme::tagged_signature_len(4)), (Some(49), Some(6657)));
+    assert_eq!(ColdPublicKey::tagged_len(4), Some(25));
+    assert_eq!(ColdSignature::tagged_len(4), Some(4949));
+    assert_eq!((Scheme::tagged_public_key_len(4), Scheme::tagged_signature_len(4)), (Some(25), Some(4949)));
     for scheme in [Scheme::Ed25519, Scheme::MlDsa44Ed25519] {
         let hot = SecretKey::derive(scheme, &SEED, 0).unwrap();
         assert_eq!(ColdPublicKey::from_bytes(&hot.public_key().to_bytes()), None, "{scheme:?}");
@@ -550,7 +564,7 @@ fn cold_keys_are_blincs_alone() {
         assert_eq!((ColdPublicKey::tagged_len(scheme as u8), ColdSignature::tagged_len(scheme as u8)), (None, None));
     }
     // One seed gives unrelated hot and cold keys, and neither verifies the other's signature.
-    let hot = SecretKey::derive(Scheme::Blincs, &SEED, 0).unwrap();
+    let hot = hot_key(Scheme::Blincs, SEED, 0);
     assert_ne!(hot.public_key().to_bytes(), public_bytes);
     assert!(!hot.public_key().verify_tagged(b"c", b"m", &sig_bytes));
     let hot_sig = ColdSignature::from_bytes(&hot.sign(b"c", b"m").unwrap().to_bytes()).unwrap();
@@ -586,12 +600,10 @@ fn derived_keys_are_pinned() {
     assert_eq!(&ml_dsa_half.into_bytes()[..], &hybrid.public.as_bytes()[..ML_DSA_44_PUBLIC_KEY_BYTES]);
     let ed_half = SecretKey::Ed25519(ed25519_zebra::SigningKey::from(blake3::derive_key(HYBRID_ED25519_CONTEXT, &input)));
     assert_eq!(ed_half.public_key().ed25519_part(), Some(hybrid.public.ed25519()));
-    // A BLINCS key's 64-byte keypair seed, likewise.
-    let mut keypair_seed = [0u8; blincs::SEED_LEN];
-    let input = derivation_input(Scheme::Blincs, &SEED, 0);
-    blake3::Hasher::new_derive_key("Crosslink hot key v1 BLINCS seed").update(&input).finalize_xof().fill(&mut keypair_seed);
-    let blincs_key = SecretKey::derive(Scheme::Blincs, &SEED, 0).unwrap().public_key();
-    assert_eq!(blincs_key, PublicKey::Blincs(*blincs::Signet::from_seed(&keypair_seed).id().as_bytes()));
+    // A BLINCS key's seed, likewise.
+    let seed = blake3::derive_key("Crosslink hot key v1 BLINCS seed", &derivation_input(Scheme::Blincs, &SEED, 0));
+    let SecretKey::Blincs(blincs_key) = hot_key(Scheme::Blincs, SEED, 0) else { unreachable!() };
+    assert_eq!(blincs_key.seed, seed);
 }
 
 /// Times making a key, signing and verifying for each scheme. Run with
@@ -624,33 +636,4 @@ fn bench_signature_schemes() {
             scheme.signature_len(),
         );
     }
-    // A BLINCS cold key, with the salt state re-initialised before each signature, and the
-    // longest hot-key certificate's message (about 1,450 bytes, with a hybrid hot key).
-    let started = Instant::now();
-    let cold = ColdSecretKey::from_cold_seed(&SEED);
-    let keygen = started.elapsed();
-    let public = cold.public_key();
-    let message = vec![0x5a; 1450];
-    const N: u32 = 50;
-    let started = Instant::now();
-    let sigs: Vec<ColdSignature> = (0..N).map(|_| cold.sign(test_salt(), b"bench", &message).unwrap()).collect();
-    let sign = started.elapsed() / N;
-    let started = Instant::now();
-    for sig in &sigs {
-        assert!(public.verify(b"bench", &message, sig));
-    }
-    let verify = started.elapsed() / N;
-    eprintln!(
-        "Blincs, cold: key {keygen:?}, sign {sign:?} (salt re-initialised each time), verify {verify:?}, public key {} B, signature {} B",
-        Scheme::Blincs.public_key_len(),
-        Scheme::Blincs.signature_len(),
-    );
-    let started = Instant::now();
-    cold.sign_with_randomness(&[1; 32], b"bench", &message).unwrap();
-    let first = started.elapsed();
-    let started = Instant::now();
-    for i in 0..N {
-        cold.sign_with_randomness(&[i as u8; 32], b"bench", &message).unwrap();
-    }
-    eprintln!("Blincs with given randomness: first {first:?} (builds the small-cache signer), then {:?}", started.elapsed() / N);
 }

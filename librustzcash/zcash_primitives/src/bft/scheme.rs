@@ -14,9 +14,10 @@
 //!
 //! Every signature binds a context, as FIPS 204 and FIPS 205 do, so that one key's signatures for
 //! one purpose are never signatures for another. For Ed25519 and BLINCS the bytes signed are
-//! `0 || len(context) || context || message`; BLINCS hashes them with BLAKE3 itself, so nothing
-//! hashes them first. A BLINCS hot key's prevotes and precommits are the exception: it signs the
-//! 32 bytes of [`blincs_vote_message`], which are what `pq-fat-pointer` proves. The hybrid
+//! `0 || len(context) || context || message`; BLINCS adds the first of these and hashes them with
+//! BLAKE3 itself. For a prevote or precommit a BLINCS key signs the 32 bytes of
+//! [`blincs_vote_message`] in the context [`BLINCS_VOTE_SIGNATURE_CONTEXT`], which are what
+//! `pq-fat-pointer` proves. The hybrid
 //! ([`Scheme::MlDsa44Ed25519`]) signs [`hash`]`(message)` in the composite framing of
 //! draft-ietf-lamps-pq-composite-sigs ([`composite_message`]), with [`HYBRID_LABEL`] as its label.
 
@@ -26,6 +27,9 @@ use std::vec::Vec;
 
 use fips204::ml_dsa_44;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
+
+#[cfg(any(test, feature = "blincs-signing"))]
+mod blincs_signer;
 
 /// A signature scheme, as tagged on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,15 +42,19 @@ pub enum Scheme {
     /// MLDSA44-Ed25519 of draft-ietf-lamps-pq-composite-sigs, with BLAKE3 in place of its
     /// SHA-512 pre-hash and [`HYBRID_LABEL`] as its label. Tag 2 was Bonsai's and is not reused.
     MlDsa44Ed25519 = 3,
-    /// BLINCS, SLINCS-128[BLAKE3] revision 2026-12-10-r2, as `blincs-verify` verifies it: for hot
-    /// keys and cold keys.
+    /// BLINCS of the shape [`BLINCS_SHAPE`], as `blincs-verify` verifies it: for hot keys and cold
+    /// keys.
     Blincs = 4,
 }
 
-/// BLINCS's verifying key (`SignetId`: `P || root`) and signature (`Imprint`).
-pub const BLINCS_PUBLIC_KEY_BYTES: usize = blincs_verify::SIGNET_ID_LEN;
-pub const BLINCS_SIGNATURE_BYTES: usize = blincs_verify::IMPRINT_LEN;
-const _: () = assert!(BLINCS_PUBLIC_KEY_BYTES == 48 && BLINCS_SIGNATURE_BYTES == 6656);
+/// The first four bytes of every BLINCS signature here: a hypertree of 14 levels under one of 20.
+/// `blincs-verify` verifies any shape, and others give signatures of this same length, so
+/// [`blincs_verifies`] compares these bytes itself.
+pub const BLINCS_SHAPE: [u8; 4] = [0x39, 0x14, 0x00, 0x08];
+/// BLINCS's verifying key, a hash that commits to the signer's top root, seed `P` and shape.
+pub const BLINCS_PUBLIC_KEY_BYTES: usize = blincs_verify::VERIFYING_KEY_LEN;
+pub const BLINCS_SIGNATURE_BYTES: usize = 4948;
+const _: () = assert!(BLINCS_PUBLIC_KEY_BYTES == 24);
 
 /// ML-DSA-44's encoded public key and signature (FIPS 204, table 2).
 const ML_DSA_44_PUBLIC_KEY_BYTES: usize = ml_dsa_44::PK_LEN;
@@ -134,8 +142,8 @@ pub enum Error {
     /// ML-DSA's rejection sampling found no signature within its bound (FIPS 204 allows this; at
     /// ML-DSA-44's parameters it is never expected to happen).
     MlDsaSigning,
-    /// A BLINCS key's salt state could not be created, read or replaced.
-    ColdSalt(std::io::Error),
+    /// A BLINCS signature did not verify under its own key: a fault of the signer or the machine.
+    BadBlincsSignature,
     /// A BLINCS key was asked for of a build without the feature `blincs-signing`.
     NoBlincsSigner,
 }
@@ -161,16 +169,25 @@ pub fn blincs_vote_message(signed_vote: &[u8; 108]) -> [u8; 32] {
     blake3_servil_core::convenience::hash_with(blake3_servil_core::Mode::Keyed(&digest), &signed_vote[..32]).into()
 }
 
-/// The bytes a BLINCS hot key signs for `message` in `context`: [`blincs_vote_message`]
-/// for a chain's prevote or precommit, and otherwise the framing of [`context_message`]. The two
-/// never meet: under every context tenderlink and the chain use, the framing is over 32 bytes.
-fn blincs_hot_message(context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
-    if context == super::VOTE_SIGNATURE_CONTEXT {
-        if let Ok(signed_vote) = message.try_into() {
-            return Some(blincs_vote_message(signed_vote).to_vec());
-        }
+/// The context a BLINCS key signs [`blincs_vote_message`] in. The prover's circuit has it built in
+/// (`CONTEXT` in `pq-fat-pointer/blincs`). Nothing else may be signed in it.
+pub const BLINCS_VOTE_SIGNATURE_CONTEXT: &[u8] = b"crosslink vote";
+
+/// What `context` and `message` stand for when they are a chain's prevote or precommit, which a
+/// BLINCS hot key signs in [`BLINCS_VOTE_SIGNATURE_CONTEXT`].
+fn blincs_vote(context: &[u8], message: &[u8]) -> Option<[u8; 32]> {
+    if context != super::VOTE_SIGNATURE_CONTEXT {
+        return None;
     }
-    context_message(context, message)
+    <&[u8; 108]>::try_from(message).ok().map(blincs_vote_message)
+}
+
+/// Whether `signature` is `key`'s over `message` in `context`, and of the shape [`BLINCS_SHAPE`].
+/// Every BLINCS signature the chain takes is checked here.
+fn blincs_verifies(key: &[u8; BLINCS_PUBLIC_KEY_BYTES], context: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    signature.len() == BLINCS_SIGNATURE_BYTES
+        && signature.starts_with(&BLINCS_SHAPE)
+        && blincs_verify::VerifyingKey::from_bytes(*key).verify(context, message, signature).is_ok()
 }
 
 /// The bytes an Ed25519 signature covers: the context bound as FIPS 205 binds it.
@@ -288,11 +305,11 @@ impl core::hash::Hash for HybridPublicKey {
 pub enum PublicKey {
     Ed25519([u8; 32]),
     MlDsa44Ed25519(HybridPublicKey),
-    /// BLINCS's verifying key (`SignetId`).
+    /// BLINCS's verifying key.
     Blincs([u8; BLINCS_PUBLIC_KEY_BYTES]),
 }
 
-/// A signature and its scheme. The hybrid's and BLINCS's are boxed: at 2,484 and 6,656 bytes they
+/// A signature and its scheme. The hybrid's and BLINCS's are boxed: at 2,484 and 4,948 bytes they
 /// are too large to move about by value.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Signature {
@@ -395,15 +412,10 @@ impl PublicKey {
                 };
                 key.verify_composite(HYBRID_LABEL, &composite, sig)
             }
-            (PublicKey::Blincs(key), Scheme::Blincs) => {
-                let (Ok(sig), Some(bytes)) = (
-                    <&[u8; BLINCS_SIGNATURE_BYTES]>::try_from(body),
-                    blincs_hot_message(context, message),
-                ) else {
-                    return false;
-                };
-                blincs_verify::SignetId::from_bytes(key).verify(&bytes, sig).is_ok()
-            }
+            (PublicKey::Blincs(key), Scheme::Blincs) => match blincs_vote(context, message) {
+                Some(vote) => blincs_verifies(key, BLINCS_VOTE_SIGNATURE_CONTEXT, &vote, body),
+                None => blincs_verifies(key, context, message, body),
+            },
             _ => false,
         }
     }
@@ -595,54 +607,52 @@ fn derivation_input(scheme: Scheme, seed: &[u8; 32], key_index: u32) -> [u8; 2 +
     input
 }
 
-/// BLINCS's signer that takes its per-signature randomness as given, with its 4 KiB cache.
+/// The length of the tree a BLINCS key gives ([`SecretKey::blincs_tree`], [`ColdSecretKey::tree`]).
 #[cfg(any(test, feature = "blincs-signing"))]
-type CompactSigner = (blincs::CompactSignet, Box<[[u8; 16]; blincs::TOP_CACHE_SLOTS]>);
+pub const BLINCS_TREE_BYTES: usize = blincs_signer::TREE_BYTES;
 
-/// The compact signer of `keypair_seed`, whose public key an earlier call gave as `public_key`.
+/// A BLINCS key, for signing. Making one takes seconds on every thread; a signature takes tens of
+/// milliseconds on every thread. It holds about 200 KiB.
 #[cfg(any(test, feature = "blincs-signing"))]
-fn compact_signer(keypair_seed: &[u8; blincs::SEED_LEN], public_key: &[u8; BLINCS_PUBLIC_KEY_BYTES]) -> CompactSigner {
-    let mut cache = Box::new([[0u8; 16]; blincs::TOP_CACHE_SLOTS]);
-    let compact = blincs::CompactSignet::from_seed_with_cache_writer(keypair_seed, |slot, node| cache[slot] = *node);
-    assert_eq!(compact.id().as_bytes(), public_key, "the public key given is not this seed's");
-    (compact, cache)
-}
-
-/// A BLINCS hot key, for signing.
-#[cfg(any(test, feature = "blincs-signing"))]
-pub struct BlincsHotKey {
-    keypair_seed: [u8; blincs::SEED_LEN],
-    public_key: [u8; BLINCS_PUBLIC_KEY_BYTES],
-    /// Made for the first signature: it costs several times what the public key does.
-    signer: OnceLock<CompactSigner>,
+pub struct BlincsSecretKey {
+    seed: [u8; 32],
+    signer: blincs_signer::BlincsSigner,
 }
 
 #[cfg(any(test, feature = "blincs-signing"))]
-impl BlincsHotKey {
-    fn from_keypair_seed(keypair_seed: [u8; blincs::SEED_LEN]) -> BlincsHotKey {
-        let public_key = *blincs::Signet::from_seed(&keypair_seed).id().as_bytes();
-        BlincsHotKey { keypair_seed, public_key, signer: OnceLock::new() }
+impl BlincsSecretKey {
+    fn from_seed(seed: [u8; 32]) -> BlincsSecretKey {
+        BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed(&seed) }
     }
 
-    /// Signs `bytes` as they stand. BLINCS asks for fresh randomness with every signature; this
-    /// gives it [`derive`] under [`BLINCS_HOT_RANDOMNESS_CONTEXT`] of the secret seed and `bytes`,
-    /// so one key and message give one signature, as SLH-DSA's deterministic variant does and as
-    /// the other schemes here do. Only the key's holder can predict it, which is what BLINCS's
-    /// message hash needs of it.
-    fn sign(&self, bytes: &[u8]) -> Box<[u8; BLINCS_SIGNATURE_BYTES]> {
-        let mut material = Vec::with_capacity(blincs::SEED_LEN + bytes.len());
-        material.extend_from_slice(&self.keypair_seed);
-        material.extend_from_slice(bytes);
+    fn from_seed_and_tree(seed: [u8; 32], tree: &[u8]) -> Option<BlincsSecretKey> {
+        Some(BlincsSecretKey { seed, signer: blincs_signer::BlincsSigner::from_seed_and_tree(&seed, tree)? })
+    }
+
+    /// Signs `message` in `context`, and checks the signature before returning it. BLINCS asks for
+    /// fresh randomness with every signature; this gives it [`derive`] under `randomness_context`
+    /// of the secret seed, the context's length, the context and the message, so one key, context
+    /// and message give one signature, as SLH-DSA's deterministic variant does and as the other
+    /// schemes here do. Only the key's holder can predict it, which is what BLINCS's message hash
+    /// needs of it.
+    fn sign(&self, randomness_context: &str, context: &[u8], message: &[u8]) -> Result<Box<[u8; BLINCS_SIGNATURE_BYTES]>, Error> {
+        let len = u8::try_from(context.len()).map_err(|_| Error::ContextTooLong)?;
+        let mut material = Vec::with_capacity(self.seed.len() + 1 + context.len() + message.len());
+        material.extend_from_slice(&self.seed);
+        material.push(len);
+        material.extend_from_slice(context);
+        material.extend_from_slice(message);
         let mut opt_rand = [0u8; 32];
-        derive(BLINCS_HOT_RANDOMNESS_CONTEXT, &material, &mut opt_rand);
-        let (compact, cache) = self.signer.get_or_init(|| compact_signer(&self.keypair_seed, &self.public_key));
-        let mut signature = Box::new([0u8; BLINCS_SIGNATURE_BYTES]);
-        compact.imprint_into(&opt_rand, bytes, |slot| cache[slot], &mut signature);
-        signature
+        derive(randomness_context, &material, &mut opt_rand);
+        let signature = self.signer.sign(&opt_rand, context, message);
+        if !blincs_verifies(self.signer.public_key(), context, message, &signature[..]) {
+            return Err(Error::BadBlincsSignature);
+        }
+        Ok(signature)
     }
 }
 
-/// The BLAKE3 key-derivation context of the 64-byte BLINCS keypair seed of a hot key in
+/// The BLAKE3 key-derivation context of the 32-byte BLINCS seed of a hot key in
 /// [`SecretKey::derive`].
 pub const BLINCS_HOT_SEED_CONTEXT: &str = "Crosslink hot key v1 BLINCS seed";
 /// The BLAKE3 key-derivation context of a BLINCS hot key's per-signature randomness.
@@ -653,7 +663,7 @@ pub enum SecretKey {
     Ed25519(ed25519_zebra::SigningKey),
     MlDsa44Ed25519(Box<HybridSecretKey>),
     #[cfg(any(test, feature = "blincs-signing"))]
-    Blincs(Box<BlincsHotKey>),
+    Blincs(Box<BlincsSecretKey>),
 }
 
 impl SecretKey {
@@ -661,8 +671,9 @@ impl SecretKey {
     /// derivation ([`derive`]) of `scheme`'s tag, a zero byte, the index (u32 LE) and the seed:
     /// under [`SIGNING_KEY_CONTEXT`] for an Ed25519 key's secret, and under
     /// [`HYBRID_ED25519_CONTEXT`] and [`HYBRID_ML_DSA_CONTEXT`] for a hybrid key's two halves'
-    /// seeds, and 64 bytes under [`BLINCS_HOT_SEED_CONTEXT`] for a BLINCS key. Every
-    /// (scheme, index) gives an unrelated key, and the seed and these alone recover it.
+    /// seeds, and under [`BLINCS_HOT_SEED_CONTEXT`] for a BLINCS key's seed. Every
+    /// (scheme, index) gives an unrelated key, and the seed and these alone recover it. A BLINCS
+    /// key takes seconds to make.
     pub fn derive(scheme: Scheme, seed: &[u8; 32], key_index: u32) -> Result<SecretKey, Error> {
         let input = derivation_input(scheme, seed, key_index);
         let derived = |context: &str| {
@@ -677,14 +688,30 @@ impl SecretKey {
                 derived(HYBRID_ED25519_CONTEXT),
             ))),
             #[cfg(any(test, feature = "blincs-signing"))]
-            Scheme::Blincs => {
-                let mut keypair_seed = [0u8; blincs::SEED_LEN];
-                derive(BLINCS_HOT_SEED_CONTEXT, &input, &mut keypair_seed);
-                SecretKey::Blincs(Box::new(BlincsHotKey::from_keypair_seed(keypair_seed)))
-            }
+            Scheme::Blincs => SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed(derived(BLINCS_HOT_SEED_CONTEXT)))),
             #[cfg(not(any(test, feature = "blincs-signing")))]
             Scheme::Blincs => return Err(Error::NoBlincsSigner),
         })
+    }
+
+    /// The nodes of a BLINCS key's top tree, [`BLINCS_TREE_BYTES`] long, from which
+    /// [`SecretKey::derive_from_tree`] makes the key again at once. They are not secret.
+    #[cfg(any(test, feature = "blincs-signing"))]
+    pub fn blincs_tree(&self) -> Option<&[u8]> {
+        match self {
+            SecretKey::Blincs(key) => Some(key.signer.tree()),
+            SecretKey::Ed25519(_) | SecretKey::MlDsa44Ed25519(_) => None,
+        }
+    }
+
+    /// The BLINCS key [`SecretKey::derive`] gives for `seed` and `key_index`, from the tree that key
+    /// gave. `None` if `tree` is plainly another key's; whatever else is wrong with it, no
+    /// signature that fails to verify comes of it.
+    #[cfg(any(test, feature = "blincs-signing"))]
+    pub fn derive_from_tree(seed: &[u8; 32], key_index: u32, tree: &[u8]) -> Option<SecretKey> {
+        let mut blincs_seed = [0u8; 32];
+        derive(BLINCS_HOT_SEED_CONTEXT, &derivation_input(Scheme::Blincs, seed, key_index), &mut blincs_seed);
+        Some(SecretKey::Blincs(Box::new(BlincsSecretKey::from_seed_and_tree(blincs_seed, tree)?)))
     }
 
     pub fn scheme(&self) -> Scheme {
@@ -703,7 +730,7 @@ impl SecretKey {
             }
             SecretKey::MlDsa44Ed25519(key) => PublicKey::MlDsa44Ed25519(key.public.clone()),
             #[cfg(any(test, feature = "blincs-signing"))]
-            SecretKey::Blincs(key) => PublicKey::Blincs(key.public_key),
+            SecretKey::Blincs(key) => PublicKey::Blincs(*key.signer.public_key()),
         }
     }
 
@@ -724,25 +751,30 @@ impl SecretKey {
             }
             #[cfg(any(test, feature = "blincs-signing"))]
             SecretKey::Blincs(key) => {
-                let bytes = blincs_hot_message(context, message).ok_or(Error::ContextTooLong)?;
-                Ok(Signature::Blincs(key.sign(&bytes)))
+                let signature = match blincs_vote(context, message) {
+                    Some(vote) => key.sign(BLINCS_HOT_RANDOMNESS_CONTEXT, BLINCS_VOTE_SIGNATURE_CONTEXT, &vote)?,
+                    None => key.sign(BLINCS_HOT_RANDOMNESS_CONTEXT, context, message)?,
+                };
+                Ok(Signature::Blincs(signature))
             }
         }
     }
 }
 
-/// The BLAKE3 key-derivation context of the 64-byte BLINCS keypair seed a cold seed gives
+/// The BLAKE3 key-derivation context of the 32-byte BLINCS seed a cold seed gives
 /// ([`ColdSecretKey::from_cold_seed`]).
 pub const BLINCS_SEED_CONTEXT: &str = "Crosslink cold key v1 BLINCS seed";
+/// The BLAKE3 key-derivation context of a cold key's per-signature randomness.
+pub const BLINCS_COLD_RANDOMNESS_CONTEXT: &str = "Crosslink cold key v1 BLINCS randomness";
 
 /// A cold public key and its scheme. BLINCS is the only cold-key scheme.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColdPublicKey {
-    /// BLINCS's verifying key (`SignetId`).
+    /// BLINCS's verifying key.
     Blincs([u8; BLINCS_PUBLIC_KEY_BYTES]),
 }
 
-/// A cold key's signature and its scheme. Boxed: a BLINCS signature is 6,656 bytes.
+/// A cold key's signature and its scheme. Boxed: a BLINCS signature is 4,948 bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ColdSignature {
     Blincs(Box<[u8; BLINCS_SIGNATURE_BYTES]>),
@@ -785,21 +817,10 @@ impl ColdPublicKey {
         Scheme::from_tag(tag).filter(|scheme| scheme.is_cold()).map(|scheme| 1 + scheme.public_key_len())
     }
 
-    /// Whether `signature` is this key's over `message` in `context`. BLINCS is given
-    /// `0 || len(context) || context || message` as it stands and hashes it itself.
+    /// Whether `signature` is this key's over `message` in `context`.
     pub fn verify(&self, context: &[u8], message: &[u8], signature: &ColdSignature) -> bool {
-        let Ok(len) = u8::try_from(context.len()) else {
-            return false;
-        };
         match (self, signature) {
-            (ColdPublicKey::Blincs(key), ColdSignature::Blincs(sig)) => blincs_verify::SignetId::from_bytes(key)
-                .verify_with(sig, |sink| {
-                    sink.update(&[0, len]);
-                    sink.update(context);
-                    sink.update(message);
-                    Ok::<(), core::convert::Infallible>(())
-                })
-                .is_ok(),
+            (ColdPublicKey::Blincs(key), ColdSignature::Blincs(sig)) => blincs_verifies(key, context, message, &sig[..]),
         }
     }
 }
@@ -861,125 +882,44 @@ impl core::fmt::Debug for ColdSignature {
 /// A BLINCS cold key, for signing. A node holds one only as a test signer; a cold key is meant to
 /// sign where its owner keeps it, away from any node.
 #[cfg(any(test, feature = "blincs-signing"))]
-pub struct ColdSecretKey {
-    keypair_seed: [u8; blincs::SEED_LEN],
-    public_key: [u8; BLINCS_PUBLIC_KEY_BYTES],
-    /// BLINCS's signer with its 512 KiB cache: made with the key by
-    /// [`ColdSecretKey::from_cold_seed`], or when [`ColdSecretKey::sign`] is first called.
-    signet: OnceLock<blincs::Signet>,
-    /// Made when [`ColdSecretKey::sign_with_randomness`] is first called.
-    compact: OnceLock<CompactSigner>,
-}
+pub struct ColdSecretKey(BlincsSecretKey);
 
 #[cfg(any(test, feature = "blincs-signing"))]
 impl ColdSecretKey {
-    /// The BLINCS key whose 64-byte keypair seed is the first 64 bytes of [`derive`] of
-    /// `cold_seed` under [`BLINCS_SEED_CONTEXT`]. Builds BLINCS's 512 KiB signing cache.
+    /// The BLINCS key whose seed is [`derive`] of `cold_seed` under [`BLINCS_SEED_CONTEXT`]. Takes
+    /// seconds.
     pub fn from_cold_seed(cold_seed: &[u8; 32]) -> ColdSecretKey {
-        let keypair_seed = blincs_keypair_seed(cold_seed);
-        let signet = blincs::Signet::from_seed(&keypair_seed);
-        let public_key = *signet.id().as_bytes();
-        ColdSecretKey { keypair_seed, public_key, signet: OnceLock::from(signet), compact: OnceLock::new() }
+        ColdSecretKey(BlincsSecretKey::from_seed(cold_blincs_seed(cold_seed)))
     }
 
-    /// The key of [`ColdSecretKey::from_cold_seed`], whose public key `public_key` an earlier
-    /// call gave, without building a signing cache until it signs: for tests, which make many
-    /// keys and sign with few. The first signature panics if `public_key` is not this seed's.
-    pub fn from_cold_seed_and_public_key(cold_seed: &[u8; 32], public_key: &ColdPublicKey) -> ColdSecretKey {
-        let ColdPublicKey::Blincs(public_key) = public_key;
-        ColdSecretKey { keypair_seed: blincs_keypair_seed(cold_seed), public_key: *public_key, signet: OnceLock::new(), compact: OnceLock::new() }
+    /// The key of [`ColdSecretKey::from_cold_seed`], from the tree that key gave
+    /// ([`ColdSecretKey::tree`]): see [`SecretKey::derive_from_tree`].
+    pub fn from_cold_seed_and_tree(cold_seed: &[u8; 32], tree: &[u8]) -> Option<ColdSecretKey> {
+        BlincsSecretKey::from_seed_and_tree(cold_blincs_seed(cold_seed), tree).map(ColdSecretKey)
     }
 
     pub fn public_key(&self) -> ColdPublicKey {
-        ColdPublicKey::Blincs(self.public_key)
+        ColdPublicKey::Blincs(*self.0.signer.public_key())
     }
 
-    fn signet(&self) -> &blincs::Signet {
-        self.signet.get_or_init(|| {
-            let signet = blincs::Signet::from_seed(&self.keypair_seed);
-            assert_eq!(signet.id().as_bytes(), &self.public_key, "the public key given is not this cold seed's");
-            signet
-        })
+    /// The nodes of the key's top tree, [`BLINCS_TREE_BYTES`] long. They are not secret.
+    pub fn tree(&self) -> &[u8] {
+        self.0.signer.tree()
     }
 
-    /// Signs `message` in `context` as [`ColdSecretKey::sign`] does, with `opt_rand` as BLINCS's
-    /// per-signature randomness in place of fresh randomness and the salt state: one key, context,
-    /// message and `opt_rand` give one signature, which verifies like any other. For tests and
-    /// known answers, whose bytes must repeat; a key's owner signs with [`ColdSecretKey::sign`].
-    pub fn sign_with_randomness(&self, opt_rand: &[u8; 32], context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
-        let framed = context_message(context, message).ok_or(Error::ContextTooLong)?;
-        let (compact, cache) = self.compact.get_or_init(|| compact_signer(&self.keypair_seed, &self.public_key));
-        let mut signature = Box::new([0u8; BLINCS_SIGNATURE_BYTES]);
-        compact.imprint_into(opt_rand, &framed, |slot| cache[slot], &mut signature);
-        Ok(ColdSignature::Blincs(signature))
-    }
-
-    /// Signs `message` in `context`, as [`ColdPublicKey::verify`] checks it. BLINCS draws fresh
-    /// randomness for every signature and mixes in a salt state kept in the file `salt`; this
-    /// re-initialises that state before each signature (creating the file when there is none), so
-    /// a key restored from a backup or a machine image never signs from a state it signed from
-    /// before. The file must be private to the signing user (BLINCS refuses it otherwise).
-    ///
-    /// Signers of one salt file on one machine take turns: BLINCS replaces the file on each
-    /// initialisation and refuses one it sees mid-replacement, so this holds a lock on the file
-    /// `<salt>.lock` beside it (and a lock within the process) while it initialises and signs.
-    pub fn sign(&self, salt: &std::path::Path, context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
-        static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let len = u8::try_from(context.len()).map_err(|_| Error::ContextTooLong)?;
-        let _in_process = IN_PROCESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut lock_path = std::ffi::OsString::from(salt.as_os_str());
-        lock_path.push(".lock");
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(Error::ColdSalt)?;
-        // Released when `lock` closes, after signing.
-        lock.lock().map_err(Error::ColdSalt)?;
-        let randomness = match blincs::Randomness::initialize(salt) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Another signer may make it first; initializing then reads that one.
-                if let Err(error) = blincs::Randomness::create(salt) {
-                    if error.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(Error::ColdSalt(error));
-                    }
-                }
-                blincs::Randomness::initialize(salt)
-            }
-            initialized => initialized,
-        }
-        .map_err(Error::ColdSalt)?;
-        let imprint = self
-            .signet()
-            .imprint_with(&randomness, |sink| {
-                sink.update(&[0, len]);
-                sink.update(context);
-                sink.update(message);
-                Ok::<(), core::convert::Infallible>(())
-            })
-            .expect("one feed gives the same bytes on both of BLINCS's passes, and never fails");
-        Ok(ColdSignature::Blincs(Box::new(*imprint.as_bytes())))
+    /// Signs `message` in `context`, as [`ColdPublicKey::verify`] checks it. One key, context and
+    /// message give one signature.
+    pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
+        self.0.sign(BLINCS_COLD_RANDOMNESS_CONTEXT, context, message).map(ColdSignature::Blincs)
     }
 }
 
-/// The 64-byte BLINCS keypair seed of `cold_seed`: the first 64 bytes of [`derive`] under
-/// [`BLINCS_SEED_CONTEXT`].
 #[cfg(any(test, feature = "blincs-signing"))]
-fn blincs_keypair_seed(cold_seed: &[u8; 32]) -> [u8; blincs::SEED_LEN] {
-    let mut keypair_seed = [0u8; blincs::SEED_LEN];
-    derive(BLINCS_SEED_CONTEXT, cold_seed, &mut keypair_seed);
-    keypair_seed
-}
-
-/// The salt state file this crate's tests sign cold keys with: one for the user, in the temporary
-/// directory, made once.
-#[cfg(test)]
-pub(crate) fn test_salt() -> &'static std::path::Path {
-    static SALT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    SALT.get_or_init(|| {
-        let path = std::env::temp_dir().join("zcash_primitives-test-blincs.salt");
-        if let Err(error) = blincs::Randomness::create(&path) {
-            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "the test salt file: {error}");
-        }
-        path
-    })
+fn cold_blincs_seed(cold_seed: &[u8; 32]) -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    derive(BLINCS_SEED_CONTEXT, cold_seed, &mut seed);
+    seed
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::bft) mod tests;
