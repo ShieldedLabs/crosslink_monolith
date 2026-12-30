@@ -915,6 +915,29 @@ fn seed() -> u64 {
     seed
 }
 
+/// Whether the cases reached every path the checks are about.
+fn covered(seen: &Coverage) -> bool {
+    seen.crashes > 50
+        && seen.crashes_of_all > 5
+        && seen.resumed_votes > 20
+        && seen.replayed_decisions > 0
+        && seen.failed_writes_old > 3
+        && seen.failed_writes_new > 3
+        && seen.cut_by_partition > 100
+        && seen.equivocations > 50
+        && seen.archive_frames > 20
+        && seen.storm_heights > 20
+        && seen.late_rounds > 0
+        && seen.refusals > 100
+        && seen.valid_values_offered_again > 5
+        && seen.fresh_values_over_a_valid_one > 5
+        && seen.fresh_values_over_a_lock > 0
+        && seen.decided_fresh_values_over_a_valid_one > 0
+        && seen.disputed_heights > 0
+        && seen.disputed_values_offered_again > 0
+        && seen.disputed_values_replaced > 0
+}
+
 /// Correct finalizers holding more than two thirds of the weight never sign two
 /// different votes of one kind, or two proposals, in one round; no height is
 /// decided as two values, whatever its hosts vote for; a proposer offers its valid
@@ -927,40 +950,23 @@ fn finalizers_survive_crashes_restarts_and_partitions() {
     let seed = seed();
     let cases = std::env::var("CROSSLINK_FUZZ_CASES")
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(24usize);
+        .and_then(|s| s.parse::<usize>().ok());
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
     let mut seen = Coverage::default();
-    for case in 0..cases {
+    // One case fixes how often its hosts refuse, so the rare paths come in clusters: a run
+    // without a size goes on until it has seen them all.
+    let mut case = 0;
+    while case < cases.unwrap_or(24) || cases.is_none() && case < 240 && !covered(&seen) {
         if let Err(what) = run(&mut rng, &mut seen, false) {
             panic!("seed {seed}, case {case}: {what}");
         }
+        case += 1;
     }
-    eprintln!("{seen:?}");
-    if cases >= 24 {
-        assert!(
-            seen.crashes > 50
-                && seen.crashes_of_all > 5
-                && seen.resumed_votes > 20
-                && seen.replayed_decisions > 0
-                && seen.failed_writes_old > 3
-                && seen.failed_writes_new > 3
-                && seen.cut_by_partition > 100
-                && seen.equivocations > 50
-                && seen.archive_frames > 20
-                && seen.storm_heights > 20
-                && seen.late_rounds > 0
-                && seen.refusals > 100
-                && seen.valid_values_offered_again > 5
-                && seen.fresh_values_over_a_valid_one > 5
-                && seen.fresh_values_over_a_lock > 0
-                && seen.decided_fresh_values_over_a_valid_one > 0
-                && seen.disputed_heights > 0
-                && seen.disputed_values_offered_again > 0
-                && seen.disputed_values_replaced > 0,
-            "seed {seed}: the cases missed a path: {seen:?}"
-        );
-    }
+    eprintln!("{case} cases: {seen:?}");
+    assert!(
+        cases.is_some() || covered(&seen),
+        "seed {seed}: {case} cases missed a path: {seen:?}"
+    );
 }
 
 /// The checks above see a finalizer that signs twice after losing its image.
