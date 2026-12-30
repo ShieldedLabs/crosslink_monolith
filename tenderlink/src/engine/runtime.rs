@@ -2335,13 +2335,14 @@ pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: BftHe
     Ok((wire::encode_frame(frame, None, view.limits).map_err(core_error)?, id))
 }
 
-/// A status from a peer in `height` and `round` that holds no proposal there and asks for one
-/// frame. `prevote_quorum` is set so the node serves its proposal ahead of its prevote row.
+/// A status from a peer in `height` and `round` that holds no proposal and no vote there and asks
+/// for one frame. A node sends a peer no vote that its status says it holds. `prevote_quorum` is
+/// set so the node serves its proposal ahead of its prevote row.
 pub fn status_packet_wanting_the_proposal(view: &EngineView, height: BftHeight64, round: u64, sequence: u64) -> io::Result<Vec<u8>> {
     wire::encode_status(wire::WireStatus {
         sequence,
         request: Some(sequence),
-        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false, prevotes: u128::MAX, precommits: u128::MAX },
+        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false, prevotes: 0, precommits: 0 },
     })
     .map_err(core_error)
 }
