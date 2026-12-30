@@ -189,7 +189,7 @@ The rules are those of Algorithm 1 of [^tendermint], with these differences, eac
 - a proposal that re-proposes a value from an earlier round carries the prevote certificate that
   justifies it;
 - finalizers announce each round they enter with a round entry vote;
-- the proposer is chosen by rotation;
+- the proposers of a height are drawn in proportion to stake, in one order that repeats;
 - the signed bytes of messages are as set out below; and
 - a finalizer writes its intent to durable storage before signing.
 
@@ -227,12 +227,25 @@ $2^{31}$ or more is invalid.
 
 ## Proposer selection
 
-The proposer of round $r$ at height $h$ is $F_j$ with
-$$j = (h \bmod n + r \bmod n) \bmod n.$$
-Each finalizer proposes once in every $n$ consecutive rounds, whatever its stake. For $n = 4$ and
-$h = 6$, rounds 0 to 3 are proposed by $F_2, F_3, F_0, F_1$.
+Each height draws one order $\pi_0, \dots, \pi_{n-1}$ of the whole roster by voting power, without
+replacement, and repeats it every $n$ rounds: the proposer of round $r$ at height $h$ is $F_j$ with
+$$j = \pi_{r \bmod n}.$$
 
-TODO: Should proposers be drawn in proportion to stake, without replacement within a height (issue #543)? It is open as a proposal; the rotation above is the rule until it is decided.
+Draw $k$, for $0 \le k < n$, is as follows.
+
+1. $x_k ⦂ \mathbb{N}$ is the first 16 bytes, as a little-endian integer, of the BLAKE3 hash of, in
+   order: the 22 ASCII bytes `tenderlink/proposer/v1`; the 32-byte vote namespace of $h$; $h$ in 8
+   bytes; and $k$ in 8 bytes, both little-endian.
+2. $R_k$ is the set of seats not drawn yet, $S_k := \sum_{i \in R_k} p_i$ the voting power left, and
+   $$t_k := \lfloor x_k \cdot S_k / 2^{128} \rfloor.$$
+   The product is computed in full; it needs 192 bits.
+3. The seats of $R_k$ are taken in ascending order of finalizer identity, compared as byte strings.
+   $\pi_k$ is the first seat at which the sum of the voting powers so far exceeds $t_k$.
+
+Each finalizer therefore proposes once in every $n$ consecutive rounds, and proposes round 0 of a
+height with a chance of its share of the voting power, within $2^{-128}$. For $n = 4$, if the draws
+of a height give $\pi = (2, 3, 0, 1)$, its rounds 0 to 3 are proposed by $F_2, F_3, F_0, F_1$, and so
+are its rounds 4 to 7.
 
 ## Messages
 
@@ -666,12 +679,25 @@ the total is arbitrary, and a threshold of at least two thirds would let $f$ equ
 values to a quorum on a total that is not of that form. The strict form closes that gap. Witness
 weight, more than $S/3$, is the least that faulty finalizers alone cannot reach while $F < S/3$.
 
-Every finalizer computes the proposer of any round from the roster alone, and every member proposes
-within $n$ rounds, which bounds the wait for an honest proposer. The cost is that a finalizer with
-little stake proposes as often as one with much, and a staker that splits its stake across several
-seats gets more turns. A draw in proportion to stake, without replacement within a height, keeps the
-bound for a height's first $n$ rounds and removes the cost, but it lengthens the wait from an
-arbitrary round, and the termination argument relies on the bound of $n$; it is open.
+Every finalizer computes the proposer of any round from the height, its roster and its vote
+namespace. Round 0 goes to a finalizer in proportion to its stake, so a staker that splits its stake
+across several seats proposes round 0 no more often. Turns even out over the later rounds of a
+height, and after $n$ rounds every member has had one, whatever its stake: the share of TFCs a
+finalizer proposes follows its stake as far as heights are decided in their first rounds. Drawing
+without replacement, and repeating the order, gives every member a turn in any $n$ consecutive
+rounds; the termination argument relies on that bound from an arbitrary round, which a fresh order
+for each $n$ rounds would double.
+
+A proposer chooses which snapshot its TFC finalizes, and so, within limits, the stakes the next
+height draws from. The point is therefore the hash scaled by the stake left, and the seats lie in
+identity order, so that a small change of stakes moves every point and every seat's share by the same
+small fraction. A remainder modulo the stake left would give an unrelated draw after a change of one
+unit, and seats laid out by stake would exchange places when two near-equal stakes cross. The draw
+takes no other input a proposer can choose; the hash of the parent TFC would be one.
+
+Anyone who knows a height's roster can compute its order in advance. A staker can therefore choose an
+identity whose place in the draw favours it at a few heights it picks; over many heights its share of
+round 0 returns to its share of the stake.
 
 ## Rationale for the safety and liveness arguments
 
@@ -691,8 +717,8 @@ judgement, so termination is left to a slash fork.
 For liveness, assume partial synchrony, with the unknown stabilisation time of [^tendermint]. Timers
 grow without bound, so from some round they outlast any message delay. Rule 10 stops a round before
 a quorum of precommits has been seen, and rule 11 brings finalizers behind a round that more than a
-third of the power has reached, an honest finalizer being among that third. Rotation gives an honest
-proposer a turn within $n$ rounds; if its proposal reaches all in time and every honest finalizer's
+third of the power has reached, an honest finalizer being among that third. An honest
+proposer has a turn within $n$ rounds; if its proposal reaches all in time and every honest finalizer's
 $\mathsf{valid}$ and $\mathsf{votes}$ answers are yes, the honest power, more than two thirds,
 prevotes and precommits it and it is decided. Locks do not block this: a proposer holding a valid
 value re-proposes it with its certificate, since its own $\mathsf{votes}$ answer is among those that
@@ -792,8 +818,6 @@ TODO: A re-proposal that cannot be accepted yet is voted nil before its prevote 
 TODO: Choose capability negotiation with timeout fallback for older peers or activation
 at a height, possibly with a scheduled upgrade, for the evidence-unavailable indication.
 Specify how existing sessions and outstanding requests cross activation.
-
-TODO: Proposer selection by stake or by rotation (issue #543).
 
 TODO: What a finalizer with lost storage does.
 

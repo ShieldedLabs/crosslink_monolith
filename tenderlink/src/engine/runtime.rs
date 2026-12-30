@@ -2658,6 +2658,9 @@ mod tests {
     use ed25519_zebra::{SigningKey, VerificationKeyBytes};
     use std::net::Ipv6Addr;
 
+    /// Under this namespace the fixture's two members take round 0 in turn at heights 1 to 4, the
+    /// second member first, as the scripted scenes assume.
+    const NAMESPACE: Id = [9; 32];
     pub(super) fn fixture() -> (RuntimeConfig, SigningKey) {
         let identity = crate::stp::new_keypair_from_connect_magic1(
             crate::CONNECT_MAGIC1_PQ3,
@@ -2676,7 +2679,7 @@ mod tests {
                 cumulative_stake: u64::from(i),
             })
             .collect();
-        let mut config = RuntimeConfig::new(BftHeight64(1), roster, [11; 32], 2, transport, vec![]);
+        let mut config = RuntimeConfig::new(BftHeight64(1), roster, NAMESPACE, 2, transport, vec![]);
         config.max_body = 4096;
         config.max_connections = 2;
         (config, SigningKey::from([1; 32]))
@@ -3241,7 +3244,7 @@ mod tests {
                     height: zcash_primitives::bft::BftHeight64(read_height.load(Ordering::SeqCst)),
                     certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster.clone(),
-                    next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
+                    next_vote_namespace: zcash_primitives::bft::VoteNamespace(NAMESPACE),
                 })
             })),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),

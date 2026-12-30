@@ -2033,11 +2033,12 @@ assumptions = [
     "The host supplies a valid fresh block. The last valid value comes from Rule 7.",
 ]
 proof = """
-Use the draft’s four-seat rotation example and compare all candidate choices.
+Use the draft’s four-seat example order and compare all candidate choices.
 Replay fresh proposals and proposals made after a round change."""
 limitation = """
 The probe matches a proposal intent to a published header and the hash of its body.
-The check covers selection. It assumes the host built a valid TFC and leaves delivery open."""
+The check covers selection. It assumes the host built a valid TFC and leaves delivery open.
+The replay takes the order of proposers the engine drew as an input."""
 
 [property.rule]
 id = "TL2"

@@ -131,6 +131,8 @@ fn full_body_pool_stops_before_writing() {
     let c = config([1; 4]);
     let (mut e, mut out) = engine(&c, c.proposer(BftHeight64(4), 0), 4, 0);
     let tag = e.proposal_tag().unwrap();
+    // The proposer asks its host about the valid value, so that slot holds a header.
+    e.store.headers[1] = Some(header(&c, 0, None, b"old"));
     // Force exhaustion. This does not claim a protocol execution reaches it.
     let d = e.store.descriptor.as_mut().unwrap();
     d.slot = Some(slot(0));

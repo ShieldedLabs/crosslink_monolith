@@ -606,10 +606,11 @@ The existing fixed-target catch-up check covers just one part of that argument."
 next = "P-084"
 explanation = """
 For a fixed roster of N validators, check every sliding window of N consecutive
-rounds: each validator must get a proposer turn. The rule adds the height and
-round, then takes the remainder after division by N. Adding 0, 1, ..., N-1
-visits each remainder once. The bounded TLA model checks roster sizes 1–8;
-the Rust test checks sizes 1–16, including heights and rounds near u64's limit.
+rounds: each validator must get a proposer turn. Each height draws one order of all
+seats by stake and repeats it every N rounds, so a window of N rounds holds each
+seat once wherever it starts. The bounded TLA model checks every order of 1 to 6
+seats; the Rust fuzzer draws rosters of up to 100 seats, with stakes, heights and
+rounds near their limits, and checks the draw itself.
 Then ask a different question: does an honest available proposer get a round in
 which enough honest weight stays together long enough? The rotation check does
 not establish that shared-round condition."""

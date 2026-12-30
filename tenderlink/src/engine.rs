@@ -110,7 +110,7 @@ impl Config {
     ///
     /// The host must derive the roster in active-chain order, weights and namespace
     /// from its agreed chain state at this height. Votes cannot bind the full config;
-    /// ENTER and proposal headers still do. Proposers rotate by [`Config::proposer`].
+    /// ENTER and proposal headers still do. [`Config::proposer`] draws the proposers by weight.
     pub fn crosslink(
         namespace: Id,
         members: Vec<Member>,
@@ -240,10 +240,50 @@ impl Config {
     pub fn witness(&self, w: u64) -> bool {
         w <= self.total && 3 * w > self.total
     }
+    /// The seat that proposes round `r` of height `h`.
+    ///
+    /// Each height draws one order of all seats, by weight and without replacement, and repeats
+    /// it every `n` rounds, so any `n` rounds in a row give each seat one turn. This runs the
+    /// draws up to round `r`'s place in that order: one for round 0, at most `n`.
+    ///
+    /// The seats share out the line of weights in identity order. In roster order, which is by
+    /// weight, one unit of weight could swap two near-equal seats' shares, and a proposer moves
+    /// the next height's weights by the snapshot it picks.
     pub fn proposer(&self, h: BftHeight64, r: u64) -> usize {
-        ((h.0 % self.members.len() as u64 + r % self.members.len() as u64)
-            % self.members.len() as u64) as usize
+        let turn = r % self.members.len() as u64;
+        let mut undrawn: Vec<(Id, u64, usize)> =
+            self.members.iter().enumerate().map(|(i, m)| (m.identity, m.weight, i)).collect();
+        undrawn.sort_unstable();
+        let mut left = self.total;
+        let mut k = 0u64;
+        loop {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"tenderlink/proposer/v1");
+            hash.update(&self.domain);
+            hash.update(&h.0.to_le_bytes());
+            hash.update(&k.to_le_bytes());
+            let hash = u128::from_le_bytes(hash.finalize().as_bytes()[..16].try_into().unwrap());
+            let mut point = scale_draw(hash, left);
+            let mut at = 0;
+            while point >= undrawn[at].1 {
+                point -= undrawn[at].1;
+                at += 1;
+            }
+            let (_, weight, seat) = undrawn.remove(at);
+            if k == turn {
+                return seat;
+            }
+            left -= weight;
+            k += 1;
+        }
     }
+}
+/// `hash * left / 2^128`, rounded down: a point in `0..left`. A remainder modulo `left` would turn
+/// a change of one unit of weight into an unrelated point.
+fn scale_draw(hash: u128, left: u64) -> u64 {
+    let left = u128::from(left);
+    let low = (hash & u128::from(u64::MAX)) * left;
+    (((hash >> 64) * left + (low >> 64)) >> 64) as u64
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VoteKind {
@@ -1797,9 +1837,9 @@ impl<S: Storage> Engine<S> {
     /// Whether this node proposes in this round and has yet to choose a value.
     fn proposing(&self) -> bool {
         self.d().step == Step::Propose
-            && self.c().proposer(self.d().height, self.d().round) == self.me
             && self.d().proposal_intent.is_none()
             && self.own_current(VoteKind::Prevote).is_none()
+            && self.c().proposer(self.d().height, self.d().round) == self.me
     }
     /// Whether this node holds a valid value and its host would vote for it at
     /// this moment (`Sink::votes_for`).

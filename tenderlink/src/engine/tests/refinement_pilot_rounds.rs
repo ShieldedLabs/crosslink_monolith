@@ -209,12 +209,14 @@ fn refinement_two_round_locks_and_effects() {
                 for remote_value in [Some(next_value), None] {
                     for late in [false, true] {
                         let c = config(weights);
+                        // The scripts reach round 2, and this finalizer proposes in none of its rounds.
+                        let voter = c.proposer(BftHeight64(4), 3);
                         let key = if observer {
                             SigningKey::from([99; 32])
                         } else {
-                            keys()[3].clone()
+                            keys()[voter].clone()
                         };
-                        let me = (!observer).then_some(3);
+                        let me = (!observer).then_some(voter);
                         let mut e =
                             Engine::boot(MemoryStore::default(), key.clone(), c.clone()).unwrap();
                         let mut out = Output {

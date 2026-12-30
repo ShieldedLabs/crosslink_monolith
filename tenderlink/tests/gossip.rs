@@ -6,7 +6,9 @@ fn key(i: u8) -> SigningKey {
 }
 fn config(ids: &[u8], weights: &[u64]) -> Config {
     Config::new(
-        [42; 32],
+        // With four equal weights this domain draws seats 0, 1, 2, 3 for rounds 0 to 3 of height 0,
+        // as the scripted scenes assume.
+        [70; 32],
         ids.iter()
             .zip(weights)
             .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))

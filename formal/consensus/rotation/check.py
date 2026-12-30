@@ -10,4 +10,4 @@ from checks import expect, tlc
 SPEC = HERE.parent / "spec"
 expect(tlc(HERE / "Rotation.tla", HERE / "Rotation.cfg",
            SPEC / "Choices.tla", SPEC / "Voting.tla"),
-       "P-083 fixed-roster rotation", states=8 * 6 * 17)
+       "P-083 fixed-roster rotation", states=(1 + 2 + 6 + 24 + 120 + 720) * 17)

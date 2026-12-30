@@ -61,7 +61,7 @@ pub struct SortedRosterMember {
     pub hot_key: zcash_primitives::bft::scheme::PublicKey,
     pub key_version: u64,
     pub stake: u64,
-    pub cumulative_stake: u64, // everyone in array prior to this point (used for determining proposer)
+    pub cumulative_stake: u64, // everyone in array prior to this point
 }
 
 #[derive(Clone, PartialEq, Debug)]

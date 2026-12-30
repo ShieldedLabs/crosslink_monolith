@@ -181,6 +181,8 @@ mod public_retirement {
             .collect();
         config.max_members = 4;
         config.active_roster_max_n = 4;
+        // Draws the first member for round 0 of height 4.
+        config.vote_namespace = [10; 32];
         let c = config
             .chain_config(&config.initial_roster, config.vote_namespace)
             .unwrap()

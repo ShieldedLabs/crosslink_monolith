@@ -112,6 +112,7 @@ def faults(rule, rows):
         reject("Re-proposed without host approval", a, yes=False)
         reject("Forgot valid value", a, p=dict(a["p"], fresh=True))
         reject("Re-proposed another body", a, p=dict(a["p"], value=a["p"]["value"]+1))
+        reject("Another seat's turn", a, order=a["order"][1:] + a["order"][:1])
         reject("Changed valid round", a, p=dict(a["p"], prior=a["round"]))
     if rule == 3:
         a = next(r for r in rows if r["vote"] and not r["expired"])

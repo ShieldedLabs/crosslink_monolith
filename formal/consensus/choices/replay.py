@@ -200,7 +200,8 @@ def project(text, *, history=None):
     # immediately following choice for that exact proposal. Witness each new
     # intent at the signing boundary, and each decision at the host handoff.
     # An offer is the host's answer about proposing the valid value again.
-    expected = approval = offer = None
+    # Each proposal and decision is followed by the order of proposers the engine drew.
+    expected = approval = offer = unordered = None
     for line, raw in enumerate(text.splitlines()[1:], 2):
         try:
             tokens = raw.split()
@@ -209,6 +210,12 @@ def project(text, *, history=None):
             me = 0 if who == "-" else number(who)+1
             context = (height, current, me, step)
             require(step in ("PreRound", "Propose", "Prevote", "Precommit", "Decided"), "bad step")
+            if unordered:
+                require(action == "Order" and context == unordered[0], "missing proposer order")
+                seats, = fields
+                unordered[1]["order"] = [number(seat)+1 for seat in seats.split(",")]
+                unordered = None
+                continue
             if expected:
                 require(tokens == expected, "missing or mismatched signature or decision")
                 expected = None
@@ -235,6 +242,8 @@ def project(text, *, history=None):
                 change(fields)
                 require(not (offer and offer[2]), "approved offer not followed by its proposal")
                 approval = offer = None
+            elif action == "Proposed":
+                unordered = (context, result[2][-1])
             elif action == "Signed" and history is not None:
                 history[-1]["signed"] = vote(fields[0])
             elif action == "Decide":
@@ -244,9 +253,10 @@ def project(text, *, history=None):
                     history[-1].update(output=dict(round=p["round"], value=p["value"]),
                                        proof=cert["votes"])
                 result[12].append(dict(height=height, weights=weights(powers), p=p, cert=cert))
+                unordered = (context, result[12][-1])
         except (IndexError, ValueError) as e:
             raise ValueError(f"Choice line {line}: {e}") from e
-    require(not (expected or approval or offer and offer[2]), "capture ends before a choice or output")
+    require(not (expected or approval or unordered or offer and offer[2]), "capture ends before a choice or output")
     require(result, "no vote, proposal or decision")
     return dict(result)
 

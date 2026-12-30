@@ -176,6 +176,10 @@ struct Coverage {
     fresh_values_over_a_valid_one: usize,
     fresh_values_over_a_lock: usize,
     decided_fresh_values_over_a_valid_one: usize,
+    disputed_heights: usize,
+    disputed_values_offered_again: usize,
+    disputed_values_replaced: usize,
+    refused_locks: usize,
 }
 
 struct World<'a> {
@@ -197,6 +201,10 @@ struct World<'a> {
     values: Vec<(u64, Id)>,
     /// Values a correct proposer offered in place of a valid value it held.
     fresh: BTreeSet<Id>,
+    /// Values some correct hosts vote for in the calm and others do not.
+    disputed: BTreeSet<Id>,
+    /// Values some correct host does not vote for in the calm.
+    refused: BTreeSet<Id>,
 }
 type Check = std::result::Result<(), String>;
 
@@ -346,6 +354,7 @@ impl World<'_> {
         let asked = &node.outbox.asked;
         if p.valid_round.is_some() {
             self.seen.valid_values_offered_again += 1;
+            self.seen.disputed_values_offered_again += usize::from(self.disputed.contains(&p.id));
             if !asked.contains(&(p.id, true)) {
                 return Err(format!("finalizer {i} offered its valid value unasked: {p:?}"));
             }
@@ -356,8 +365,85 @@ impl World<'_> {
                 return Err(format!("finalizer {i} dropped its valid value: {p:?}"));
             }
             self.fresh.insert(p.id);
+            let disputed = asked.iter().any(|asked| self.disputed.contains(&asked.0));
+            self.seen.disputed_values_replaced += usize::from(disputed);
         }
         Ok(())
+    }
+
+    /// The hosts stop changing their minds: each settles at random whether it votes
+    /// for each value proposed so far, and votes for every later one.
+    fn settle(&mut self) {
+        let ids: BTreeSet<Id> = self
+            .values
+            .iter()
+            .map(|v| v.1)
+            .chain(self.proposals.values().map(|p| p.id))
+            .collect();
+        let mut minds: Vec<BTreeMap<Id, bool>> = vec![BTreeMap::new(); self.nodes.len()];
+        for id in ids {
+            let mut told = [false; 2];
+            for (node, answers) in self.nodes.iter().zip(&mut minds) {
+                let yes = self.rng.random_bool(0.5);
+                answers.insert(id, yes);
+                told[usize::from(yes)] |= !node.faulty;
+            }
+            if told[0] {
+                self.refused.insert(id);
+                if told[1] {
+                    self.disputed.insert(id);
+                }
+            }
+        }
+        for (node, answers) in self.nodes.iter_mut().zip(minds) {
+            node.outbox.mind = Some(Mind {
+                rng: ChaCha20Rng::seed_from_u64(0),
+                yes: 1.0,
+                turn: 0.0,
+                answers,
+            });
+        }
+    }
+
+    /// The height, valid value and lock of each correct finalizer that has yet to
+    /// decide, by seat.
+    fn undecided(&self) -> Vec<(usize, u64, Option<Id>, Option<Id>)> {
+        let correct = self.nodes.iter().enumerate().filter(|(_, node)| !node.faulty);
+        correct
+            .filter_map(|(i, node)| {
+                let engine = node.engine.as_ref()?;
+                let d = engine.view().filter(|d| d.step != Step::Decided)?;
+                let valid = d.vc.and_then(|c| engine.storage().header(c.proposal.index));
+                Some((i, d.height.0, valid.map(|h| h.content.id), d.locked_id))
+            })
+            .collect()
+    }
+
+    /// Whether the correct finalizers whose lock passes `counts` leave the others
+    /// too little weight to decide another value.
+    fn locks_block(&self, counts: impl Fn(&Id) -> bool) -> bool {
+        let weight = |i: usize| self.config.members()[i].weight;
+        let correct = (0..self.nodes.len()).filter(|&i| !self.nodes[i].faulty);
+        let locked = self.undecided().into_iter().filter(|u| u.3.as_ref().is_some_and(&counts));
+        let free = correct.map(weight).sum::<u64>() - locked.map(|u| weight(u.0)).sum::<u64>();
+        !self.config.quorum(free)
+    }
+
+    /// Runs until every correct finalizer has `target` heights, or time runs out.
+    fn calm(&mut self, target: usize) -> std::result::Result<bool, String> {
+        let mut heights = BTreeSet::new();
+        for _ in 0..CALM_TICKS {
+            let mut correct = self.nodes.iter().filter(|node| !node.faulty);
+            if correct.all(|node| node.chain.len() >= target) {
+                self.seen.disputed_heights += heights.len();
+                return Ok(true);
+            }
+            self.tick()?;
+            heights.extend(self.undecided().into_iter().filter_map(|(_, height, valid, _)| {
+                valid.filter(|id| self.disputed.contains(id)).map(|_| height)
+            }));
+        }
+        Ok(false)
     }
 
     fn call(
@@ -749,8 +835,20 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
         decided: BTreeMap::new(),
         values: Vec::new(),
         fresh: BTreeSet::new(),
+        disputed: BTreeSet::new(),
+        refused: BTreeSet::new(),
     };
     for _ in 0..storm_ticks {
+        world.disturb(crash, split, fail);
+        world.tick()?;
+    }
+    let disputes = world.rng.random_bool(0.5);
+    // Few storms end just as someone holds a valid value that no lock protects.
+    for _ in 0..400 {
+        let valued = world.undecided().iter().any(|u| u.2.is_some());
+        if !disputes || valued && !world.locks_block(|_| true) {
+            break;
+        }
         world.disturb(crash, split, fail);
         world.tick()?;
     }
@@ -769,16 +867,42 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
     let reached = world.nodes.iter().map(|node| node.chain.len()).max().unwrap();
     world.seen.storm_heights += reached;
     let target = reached + CALM_HEIGHTS;
-    for _ in 0..CALM_TICKS {
-        let mut correct = world.nodes.iter().filter(|node| !node.faulty);
-        if correct.all(|node| node.chain.len() >= target) {
+    if disputes {
+        world.settle();
+    }
+    if world.calm(target)? {
+        return Ok(());
+    }
+    // Finalizers locked on values that too few hosts vote for can hold a height open
+    // until the hosts agree, if the others cannot decide without them. Nothing else may.
+    if world.locks_block(|id| world.refused.contains(id)) {
+        world.seen.refused_locks += 1;
+        for node in &mut world.nodes {
+            node.outbox.mind = None;
+        }
+        world.disputed.clear();
+        world.refused.clear();
+        if world.calm(target)? {
             return Ok(());
         }
-        world.tick()?;
     }
-    let heights: Vec<_> = world.nodes.iter().map(|node| node.chain.len()).collect();
+    let states: Vec<String> = world
+        .nodes
+        .iter()
+        .map(|node| {
+            let state = node.engine.as_ref().and_then(|e| e.view()).map(|d| {
+                let refuses = d.locked_id.map(|id| world.refused.contains(&id));
+                format!(
+                    "height {} round {} {:?}, locked in {:?} (refused: {refuses:?}), valid in {:?}",
+                    d.height.0, d.round, d.step, d.locked_round, d.valid_round
+                )
+            });
+            format!("\n  chain {}, faulty {}: {state:?}", node.chain.len(), node.faulty)
+        })
+        .collect();
     Err(format!(
-        "weights {weights:?}, faulty {faulty:?}: height {target} not reached in {CALM_TICKS} calm ticks, chains {heights:?}"
+        "weights {weights:?}: height {target} not reached in {CALM_TICKS} calm ticks{}",
+        states.concat()
     ))
 }
 
@@ -795,7 +919,9 @@ fn seed() -> u64 {
 /// different votes of one kind, or two proposals, in one round; no height is
 /// decided as two values, whatever its hosts vote for; a proposer offers its valid
 /// value again only when its host votes for it, and a fresh one otherwise; and once
-/// the crashes, losses and refusals stop, every correct finalizer keeps deciding.
+/// the crashes and losses stop and each host's answers hold still, every correct
+/// finalizer keeps deciding, though the hosts disagree about a valid value, unless
+/// so many are locked on such values that the rest cannot decide without them.
 #[test]
 fn finalizers_survive_crashes_restarts_and_partitions() {
     let seed = seed();
@@ -828,7 +954,10 @@ fn finalizers_survive_crashes_restarts_and_partitions() {
                 && seen.valid_values_offered_again > 5
                 && seen.fresh_values_over_a_valid_one > 5
                 && seen.fresh_values_over_a_lock > 0
-                && seen.decided_fresh_values_over_a_valid_one > 0,
+                && seen.decided_fresh_values_over_a_valid_one > 0
+                && seen.disputed_heights > 0
+                && seen.disputed_values_offered_again > 0
+                && seen.disputed_values_replaced > 0,
             "seed {seed}: the cases missed a path: {seen:?}"
         );
     }

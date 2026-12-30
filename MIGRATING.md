@@ -250,6 +250,7 @@ What to do: read these from the file for the build you run. Do not hard-code one
 | Item | Old | New | Where in the repo | What to do |
 |---|---|---|---|---|
 | Confirmation depth σ (PoW headers a TFC carries) | 4 | Not decided yet. The code says 4, and the release will have a higher value. | `bc_confirmation_depth_sigma` in `librustzcash/zcash_primitives/src/bft.rs` | Read σ from the code of the release. Do not hard-code 4. |
+| Proposer of a BFT round | drawn by stake afresh for each round | one order of the whole roster per height, drawn by stake and repeated | `Config::proposer` in `tenderlink/src/engine.rs` | Do not predict the proposer from the height and round alone. |
 | Deepest reorganization a node follows (`MAX_BLOCK_REORG_HEIGHT`) | 99 blocks | 1,000 blocks | `librustzcash/components/zcash_protocol/src/consensus.rs` | Be able to undo 1,000 blocks. |
 | Largest block (`MAX_BLOCK_BYTES`) | 100,000 bytes | 2,000,000 bytes | `zebra-crosslink/zebra-chain/src/block/serialize.rs` | Raise buffers, body limits and database columns. |
 | Largest transaction the mempool takes (`MAX_STANDARD_TX_SIZE`) | no limit below the block's | 320,000 bytes | `zebra-crosslink/zebra-consensus/src/transaction/check.rs` | Split a larger transaction. A block may still hold one. |

@@ -434,6 +434,10 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
 /// the identities a certificate's signer bitmap names by position. For writing a scenario that
 /// has to know the roster before the node runs.
 pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Vec<PubKeyID> {
+    stand_in_roster(members, active_roster_max_n).iter().map(|member| member.pub_key).collect()
+}
+
+fn stand_in_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Vec<tenderlink::SortedRosterMember> {
     // The order follows from stakes and identities alone, so every member names one stand-in hot
     // key: a roster seats only members that name a usable one.
     static STAND_IN: std::sync::OnceLock<zcash_primitives::bft::scheme::PublicKey> = std::sync::OnceLock::new();
@@ -451,22 +455,25 @@ pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Ve
             ..Default::default()
         })
         .collect();
-    let roster = zebra_state::new_network::bft::tenderlink_roster_for(&members, &Default::default());
-    let n = tenderlink::active_roster_len(&roster, active_roster_max_n);
-    roster[..n].iter().map(|member| member.pub_key).collect()
+    let mut roster = zebra_state::new_network::bft::tenderlink_roster_for(&members, &Default::default());
+    roster.truncate(tenderlink::active_roster_len(&roster, active_roster_max_n));
+    roster
 }
 
 /// The finalizer that proposes at `height` and `round` when the roster is `members` (finalizer
-/// key, stake), by the node's own roster ordering and proposer choice. For writing a scenario
-/// that has to know who proposes before the node runs.
+/// key, stake) and no slash fork applies, by the node's own roster ordering and proposer choice.
+/// For writing a scenario that has to know who proposes before the node runs.
 pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
-    let roster = bft_roster(members, active_roster_max_n);
-    let n = roster.len() as u64;
-    if n == 0 {
+    let members: Vec<_> = stand_in_roster(members, active_roster_max_n)
+        .into_iter()
+        .map(|m| tenderlink::engine::Member { identity: m.pub_key.0, hot_key: m.hot_key, key_version: m.key_version, weight: m.stake })
+        .collect();
+    if members.is_empty() {
         return None;
     }
-    // As `tenderlink::engine::Config::proposer` rotates.
-    Some(roster[((height % n + u64::from(round) % n) % n) as usize].0)
+    let config = tenderlink::engine::Config::crosslink([0; 32], members, 1, 1, tenderlink::engine::runtime::DEFAULT_TIMEOUTS)
+        .expect("an active roster makes an engine config");
+    Some(config.members()[config.proposer(BftHeight64(height), round.into())].identity)
 }
 
 /// The identity of synthetic finalizer `k`.

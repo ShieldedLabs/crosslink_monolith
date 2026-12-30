@@ -4,7 +4,7 @@ use super::*;
 
 fn guided() -> (Config, Engine<MemoryStore>, Out) {
     let c = Config::new(
-        [42; 32],
+        DOMAIN,
         config([1; 4]).members,
         1024,
         500,

@@ -4,9 +4,12 @@ use tenderlink::engine::*;
 fn key(i: u8) -> SigningKey {
     SigningKey::from([i.wrapping_add(1); 32])
 }
+/// With four equal weights this domain draws seats 0, 1, 2, 3 for rounds 0 to 3 of height 0, and
+/// seat 1 for round 0 of height 1, as the scripted scenes assume.
+const DOMAIN: Id = [70; 32];
 fn config(ids: &[u8], weights: &[u64]) -> Config {
     Config::new(
-        [42; 32],
+        DOMAIN,
         ids.iter()
             .zip(weights)
             .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
@@ -1118,7 +1121,7 @@ fn deterministic_mixed_evidence_trace() {
 #[test]
 fn continuing_control_delivery_does_not_replace_proposal_service() {
     let c = Config::new(
-        [42; 32],
+        DOMAIN,
         (0..4)
             .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),

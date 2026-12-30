@@ -224,8 +224,9 @@ steps of A4 and A5 below hold as they stand.
 Without M9f this theorem gives no termination bound: a height whose proposals
 the hosts of a third of the weight do not vote for decides nothing.
 
-Keep weight-blind proposer rotation, so each member is proposer once in each
-N-round cycle. Timer expiries do not depend on validity completion. Each
+Each height draws one order of its members by weight, without replacement, and
+repeats it every N rounds (`Config::proposer`), so each member is proposer once
+in any N consecutive rounds, from whatever round they start. Timer expiries do not depend on validity completion. Each
 correct prevote forced by a timeout exists by that deadline in online time.
 
 ### Hard deadlines and the first validation
@@ -598,7 +599,7 @@ unchanged: sample p* with greatest validRound only at the LAST departure S1
 from r0=max(m,K-1), thereby including any hidden older polka delivered before
 that departure. R5 propagates every later fresh-round lock before its first
 exit, and also bounds the frontier at S1 by r0+1. Choose p*'s first proposer
-round r1 strictly above r0+1; rotation gives r0+2<=r1<=r0+N+1 and its proposal
+round r1 strictly above r0+1; the repeating order gives r0+2<=r1<=r0+N+1 and its proposal
 is signed after S1. If there is no correct lock in (r0,r1), p*'s actual entry
 validRound dominates every entry lock, including hidden old locks, and R4
 applies in r1. Otherwise choose the least lock round a in (r0,r1). R5 gives
@@ -648,7 +649,7 @@ and bounded-validity (M9c/M9d/M9e) and voting-rule (M9f) premises only for membe
 for ordered pairs within C_fast. M9a soundness remains a global safety premise
 for every actually correct participant, including slow outsiders. Members
 outside C_fast need not be online or timely and may keep arbitrary stale locks. Retain the full roster's N, weights,
-configuration and proposer rotation; do not renormalize to the fast members.
+configuration and proposer order; do not renormalize to the fast members.
 Compute m as the maximum round within C_fast and use the same R, W', B', L.
 
 Proof: reclassify EVERY member outside C_fast as Byzantine for this application
@@ -662,7 +663,7 @@ frontier provenance, quorum intersection and all R1-R7 arguments apply with
 correct=C_fast. Outside high-round votes alone cannot manufacture a witness;
 outside old locks impose no new obligation on this conservatively Byzantine
 set. Outside proposers are allowed Byzantine proposer rounds, just as in the
-original rotation argument. Hence C_fast decides by s+L, with a first fast
+original proposer-order argument. Hence C_fast decides by s+L, with a first fast
 decision by s+B'. A decision previously made only by an outsider need not be
 used as a source-model correct decision; any certificates it supplies are
 handled as arbitrary authenticated input instead.

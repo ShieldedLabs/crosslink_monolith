@@ -121,12 +121,11 @@ struct Outcome {
     v: Id,
 }
 
-/// `scene` at `height`, whose round-0 proposer is A; `withhold` false is the control, whose hosts
+/// `scene` at `height`, whose rounds 0 to 3 are proposed by A, B, C and D; `withhold` false is the control, whose hosts
 /// keep voting for V.
 fn run(height: u64, scene: Scene, withhold: bool) -> Outcome {
     let c = config();
-    let a = c.proposer(BftHeight64(height), 0);
-    let (b, cc, d) = ((a + 1) % N, (a + 2) % N, (a + 3) % N);
+    let [a, b, cc, d]: [usize; N] = std::array::from_fn(|r| c.proposer(BftHeight64(height), r as u64));
     let v_body = b"V: the value whose snapshot every best chain leaves".to_vec();
     let v = c.body_id(&v_body);
 
@@ -254,8 +253,8 @@ fn run(height: u64, scene: Scene, withhold: bool) -> Outcome {
     }
 }
 
-/// Every node in turn is A: heights 0 to 3 give each its round-0 proposal.
-const HEIGHTS: std::ops::Range<u64> = 0..N as u64;
+/// Every node is A at some of these heights.
+const HEIGHTS: std::ops::Range<u64> = 0..8;
 
 fn decides_though_every_host_withholds_v(scene: Scene) {
     for height in HEIGHTS {

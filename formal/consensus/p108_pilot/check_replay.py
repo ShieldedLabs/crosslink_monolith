@@ -296,7 +296,7 @@ def trace_correspondence(choice, signing, capture):
         raise ValueError("actual permits differ from signing probes")
     choice_counts = Counter(line.split()[0] for line in choice.splitlines()[1:])
     signing_counts = Counter(line.split()[0] for line in signing.splitlines()[1:])
-    if choice_counts != {"Change": 18, "Signed": 9, "Host": 3, "Decide": 3}:
+    if choice_counts != {"Change": 18, "Signed": 9, "Host": 3, "Decide": 3, "Order": 3}:
         raise ValueError("choice probes do not cover every fixed-script transition")
     if signing_counts != {"Persist": 27, "Publish": 9, "Call": 6, "Signed": 6}:
         raise ValueError("signing probes do not cover the actual backend and signer effects")

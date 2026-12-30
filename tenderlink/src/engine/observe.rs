@@ -286,6 +286,16 @@ impl<S: Storage> Engine<S> {
                 value(Some(self.c().body_id(self.store.body(slot))))
             )
         });
+        self.observe_order();
+    }
+
+    /// The seats that propose the first `n` rounds of this height.
+    fn observe_order(&self) {
+        choice::record(|| {
+            let height = self.d().height;
+            let seats = (0..self.c().members.len() as u64).map(|round| self.c().proposer(height, round).to_string());
+            format!("Order {} {}", self.context(self.d()), seats.collect::<Vec<_>>().join(","))
+        });
     }
 
     fn roles(&self, d: &Descriptor) -> String {
@@ -376,6 +386,7 @@ impl<S: Storage> Engine<S> {
                 self.certified(p, self.d())
             )
         });
+        self.observe_order();
     }
 
     fn timer_state(&self) -> String {

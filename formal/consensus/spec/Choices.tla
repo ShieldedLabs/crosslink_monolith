@@ -12,10 +12,12 @@ EXTENDS Voting
 
 \* ## Rule 2. A proposer proposes its valid value again if it would vote for it.
 \* Otherwise it proposes a fresh value. Its lock and valid value stay.
-Proposer(height, round, n) == 1 + ((height + round) % n)
+\* "order" is the height's draw of all seats by stake, each once. It is an
+\* input here, and it repeats every Len(order) rounds.
+Proposer(order, round) == order[1 + (round % Len(order))]
 
-ProposalChoice(height, round, n, me, last, yes, p) ==
-    /\ p.signer = me /\ me = Proposer(height, round, n)
+ProposalChoice(order, round, me, last, yes, p) ==
+    /\ p.signer = me /\ me = Proposer(order, round)
     /\ p.round = round /\ p.value # 0
     /\ IF last.value = 0 \/ ~yes THEN p.fresh
        ELSE /\ ~p.fresh /\ p.prior = last.round /\ p.prior < round
@@ -91,8 +93,8 @@ NilPrecommit(weights, step, round, counted, expired, before, after) ==
 \* ## Rule 12. The proposal and certificate can come from any round.
 \* Match the body to the proposal and every precommit to that proposal.
 \* Neither an earlier local lock nor local voting policy can veto a decision.
-Decision(height, weights, p, cert) ==
-    /\ p.signer = Proposer(height, p.round, Len(weights))
+Decision(order, weights, p, cert) ==
+    /\ p.signer = Proposer(order, p.round)
     /\ p.fresh \/ p.prior < p.round
     /\ p.valid /\ p.body = p.value
     /\ Certificate(weights, "C", p, cert)

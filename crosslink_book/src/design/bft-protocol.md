@@ -30,7 +30,7 @@ Two thresholds do all the work. A quorum is more than two thirds of the voting p
 
 Each height runs in rounds, and each round has a proposer, then a prevote step, then a precommit step.
 
-1. **Propose.** The round's proposer sends a TFC it has built, or a value it was locked on in an earlier round. Proposers rotate through the roster, so every finalizer proposes once in every full turn of the roster whatever its stake, and an honest proposer always comes up within a bounded number of rounds. Whether to draw proposers in proportion to stake is open (see the TODO in [Proposer selection](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection)).
+1. **Propose.** The round's proposer sends a TFC it has built, or a value it was locked on in an earlier round. Each height draws an order of the whole roster in proportion to stake and repeats it, so a finalizer's chance to propose first is its share of the stake, every finalizer proposes once in every full turn of the roster, and an honest proposer always comes up within a bounded number of rounds (see [Proposer selection](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection)).
 2. **Prevote.** Each finalizer votes for the proposal if it is valid and the finalizer is willing to vote for it, and votes nil otherwise. A finalizer votes for at most one value in a round.
 3. **Precommit.** A finalizer that sees a quorum of prevotes for the proposal precommits it, and locks on it. A finalizer that sees a quorum of nil prevotes, or whose prevote timer runs out, precommits nil.
 

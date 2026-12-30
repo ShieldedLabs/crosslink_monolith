@@ -114,8 +114,7 @@ fn kat_namespace_below_certificate_height() {
 }
 
 /// Roster order: stake descending, ties by public key descending, with cumulative stake. Votes
-/// travel by roster index and the proposer is picked by cumulative stake, so every node must
-/// build exactly this order. A terminated finalizer drops out without reordering the rest.
+/// travel by roster index, so every node must build exactly this order. A terminated finalizer drops out without reordering the rest.
 #[test]
 fn kat_tenderlink_roster_order() {
     // The order follows from stakes and identities alone, so every member names one hot key.

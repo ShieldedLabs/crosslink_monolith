@@ -11497,7 +11497,7 @@ fn old_key_proposal_scene(name: &'static str, at: u32, proposal: RotatingProposa
     set_test_name(name);
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
-    // Which synthetic finalizer proposes 1.0 depends on keys alone, so a probe run of the scene
+    // Which synthetic finalizer proposes 1.0 depends on stakes and keys alone, so a probe run of the scene
     // names it.
     let probe = bft_rounds_scene(&mut TF::new(&BFT_ROUNDS_PARAMETERS), &[false]);
     let rotating = u16::try_from(probe.proposer(1, 0)).expect("the node does not propose 1.0");
