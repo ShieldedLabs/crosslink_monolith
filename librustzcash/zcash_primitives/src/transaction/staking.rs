@@ -213,10 +213,9 @@ mod roster_codec_tests {
 
 /// The number of blocks between the start of one staking day and the start of the next.
 /// A new staking day starts every N blocks.
-// @Nightly: This is a test calendar; the design's is a period of 24,192 blocks, seven days at 25
-// seconds a block, with a staking day of 3,456 blocks, one day.
-// Nightly builds shrink the staking calendar so that staking and BFT start within hours: a build
-// uses either every @Nightly line or every @Featurenet line.
+// The design's calendar is a period of 24,192 blocks, seven days at 25 seconds a block, with a
+// staking day of 3,456 blocks, one day. Nightly builds shrink it so that staking and BFT start
+// within hours. A build uses either every @Nightly line or every @Featurenet line.
 pub const STAKING_PERIOD: u32 = 150; // @Nightly
 // pub const STAKING_PERIOD: u32 = 24_192; // @Featurenet
 

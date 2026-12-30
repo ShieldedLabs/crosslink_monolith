@@ -743,8 +743,8 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
         // roster_offset: crate::transaction::STAKING_PERIOD + crate::transaction::STAKING_DAY_WINDOW, // @Featurenet
         // finality_offset: 3 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet
     },
-    // @Nightly: This is a test value shorter than the reorg limit, so a reorganization deeper than
-    // 100 blocks could change the first roster after finality has begun.
+    // The @Nightly wait is a test value shorter than the reorg limit: under it, a reorganization
+    // deeper than 100 blocks could change the first roster after finality has begun.
     finality_wait: 100, // @Nightly
     // finality_wait: zcash_protocol::consensus::MAX_BLOCK_REORG_HEIGHT, // @Featurenet
     staking: PROTOTYPE_STAKING,

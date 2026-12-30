@@ -3124,7 +3124,7 @@ mod tests {
         for (source, count) in [
             (
                 include_str!("../../zebra-crosslink/zebrad/src/config.rs"),
-                3, // three active @Nightly peers; commented @Featurenet peers are ignored
+                3, // The other network's peers are commented out, so the filter below skips them.
             ),
             (
                 include_str!("../../zebra-crosslink/dilated_regtest/node0.toml.in"),
