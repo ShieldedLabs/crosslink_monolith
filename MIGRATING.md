@@ -110,6 +110,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 8. Raise your block size limit from 100,000 to 2,000,000 bytes.
 9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
 10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
+11. Read a bond's value from `getbondinfo`. Remove code that splits each block's reward among the bonds. See [Rewards and bond values](#rewards-and-bond-values).
 
 ### Wallet or exchange integration
 
@@ -402,11 +403,28 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 |---|---|---|---|
 | Format, major version | 32 | 41 (`41.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key`, `staking_pool`, `staking_pool_bond_by_key`, `staking_pool_fin_by_key` | same directory |
+| Deleted column families | `finalizer_reward_by_key`, `bft_proposal_sigs_by_height`, `tenderlink_wal_by_height` | | same directory |
+| Amount in a `bond_by_key` row | the bond's value | an active bond: the amount it was created with. An unbonding bond: the value its unbond fixed | `zebra_db/bond.rs` in the same directory |
 
 An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v41`) and names.
 
 A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that prove them. A hybrid build never does. Nothing deletes a `certificate_signatures` row.
+
+The value of an active bond, and the unconverted rewards of a finalizer among the first 100 by stake, are held as shares of one pool. No row states them in zats. `getbondinfo` and `getfinalizerrewardbalance` do. To compute them from the database, read three kinds of rows. All numbers are big-endian, and the fields follow each other in this order:
+
+| Column family | Key | Row |
+|---|---|---|
+| `staking_pool` | empty; there is one row | `total`, `burned_frac`, `shares`, `group_r`, `group_i`, `burned` (u128 each), `unit` u64, `group_n` u32, then two rosters, each a u32 count and that many identities of 32 bytes |
+| `staking_pool_bond_by_key` | bond key | `shares` u128, `unit` u64, finalizer identity 32. Active bonds only |
+| `staking_pool_fin_by_key` | finalizer identity | `bond_shares` u128, `bank_shares` u128, `bank_zats` u64, `bank_frac` u128, `unit` u64, `line0` u128, `i0` u128, `in_group` 1 byte |
+
+1. Multiply `shares`, `bond_shares`, `bank_shares` and `line0` of a bond or finalizer row by 2^(`unit` of the pool row − `unit` of that row).
+2. A bond's value in zats is `shares` × pool `total` / pool `shares` / 2^32, rounded down once at the end.
+3. A finalizer's line is `bond_shares` + `bank_shares`. With `in_group` = 1 it is `line0` × pool `group_i` / `i0`, rounded down, and `bank_shares` is the line less `bond_shares`.
+4. A finalizer's stake is (line × pool `total` / pool `shares`, rounded down, + `bank_zats` × 2^32 + `bank_frac`) / 2^32, rounded down. For its unconverted rewards, put `bank_shares` in place of the line.
+
+With pool `shares` = 0, a share is worth nothing. Products need 256 bits. These rows hold the state at the newest finalized block, and every block overwrites them. The stakes at each finalized block stay in `aggregated_stakes_by_hash`, under the block's hash. Where: `value_from_rows`, `bank_from_rows` and `stake_from_rows` in `zebra-crosslink/bond-accel/src/share_pool.rs`; `disk_format/bond.rs` in the directory above.
 
 ### Files beside the seed
 
@@ -493,7 +511,7 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `sendrawtransaction` | | Bytes after the end of the transaction are refused with code `-22` | Send the exact bytes. |
 | any method, with a missing or wrong cookie or password | an empty reply | HTTP status 401 with a JSON-RPC error | Read the status. |
 | `getaddresstxids`, `getaddressutxos` | | Refuse a request with more than 10,000 addresses or 100,000 results | Ask for fewer addresses or a shorter range. |
-| `getbondinfo` | `amount`, `status`, `last_action_height` | same, or `null` once the bond is withdrawn or burned | `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
+| `getbondinfo` | `amount`, `status`, `last_action_height` | same, or `null` once the bond is withdrawn or burned | `amount` is the value now for an active bond, and the value that will be paid out for an unbonding one. `status` is 0 active or 1 unbonding. A bond with no record was withdrawn if a withdrawal of it is on the chain, and burned otherwise. |
 
 A roster member as JSON:
 
@@ -878,6 +896,19 @@ Each bond has its own Ed25519 key, derived from the wallet's seed. Where: `libru
 
 `target`: on `main` the finalizer's public key. On `dev`, K of the target address for Create, and the finalizer identity for ConvertFinalizerReward. Use the values of the action that created the bond, even after a Redelegate.
 
+### Rewards and bond values
+
+From h2 on, every block pays the staking half of its subsidy. A tenth, rounded down, goes to finalizers and the rest to bonds. On `main`, each block credited whole zats to every bond, by value, and gave what rounding left over to the largest. On `dev`, bonds hold shares of one pool:
+
+- **Value.** A bond is worth its part of the pool, by shares. The value is rounded down to whole zats once, when it is read.
+- **Bonds' part.** It is added to the pool, so every bond gains in proportion to its value, whichever finalizer it is delegated to.
+- **Finalizers' part.** It goes to the first 100 finalizers by stake (`active_roster_max_n`), counted after the block's staking actions, with or without a hot key. Each gets a part in proportion to its shares: those of its bonds and of its unconverted rewards together. It is added to its unconverted rewards.
+- **Unconverted rewards.** Those of the first 100 finalizers are in the pool and earn as a bond does. Those of any other finalizer are kept outside it and earn nothing. Both count as stake.
+- **New bond.** Its amount buys shares, rounded down. It can read, and pay out, one zat less than was put in. A bond of 1 zat can count as 0.
+- **Unbond.** It fixes the value in whole zats. The bond earns nothing from that block on.
+
+What to do: ask the node for values. To compute them yourself, replay the chain's staking actions and rewards through `SharePool`, with `Options::node()` and `Policy::NODE`. A replay that rounds each block's reward to whole zats drifts from the node. Where: `zebra-crosslink/bond-accel/src/share_pool.rs`; `zebra-crosslink/zebra-state/src/service/staking_pool.rs`.
+
 ### Fees
 
 Let `actions` = transparent actions + Ironwood actions + 1 for the staking action. An ordinary staking transaction has 3.
@@ -985,7 +1016,10 @@ On `main` a vote was a plain Ed25519 signature over 76 bytes (key 32 ‖ `info` 
 ### D. The voting roster of BFT height h
 
 1. Take the TFC at height h − 1. Its snapshot is the PoW block that its first header names as previous block.
-2. At the end of that PoW block, compute each finalizer's stake: the value of active bonds delegated to it, plus its unconverted rewards.
+2. Get each finalizer's stake at the end of that PoW block. It is the worth of the active bonds delegated to it and of its unconverted rewards together, rounded down once.
+    - From a node: `voting_power` in `get_tfl_roster_zats` gives it for the snapshot of the newest TFC. For any finalized block, read the `aggregated_stakes_by_hash` row in the [database](#database).
+    - On your own: replay the staking pool up to that block and call `stakes()`. See [Rewards and bond values](#rewards-and-bond-values).
+    - Do not add up `getbondinfo` amounts. Each is already rounded down, so the sum can be too low by up to one zat for each bond.
 3. If no finalizer has stake there, use the stakes of height h − 1.
 4. Sort by stake, largest first. For equal stakes, the larger identity comes first.
 5. Take each finalizer's newest hot key published at or before that PoW block.
@@ -1058,6 +1092,8 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 | Transaction fees | 60% is removed from circulation (ZIP 235), as on Mainnet. The rest goes to the miner |
 | Voluntary removal of funds | Bundle type 6 (ZIP 233) |
 | Burned bonds and burned finalizer rewards | Move from the staking pools to the balance of removed funds at the slash fork's activation height |
+| Staking value that no holder owns | Moves to the balance of removed funds in the same block: the fractions of a zat that an unbond or a burn cuts off, and any part of the staking half that no bond or finalizer can receive. With nothing at stake at all, the node stops instead: see [Other consensus limits](#other-consensus-limits) |
+| Staking pools (delegated, undelegated, finalizer rewards) | Set at the end of every block from what bonds and finalizers are owed. A block that would leave them with more than came in is invalid. The delegated and finalizer rewards pools can hold a few zats more than the sum of the values you read, because each value is rounded down |
 | Sapling | Takes no new value, and no coinbase output (ZIP 219) |
 | Transactions of version 4 | Refused |
 

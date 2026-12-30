@@ -52,8 +52,8 @@ Finalizer address
   finalizer through one.
 
 Stake
-: A finalizer's stake is the sum of the values of the active bonds delegated to it, plus its
-  finalizer rewards.
+: A finalizer's stake is the worth of the active bonds delegated to it and of its finalizer rewards
+  together, rounded down once to whole zatoshi.
 
 Bond
 : An amount of ZEC locked and delegated to one finalizer, earning staking rewards, controlled by a
@@ -242,9 +242,9 @@ There is no registry of finalizers. A key is a finalizer at a block if it is the
 one active bond or has non-zero finalizer rewards in the chain state at that block; it stops being
 one when neither holds. A finalizer with no stake is nowhere in a roster.
 
-A finalizer's stake at a block is the sum of the values of the active bonds delegated to it, plus
-its finalizer rewards, in the chain state at the end of that block, after the block's staking
-actions and after the block's rewards. Unbonding bonds do not count. A finalizer's voting power at a
+A finalizer's stake at a block is the worth of the active bonds delegated to it and of its
+finalizer rewards together, rounded down once (see [Share pool](#share-pool)), in the chain state at the
+end of that block, after the block's staking actions and after the block's rewards. Unbonding bonds do not count. A finalizer's voting power at a
 BFT height is its stake at the snapshot that selects the roster for that height. Percentages of
 finalizers are stake-weighted: every threshold in the protocol is a fraction of stake.
 
@@ -486,8 +486,8 @@ Rules, in addition to G1 to G4 and G6 to G9:
 - **CR4.** $\mathsf{FA}$ of the target finalizer address.
 
 Effects: the amount moves from the transaction's inputs into the delegated pool. The new bond is
-active, targets the finalizer named by the action, has the amount as its value, and has this
-transaction as its current transaction. It earns from the same block's rewards (see
+active, targets the finalizer named by the action, has the shares that the amount buys (Rule P1),
+and has this transaction as its current transaction. It earns from the same block's rewards (see
 [Rewards](#rewards)).
 
 ### Redelegate
