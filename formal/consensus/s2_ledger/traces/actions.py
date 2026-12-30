@@ -9,9 +9,30 @@ def nonzero(banks):
     return {k: v for k, v in banks.items() if v}
 
 
-def matches(observed, bonds, banks, pools):
-    return (observed.bonds == bonds and nonzero(observed.banks) == nonzero(banks)
-            and observed.pools == tuple(pools))
+def matches(observed, bonds, banks, pools, made=(), deposits=0, conversions=None):
+    """Bond records and pools exactly; values to the share pool's rounding.
+
+    A mint rounds its shares down and leaves the fraction in the pool, so a bond made or
+    converted in the block reads its amount or a zatoshi less, and every holder may gain under
+    a zatoshi for each deposit made after it. A conversion can cost its bank a zatoshi more than its
+    amount as read.
+    """
+    conversions = conversions or {}
+    if observed.bonds.keys() != bonds.keys() or observed.pools != tuple(pools):
+        return False
+    for key, bond in bonds.items():
+        seen = observed.bonds[key]
+        if replace(seen, value=bond.value) != bond:
+            return False
+        own = 1 if key in made else 0
+        if not bond.value - own <= seen.value <= bond.value + deposits - own:
+            return False
+    seen, expected = nonzero(observed.banks), nonzero(banks)
+    for key in seen.keys() | expected.keys():
+        value, bank = seen.get(key, 0), expected.get(key, 0)
+        if not bank - conversions.get(key, 0) <= value <= bank + deposits:
+            return False
+    return True
 
 
 def observation(ledger, b, a, bond, bank):
@@ -61,9 +82,9 @@ def apply(a, bonds, banks, pools):
     if a.kind == "Redelegate":
         bond = replace(bond, target=a.target)
     elif a.kind == "Unbond":
+        # The value pools move from delegated to undelegated when the block settles them from
+        # the share pool, after its payout, not here.
         bond = replace(bond, status=f"U{a.height}")
-        pools[0] -= bond.value
-        pools[1] += bond.value
     bonds[a.key] = bond
 
 
@@ -100,7 +121,8 @@ def burn_row(ledger, b, parent, targets):
 
 
 def after_burn_pools(parent, b, targets):
-    """The activation probe precedes the committed, post-reward NSM transfer."""
+    """Check what the burn removed. The pools settle from the share pool after the payout, so
+    the paid pools already leave out the burned value, which the NSM gains."""
     if b.paid is None or b.before.pools != parent.pools or not set(b.before.bonds) <= set(parent.bonds):
         raise ValueError(f"{b.hash}: incomplete or changed pre-burn ledger")
     burned = [0, 0, 0]
@@ -113,15 +135,16 @@ def after_burn_pools(parent, b, targets):
     for key in parent.banks.keys() | b.before.banks.keys():
         old, new = parent.banks.get(key, 0), b.before.banks.get(key, 0)
         if key in targets:
-            if new or (old and key not in b.before.banks):
-                raise ValueError(f"{b.hash}: missing or unburned reward bank")
+            # A finalizer the burn leaves with nothing drops out of the share pool, so an
+            # unlisted bank is an empty one.
+            if new:
+                raise ValueError(f"{b.hash}: unburned reward bank")
             burned[2] += old
         elif old != new:
             raise ValueError(f"{b.hash}: burn changed an untargeted reward bank")
-    committed = tuple(value - amount for value, amount in zip(b.paid.pools, burned))
-    if any(value < 0 for value in committed):
+    if any(value < amount for value, amount in zip(b.before.pools, burned)):
         raise ValueError(f"{b.hash}: burn exceeds the recorded pools")
-    return committed
+    return b.paid.pools
 
 
 def ledger_rows(ledger):
@@ -133,8 +156,6 @@ def ledger_rows(ledger):
     for b in ledger.blocks.values():
         parent = empty if b.height == 1 else ledger.blocks[b.parent].paid
         if b.height != 1:
-            # A slash activation's Rewards row is before record_slash_burns
-            # transfers its burned value to NSM. Only the pools change.
             parent = Balance(parent.bonds, parent.banks, committed_pools[b.parent])
         targets = {key for h, key in ledger.rules.burns if h == b.height}
         if targets:
@@ -154,7 +175,13 @@ def ledger_rows(ledger):
                 if a.kind == "ConvertFinalizerReward":
                     latest[a.target] = a.tx
         conversions[b.hash] = latest
-        if b.after is not None and not matches(b.after, bonds, banks, pools):
+        accepted = [a for a in b.actions if a.accepted]
+        made = {a.key for a in accepted if a.kind in ("Create", "ConvertFinalizerReward")}
+        converted = {}
+        for a in accepted:
+            if a.kind == "ConvertFinalizerReward":
+                converted[a.target] = converted.get(a.target, 0) + 1
+        if b.after is not None and not matches(b.after, bonds, banks, pools, made, len(made), converted):
             raise ValueError(f"{b.hash}: wrong post-action balances, bond metadata or pools")
         if b.paid is not None:
             committed_pools[b.hash] = (after_burn_pools(parent, b, targets) if targets else b.paid.pools)

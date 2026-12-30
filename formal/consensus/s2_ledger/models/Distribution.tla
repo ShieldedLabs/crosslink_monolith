@@ -1,58 +1,56 @@
 --------------------------- MODULE Distribution ---------------------------
 EXTENDS Rewards
-VARIABLES a, b, x, y, mode, cap, issue
-vars == <<a, b, x, y, mode, cap, issue>>
-Init == /\ a \in 0..2 /\ b \in 0..2 /\ x \in 0..2 /\ y \in 0..2
-        /\ mode \in {"separate", "together", "inactive"}
-        /\ cap \in 1..2 /\ issue \in {0,1,2,9,10,11,20,23}
+VARIABLES wa, wb, wx, y, u, issue
+vars == <<wa, wb, wx, y, u, issue>>
+
+\* A share pool at small scale, worked independently of Rewards with exact
+\* rational worths in quarters of a zatoshi: two active bonds worth wa and wb,
+\* a roster bank worth wx, an idle bank of y zatoshis, which earns nothing,
+\* and an unbonding bond of fixed value u. One seat, held by the roster bank.
+Init == /\ wa \in 0..9 /\ wb \in 0..9 /\ wx \in 0..5 /\ y \in 0..1 /\ u \in 0..1
+        /\ issue \in {0, 1, 9, 10, 11, 23}
 Next == UNCHANGED vars
 
-\* Two owners. If only one can earn commission, the second wins ties.
-First == a + x + (IF mode = "together" THEN b ELSE 0)
-Second == y + (IF mode = "separate" THEN b ELSE 0)
-KeepX == cap = 2 \/ First > Second
-KeepY == cap = 2 \/ Second >= First
-Participants == <<a, IF mode = "inactive" THEN 0 ELSE b,
-                  IF KeepX THEN x ELSE 0, IF KeepY THEN y ELSE 0>>
-Owners == <<IF KeepX THEN First ELSE 0, IF KeepY THEN Second ELSE 0>>
+Q == 4
+Fee == issue \div 10
+P == issue - Fee
+T == wa + wb + wx
 
-\* Independently divide using native arithmetic and award residual units
-\* by scanning the entries in key order. No large amounts in this model.
-RECURSIVE Biggest(_, _, _)
-Biggest(weights, last, n) ==
-    IF n = 1 THEN 1
-    ELSE LET prior == Biggest(weights, last, n-1)
-         IN IF weights[n] > weights[prior] \/ (last /\ weights[n] = weights[prior])
-            THEN n ELSE prior
+\* The bond pool raises every worth by (T + P) / T; the commission is minted
+\* into the roster bank at that price. With no holder nothing is paid.
+Grown(w) == IF T = 0 THEN w \div Q ELSE (w * (T + Q * P)) \div (Q * T)
+BankNew == IF T = 0 THEN wx \div Q ELSE (wx * (T + Q * P) + Q * Fee * T) \div (Q * T)
 
-Divide(weights, pool, last) ==
-    LET total == Total(weights)
-        base == [i \in DOMAIN weights |->
-                    IF total = 0 THEN 0 ELSE (pool * weights[i]) \div total]
-        rest == IF total = 0 THEN 0 ELSE pool - Total(base)
-        winner == Biggest(weights, last, Len(weights))
-    IN [base |-> base, rest |-> rest,
-        paid |-> [k \in DOMAIN base |-> base[k] + (IF k = winner THEN rest ELSE 0)]]
+\* The pools after the actions are the previous block's, read off the pool.
+Delegated(w1, w2, scale, denominator) == ((w1 + w2) * scale) \div denominator
+Before == <<Delegated(wa, wb, 1, Q), u, (T + Q * y) \div Q - Delegated(wa, wb, 1, Q)>>
+After ==
+    IF T = 0 THEN Before
+    ELSE LET delegated == Delegated(wa, wb, T + Q * P, Q * T)
+         IN <<delegated, u, (T + Q * (P + Fee) + Q * y) \div Q - delegated>>
 
+Row(bonds, banks, after) ==
+    [live |-> TRUE, subsidy |-> 2 * issue + 4, deductions |-> 3, issued |-> issue,
+     miner |-> issue + 1, cap |-> 1, bondPool |-> P, finalizerPool |-> Fee,
+     bonds |-> bonds, banks |-> banks, before |-> Before, after |-> after]
+
+Bonds == <<[active |-> TRUE, old |-> wa \div Q, new |-> Grown(wa)],
+           [active |-> TRUE, old |-> wb \div Q, new |-> Grown(wb)],
+           [active |-> FALSE, old |-> u, new |-> u]>>
+Banks == <<[old |-> wx \div Q, new |-> BankNew], [old |-> y, new |-> y]>>
+
+\* Correct outcomes pass. While some holder is paid the pools gain exactly
+\* the issuance, and a minted zatoshi fails; with nobody to pay, the pools
+\* keep what they held and the issuance goes to the NSM. A bond whose reward
+\* went to the other bond fails whenever that reward was two zatoshis or more
+\* and the bond read at least one: a bond that reads 0 may hold nothing.
 RewardCheck ==
-    LET fee == issue \div 10
-        c == Divide(Owners, fee, TRUE)
-        d == Divide(Participants, issue - fee, FALSE)
-        left == c.paid[1] + d.paid[3]
-        right == c.paid[2] + d.paid[4]
-        bonded == Participants[1] + Participants[2]
-        unbonded == IF mode = "inactive" THEN b ELSE 0
-        out == [live |-> TRUE, subsidy |-> 2 * issue + 4, deductions |-> 3,
-                issued |-> issue, miner |-> issue + 1, cap |-> cap,
-                bonds |-> <<[old |-> a, new |-> a + d.paid[1], active |-> TRUE, owner |-> 1],
-                            [old |-> b, new |-> b + d.paid[2], active |-> mode # "inactive",
-                             owner |-> IF mode = "together" THEN 1 ELSE 2]>>,
-                banks |-> <<[old |-> x, new |-> x + left], [old |-> y, new |-> y + right]>>,
-                before |-> <<bonded, unbonded, x + y>>,
-                after |-> <<bonded + d.paid[1] + d.paid[2], unbonded, x + y + left + right>>,
-                bondPool |-> issue - fee, finalizerPool |-> fee,
-                commission |-> c, distribution |-> d]
-    IN /\ RewardsPaid(out)
-       /\ ~RewardsPaid([out EXCEPT !.after[1] = @ + 1])
-       /\ Total(c.paid) + Total(d.paid) = IF First + Second = 0 THEN 0 ELSE issue
+    LET right == Row(Bonds, Banks, After)
+        minted == Row(Bonds, Banks, [After EXCEPT ![1] = @ + 1])
+        gain == Grown(wa) - wa \div Q
+        moved == Row([Bonds EXCEPT ![1].new = wa \div Q, ![2].new = @ + gain], Banks, After)
+    IN /\ RewardsPaid(right)
+       /\ T > 0 => ~RewardsPaid(minted) /\ Total(After) = Total(Before) + issue
+       /\ T = 0 => After = Before
+       /\ (gain >= 2 /\ wa >= Q) => ~RewardsPaid(moved)
 ============================================================================

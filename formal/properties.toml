@@ -1917,8 +1917,8 @@ inspect = ["Roster spec", "Roster replay", "Roster checks#check_frozen",
 id = "FC-S019-C04"
 kind = "manual"
 claim = """
-S2.2. Check the subsidy split and both allocations on the same post-action
-balances, including blocks admitted while BFT is stalled."""
+S2.2. Check the subsidy split and the share pool's payout from the same
+post-action balances, including blocks admitted while BFT is stalled."""
 inspect = ["Rewards spec", "Rewards replay", "Ledger checks#rewards", "Probe#after_rewards"]
 
 [[property.correspondence.writer.claims]]

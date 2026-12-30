@@ -14,7 +14,7 @@ from checks import expect, scene, tla, tlc
 from s2_roster.traces.roster import members
 from s2_ledger.traces.actions import ledger_rows, nonzero
 from s2_ledger.traces.ledger import Ledger
-from s2_ledger.traces.rewards import arithmetic, reward_row, wide
+from s2_ledger.traces.rewards import arithmetic, reward_row, unwide, wide
 
 BOUNDARY = "withdrawal_waits_for_finality"
 FORK = "withdrawal_uses_its_own_parent"
@@ -50,9 +50,15 @@ def check_aggregates(ledger, roster):
             raise ValueError("unmatched roster block")
         balance = ledger.blocks[block].paid
         active = [(b.target, b.value) for b in balance.bonds.values() if b.status == "A"]
-        if (sorted(members(bonds, bonds=True)) != sorted(active)
-                or nonzero(dict(members(banks))) != nonzero(balance.banks)):
+        if sorted(members(bonds, bonds=True)) != sorted(active):
             raise ValueError("aggregate inputs differ from post-reward ledger")
+        # A stake is a finalizer's bonds and bank rounded once, so the bank input, the stake
+        # less its bonds' values, exceeds the bank by under a zatoshi per active bond.
+        traced = nonzero(dict(members(banks)))
+        for key in traced.keys() | nonzero(balance.banks).keys():
+            extra = traced.get(key, 0) - balance.banks.get(key, 0)
+            if not 0 <= extra <= sum(target == key for target, _ in active):
+                raise ValueError("aggregate inputs differ from post-reward ledger")
         seen[block] = True
     if list(seen) != list(ledger.commits):
         raise ValueError("incomplete roster block coverage")
@@ -192,21 +198,28 @@ def rewards():
     paid = reward_rows(capture(BRANCH))[-1]
     fault("Skip payment while finality stalls", dict(paid, issued=wide(0), miner=paid["subsidy"]))
     tie = reward_rows(capture(TIES))[-1]
-    if (tie["distribution"]["rest"] == wide(0) or tie["commission"]["rest"] == wide(0)
-            or len(tie["bonds"]) != 7 or tie["cap"] != 4):
-        raise ValueError("missing tie across the rewards cutoff or exact division")
-    for group, pool, i, j in (("bonds", "distribution", 0, 1), ("banks", "commission", -1, -2)):
-        # Preserve the pool totals and change the witness as well as the
-        # credited amounts. Only the tie rule distinguishes these outcomes.
-        wrong = deepcopy(tie)
-        x, y = wrong[group][i], wrong[group][j]
-        x["new"], y["new"] = y["new"], x["new"]
-        credits = wrong[pool]["paid"]
-        credits[i], credits[j] = credits[j], credits[i]
-        fault(f"Wrong {pool} remainder recipient", wrong)
-    dropped = deepcopy(tie)
-    dropped["distribution"]["base"][0] = wide(0)
-    fault("Wrong quotient", dropped)
+    stakes = {unwide(x["old"]) for x in tie["bonds"]}
+    if len(tie["bonds"]) != 7 or tie["cap"] != 4 or len(stakes) != 1 or not min(stakes):
+        raise ValueError("missing seven tied bonds across the rewards cutoff")
+
+    def changed(row, path, delta):
+        row = deepcopy(row)
+        *parents, last = path
+        target = row
+        for key in parents:
+            target = target[key]
+        target[last] = wide(unwide(target[last]) + delta)
+        return row
+
+    # Each fault breaks one rule the share pool keeps.
+    entered = sum(map(unwide, tie["before"])) + unwide(tie["issued"])
+    fault("Hold a zatoshi more than entered", changed(tie, ("after", 0), entered + 1 - sum(map(unwide, tie["after"]))))
+    gain = unwide(tie["bonds"][0]["new"]) - unwide(tie["bonds"][0]["old"])
+    fault("Pay one tied bond the other's reward",
+          changed(changed(tie, ("bonds", 0, "new"), -gain), ("bonds", 1, "new"), gain))
+    idle = next(i for i, f in enumerate(tie["banks"]) if f["old"] == f["new"])
+    fault("Pay commission to a finalizer outside the rewards roster", changed(tie, ("banks", idle, "new"), 1))
+    fault("Wrong commission split", changed(changed(tie, ("finalizerPool",), 1), ("bondPool",), -1))
     crowded = reward_rows(capture(SPLIT))[-1]
     if len(crowded["banks"]) <= crowded["cap"]:
         raise ValueError("no finalizer below the roster cutoff")
@@ -219,7 +232,7 @@ def models():
         expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *STAKING), name, states=states)
     path = HERE / "models/Distribution"
     expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), SPEC / "Rewards.tla"),
-           "S2 distribution", states=3888)
+           "S2 distribution", states=14400)
     trace = HERE / "traces"
     expect(tlc(trace / "Arithmetic.tla", trace / "Arithmetic.cfg", trace / "Wide.tla",
                records=list(map(tla, arithmetic()))), "Wide arithmetic", states=100)

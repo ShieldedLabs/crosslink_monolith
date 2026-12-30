@@ -2567,7 +2567,22 @@ impl Chain {
         // only place that knows it for a block the finalized state does not hold yet.
         let stakes = self.staking_pool.stakes();
         if network_trace::roster::enabled() {
-            crate::new_network::bft::trace_stake_inputs(hash, height, std::iter::empty(), stakes.iter().copied());
+            // A finalizer's stake is its bonds and bank rounded once, which can exceed the sum of
+            // their rounded values by under a zatoshi a bond. Each active bond is traced at its
+            // value and the bank input carries the rest, so the inputs add up to the stake.
+            let bonds: Vec<(PubKeyID, u64)> = self.bonds.iter()
+                .filter(|(_, (_, status))| matches!(status, BondStatusInChain::Active))
+                .map(|(key, (bond, _))| (bond.target_finalizer, self.staking_pool.value(*key)))
+                .collect();
+            let mut bonded = BTreeMap::<PubKeyID, u64>::new();
+            for &(finalizer, value) in &bonds {
+                *bonded.entry(finalizer).or_default() += value;
+            }
+            let banks = stakes.iter().map(|&(finalizer, stake)| {
+                let rest = stake.checked_sub(bonded.get(&finalizer).copied().unwrap_or(0));
+                (finalizer, rest.expect("a stake covers its bonds' values"))
+            });
+            crate::new_network::bft::trace_stake_inputs(hash, height, bonds.into_iter(), banks);
         }
         let stakes = crate::service::finalized_state::zebra_db::bond::aggregate_stakes(std::iter::empty(), stakes);
         let hot_keys = crate::service::finalized_state::zebra_db::bond::snapshot_hot_keys(
