@@ -2,7 +2,7 @@
 //! between them, which the guest derives again from the public cells alone.
 
 use super::*;
-use crate::quorum::Tree;
+use crate::quorum::{LEAF_SEATS, Tree};
 use native_blake3::{Call, Wire, Wires};
 use signature::CALLS;
 
@@ -14,11 +14,6 @@ const NODE: usize = CALLS + 2;
 
 /// First row and Merkle path height of each layer. Its 89 chain rows come first, then the quads.
 const LAYERS: [(usize, usize); 3] = [(201, 8), (319, 8), (437, 14)];
-
-/// Whether one circuit takes a whole roster tree of this many seats.
-pub(crate) fn proves(width: usize) -> bool {
-    matches!(width, 8 | 128)
-}
 
 fn output(row: usize, cell: u8) -> Wire {
     Wire::Output {
@@ -127,15 +122,19 @@ impl Circuit {
 }
 
 impl Tree<'_> {
-    pub(crate) fn circuit(&self) -> Result<Circuit> {
-        let width = self.seats();
-        ensure!(proves(width), "no circuit of this size");
-        let mut h = self.start(1);
+    /// The circuit of the seats under a node.
+    pub(crate) fn circuit(&self, index: usize) -> Result<Circuit> {
+        let width = self.width(index);
+        ensure!(width <= LEAF_SEATS, "too many seats for one proof");
+        let first = index * width - self.seats();
+        let real = self.batch.rows.len();
+        let mut h = self.start(index);
+        h.cells("depth", vec![cells::count(width.ilog2() as usize)]);
         let mut calls = vec![quorum::dummy(); width * SEAT_ROWS];
         let mut wires = vec![Wires::default(); calls.len()];
         let mut hashes = Vec::with_capacity(32 * width + 64);
-        for seat in 0..width {
-            let base = seat * SEAT_ROWS;
+        for (local, seat) in (first..first + width).enumerate() {
+            let base = local * SEAT_ROWS;
             let selected = self.batch.context.selected(seat as u16);
             let mut record = vec![F192::new(u64::from(selected), 0, 0)];
             if let Some(row) = self.batch.rows.get(seat) {
@@ -145,25 +144,19 @@ impl Tree<'_> {
                 record.extend(cells::pack_bytes(&member.finalizer));
                 h.digits("stake_digits", &member.stake.to_le_bytes()[..7]);
                 calls[base + HEAD] = self.heads[seat];
-                calls[base + LAST] = self.calls[width + seat];
+                calls[base + LAST] = self.calls[self.seats() + seat];
                 wires[base + HEAD][..7].fill(Wire::Public);
                 wires[base + LAST][..7].fill(Wire::Public);
                 wires[base + LAST][0] = output(base + HEAD, 7);
                 wires[base + LAST][1] = output(base + HEAD, 8);
                 if let Some(sig) = &row.signature {
-                    let mut hints = Hints::default();
                     let rows = signature::trace(
-                        &mut hints,
+                        &mut h,
                         &self.vote,
                         &member.finalizer,
                         &member.key,
                         sig,
                     )?;
-                    for name in ["ranks", "kdigits"] {
-                        for entry in hints.stream(name) {
-                            h.cells(name, entry.clone());
-                        }
-                    }
                     let digest = &rows[3][28..];
                     let nibbles: Vec<u8> = (0..64)
                         .map(|i| (digest[i / 8] >> (4 * (i % 8)) & 15) as u8)
@@ -181,13 +174,14 @@ impl Tree<'_> {
         }
         for node in 1..width {
             let row = node * SEAT_ROWS + NODE;
-            calls[row] = self.calls[node];
+            // The same node counted from the root of the whole tree.
+            calls[row] = self.calls[node + ((index - 1) << node.ilog2())];
             wires[row][..7].fill(Wire::Public);
             for side in 0..2 {
                 let child = 2 * node + side;
                 let source = if child < width {
                     child * SEAT_ROWS + NODE
-                } else if child - width < self.batch.rows.len() {
+                } else if first + child - width < real {
                     (child - width) * SEAT_ROWS + LAST
                 } else {
                     continue;
@@ -196,9 +190,10 @@ impl Tree<'_> {
                 wires[row][3 + 2 * side] = output(source, 8);
             }
         }
-        wires[SEAT_ROWS + NODE][7..].fill(Wire::Public);
+        let top = if width == 1 { LAST } else { SEAT_ROWS + NODE };
+        wires[top][7..].fill(Wire::Public);
 
-        let root = &self.nodes[1];
+        let root = &self.nodes[index];
         h.cells("roster_root", hash_to_scalars(&root.root).to_vec());
         hashes.extend(root.root);
         hashes.extend(self.vote);
@@ -206,7 +201,7 @@ impl Tree<'_> {
         for v in [root.total, root.signed] {
             h.digits("weight", &v.to_le_bytes());
         }
-        self.certify(&mut h, 1);
+        self.certify(&mut h, index);
 
         native_blake3::check_wires(&calls, &wires)?;
         Ok(Circuit {
@@ -214,7 +209,7 @@ impl Tree<'_> {
             wires,
             hints: h,
             seed: keccak256::hash(&hashes),
-            claim: self.claim(1),
+            claim: self.claim(index),
         })
     }
 }

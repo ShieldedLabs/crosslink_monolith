@@ -361,8 +361,9 @@ def stake_power(lut, x):
     return low * high
 
 # One seat. `sums` runs over the seats: the wires, the total stake, the signed stake.
-# `at` is the seat's node, whose weight and bitmap digest go to `weights` and `bitmaps`.
-def circuit_seat(tab, table, lut, rec, at, end, r, e, weights, bitmaps, sums):
+# `at` is the seat's node in this proof's subtree, whose weight and bitmap digest go to
+# `weights` and `bitmaps`, and `node` is the same one in the whole tree.
+def circuit_seat(tab, table, lut, rec, at, node, end, r, e, weights, bitmaps, sums):
     selected = rec[1]
     assert selected * selected == selected
     bitmap = StackBuf(2)
@@ -371,13 +372,13 @@ def circuit_seat(tab, table, lut, rec, at, end, r, e, weights, bitmaps, sums):
     bitmaps[at * at * GEN] = bitmap[1]
     stake = rec[GEN]
     if stake == 0:
-        assert log(at / end) < 1025
+        assert log(node / end) < 1025
         assert selected == 0
         weights[at] = 0
         for i in unroll(0, 3):
             sums[GEN ** (3+i)] = sums[GEN ** i]
     else:
-        assert log(end / at * INV_GEN) < 1024
+        assert log(end / node * INV_GEN) < 1024
         con = tab * GEN ** T_CONST
         power = stake_power(lut, stake)
         sums[GEN ** 4] = sums[GEN] * power
@@ -401,8 +402,8 @@ def circuit_seat(tab, table, lut, rec, at, end, r, e, weights, bitmaps, sums):
         sums[GEN ** 3] = sums[1] + r * (e * a + con[1] * (v + both[1]))
     return
 
-# The transcript of `batch_verify` with the wiring sumcheck before the opening, whose claims
-# on the cells go into `wire`. The caller must check that the wires come to them.
+# The transcript of native-blake3's circuits. The claims of the wiring sumcheck on the cells go
+# into `wire`, and the caller must check that the wires come to them.
 def circuit_verify(wire, seed0, seed1, k: Const):
     sp = StackBuf(KECCAK_STATE)
     # Same IV as native-blake3/src/recursive.rs (low limb 0x33424c43).
@@ -492,11 +493,12 @@ def circuit_verify(wire, seed0, seed1, k: Const):
     slices = HeapBuf(64)
     map_first, unused, state, cursor = opening_message(state, cursor, slices, 64, 0)
     batch_slices(bits, z, slices)
-    batch_open(state, map_first, slices, cursor, root0, root1, z, ood_z, ood, folded[30] * scale, point, k, 1)
+    batch_open(state, map_first, slices, cursor, root0, root1, z, ood_z, ood, folded[30] * scale, point, k)
     return
 
-# The root of the roster tree, whose every signature this one proof checks.
+# A subtree of 2^k seats, whose every signature this one proof checks.
 def circuit(lut, index, width, end, t0, t1, k: Const):
+    assert width == GEN ** (2 ** k)
     seats = HeapBuf(GEN ** (SEAT_CELLS * 2 ** k))
     hashes = HeapBuf(GEN ** (2 * 2 ** k + 4))
     for x in mul_range(1, GEN ** (2 ** k)):
@@ -524,10 +526,16 @@ def circuit(lut, index, width, end, t0, t1, k: Const):
     signature_tables(tab, eq, wire, t0, t1)
     r_tree = HeapBuf(GEN ** (2 * 2 ** k))
     e_tree = HeapBuf(GEN ** (2 * 2 ** k))
-    eqtree(wire * GEN ** (W_ROW+10), r_tree, k)
-    eqtree(wire * GEN ** (W_END+10), e_tree, k)
-    r_seat = r_tree * GEN ** (2 ** k - 2)
-    e_seat = e_tree * GEN ** (2 ** k - 2)
+    if const(k == 0):
+        r_tree[1] = 1
+        e_tree[1] = 1
+        r_seat = r_tree
+        e_seat = e_tree
+    else:
+        eqtree(wire * GEN ** (W_ROW+10), r_tree, k)
+        eqtree(wire * GEN ** (W_END+10), e_tree, k)
+        r_seat = r_tree * GEN ** (2 ** k - 2)
+        e_seat = e_tree * GEN ** (2 ** k - 2)
 
     table = tables()
     weights = HeapBuf(GEN ** (2 * 2 ** k))
@@ -536,8 +544,9 @@ def circuit(lut, index, width, end, t0, t1, k: Const):
     sums[1] = 0
     sums[GEN] = 1
     sums[GEN ** 2] = 1
+    first = index ** (2 ** k)
     for x in mul_range(1, GEN ** (2 ** k)):
-        circuit_seat(tab, table, lut, seats * x ** SEAT_CELLS, width * x, end, r_seat[x], e_seat[x], weights, bitmaps, sums * x ** 3)
+        circuit_seat(tab, table, lut, seats * x ** SEAT_CELLS, width * x, first * x, end, r_seat[x], e_seat[x], weights, bitmaps, sums * x ** 3)
 
     con = tab * GEN ** T_CONST
     nodes = HeapBuf(GEN ** (2 * 2 ** k))
@@ -555,12 +564,16 @@ def circuit(lut, index, width, end, t0, t1, k: Const):
         bitmaps[left] = bitmap[0]
         bitmaps[left * GEN] = bitmap[1]
 
-    # The output of node 1 is the roster's digest.
+    # The output of the top node, or of a lone seat's last row, is the roster's digest.
     c7 = wire[GEN ** (W_COL+7)]
     c8 = wire[GEN ** (W_COL+8)]
     output = weights[GEN] * (c7 * wire[GEN ** (W_CELL+7)] + c8 * wire[GEN ** (W_CELL+8)])
     output = output + wire[GEN ** W_PRODUCT] * (c7 * root[0] + c8 * root[1])
-    total = sums[GEN ** (3 * 2 ** k)] + nodes[GEN ** (2 ** k)] + r_seat[GEN] * eq[GEN ** ROW_NODE] * output
+    if const(k == 0):
+        top = eq[GEN ** ROW_LAST]
+    else:
+        top = r_seat[GEN] * eq[GEN ** ROW_NODE]
+    total = sums[GEN ** (3 * 2 ** k)] + nodes[GEN ** (2 ** k)] + top * output
     assert total == wire[GEN ** W_CLAIM]
 
     totals = StackBuf(2)

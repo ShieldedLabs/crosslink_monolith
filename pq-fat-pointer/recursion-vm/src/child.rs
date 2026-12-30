@@ -75,7 +75,7 @@ fn group_runs(groups: impl Iterator<Item = usize>) -> Vec<F192> {
     runs.into_iter().map(count).collect()
 }
 
-/// A proof of BLAKE3 calls as `batch_verify` and `circuit_verify` read it: the folded columns, then
+/// A proof of BLAKE3 calls as `circuit_verify` reads it: the folded columns, then
 /// the opening of `2^log` words.
 pub(super) fn compression_hints(
     h: &mut Hints,

@@ -1,7 +1,7 @@
 //! The witness for one BLINCS-128 signature: every BLAKE3 compression its check makes, in the
-//! order guest/blincs.py looks them up, and the digits and bits the guest rechecks.
+//! order of a seat's rows in guest/circuit_layout.py, and the digits the guest rechecks.
 
-use crate::{cells, hints::Hints};
+use crate::hints::Hints;
 use anyhow::{Result, ensure};
 use native_blake3::Call;
 
@@ -34,8 +34,6 @@ impl Trace<'_> {
         call[27] = FLAGS;
         let answer = native_blake3::compress(call[..28].try_into().unwrap());
         call[28..].copy_from_slice(&answer);
-        self.hints
-            .cells("idx", vec![cells::count(self.calls.len())]);
         self.calls.push(call);
         answer
     }
@@ -149,7 +147,6 @@ pub(crate) fn trace(
     sig: &[u8],
 ) -> Result<Vec<Call>> {
     ensure!(sig.len() == 6656, "wrong signature length");
-    hints.cells("sig", cells::pack_bytes(sig));
     let mut t = Trace {
         hints,
         calls: Vec::with_capacity(CALLS),
@@ -159,10 +156,6 @@ pub(crate) fn trace(
     let msg_key = t.hash(key, &words::<8>(sig), 1 << 54);
     let inner = t.hash(msg_key, &msg, 0);
     let digest = t.hash(key, &inner, 2 << 54);
-    t.hints.push(
-        "bbits",
-        (0..256).map(|i| u64::from((digest[i / 32] >> (i % 32)) & 1)),
-    );
 
     // The first 176 bits select sixteen FORS leaves. The next 30 bits
     // select one hypertree path across layers of height 8, 8 and 14.

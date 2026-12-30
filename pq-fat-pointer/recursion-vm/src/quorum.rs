@@ -1,7 +1,7 @@
 //! Proof that finalizers with more than two thirds of a roster's stake signed one certificate.
 //!
 //! The roster is a binary tree with nodes numbered as in a heap: the root is 1, and the children of
-//! `i` are `2i` and `2i + 1`. One proof covers a subtree of up to eight seats and checks its
+//! `i` are `2i` and `2i + 1`. One proof covers a subtree of up to 128 seats and checks its
 //! signatures. Others join two, four or eight proofs of equal subtrees. Only the root checks the quorum.
 
 use super::*;
@@ -13,7 +13,7 @@ use pq_statement::{Context as Certificate, Statement};
 pub const MAX_STAKE: u64 = (1 << 52) - 1;
 
 /// Seats one proof checks the signatures of.
-const LEAF_SEATS: usize = 8;
+pub(crate) const LEAF_SEATS: usize = 128;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Node {
@@ -204,8 +204,7 @@ impl<'a> Tree<'a> {
     }
 
     pub(crate) fn prove(&self, index: usize) -> Result<Vec<u8>> {
-        let whole = index == 1 && circuit::proves(self.width(1));
-        if whole || self.width(index) <= LEAF_SEATS {
+        if self.width(index) <= LEAF_SEATS {
             return self.leaf(index)?.prove();
         }
         let fan = self.fan(index);
@@ -251,58 +250,7 @@ impl<'a> Tree<'a> {
 
     /// Check the signatures of the seats under a node.
     pub(crate) fn leaf(&self, index: usize) -> Result<Job> {
-        let width = self.width(index);
-        if index == 1 && circuit::proves(width) {
-            return self.circuit()?.job();
-        }
-        ensure!(width <= LEAF_SEATS, "too many seats for one proof");
-        let mut h = self.start(index);
-        let first = index * width - self.seats();
-        let mut rows = Vec::with_capacity(width * (signature::CALLS + 3));
-        for seat in first..first + width {
-            let selected = self.batch.context.selected(seat as u16);
-            h.push("selected", [u64::from(selected)]);
-            let Some(row) = self.batch.rows.get(seat) else {
-                h.push("stake", [0]);
-                rows.resize(rows.len() + signature::CALLS, dummy());
-                continue;
-            };
-            let member = row.member().map_err(anyhow::Error::msg)?;
-            h.push("stake", [member.stake]);
-            h.push("stake_bits", (0..52).map(|b| (member.stake >> b) & 1));
-            h.cells("pk", cells::pack_bytes(&member.key));
-            h.cells("finalizer", cells::pack_bytes(&member.finalizer));
-            match &row.signature {
-                Some(sig) => rows.extend(signature::trace(
-                    &mut h,
-                    &self.vote,
-                    &member.finalizer,
-                    &member.key,
-                    sig,
-                )?),
-                // A seat that did not sign looks nothing up.
-                None => rows.resize(rows.len() + signature::CALLS, dummy()),
-            }
-        }
-        let n = &self.nodes[index];
-        h.push("totals", [n.total, n.signed]);
-        for v in [n.total, n.signed] {
-            h.digits("weight", &v.to_le_bytes());
-        }
-        self.certify(&mut h, index);
-
-        let mut tail = vec![dummy()];
-        for level in 0..=width.ilog2() {
-            let at = index << level;
-            tail.extend_from_slice(&self.calls[at..at + (1 << level)]);
-        }
-        tail.extend_from_slice(&self.heads[first..first + width]);
-        compressions(&mut h, rows, &tail)?;
-        Ok(Job {
-            claim: self.claim(index),
-            hints: h,
-            children: vec![],
-        })
+        self.circuit(index)?.job()
     }
 
     /// Join the proofs of equal subtrees that together make up a node, in the order of their seats.
@@ -344,34 +292,6 @@ impl<'a> Tree<'a> {
         }
         self.certify(h, index);
     }
-}
-
-/// Every compression a leaf looks up, as the guest hashes and folds them: the 561 of each seat by
-/// columns, then the roster's by rows.
-fn compressions(h: &mut Hints, mut rows: Vec<Call>, tail: &[Call]) -> Result<()> {
-    /// Rows of one column in each record the guest hashes.
-    const CHUNK: usize = 17;
-    const _: () = assert!(CHUNK * 33 == signature::CALLS);
-    let seats = rows.len() / signature::CALLS;
-    let mut hashes = Vec::new();
-    let mut emit = |bytes: &[u8]| {
-        hashes.extend_from_slice(&keccak256::hash(bytes));
-        h.cells("record", cells::pack_bytes(bytes));
-    };
-    let bytes = |words: &[u32]| words.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
-    for seat in rows.as_chunks::<{ signature::CALLS }>().0 {
-        let columns: Vec<u8> = (0..9)
-            .flat_map(|col| seat.iter().flat_map(move |row| &row[4 * col..4 * col + 4]))
-            .flat_map(|x| x.to_le_bytes())
-            .collect();
-        for record in columns.as_chunks::<{ CHUNK * 144 }>().0 {
-            emit(record);
-        }
-    }
-    emit(&bytes(tail.as_flattened()));
-    rows.extend_from_slice(tail);
-    let (stream, paths) = native_blake3::batch_witness(&rows, keccak256::hash(&hashes))?;
-    child::compression_hints(h, stream, &paths, 18 + seats.ilog2() as usize)
 }
 
 /// The bytes and carries of one compression, in the order `b3` in guest/roster.py checks them.

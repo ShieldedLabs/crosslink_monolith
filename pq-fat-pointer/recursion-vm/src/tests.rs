@@ -4,7 +4,7 @@ use super::*;
 use pq_blincs::FixtureKey;
 use pq_statement::compact::{Batch, Seat};
 use pq_statement::{Context as Certificate, PRECOMMIT, Statement, Vote, quorum as is_quorum};
-use quorum::Tree;
+use quorum::{LEAF_SEATS, Tree};
 use rayon::prelude::*;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
@@ -124,6 +124,10 @@ fn certificate_of(rng: &mut Rng, vote: Vote, roster: &[Finalizer], reach: bool) 
             bitmap[i / 32] |= 1 << (i % 32);
         }
     }
+    signed_by(vote, roster, bitmap)
+}
+
+fn signed_by(vote: Vote, roster: &[Finalizer], bitmap: [u32; 32]) -> Batch {
     let context = Certificate {
         vote,
         seats: roster.len() as u16,
@@ -214,25 +218,17 @@ fn random_quorums() -> Result<()> {
         eprintln!("round {round}: {seats} seats");
 
         // Any leaf of the tree, or the whole of a small one.
-        let first = tree.seats() / tree.seats().min(1 << rng.below(4));
+        let first = tree.seats() / tree.seats().min(1 << rng.below(8));
         let index = first + rng.below(first);
         tree.leaf(index)?.refuses_changes(
             &mut rng,
             &[
-                "selected",
-                "stake",
-                "stake_bits",
-                "pk",
-                "finalizer",
-                "sig",
-                "bbits",
                 "kdigits",
                 "ranks",
                 "totals",
                 "slack",
                 "weight",
-                "record",
-                "idx",
+                "depth",
                 "index",
                 "width",
                 "packed",
@@ -252,7 +248,7 @@ fn random_quorums() -> Result<()> {
             1 => changed.rows[at].finalizer[rng.below(32)] ^= 1,
             _ => changed.rows[at].key[rng.below(48)] ^= 1,
         }
-        if (1..=MAX_STAKE).contains(&changed.rows[at].stake) && seats <= 8 {
+        if (1..=MAX_STAKE).contains(&changed.rows[at].stake) && seats <= LEAF_SEATS {
             changed.context.bitmap[at / 32] &= !(1 << (at % 32));
             changed.rows[at].signature = None;
             let mut job = Tree::new(&changed)?.leaf(1)?;
@@ -261,7 +257,7 @@ fn random_quorums() -> Result<()> {
         }
 
         // Without a quorum there is no proof of the root, whatever slack is claimed.
-        if seats <= 8 {
+        if seats <= LEAF_SEATS {
             let short = certificate(&mut rng, &finalizers, false);
             assert!(prove_quorum(&short).is_err());
             let tree = Tree::new(&short)?;
@@ -286,17 +282,29 @@ fn random_quorums() -> Result<()> {
 fn random_circuits() -> Result<()> {
     init();
     let mut rng = Rng::new();
-    for round in 0..setting("ROUNDS").unwrap_or(4) {
-        let seats = if round % 2 == 0 {
-            5 + rng.below(4)
-        } else {
-            65 + rng.below(64)
-        };
+    let mut left = setting("ROUNDS").unwrap_or(6);
+    while left > 0 {
+        let seats = setting("SEATS").map_or_else(|| 1 + rng.below(LEAF_SEATS), |n| n as usize);
         let finalizers = roster(&mut rng, seats);
-        let batch = certificate(&mut rng, &finalizers, true);
-        let st = batch.statement().map_err(anyhow::Error::msg)?;
+        let mut bitmap = [0; 32];
+        let share = rng.below(129);
+        for seat in (0..seats).filter(|_| rng.below(128) < share) {
+            bitmap[seat / 32] |= 1 << (seat % 32);
+        }
+        if bitmap == [0; 32] {
+            continue;
+        }
+        let batch = signed_by(random_vote(&mut rng), &finalizers, bitmap);
+        let signers = batch.rows.iter().filter(|r| r.signature.is_some()).count();
         let tree = Tree::new(&batch)?;
-        let circuit = tree.circuit()?;
+        let circuit = tree.circuit(1)?;
+        if !is_quorum(tree.nodes[1].signed, tree.nodes[1].total) {
+            assert!(circuit.job()?.execute().is_err(), "accepted {signers} of {seats}");
+            eprintln!("{seats} seats, {signers} signers: refused, short of a quorum");
+            continue;
+        }
+        left -= 1;
+        let st = batch.statement().map_err(anyhow::Error::msg)?;
         let now = std::time::Instant::now();
         let job = circuit.job()?;
         let engine = now.elapsed().as_secs_f64();
@@ -305,7 +313,6 @@ fn random_circuits() -> Result<()> {
         let public = job.claim.public(&defer);
         let trace = lean_vm_core::cpu::execute(unified_guest(), &hints.streams, public)
             .map_err(|e| anyhow!("refused: {e}"))?;
-        let signers = batch.rows.iter().filter(|r| r.signature.is_some()).count();
         eprintln!(
             "{seats} seats, {signers} signers: hashes proven in {engine:.2} s, checked in {} cycles of a program of {} instructions",
             trace.cycles,
@@ -325,13 +332,14 @@ fn random_circuits() -> Result<()> {
                 "weight",
                 "index",
                 "width",
+                "depth",
                 "packed",
             ],
             24,
         )?;
 
         for _ in 0..8 {
-            let mut circuit = tree.circuit()?;
+            let mut circuit = tree.circuit(1)?;
             let row = loop {
                 let row = rng.below(circuit.calls.len());
                 if circuit.wires[row] != native_blake3::Wires::default() {
@@ -348,7 +356,7 @@ fn random_circuits() -> Result<()> {
                 "accepted row {row} with word {word} changed"
             );
         }
-        let mut circuit = tree.circuit()?;
+        let mut circuit = tree.circuit(1)?;
         let row = rng.below(circuit.calls.len());
         let cell = rng.below(native_blake3::CELLS);
         let wire = &mut circuit.wires[row][cell];
@@ -361,12 +369,13 @@ fn random_circuits() -> Result<()> {
     Ok(())
 }
 
-/// Whole quorum proofs through one and two levels of joins.
+/// Whole proofs of rosters too large for one circuit, which join 2, 4 or 8 of them.
 #[test]
 fn random_joins() -> Result<()> {
     init();
     let mut rng = Rng::new();
-    for seats in [9 + rng.below(8), 17 + rng.below(48), 65 + rng.below(64)] {
+    for fan in [2, 4, 8] {
+        let seats = LEAF_SEATS * fan / 2 + 1 + rng.below(LEAF_SEATS * fan / 2);
         let finalizers = roster(&mut rng, seats);
         let batch = certificate(&mut rng, &finalizers, true);
         let st = batch.statement().map_err(anyhow::Error::msg)?;
@@ -389,7 +398,6 @@ fn random_joins() -> Result<()> {
         }
 
         let tree = Tree::new(&batch)?;
-        let fan = (tree.seats() / 8).clamp(2, 8);
         let children = (0..fan)
             .map(|i| tree.claim(fan + i).verify(&tree.prove(fan + i)?))
             .collect::<Result<_>>()?;
@@ -480,7 +488,8 @@ fn random_chain() -> Result<()> {
     for i in 0..length as usize {
         match rng.below(4) {
             0 => {
-                let seats = 1 + rng.below(12);
+                let most = [12, LEAF_SEATS][rng.below(2)];
+                let seats = 1 + rng.below(most);
                 finalizers = roster(&mut rng, seats);
             }
             1 => finalizers.rotate_left(1),
@@ -522,12 +531,12 @@ fn random_chain() -> Result<()> {
 fn random_ledgers() -> Result<()> {
     init();
     let mut rng = Rng::new();
-    for _ in 0..setting("LEDGERS").unwrap_or(3) {
+    for _ in 0..setting("LEDGERS").unwrap_or(4) {
         let (mut tfc, mut pow): (Vec<Chain>, Vec<Chain>) = (vec![], vec![]);
         let mut shared = 0;
         let length = setting("LENGTH").unwrap_or_else(|| 2 + rng.next() % 7);
         for height in 1..=length {
-            let seats = 1 + rng.below(8);
+            let seats = 1 + rng.below(LEAF_SEATS);
             let finalizers = roster(&mut rng, seats);
             let vote = Vote {
                 height,
@@ -652,7 +661,7 @@ fn attack(rng: &mut Rng, foreign: &Foreign, steps: &[Step]) -> Result<()> {
 
     // Part of a roster is no certificate, even with a line that says what the part holds.
     let seats = last.batch.rows.len();
-    if (2..=8).contains(&seats) {
+    if (2..=LEAF_SEATS).contains(&seats) {
         let tree = Tree::new(&last.batch)?;
         let part = tree.claim(2);
         let kids = children(part.verify(&tree.leaf(2)?.prove()?)?)?;
