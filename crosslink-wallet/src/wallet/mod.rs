@@ -2529,7 +2529,9 @@ impl ManualWallet {
                 } else {
                     tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
                 }
-                return Err(self.funding(target_send, opts.staking_action.is_some()).err().map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
+                // The quote refuses an amount of zero, which is what an action that only pays its fee sends.
+                let why = if target_send > 0 { self.funding(target_send, opts.staking_action.is_some()).err() } else { None };
+                return Err(why.map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
             std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
                 let change = to_zats_or_dump_err("tx build change", total_spend - min_spend).ok_or_else(|| "Amount is outside the monetary range.".to_string())?;
@@ -2688,7 +2690,7 @@ impl ManualWallet {
         let (last_conversion, finalizer_signature) = authorize(&unique_pubkey)?;
 
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::ConvertFinalizerReward {
                 unique_pubkey,
                 signature: bft::BondSignature::NIL,
@@ -2726,7 +2728,7 @@ impl ManualWallet {
     {
         let tz = Timer::scope("publish_hot_key_certificate_using_ironwood");
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::PublishHotKey(std::sync::Arc::new(certificate))),
             staking_signing_key: None,
         };
@@ -2779,7 +2781,7 @@ impl ManualWallet {
         let signing_key = self.bond_signing_key(bond_key, bond_key_of(src_usk)?)?;
         let account = &self.accounts[0];
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::Unbond {
                 unique_pubkey: bond_key,
                 signature: bft::BondSignature::NIL,
@@ -2851,7 +2853,7 @@ impl ManualWallet {
         };
         let account = &self.accounts[0];
         let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
+            src_pools: &[TxPool::Ironwood(orchard_tree)],
             staking_action: Some(StakingAction::Redelegate {
                 unique_pubkey: bond_key,
                 signature: bft::BondSignature::NIL,
@@ -7280,10 +7282,10 @@ mod tests {
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
     }
 
-    /// Prepares random sends and staking actions of every kind, paid from random notes and coins of
-    /// either pool or both, to random outputs. The fee the wallet estimates for each is the fee the
-    /// real builder charges, the transaction's values leave exactly that fee, and where the GUI
-    /// previews the fee, the preview is the same.
+    /// Prepares random sends, from random notes and coins of either pool or both to random outputs,
+    /// and staking actions of every kind, which consensus lets touch Ironwood only. The fee the
+    /// wallet estimates for each is the fee the real builder charges, the transaction's values leave
+    /// exactly that fee, and where the GUI previews the fee, the preview is the same.
     #[tokio::test]
     async fn estimated_fee_is_the_builders_for_every_transaction_kind() {
         use rand_chacha::ChaCha20Rng;
@@ -7294,8 +7296,8 @@ mod tests {
 
         // Prepared transactions of each kind, in the order of the match below.
         let mut kinds = [0usize; 7];
-        let (mut both_pools, mut staked_coins, mut to_p2sh, mut no_change, mut previewed, mut refused) = (0, 0, 0, 0, 0, 0);
-        for _ in 0..300 {
+        let (mut both_pools, mut to_p2sh, mut no_change, mut previewed, mut refused) = (0, 0, 0, 0, 0);
+        for _ in 0..400 {
             let value = |rng: &mut ChaCha20Rng| match rng.random_range(0..5) {
                 0 => rng.random_range(1..=2 * marginal_fee()),
                 1 => rng.random_range(10_000..1_000_000u64),
@@ -7311,7 +7313,7 @@ mod tests {
                 t_addr: if rng.random_ratio(1, 10) { p2sh } else { t_addr }, is_coinbase: false,
             }).collect();
 
-            let kind = rng.random_range(0..kinds.len());
+            let kind = if rng.random_ratio(2, 5) { 0 } else { rng.random_range(1..kinds.len()) };
             let bond_salt = BondSalt(rng.random());
             let finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
             let bond_zats = match kind {
@@ -7347,11 +7349,11 @@ mod tests {
             let withdrawn = if kind == 6 { bond_zats } else { 0 };
             let bonded = if kind == 1 { bond_zats } else { 0 };
 
-            let pools = match rng.random_range(0..5) {
-                0 => vec![TxPool::Transparent],
-                1 => vec![TxPool::Transparent, TxPool::Ironwood(&tree)],
-                2 => vec![TxPool::Ironwood(&tree), TxPool::Transparent],
-                3 if kind == 6 => vec![],
+            let pools = match (kind, rng.random_range(0..5)) {
+                (0, 0) => vec![TxPool::Transparent],
+                (0, 1 | 2) => vec![TxPool::Transparent, TxPool::Ironwood(&tree)],
+                (0, 3) => vec![TxPool::Ironwood(&tree), TxPool::Transparent],
+                (6, 0) => vec![],
                 _ => vec![TxPool::Ironwood(&tree)],
             };
             let available = withdrawn + pools.iter().map(|pool| match pool {
@@ -7362,11 +7364,13 @@ mod tests {
             let more_outputs = if rng.random_ratio(1, 2) { 0 } else { rng.random_range(0..=3) };
             let mut outputs: Vec<(u64, Option<TransparentAddress>)> = (0..usize::from(kind == 0) + more_outputs).map(|_| {
                 let dst = match rng.random_range(0..4) {
-                    0 => Some(TransparentAddress::PublicKeyHash(rng.random())),
-                    1 => Some(TransparentAddress::ScriptHash(rng.random())),
+                    0 if kind == 0 => Some(TransparentAddress::PublicKeyHash(rng.random())),
+                    1 if kind == 0 => Some(TransparentAddress::ScriptHash(rng.random())),
                     _ => None,
                 };
-                let max_zats = (available >> rng.random_range(0..20)).max(1);
+                // Half aim near all the funds, which the first pool alone often can't cover.
+                let max_shift = if rng.random() { 3 } else { 20 };
+                let max_zats = (available >> rng.random_range(0..max_shift)).max(1);
                 (rng.random_range(1..=max_zats), dst)
             }).collect();
 
@@ -7390,8 +7394,7 @@ mod tests {
                     assert_eq!(preview.is_ok(), result.is_ok(), "preview {preview:?}, build {result:?}");
                 }
                 if let Err(error) = result {
-                    // A payment of nothing that can't afford its fee gets the last of these.
-                    assert!(["Insufficient", "Merge notes explicitly", "Amount must be greater than zero"].iter().any(|why| error.contains(why)), "{error}");
+                    assert!(["Insufficient", "Merge notes explicitly"].iter().any(|why| error.contains(why)), "{error}");
                     assert!(wallet.reserved_orchard_nfs.is_empty());
                     refused += 1;
                     break;
@@ -7412,7 +7415,6 @@ mod tests {
 
                 kinds[kind] += 1;
                 both_pools += usize::from(!prep.t_inputs.is_empty() && !prep.o_inputs.is_empty());
-                staked_coins += usize::from(kind != 0 && !prep.t_inputs.is_empty());
                 to_p2sh += usize::from(outputs.iter().any(|(_, dst)| matches!(dst, Some(TransparentAddress::ScriptHash(_)))));
                 no_change += usize::from(prep.o_outputs.len() == ironwood_outputs);
 
@@ -7423,9 +7425,9 @@ mod tests {
                 wallet.reserved_orchard_nfs.clear();
             }
         }
-        let counts = format!("prepared of each kind {kinds:?}, both pools {both_pools}, staked with coins {staked_coins}, to P2SH {to_p2sh}, no change {no_change}, previewed {previewed}, refused {refused}");
+        let counts = format!("prepared of each kind {kinds:?}, both pools {both_pools}, to P2SH {to_p2sh}, no change {no_change}, previewed {previewed}, refused {refused}");
         println!("{counts}");
-        assert!(kinds.iter().all(|&n| n > 5) && both_pools > 3 && staked_coins > 10 && to_p2sh > 10 && no_change > 20 && previewed > 3 && refused > 5,"{counts}");
+        assert!(kinds.iter().all(|&n| n > 5) && both_pools > 3 && to_p2sh > 10 && no_change > 20 && previewed > 3 && refused > 5,"{counts}");
     }
 
     #[tokio::test]
