@@ -125,8 +125,8 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old featurenet (`main`) | New featurenet | Nightly | Where in the repo |
 |---|---|---|---|---|
-| Network magic | `ClT1` | `ClT2` | `CNi7` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270101` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Network magic | `ClT1` | `ClT2` | `CNi8` (`CNi1` on `main`) | `CROSSLINK_FEATURENET` and `CROSSLINK_NIGHTLYNET` in `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_featurenet_<launch date>`. The launch date is not decided yet. It will be written as eight digits: year, month, day. | `crosslink_nightly_20270102` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
 | Chain directory name in the wallet app | | the same as the node's | the same as the node's | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | none | `zebra-crosslink/zebrad/src/config.rs` |
 
@@ -385,11 +385,11 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 40 (`40.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 41 (`41.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
 | New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v40`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v41`) and names.
 
 A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that prove them. A hybrid build never does. Nothing deletes a `certificate_signatures` row.
 
