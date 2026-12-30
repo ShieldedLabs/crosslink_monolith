@@ -205,7 +205,7 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                 assert!(offered.status.messages > 0);
                 assert!(offered.bare_votes.messages > 0);
                 assert_eq!(offered.hello.bytes, offered.hello.messages * 132);
-                assert_eq!(offered.status.bytes, offered.status.messages * 144);
+                assert_eq!(offered.status.bytes, offered.status.messages * 176);
                 assert_eq!(offered.bare_votes.bytes, offered.bare_votes.messages * 142);
                 assert!(offered.status_request_messages <= offered.status.messages);
                 assert!(snapshot.received.messages > 0 && snapshot.received.bytes > 0);
