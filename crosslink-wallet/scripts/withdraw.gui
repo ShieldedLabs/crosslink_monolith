@@ -2,7 +2,7 @@
 # Finality stopped 4,000 blocks below the tip. "Edit Stake" lists one bond of each kind:
 # ready to withdraw, waiting for its unstake to be final, and waiting for a staking day.
 click "Edit Stake"
-expect "Waits for block 27505 to be final"
+expect "Waits for block 27451 to be final"
 expect "Opens at block 31200, in about"
 shot withdraw_waits
 size minspec
