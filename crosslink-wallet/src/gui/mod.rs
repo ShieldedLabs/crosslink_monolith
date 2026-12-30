@@ -160,6 +160,8 @@ use swash::{scale::ScaleContext, text, FontRef};
 // every use.
 pub const STAKING_PERIOD: u64 = wallet::STAKING_PERIOD as u64;
 pub const STAKING_DAY_WINDOW: u64 = wallet::STAKING_DAY_WINDOW as u64;
+/// The height staking opens at, which starts a staking day. The calendar's days before it take no staking actions.
+pub const STAKING_FROM_H: u64 = zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT as u64;
 /// The target time between blocks, for turning a height into a rough time from now.
 pub const BLOCK_SECONDS: u64 = 25;
 
@@ -1673,7 +1675,8 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                             last_frame_finalized_bc_height = new_height;
 
                             let debug_do_anyway = ui.debug && input_ctx.key_pressed(keys::KEY_F4);
-                            if (new_pi as i64 - old_pi as i64).abs() == 1 || debug_do_anyway {
+                            let staking_day_counts = new_pi / 2 * STAKING_PERIOD >= STAKING_FROM_H;
+                            if (staking_day_counts && (new_pi as i64 - old_pi as i64).abs() == 1) || debug_do_anyway {
                                 current_animation_id = new_pi;
                                 current_animation_t = Some(0.0);
                                 if debug_do_anyway {

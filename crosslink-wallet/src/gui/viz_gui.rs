@@ -1704,7 +1704,8 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
     world_mouse_y = viz_state.camera_y + ((input_ctx.mouse_pos().1.clamp(0, draw_ctx.window_height) - draw_ctx.window_height/2) as f32) / screen_unit;
 
     {
-        let sday = (viz_state.bc_finalized_tip_height) / STAKING_PERIOD;
+        // The finalized height stays 0 until finality starts, which is after the first days that take staking actions.
+        let sday = viz_state.bc_finalized_tip_height.max(STAKING_FROM_H) / STAKING_PERIOD;
         let mut draw_staking_day_section = | day | {
             let y2 = y_for_height((day*STAKING_PERIOD) as f32 - 0.25) * screen_unit;
             let y1 = y_for_height((day*STAKING_PERIOD + STAKING_DAY_WINDOW) as f32 - 0.75) * screen_unit;

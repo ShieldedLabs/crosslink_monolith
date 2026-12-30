@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
-use zcash_protocol::consensus::{CROSSLINK_ACTIVATION_HEIGHT, NetworkType};
+use zcash_protocol::consensus::NetworkType;
 use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
@@ -2056,16 +2056,15 @@ pub fn ui_left_pane(ui: &mut Context,
     let grey: (u8, u8, u8, u8) = WHITE.mul(deemph_mul);
 
     let tip_h = viz.bc_tip_height;
-    let staking_from_h = u64::from(CROSSLINK_ACTIVATION_HEIGHT);
-    let is_staking_day = tip_h >= staking_from_h && tip_h % STAKING_PERIOD < STAKING_DAY_WINDOW;
+    let is_staking_day = tip_h >= STAKING_FROM_H && tip_h % STAKING_PERIOD < STAKING_DAY_WINDOW;
     let syncing = viz.node_sync.target.height().is_some();
     let no_staking_tooltip = |action: &str| {
-        if tip_h >= staking_from_h || tip_h == 0 { // A tip of 0 is unknown.
+        if tip_h >= STAKING_FROM_H || tip_h == 0 { // A tip of 0 is unknown.
             format!("You can only {action} during Staking Day.")
         } else if syncing { // The tip is an old one, so the time left cannot be told from it.
-            format!("Staking has not opened yet. It opens at block {staking_from_h}.")
+            format!("Staking has not opened yet. It opens at block {STAKING_FROM_H}.")
         } else {
-            format!("Staking has not opened yet. It opens at block {staking_from_h}, in {}.", str_from_blocks(staking_from_h - tip_h))
+            format!("Staking has not opened yet. It opens at block {STAKING_FROM_H}, in {}.", str_from_blocks(STAKING_FROM_H - tip_h))
         }
     };
     data.finalizer_banks = viz.finalizer_banks.clone();
