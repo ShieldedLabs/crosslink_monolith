@@ -51,7 +51,13 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 7. If you mine, give `mining.miner_address` a transparent address or a unified address with an Orchard receiver. The node refuses to start with an address that has a Sapling receiver alone. Take the address from the new wallet app: the same seed gives other addresses than before, and the new wallet does not show coins paid to an old one. See [Wallet addresses](#wallet-addresses).
 8. Remove `--headless` and `--fixup-db-stake` from every command line. Both are unknown arguments.
 9. Set `state.network_local_port` to a UDP port of your choice and open it in the firewall, so that other nodes can connect to yours. Left out, the port changes at every start. To serve wallets on other machines, open two more ports. See [Ports](#ports).
-10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4.
+10. Start the node and check its network. Call `getblocksubsidy` with the height 1: `fundingstreams` must hold two entries, one of 12% and one of 8% of the block subsidy. Anything else means the config describes another network: go back to step 4. The JSON-RPC server is off until `rpc.listen_addr` is set, for example to `"127.0.0.1:8232"`. It asks for the header `content-type: application/json` and for the name and password in the file `.cookie` in `rpc.cookie_dir`:
+
+    ```sh
+    curl -u "$(cat /path/to/.cookie)" -H 'content-type: application/json' http://127.0.0.1:8232 -d '{"id":1,"method":"getblocksubsidy","params":[1]}'
+    ```
+
+    The node calls its network `UnknownTestnet` in its first line, its logs and its database path. That is the built-in network's name, and it is the same for Nightly and the featurenet.
 11. Plan updates: a build stops itself 14 days of blocks after its release height. See [End of support](#end-of-support).
 
 ### Finalizer operator
@@ -59,11 +65,23 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 1. Do the node operator list.
 2. Treat your finalizer as new. Its identity, address and signing keys all differ from the ones on `main`, even with the same `secret.seed`. Publish the new `zfintest1…` address to your delegators.
 3. Set the same `state.bft_payload_mode` as every other finalizer of the network. The default is `"inline"`.
-4. Connect a wallet app that is allowed to control the node: put the wallet's STP address or public key in `[stp] control_keys`.
-5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)).
-6. Publish a hot key: send the staking action `PublishHotKey` with `key_version` 1. A finalizer with no published hot key is left off the voting roster, whatever its stake.
-7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032.
-8. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
+4. Connect a wallet app that is allowed to control the node. Put the address that the node logs as `Crosslink STP address` in the wallet's `[server] stp`, and `listen = "127.0.0.1:18237"` under `[rpc]`. Start the wallet, with `--headless` on a server. It prints its `STP client key`. Put that key in the node's `[stp] control_keys` and restart the node; the wallet connects again by itself.
+5. Get an active bond delegated to your address. It must land in a staking day (see [Activation heights and staking calendar](#activation-heights-and-staking-calendar)). The amount of a new bond is a power of ten in zats: 10,000,000 zats is 0.1 cTAZ. To make one from your own wallet without its window:
+
+    ```sh
+    curl http://127.0.0.1:18237 -d '{"id":1,"method":"wallet_staking_action","params":[{"Create":{"amount_zats":10000000,"target_finalizer":"zfintest1..."}}]}'
+    ```
+
+6. Once the bond is mined, publish a hot key, at any height. A finalizer with no published hot key is left off the voting roster, whatever its stake. The wallet has no button for it:
+
+    ```sh
+    curl http://127.0.0.1:18237 -d '{"id":1,"method":"wallet_staking_action","params":[{"PublishHotKey":{"key_version":1}}]}'
+    ```
+
+    A reply with a `txid` means that it was sent. `Insufficient funds` right after making the bond means that the wallet's change is not spendable yet: send it again when the bond has three confirmations. In the Windows command prompt, put the body in double quotes and write each quote inside it as `\"`.
+7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032. Later, a finalizer votes from the first BFT height whose roster snapshot has both, usually minutes after the hot key is mined.
+8. Check that your votes count. The node logs `bft.pq_stats` when it completes a certificate: `signed_as_version` is the hot key version you published, and your `identity` appears in `signer_ids`. A certificate needs only a quorum, so some leave you out.
+9. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
 
 ### Block explorer or indexer
 
@@ -332,7 +350,7 @@ The log line `NewNet: Bound to port` shows the port in use. The key and its defa
 
 **Base.** The base is the port of `network.listen_addr`. It is only a number to count from: the TCP peer network that `listen_addr` belongs to is off unless `network.legacy_network` is on. A `listen_addr` with no port, or none at all, gives base 8233, so the defaults are 18233, 18234 and 18235. On `main`, a config with `network = "Testnet"` and no port had base 18233, and so 28233 and 28234. Deleting that line moves these ports. To keep the old ones, write the port out: `listen_addr = "[::]:18233"`.
 
-**Serving other machines.** The light wallet server and the wallet endpoint listen on loopback unless `lightwalletd.public = true`. `lightwalletd.listen_addr`, `lightwalletd.ready_port` and `stp.listen_addr` replace the defaults.
+**Serving other machines.** The light wallet server and the wallet endpoint listen on loopback unless `lightwalletd.public = true`. `lightwalletd.listen_addr`, `lightwalletd.ready_port` and `stp.listen_addr` replace the defaults. The wallet endpoint can listen on one address only on Linux. On Windows and macOS it listens on every interface, whatever the config says, and logs a warning: anyone who reaches the port can view the chain, and only the keys in `stp.control_keys` can control the node. Close the port in the firewall to keep others from viewing it through your node.
 
 Where: `zebra-crosslink/zebrad/src/commands/start.rs` (`lightwallet_server_listen`), `zebra-crosslink/zebrad/src/crosslink/stp_service.rs` (`default_listen`), `zebra-crosslink/zebra-state/src/new_network.rs`, `zebra-crosslink/zebra-network/src/config.rs`.
 
@@ -1030,13 +1048,13 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 
 ## Unknown or unverified
 
-This file was written from the source. Its instructions were not carried out step by step on a node, with one exception: a node built from `dev` with no peers in its config connects to the built-in peers and syncs.
+This file was written from the source. The lists for a [node operator](#node-operator) and a [finalizer operator](#finalizer-operator) were carried out on Nightly on 2026-12-30, on Windows, with a new config and a new seed: the finalizer joined the roster and its votes were counted. Editing an old config and moving an old seed were not part of that. The other instructions were not carried out step by step.
 
 1. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-2. **Syncing by proof.** A sync by proof has not been run on a live network.
+2. **Syncing by proof.** A new node synced 1,300 blocks of Nightly in two minutes on 2026-12-30. It took nearly all certificates in TFCs on proofs, and most of those in PoW blocks with their signatures. A longer chain and a roster of more than three were not tried.
 3. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 4. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
-5. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
+5. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`, and a wallet answered calls that carried no password. No other way in was tried.
 6. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
 7. **Deploylink.** Its config template, `seed_file` handling and `init.sh` were read. No server was created with the version that names no network.
 8. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
