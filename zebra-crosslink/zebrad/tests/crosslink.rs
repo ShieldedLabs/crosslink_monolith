@@ -1033,7 +1033,18 @@ fn crosslink_block_hashes_are_pinned() {
     );
 
     let (_, pow) = diagram_scene_1(false);
-    let recorded = ["UNRECORDED"; 10]; // @Todo: Record.
+    let recorded = [
+        "282ea5f01e3baa28837dd46dcf37f7d628084e0fcff8e52fbd87647b8d97dcfe",
+        "de8915f068e32f746226e4b163d5241de791127d9df9a7d0ffaf2ea703e3d4a5",
+        "c285754439e46489cd8c6105309d42335b5ff3a0b5bc352deac684ebf3e29ddb",
+        "46a0247efe1267c1df2abbeea789fde71427ad42068b4a2cc1094f3b4402fdda",
+        "14ad8fabe0c6f2bd8d35194d4a4b9199b6c6cebb4efe4913b5a75aa2f440859d",
+        "b7679e23dc0a8b030d794bf5ecf060021fca97167a4a8dbe3fd5ef3eece6c5ff",
+        "64d59ce6c6126b297ee5ef150bd9096c7d08ad1d75f567c892f8a67cf5b3b210",
+        "85112d577951ae94fb8480073a3b261a498c1627bee9fbe7c4eef9e1ba0457ce",
+        "a11404ec13da31cea46de6d803860dd75bf71395ee733ab6b82e0e5dbb3d1226",
+        "216833d848807079a13d38e6fcaef135ab2a1ae0cac39f4dfa4b6f2a1833191e",
+    ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded);
     assert!(pow[6..].iter().all(|b| b.fat_pointer_to_tfc != FatPointerToTFC::null()));
 }
@@ -1117,20 +1128,45 @@ fn crosslink_kat_signed_staked_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(bond_block_hash.to_string(), "998152b7fef1626039c688ddc652a0e71443ad381fe330d71494921f5cc3baf1");
     // Heights 4 to 10; the last is the block citing BFT height 1.
-    let recorded_pow = ["UNRECORDED"; 7]; // @Todo: Record.
+    let recorded_pow = [
+        "415a9f675d073e393bcf9eb98b3ed0494e449a7b38bfa4573aecba395dda0a4f",
+        "35adcf64856c23ee0255b3b303772b1d1f4a1728842a76728800afa9a663662f",
+        "66800cfaf914c92412cf5ca4c12fa55651edcf01919cee201d22fa2a3a43e9f1",
+        "02823f2e710c3689e1d3867e69f4d11742c02740cbbc1d8bbc50700d97b450e0",
+        "cfce004a9610166ea11ee52e2c87ae08c2d5c964ba4f88d3416fbb9688809202",
+        "af37a7c498a179028e458adcfbb627fffd1c307eab9075ee8425869fe2df60fa",
+        "0ff11ab6789ed1ea4779eb9d0a09a824d77e08420b34a2fbe54c6a2fe0440c0d",
+    ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
-    let recorded_bft = ["UNRECORDED"; 3]; // @Todo: Record.
+    let recorded_bft = [
+        "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c",
+        "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d",
+        "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b8781",
+    ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // Height 2's namespace, the slashfork's.
-    assert_eq!(hex(&namespace_2.0), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hex(&namespace_2.0), "ff894a5baed2b6303342ec3912e4dd3e19107a754de86026c7297b8bccc21ce1");
     // The fat pointers: the vote template (hash, height, round with the commit bit), then the
     // certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature, whose scheme tag (4, BLINCS) is the last byte shown. A BLINCS signature is
     // 6,657 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
-    let recorded_fat_pointers = [("UNRECORDED", "UNRECORDED"); 3]; // @Todo: Record.
+    let recorded_fat_pointers = [
+        (
+            "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c00000000000000000000008000000000000000000000000000000000",
+            "8cbe184442fee2773a562b848893016bc2b4b1ed53d3205ee3f028dcfd227711",
+        ),
+        (
+            "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d0100000000000000000000800100000000000000000000000000000004",
+            "5c6af74eef27a65617daff88bece4bbfebb36f464bf3e63b4760b13fde3b153a",
+        ),
+        (
+            "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b87810200000000000000000000800100000000000000000000000000000004",
+            "623971918a9385be4c5476a19c4dd30e0cde72129e2665a23ccdf5941aa2f9df",
+        ),
+    ];
     assert_eq!(
         [&bft0, &bft1, &bft2].map(|bft| {
             let bytes = bft.0.fat_ptr.to_bytes();
@@ -1140,8 +1176,8 @@ fn crosslink_kat_signed_staked_scene() {
     );
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let digest = zebra_chain::block::fat_pointer_digest(&honest.fat_pointer_to_tfc);
-    assert_eq!(hex(&digest), "UNRECORDED"); // @Todo: Record.
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hex(&digest), "0303c233fa3c659b52a5485cd1a35167cd1dd40d8a9ad64cb79052f1972bc761");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "823678c873d281955d6370e830065e3c2ac5e3da1397df25c7762464ded03384");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);

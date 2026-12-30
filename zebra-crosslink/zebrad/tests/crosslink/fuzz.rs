@@ -3385,56 +3385,65 @@ fn crosslink_fuzz_minimize() {
 
 // # Findings
 //
-// Each is a minimized fuzz input under crosslink-test-data/fuzz/. One still open is #[ignore]d
-// with its reason, so the suite stays green until it is fixed; its control shows the input means
+// Each is a minimized fuzz input, written out as the scene it is. Its control shows the scene means
 // what the finding says. A fixed one stays as a regression test.
 
-fn finding(name: &str) -> Vec<u8> {
-    let path = format!("{}/../crosslink-test-data/fuzz/{name}.zeccltf", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read(&path).unwrap_or_else(|err| panic!("{path}: {err}"))
-}
-
-/// Instruction 4 of the input: block 4 with the same header, and so the same hash, as the real
-/// one, but a body the node refuses (its auth data no longer matches the header's commitment).
-const POISON_INSTR: usize = 4;
-
-/// Found by the fuzzer, 2026-10-16 (seed 3). Blocks 1 to 3, then a copy of block 4 whose body was
-/// changed without changing its hash, which the node refuses; then the real block 4, which it
-/// commits, and the real block 5, which it refuses with the copy's error, word for word, though
-/// block 5 is valid (see the control). Everything built on block 5 then waits for a parent that
-/// never commits: a refused body leaves something behind, keyed by the hash it shares with the
-/// real block, that decides the next block's verdict.
+/// Found by the fuzzer, 2026-10-16 (seed 3). Blocks 1 to 3, then (with `copy`) a copy of block 4 with
+/// its header, and so its hash, that the node refuses; then the real block 4, which it commits, and
+/// the real block 5, which it refused with the copy's error, word for word, though block 5 is valid
+/// (see the control). Everything built on block 5 then waited for a parent that never commits: a
+/// refused copy left something behind, keyed by the hash it shares with the real block, that decided
+/// the next block's verdict.
 ///
 /// Cause (confirmed 2026-10-16): `WriteBlockWorkerTask::handle_commit` (zebra-state
 /// service/write.rs, from upstream Zebra) stores a failed block's error in `parent_error_map`
 /// under its hash, so that its children are refused without being validated. The copy's error is
 /// stored under block 4's hash. The real block 4 still commits, since only its parent's hash is
 /// looked up, but block 5's parent is block 4's hash, so block 5 gets the copy's error. A hash
-/// commits only to the header, and the copy failed for its body, so the error says nothing about
-/// block 4's children. Fixed by removing the hash from the map when a block with it commits. A
+/// commits only to the header, and the copy failed for what follows it, so the error says nothing
+/// about block 4's children. Fixed by removing the hash from the map when a block with it commits. A
 /// copy that arrives after the real block never reaches the map: ingest answers it as known.
-// @Todo: Record the input again: its blocks name parents by hashes that included the fat pointer.
-#[ignore]
-#[test]
-fn crosslink_fuzz_finding_refused_body_poisons_the_next_block() {
-    set_test_name(function_name!());
-    test_bytes(finding("refused_body_poisons_the_next_block"));
+///
+/// The copy cites another TFC, which only the header's commitment catches, so it is refused by the
+/// contextual checks that write to the map.
+fn refused_copy_then_the_next_block(copy: bool) -> Vec<u8> {
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 1..5 {
+        pow.push(gen.next_block(&miner));
+    }
+
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    for block in &pow[..3] {
+        tf.push_instr_load_pow(block, 0);
+    }
+    if copy {
+        let cited = next_signed_pos_at_round(&mut 0, &mut FatPointerToTFC::null(), &pow[..3], 0);
+        let refused = copy_citing(&pow[3], &cited.0.fat_ptr);
+        assert_eq!(refused.hash(), pow[3].hash(), "the copy shares the real block 4's hash");
+        tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment", 0);
+    }
+    tf.push_instr_load_pow(&pow[3], 0);
+    tf.push_instr_load_pow(&pow[4], 0);
+    tf.push_instr_expect_pow_tip(&pow[4].hash(), 0);
+    tf.write_to_bytes()
 }
 
-/// The same input without the refused copy: blocks 1 to 5 commit and 5 is the tip, so block 5 is
-/// valid, and in the finding it is the copy that makes the node refuse it.
-#[ignore]
 #[test]
-fn crosslink_fuzz_finding_refused_body_poisons_the_next_block_control() {
+fn crosslink_fuzz_finding_refused_copy_poisons_the_next_block() {
     set_test_name(function_name!());
-    let bytes = finding("refused_body_poisons_the_next_block");
-    let tf = TF::read_from_bytes(&bytes).expect("the finding reads");
-    let (poison, real) = (tf.instrs[POISON_INSTR], tf.instrs[POISON_INSTR + 1]);
-    let (poison, real) = (poison.data_slice(&bytes), real.data_slice(&bytes));
-    let (poison_block, real_block) = (Block::zcash_deserialize_with_signatures(poison).unwrap(), Block::zcash_deserialize_with_signatures(real).unwrap());
-    assert_eq!(poison_block.hash(), real_block.hash(), "the copy shares the real block 4's hash");
-    assert_ne!(poison, real, "but not its bytes");
-    test_bytes(without(&bytes, POISON_INSTR..POISON_INSTR + 1));
+    test_bytes(refused_copy_then_the_next_block(true));
+}
+
+/// The same scene without the refused copy: blocks 1 to 5 commit and 5 is the tip, so block 5 is
+/// valid, and in the finding it was the copy that made the node refuse it.
+#[test]
+fn crosslink_fuzz_finding_refused_copy_poisons_the_next_block_control() {
+    set_test_name(function_name!());
+    test_bytes(refused_copy_then_the_next_block(false));
 }
 
 // # Directed: a refused body must not condemn its header
