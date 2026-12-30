@@ -1,6 +1,6 @@
 //! Four real engines must still decide a height when every host stops voting for a value some of
-//! them hold on to: a value whose snapshot every node's best chain abandons. Today they deadlock in
-//! both scenes below, so both tests fail until the protocol is fixed.
+//! them hold on to: a value whose snapshot every node's best chain abandons. With a lock they
+//! deadlock today, so that test fails until the protocol is fixed.
 //!
 //! # A lock (the pq4 stall, 2026-12-23)
 //!
@@ -21,8 +21,8 @@
 //! time out and precommit nil. Then the late prevotes arrive: V becomes every node's valid value,
 //! and nobody is locked.
 //!
-//! Every host then withholds V. Today each later proposer offers its valid value again without
-//! asking its host, so V is the only value ever proposed and nobody prevotes it. The control twin
+//! Every host then withholds V. A proposer asks its host before offering its valid value again, so
+//! the next one offers a fresh value, which nobody's lock forbids, and it decides. The control twin
 //! keeps voting for V, and V decides.
 
 use std::{cell::Cell, rc::Rc};
@@ -146,8 +146,8 @@ fn run(height: u64, scene: Scene, withhold: bool) -> Outcome {
     let (mut prevotes, mut reproposals) = (Vec::new(), Vec::new());
     let (mut set, mut decided_in_round_0) = (false, false);
     for _ in 0..MAX_TICKS {
-        // Proposers: V in round 0, a fresh value in every later round (a proposer with a valid
-        // value re-proposes it whatever it is offered).
+        // Proposers: V in round 0, a fresh value in every later round (a proposer whose host votes
+        // for its valid value re-proposes that whatever it is offered).
         for i in 0..N {
             if let Some(tag) = engines[i].proposal_tag() {
                 let body = if tag.round == 0 { v_body.clone() } else { format!("W {} {} {i}", tag.height.0, tag.round).into_bytes() };

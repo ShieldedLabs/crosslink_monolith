@@ -1,12 +1,13 @@
-//! Finalizers that crash, restart, lose packets, split into partitions and fail
-//! to write their signing image, in random combinations.
+//! Finalizers that crash, restart, lose packets, split into partitions, fail to
+//! write their signing image and change their minds about which values they vote
+//! for, in random combinations.
 //!
 //! CROSSLINK_FUZZ_SEED replays a run and CROSSLINK_FUZZ_CASES sizes one.
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use rand::{Rng, RngCore, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha20Rng;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tenderlink::engine::durable::{DurableStore, Limits, image_size};
 use tenderlink::engine::gossip::StatusSnapshot;
@@ -92,10 +93,22 @@ struct Delivery {
     event: Event,
 }
 
-#[derive(Default)]
+/// A host whose best chain takes on and leaves snapshots at random: its answer
+/// about a value holds for a while, then is drawn again.
+struct Mind {
+    rng: ChaCha20Rng,
+    /// How likely a drawn answer is yes, and an answer is drawn again.
+    yes: f64,
+    turn: f64,
+    answers: BTreeMap<Id, bool>,
+}
 struct Outbox {
     packets: Vec<Packet>,
     decisions: Vec<(u64, Packet)>,
+    /// None votes for every value.
+    mind: Option<Mind>,
+    /// What the host answered in the current call.
+    asked: Vec<(Id, bool)>,
 }
 impl Sink for Outbox {
     fn send(&mut self, target: Target, frame: Frame<'_>) {
@@ -111,6 +124,23 @@ impl Sink for Outbox {
         };
         self.decisions
             .push((height.0, Packet::new(Target::All, frame)));
+    }
+    fn votes_for(&mut self, proposal: Proposal<'_>) -> bool {
+        let id = proposal.header.content.id;
+        let yes = match &mut self.mind {
+            None => true,
+            Some(mind) => {
+                let kept = mind.answers.get(&id).copied();
+                let yes = match kept {
+                    Some(yes) if !mind.rng.random_bool(mind.turn) => yes,
+                    _ => mind.rng.random_bool(mind.yes),
+                };
+                mind.answers.insert(id, yes);
+                yes
+            }
+        };
+        self.asked.push((id, yes));
+        yes
     }
 }
 
@@ -141,6 +171,11 @@ struct Coverage {
     archive_frames: usize,
     storm_heights: usize,
     late_rounds: usize,
+    refusals: usize,
+    valid_values_offered_again: usize,
+    fresh_values_over_a_valid_one: usize,
+    fresh_values_over_a_lock: usize,
+    decided_fresh_values_over_a_valid_one: usize,
 }
 
 struct World<'a> {
@@ -160,6 +195,8 @@ struct World<'a> {
     decided: BTreeMap<u64, Id>,
     /// Values proposed at any height, for a faulty finalizer to vote for.
     values: Vec<(u64, Id)>,
+    /// Values a correct proposer offered in place of a valid value it held.
+    fresh: BTreeSet<Id>,
 }
 type Check = std::result::Result<(), String>;
 
@@ -207,7 +244,11 @@ impl World<'_> {
 
     /// Checks and posts what a call into node `i` put out, then handles its result.
     fn finish(&mut self, i: usize, result: Result<()>) -> Check {
-        let Outbox { packets, decisions } = std::mem::take(&mut self.nodes[i].outbox);
+        let outbox = &mut self.nodes[i].outbox;
+        let packets = std::mem::take(&mut outbox.packets);
+        let decisions = std::mem::take(&mut outbox.decisions);
+        let refused = outbox.asked.drain(..).filter(|asked| !asked.1).count();
+        self.seen.refusals += refused;
         let honest = !self.nodes[i].faulty;
         for packet in packets {
             if let Some(vote) = &packet.outer {
@@ -226,15 +267,7 @@ impl World<'_> {
                 let p = header.content;
                 self.values.push((p.height.0, p.id));
                 if honest && p.signer as usize == i {
-                    let first = *self
-                        .proposals
-                        .entry((i, p.height.0, p.round))
-                        .or_insert(p);
-                    if first != p {
-                        return Err(format!(
-                            "finalizer {i} signed two proposals: {first:?} and {p:?}"
-                        ));
-                    }
+                    self.signed(i, p)?;
                 }
             }
             for to in 0..self.nodes.len() {
@@ -255,6 +288,8 @@ impl World<'_> {
                     "height {height} was decided as {first:?} and as {id:?}"
                 ));
             }
+            self.seen.decided_fresh_values_over_a_valid_one +=
+                usize::from(self.fresh.remove(&id));
             let chain = &mut self.nodes[i].chain;
             match (height as usize).cmp(&chain.len()) {
                 Ordering::Less => {}
@@ -282,6 +317,49 @@ impl World<'_> {
         Ok(())
     }
 
+    /// Finalizer `i` signed `p`, sent or not: it may sign nothing else for that round.
+    fn signed(&mut self, i: usize, p: ProposalContent) -> Check {
+        let first = *self
+            .proposals
+            .entry((i, p.height.0, p.round))
+            .or_insert(p);
+        if first != p {
+            return Err(format!(
+                "finalizer {i} signed two proposals: {first:?} and {p:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A proposer offers its valid value again only on a yes its host gave in this
+    /// call, and a fresh value in its place only on a no.
+    fn check_offer(&mut self, i: usize, before: &Descriptor) -> Check {
+        let node = &self.nodes[i];
+        let after = node.engine.as_ref().unwrap().view().unwrap();
+        let Some(intent) = after.proposal_intent else {
+            return Ok(());
+        };
+        if after.proposal_intent == before.proposal_intent {
+            return Ok(());
+        }
+        let p = intent.content;
+        let asked = &node.outbox.asked;
+        if p.valid_round.is_some() {
+            self.seen.valid_values_offered_again += 1;
+            if !asked.contains(&(p.id, true)) {
+                return Err(format!("finalizer {i} offered its valid value unasked: {p:?}"));
+            }
+        } else if before.vc.is_some() && before.height == after.height {
+            self.seen.fresh_values_over_a_valid_one += 1;
+            self.seen.fresh_values_over_a_lock += usize::from(before.locked_id.is_some());
+            if asked.iter().all(|asked| asked.1) {
+                return Err(format!("finalizer {i} dropped its valid value: {p:?}"));
+            }
+            self.fresh.insert(p.id);
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         i: usize,
@@ -291,7 +369,16 @@ impl World<'_> {
         let Some(engine) = &mut node.engine else {
             return Ok(());
         };
+        let before = engine.view().unwrap().clone();
         let result = f(engine, &mut node.outbox);
+        // A header signed just before a failed write counts as signed.
+        let own = engine.storage().own_header().map(|h| h.content);
+        if let (false, Some(p)) = (node.faulty, own) {
+            self.signed(i, p)?;
+        }
+        if result.is_ok() {
+            self.check_offer(i, &before)?;
+        }
         self.finish(i, result)
     }
 
@@ -613,6 +700,7 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
             faulty_weight += weights[i];
         }
     }
+    let fickle = rng.random_bool(0.7);
     let nodes = keys
         .into_iter()
         .zip(&faulty)
@@ -620,7 +708,17 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
             key,
             disk: Disk::default(),
             engine: None,
-            outbox: Outbox::default(),
+            outbox: Outbox {
+                packets: Vec::new(),
+                decisions: Vec::new(),
+                mind: fickle.then(|| Mind {
+                    rng: ChaCha20Rng::seed_from_u64(rng.next_u64()),
+                    yes: rng.random_range(0.0..1.0),
+                    turn: rng.random_range(0.0..0.3),
+                    answers: BTreeMap::new(),
+                }),
+                asked: Vec::new(),
+            },
             up_at: 0,
             chain: Vec::new(),
             faulty,
@@ -650,6 +748,7 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
         proposals: BTreeMap::new(),
         decided: BTreeMap::new(),
         values: Vec::new(),
+        fresh: BTreeSet::new(),
     };
     for _ in 0..storm_ticks {
         world.disturb(crash, split, fail);
@@ -660,6 +759,7 @@ fn run(rng: &mut ChaCha20Rng, seen: &mut Coverage, forget: bool) -> Check {
     world.side.fill(false);
     for i in 0..n {
         world.nodes[i].disk.0.lock().unwrap().fail = None;
+        world.nodes[i].outbox.mind = None;
         world.nodes[i].up_at = world.now;
         if faulty[i] && world.rng.random_bool(0.5) {
             world.nodes[i].engine = None;
@@ -693,8 +793,9 @@ fn seed() -> u64 {
 
 /// Correct finalizers holding more than two thirds of the weight never sign two
 /// different votes of one kind, or two proposals, in one round; no height is
-/// decided as two values; and once the crashes and losses stop, every correct
-/// finalizer keeps deciding.
+/// decided as two values, whatever its hosts vote for; a proposer offers its valid
+/// value again only when its host votes for it, and a fresh one otherwise; and once
+/// the crashes, losses and refusals stop, every correct finalizer keeps deciding.
 #[test]
 fn finalizers_survive_crashes_restarts_and_partitions() {
     let seed = seed();
@@ -722,7 +823,12 @@ fn finalizers_survive_crashes_restarts_and_partitions() {
                 && seen.equivocations > 50
                 && seen.archive_frames > 20
                 && seen.storm_heights > 20
-                && seen.late_rounds > 0,
+                && seen.late_rounds > 0
+                && seen.refusals > 100
+                && seen.valid_values_offered_again > 5
+                && seen.fresh_values_over_a_valid_one > 5
+                && seen.fresh_values_over_a_lock > 0
+                && seen.decided_fresh_values_over_a_valid_one > 0,
             "seed {seed}: the cases missed a path: {seen:?}"
         );
     }

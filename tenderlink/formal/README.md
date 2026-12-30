@@ -40,8 +40,10 @@ The engine asks its host before every value vote (`Sink::votes_for`): at a
 value prevote, and at a prevote quorum before it locks, precommits and takes
 the valid value. On a no it does none of those and stays in its step, as if
 the proposal or the quorum had not arrived, and the step's timeout votes nil.
-It asks again on every later call and never before a decision. See
-`../PROOF.md` for the termination premise this adds (M9f).
+It asks again on every later call and never before a decision. A proposer
+asks the same of its valid value before proposing it again, and proposes a
+fresh value on a no. See `../PROOF.md` for the termination premise this adds
+(M9f).
 
 The rule removes value votes and adds none, so each run of the engine under it
 is a run the models already allow, with the withheld vote's messages delayed.

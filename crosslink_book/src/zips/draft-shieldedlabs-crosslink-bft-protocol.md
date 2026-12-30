@@ -415,8 +415,8 @@ A later valid finding can still enable the finalizer to lock on, adopt or decide
 $\mathsf{votes}(v)$ is the voting rule for trailing finality certificates
 [^crosslink-finality-voting-on-trailing-finality-certificates]. It depends on the finalizer's own
 best chain, is not part of validity, and is not final. A finalizer asks it before every prevote,
-precommit and adoption of a valid value for a value, never for nil, and never of a decision, and
-keeps no answer. While it answers no, the finalizer acts as if the messages that call for the vote
+precommit and adoption of a valid value for a value, and before it proposes its valid value again. It
+never asks it for nil or of a decision, and keeps no answer. While it answers no, the finalizer acts as if the messages that call for the vote
 had not yet arrived: it casts no vote for the value, and the step's timeout casts nil.
 
 A finalizer sends at most one prevote and one precommit per round and never takes either back.
@@ -440,11 +440,14 @@ finalizer starts a height once the previous one is decided and the roster is kno
 send the round entry vote; start the propose timer; if proposer, propose by rule 2. The round
 restarts with no proposal and no counted votes; the lock and the valid value stay.
 
-**2. Proposal.** The proposer sends
-$\langle\mathsf{PROPOSAL}, h, r, \mathit{validValue}, \mathit{validRound}\rangle$ with
-$\mathit{validCert}$ if $\mathit{validRound} \ge 0$, else a new TFC with valid round none, built as
+**2. Proposal.** If $\mathit{validRound} \ge 0$ and $\mathsf{votes}(\mathit{validValue})$, the
+proposer sends $\langle\mathsf{PROPOSAL}, h, r, \mathit{validValue}, \mathit{validRound}\rangle$ with
+$\mathit{validCert}$. Otherwise it sends a new TFC with valid round none, built as
 Crosslink: Trailing Finality [^crosslink-finality] says an honest proposer builds one; if it can
-build none it proposes nothing. With periodic repair it SHOULD resend the proposal to a
+build none it proposes nothing. While it has nothing to send, it asks $\mathsf{votes}$ again and sends
+the valid value on a yes. Its lock and its valid value stay either way. The proposal it settles on is
+its only one for the round, and it writes that choice to durable storage as under
+[Persistence before signing](#persistence-before-signing) before it signs. With periodic repair it SHOULD resend the proposal to a
 finalizer whose round entry vote for $r$ it receives.
 
 **3. Prevote, new proposal.** On a proposal $\langle h, r, v, -1\rangle$ from the proposer, while
@@ -692,7 +695,8 @@ third of the power has reached, an honest finalizer being among that third. Rota
 proposer a turn within $n$ rounds; if its proposal reaches all in time and every honest finalizer's
 $\mathsf{valid}$ and $\mathsf{votes}$ answers are yes, the honest power, more than two thirds,
 prevotes and precommits it and it is decided. Locks do not block this: a proposer holding a valid
-value re-proposes it with its certificate.
+value re-proposes it with its certificate, since its own $\mathsf{votes}$ answer is among those that
+are yes.
 
 What Crosslink adds to the assumptions is that honest finalizers' answers become yes: they hold the
 proposer's headers and the snapshot lies on their best chains $\sigma$ deep, which holds while no
@@ -724,7 +728,10 @@ reorganization would let a precommit through that the finalizer's chain no longe
 voting rule it only restricts what an honest finalizer signs, like a message it has not received, so
 Tendermint's safety is unaffected. It is asked before every prevote, precommit and valid-value
 adoption because a snapshot can leave a best chain between the messages. It is not asked of a
-decision, which any node accepts on its certificate. The cost is liveness: a height whose proposals
+decision, which any node accepts on its certificate. A proposer asks it of its valid value because a
+snapshot can leave every best chain after a prevote certificate forms: if each proposer still offered
+that value, no other value would be proposed and the height would not decide. A fresh proposal in its
+place is one that rule 3 already governs, so locks bind the votes on it as on any other. The cost is liveness: a height whose proposals
 keep landing off the best chains of more than a third of the power does not decide.
 
 ## Rationale for the messages

@@ -594,12 +594,12 @@ A finalizer for which $B$ is not yet determinable, or that does not hold $\maths
 does not vote for $B$.
 
 1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$,
-   before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time
-   anew.
+   before every precommit for $B$, before it adopts $B$ as its valid value in a round, and before it
+   proposes its valid value $B$ again, each time anew.
 2. **Withholding.** A finalizer for which the condition is false does none of these. Tenderlink
    proceeds as if the messages that call for the vote had not arrived: the timeout of the
    step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step
-   has not ended.
+   has not ended. A proposer that withholds its valid value proposes a new TFC.
 3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits
    for a valid TFC wherever its snapshot lies (decisions [^crosslink-bft-protocol-decisions]).
 

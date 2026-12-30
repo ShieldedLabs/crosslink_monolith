@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from replay import HERE, check, project, require
 from checks import engine_capture, expect, scene, tlc
 
-STATES = {2: 32, 3: 48, 4: 864, 7: 240, 8: 120, 12: 5760}
+STATES = {2: 64, 3: 48, 4: 864, 7: 240, 8: 120, 12: 5760}
 ENGINE = (
     "lone_heavy_self_insertion_decides",
     "any_round_dec_pending_exact_header_and_local_event",
@@ -109,6 +109,7 @@ def faults(rule, rows):
     if rule == 2:
         a = next(r for r in rows if not r["p"]["fresh"])
         reject("Wrong proposer", a, me=0)
+        reject("Re-proposed without host approval", a, yes=False)
         reject("Forgot valid value", a, p=dict(a["p"], fresh=True))
         reject("Re-proposed another body", a, p=dict(a["p"], value=a["p"]["value"]+1))
         reject("Changed valid round", a, p=dict(a["p"], prior=a["round"]))

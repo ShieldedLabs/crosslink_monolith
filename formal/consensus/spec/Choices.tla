@@ -10,13 +10,14 @@ EXTENDS Voting
 \* whether this node will vote for that block now. A decision needs only valid.
 \* The roster is ordered from seat 1. Quorum and Signers come from Voting.
 
-\* ## Rule 2. A proposer with a valid value must propose it again.
+\* ## Rule 2. A proposer proposes its valid value again if it would vote for it.
+\* Otherwise it proposes a fresh value. Its lock and valid value stay.
 Proposer(height, round, n) == 1 + ((height + round) % n)
 
-ProposalChoice(height, round, n, me, last, p) ==
+ProposalChoice(height, round, n, me, last, yes, p) ==
     /\ p.signer = me /\ me = Proposer(height, round, n)
     /\ p.round = round /\ p.value # 0
-    /\ IF last.value = 0 THEN p.fresh
+    /\ IF last.value = 0 \/ ~yes THEN p.fresh
        ELSE /\ ~p.fresh /\ p.prior = last.round /\ p.prior < round
             /\ p.value = last.value
 

@@ -199,10 +199,27 @@ is kept. While the answer is no, the value prevote of 22/28 and the whole of 36
 timeout votes nil; 49 and the decision path never ask. A correct process that
 waits is one the source's asynchronous steps already allow, and every vote it
 does cast is one the unchanged guards allow, so safety is unaffected.
+
+A proposer asks its host the same of its valid value before it proposes it
+again. On a yes it proposes validValue with validRound, as in the source. On a
+no it proposes a fresh body with no valid round, and keeps its lock, validValue
+and validRound. The agreement argument reads only which votes correct processes
+cast and never what a correct proposer proposes, since a Byzantine proposer may
+propose anything, so safety is unaffected. A correct proposer still signs one
+header for a height and round: the choice is one durable proposal intent,
+`complete_proposal` writes that intent and its body through a full checkpoint
+before it signs, no path replaces an intent within its round, and recovery
+completes the stored intent without asking the host. A crash before that
+checkpoint leaves no signature, so choosing again is safe.
 Termination needs one more premise:
 
 * M9f (voting rule): during the service interval, every correct host answers
   yes for every body that is T at a correct holder.
+
+M9f covers the proposer's question too. A process holds a validValue only
+after its own T for that body (36), so in the service interval its host
+answers yes, it proposes validValue with validRound, and the entry-validRound
+steps of A4 and A5 below hold as they stand.
 
 Without M9f this theorem gives no termination bound: a height whose proposals
 the hosts of a third of the weight do not vote for decides nothing.
@@ -627,7 +644,7 @@ such a generic service window is sufficient, not claimed necessary or minimal.
 Let C_fast be one FIXED set of actually correct roster members with
 w(C_fast)>2TW/3. It must remain the same set throughout the service window.
 Require the preceding online, height/configuration, NB/Z/ZG, clock, proposal
-and bounded-validity (M9c/M9d/M9e) premises only for members of C_fast, and BPS only
+and bounded-validity (M9c/M9d/M9e) and voting-rule (M9f) premises only for members of C_fast, and BPS only
 for ordered pairs within C_fast. M9a soundness remains a global safety premise
 for every actually correct participant, including slow outsiders. Members
 outside C_fast need not be online or timely and may keep arbitrary stale locks. Retain the full roster's N, weights,

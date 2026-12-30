@@ -7,7 +7,7 @@ Next == UNCHANGED x
 \* example gives proposer positions 2,3,0,1 (zero-based) in the first four rounds.
 Role(v, r) == [value |-> v, round |-> r]
 Intent(present, v) == [present |-> present, value |-> v]
-Init2 == x \in [round : 0..3, me : 1..4, remembered : BOOLEAN]
+Init2 == x \in [round : 0..3, me : 1..4, remembered : BOOLEAN, yes : BOOLEAN]
 TL2 ==
     LET r == x.round
         carry == x.remembered /\ r > 0
@@ -15,8 +15,8 @@ TL2 ==
         leader == <<3,4,1,2>>[r+1]
     IN \A v \in 0..2, fresh \in BOOLEAN, prior \in 0..1 :
           LET p == [round |-> r, signer |-> x.me, value |-> v, fresh |-> fresh, prior |-> prior]
-          IN ProposalChoice(6, r, 4, x.me, last, p) =
-             (x.me = leader /\ IF carry THEN ~fresh /\ prior = 0 /\ v = 1 ELSE fresh /\ v > 0)
+          IN ProposalChoice(6, r, 4, x.me, last, x.yes, p) =
+             (x.me = leader /\ IF carry /\ x.yes THEN ~fresh /\ prior = 0 /\ v = 1 ELSE fresh /\ v > 0)
 
 \* Compare all possible votes with the set of responses permitted now.
 \* An empty set means wait. The current proposal is value 1 in round 3.

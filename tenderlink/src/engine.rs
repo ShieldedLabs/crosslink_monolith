@@ -639,6 +639,10 @@ pub trait Sink {
     /// it is asked, so the engine asks before every prevote and precommit for a
     /// value, on every pass that would cast one, and keeps no answer.
     ///
+    /// The engine asks a proposer the same of its valid value before proposing it
+    /// again. On a no it acquires a fresh value (`acquire`), and it keeps asking
+    /// until the round has a proposal. Its lock and valid value stay.
+    ///
     /// While the answer is no the engine waits, exactly as it would had the
     /// messages that call for the vote not reached it yet, and the step's
     /// timeout votes nil. Tendermint's rules are the same with it as without:
@@ -1785,17 +1789,29 @@ impl<S: Storage> Engine<S> {
         self.materialize(VoteKind::Enter, sink)?;
         self.emit_vote(VoteKind::Enter, Target::All, sink)?;
         self.observe_entry(prior);
-        self.request_proposal(sink)?;
+        if self.d().vc.is_none() {
+            self.request_proposal(sink)?;
+        }
         Ok(())
     }
-    fn request_proposal(&mut self, sink: &mut impl Sink) -> Result<()> {
-        if self.d().step == Step::Propose
+    /// Whether this node proposes in this round and has yet to choose a value.
+    fn proposing(&self) -> bool {
+        self.d().step == Step::Propose
             && self.c().proposer(self.d().height, self.d().round) == self.me
             && self.d().proposal_intent.is_none()
-            && self.d().vc.is_none()
             && self.own_current(VoteKind::Prevote).is_none()
-            && !self.acquiring
-        {
+    }
+    /// Whether this node holds a valid value and its host would vote for it at
+    /// this moment (`Sink::votes_for`).
+    fn offers_valid_value(&self, sink: &mut impl Sink) -> bool {
+        self.d().vc.is_some_and(|vc| {
+            let approved = sink.votes_for(self.proposal(vc.proposal));
+            self.observe_offer(vc.proposal, approved);
+            approved
+        })
+    }
+    fn request_proposal(&mut self, sink: &mut impl Sink) -> Result<()> {
+        if self.proposing() && !self.acquiring {
             self.publication_checkpoint()?;
             self.acquiring = true;
             sink.acquire(ProposalTag {
@@ -1846,22 +1862,30 @@ impl<S: Storage> Engine<S> {
         if body.len() > self.c().max_body {
             return Err(Error::Invalid);
         }
+        let fresh = (!self.offers_valid_value(sink)).then_some(body);
+        self.propose(fresh, sink)
+    }
+    /// Propose `fresh`, or the valid value again where there is none. The intent
+    /// written here settles the round: `complete_proposal` makes it durable before
+    /// it signs, and a restart completes it without asking the host again.
+    fn propose(&mut self, fresh: Option<&[u8]>, sink: &mut impl Sink) -> Result<()> {
         let slot = self.slot_free(BodyAllocation::Candidate)?;
-        let (id, vr) = if let Some(vc) = self.d().vc {
+        let (id, vr) = if let Some(body) = fresh {
+            self.store.write_body(slot, body)?;
+            self.observe_retention("Write", Some(slot));
+            (self.c().body_id(body), None)
+        } else {
+            let vc = self.d().vc.ok_or(Error::Corrupt)?;
             self.store.copy_body(vc.proposal.index, slot)?;
             self.observe_retention("Copy", Some(slot));
             (
                 self.proposal(vc.proposal).header.content.id,
                 self.d().valid_round,
             )
-        } else {
-            self.store.write_body(slot, body)?;
-            self.observe_retention("Write", Some(slot));
-            (self.c().body_id(body), None)
         };
         let content = ProposalContent {
-            height: tag.height,
-            round: tag.round,
+            height: self.d().height,
+            round: self.d().round,
             valid_round: vr,
             id,
             signer: self.me as u32,

@@ -343,6 +343,17 @@ impl<S: Storage> Engine<S> {
         });
     }
 
+    /// The host's answer about proposing this node's valid value again.
+    pub(super) fn observe_offer(&self, valid: SlotRef, approved: bool) {
+        choice::record(|| {
+            format!(
+                "Offer {} {} {approved}",
+                self.context(self.d()),
+                self.observed_proposal(valid, self.d())
+            )
+        });
+    }
+
     pub(super) fn observe_signed(&self, vote: &Vote) {
         if vote.content.kind == VoteKind::Prevote {
             rounds::record(|| format!("Prevote {}", self.round_state()));

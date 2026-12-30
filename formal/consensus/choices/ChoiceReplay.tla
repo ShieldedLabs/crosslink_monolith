@@ -7,7 +7,7 @@ Next == IF index = Len(Rows) THEN UNCHANGED index ELSE index' = index + 1
 
 ObservedTL2 ==
     LET a == Rows[index]
-    IN ProposalChoice(a.height, a.round, Len(a.weights), a.me, a.before.valid, a.p)
+    IN ProposalChoice(a.height, a.round, Len(a.weights), a.me, a.before.valid, a.yes, a.p)
 
 ObservedTL3 ==
     LET a == Rows[index]

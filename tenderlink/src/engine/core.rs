@@ -744,19 +744,12 @@ impl<S: Storage> Engine<S> {
                 }
                 return Ok(());
             }
-            self.request_proposal(sink)?;
-            if self.d().step == Step::Propose
-                && self.d().vc.is_some()
-                && self.c().proposer(self.d().height, self.d().round) == self.me
-                && self.d().proposal_intent.is_none()
-                && self.own_current(VoteKind::Prevote).is_none()
-            {
-                let tag = ProposalTag {
-                    height: self.d().height,
-                    round: self.d().round,
-                };
-                self.supply_inner(tag, &[], Status::Valid, sink)?;
-                continue;
+            if self.proposing() {
+                if self.offers_valid_value(sink) {
+                    self.propose(None, sink)?;
+                    continue;
+                }
+                self.request_proposal(sink)?;
             }
             let step = self.d().step;
             if step == Step::Propose {
@@ -806,10 +799,10 @@ impl<S: Storage> Engine<S> {
                 }
             }
             // Line 36 as a whole waits on the node voting for the proposal, the
-            // valid value too: a node that took a value it does not vote for as
-            // valid would propose it again. The prevote timeout below precommits
-            // nil meanwhile. The branch itself stays as the formal checks extract
-            // it, so the wait is a guard in front of it.
+            // valid value too: a node takes as valid only what it would propose
+            // again. The prevote timeout below precommits nil meanwhile. The branch
+            // itself stays as the formal checks extract it, so the wait is a guard
+            // in front of it.
             if self.polka_due(step) && self.withholds(sink) {
             } else if matches!(step, Step::Prevote | Step::Precommit) {
                 if let Some(s) = self.d().slot {
@@ -1210,7 +1203,9 @@ impl<S: Storage> Engine<S> {
                 };
             }
             self.commit(d)?;
-            self.request_proposal(sink)?;
+            if self.d().vc.is_none() {
+                self.request_proposal(sink)?;
+            }
             for k in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
                 self.emit_replay(k, sink)?;
             }

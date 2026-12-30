@@ -2027,8 +2027,8 @@ category = "Proposals"
 origin = "BFT Protocol draft ZIP"
 directory = "formal/consensus/choices"
 requirement = """
-Only the designated proposer may propose. It must re-propose its latest valid value with that
-value’s certificate round if it has one, and may propose a fresh block otherwise."""
+Only the designated proposer may propose. If it has a valid value that it would vote for, it must
+re-propose the latest one with that value’s certificate round. Otherwise it may propose a fresh block."""
 assumptions = [
     "The host supplies a valid fresh block. The last valid value comes from Rule 7.",
 ]
@@ -2078,6 +2078,8 @@ Check exact header fields and body hashes against the fresh and same-body propos
 After a late quorum, the next proposal can differ from the current lock."""
 inspect = ["Replay#project", "Checks#audit_proposed", "Checks#faults",
            "Engine#supply_inner",
+           "Engine#propose",
+           "Engine#offers_valid_value",
            "Engine#complete_proposal",
            "Probe#observe_proposed",
            "Zebra#bft_after_nil_precommit"]
@@ -3821,7 +3823,7 @@ claim = """
 For every role assignment allowed by a caller, at least one of three positions is free.
 An incoming replacement releases the current slot. A new decision has no pending predecessor.
 A local proposal needs an unused signing opportunity."""
-inspect = ["Engine#proposal_tag", "Engine#supply_inner", "Core#install", "Core#pin"]
+inspect = ["Engine#proposal_tag", "Engine#propose", "Core#install", "Core#pin"]
 
 [[property.correspondence.model.claims]]
 id = "P-072-C02"
@@ -3859,7 +3861,7 @@ invariant = "LiveAllocations"
 claim = """
 Check the caller, live roles and result on every engine allocation. The synthetic full-pool
 test must violate the caller guard even though the allocator correctly reports exhaustion."""
-inspect = ["Engine#supply_inner", "Core#install", "Core#pin", "Probes#observe_body_slot",
+inspect = ["Engine#propose", "Core#install", "Core#pin", "Probes#observe_body_slot",
            "Checks#engines", "Checks#nodes"]
 
 [[property.correspondence.writer.claims]]

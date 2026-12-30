@@ -104,7 +104,7 @@ def project(text, *, history=None):
                     pc=dict(present=pc != "-", value=0 if pc == "-" else vote(pc)["value"]))
 
     def change(fields):
-        nonlocal expected
+        nonlocal expected, offer
         powers, slot, justified, checking, timers, counted, *rest = fields
         old, new = rest[:7], rest[9:]
         r, next_step = number(rest[7]), rest[8]
@@ -139,7 +139,12 @@ def project(text, *, history=None):
         row = dict(height=height, round=r, weights=w, me=me, step=step, before=before)
         if old[6] != new[6]:
             require(old[6] == "-" and step == "Propose", "replaced proposal intent")
-            result[2].append(dict(row, p=header(new[6])))
+            last = before["valid"]["value"]
+            require(not last or offer and offer[:2] == (context, last),
+                    "proposed over a valid value without asking the host")
+            yes = bool(last) and offer[2]
+            offer = None
+            result[2].append(dict(row, yes=yes, p=header(new[6])))
             expected = ["Proposed", h, rnd, who, next_step, new[6], new[6].split(":")[-1]]
 
         times = [None if t == "-" else number(t) for t in timers.split(",")]
@@ -194,7 +199,8 @@ def project(text, *, history=None):
     # The engine tests run serially. A positive callback belongs only to the
     # immediately following choice for that exact proposal. Witness each new
     # intent at the signing boundary, and each decision at the host handoff.
-    expected = approval = None
+    # An offer is the host's answer about proposing the valid value again.
+    expected = approval = offer = None
     for line, raw in enumerate(text.splitlines()[1:], 2):
         try:
             tokens = raw.split()
@@ -207,12 +213,15 @@ def project(text, *, history=None):
                 require(tokens == expected, "missing or mismatched signature or decision")
                 expected = None
             else:
-                require(action in ("Change", "Host", "Proof"), "unmatched output")
+                require(action in ("Change", "Host", "Offer", "Proof"), "unmatched output")
             if approval:
                 require(action == "Change" and (context, fields[1]) == approval, "stale host approval")
             if action == "Host":
                 slot, allowed = fields
                 approval = (context, slot) if flag(allowed) else None
+            elif action == "Offer":
+                held, allowed = fields
+                offer = (context, proposal(held)["value"], flag(allowed))
             elif action == "Proof":
                 key, group, *local = fields
                 p, cert = header(key), certificate(group)
@@ -224,7 +233,8 @@ def project(text, *, history=None):
                     proofs.setdefault((height, me), {})[key] = cert
             elif action == "Change":
                 change(fields)
-                approval = None
+                require(not (offer and offer[2]), "approved offer not followed by its proposal")
+                approval = offer = None
             elif action == "Signed" and history is not None:
                 history[-1]["signed"] = vote(fields[0])
             elif action == "Decide":
@@ -236,7 +246,7 @@ def project(text, *, history=None):
                 result[12].append(dict(height=height, weights=weights(powers), p=p, cert=cert))
         except (IndexError, ValueError) as e:
             raise ValueError(f"Choice line {line}: {e}") from e
-    require(not (expected or approval), "capture ends before a choice or output")
+    require(not (expected or approval or offer and offer[2]), "capture ends before a choice or output")
     require(result, "no vote, proposal or decision")
     return dict(result)
 

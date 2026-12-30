@@ -115,8 +115,8 @@ proposer's best chain, so honest proposal is behaviour and not a rule.
 An honest finalizer votes for a proposal only if it is a valid TFC and its snapshot lies on the
 finalizer's own best chain at least $\sigma$ blocks below the tip (the voting rule). The headers
 above the snapshot need not lie on the finalizer's chain, since the chain may fork after the
-snapshot. The finalizer asks the question before every prevote and precommit for the proposal and
-before it adopts the proposal as its valid value. A finalizer for which the answer is no withholds
+snapshot. The finalizer asks the question before every prevote and precommit for the proposal,
+before it adopts the proposal as its valid value, and before it proposes that value again. A finalizer for which the answer is no withholds
 its vote, and Tenderlink proceeds as if the message had not arrived: the timeout votes nil,
 and a later evaluation that finds the condition true still votes if the step has not ended. The
 question is not asked of a decision. A node accepts a decided TFC on its fat pointer wherever its
