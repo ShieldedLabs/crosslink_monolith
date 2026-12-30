@@ -98,24 +98,34 @@ impl Options {
             roster_index: false,
         }
     }
+
+    /// What the node runs: every pencilled choice, with commission weighted by share count
+    /// through the roster index, so a block in which no bond moves writes a few scalars instead
+    /// of every roster bank (chosen for the node 2026-12-30; see
+    /// `DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE`). Use with [`Policy::NODE`].
+    pub fn node() -> Self {
+        Options { roster_index: true, ..Options::pencilled() }
+    }
 }
 
+/// A finalizer's state, as the pool stores it: public so a caller can store it and give it back
+/// to [`SharePool::from_rows`]. Read values through the pool, never from these fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Fin {
-    bond_shares: u128,
-    bank_shares: u128,
-    bank_zats: u64,
+pub struct Fin {
+    pub bond_shares: u128,
+    pub bank_shares: u128,
+    pub bank_zats: u64,
     /// An idle bank's fraction of a zat, scaled by `2^total_frac_bits`: a bank leaving the
     /// roster settles exactly, so it rejoins with what it had.
-    bank_frac: u128,
+    pub bank_frac: u128,
     /// The unit exponent the share counts are written in.
-    unit: u64,
+    pub unit: u64,
     /// Under `roster_index`, a roster member's line when it joined (in `unit`, like the share
     /// counts) and the roster index then; its stored `bank_shares` is 0 and the bank is derived.
-    line0: u128,
-    i0: u128,
+    pub line0: u128,
+    pub i0: u128,
     /// Under `roster_index`, whether the finalizer is in the roster pool.
-    in_group: bool,
+    pub in_group: bool,
 }
 
 impl Fin {
@@ -154,12 +164,13 @@ impl Fin {
     }
 }
 
-/// A bond: its shares, the unit they are written in, and its finalizer.
+/// A bond: its shares, the unit they are written in, and its finalizer. Public so a caller can
+/// store it and give it back to [`SharePool::from_rows`]; read its value through the pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Bond<F> {
-    shares: u128,
-    unit: u64,
-    fin: F,
+pub struct Bond<F> {
+    pub shares: u128,
+    pub unit: u64,
+    pub fin: F,
 }
 
 /// The pool after one block's payout: what every historical query at that height reads.
@@ -220,6 +231,7 @@ enum Undo<B, F> {
 #[derive(Clone, Debug)]
 struct BlockUndo<B, F> {
     total: u128,
+    bond_shares: u128,
     burned_frac: u128,
     shares: u128,
     unit: u64,
@@ -270,6 +282,30 @@ pub(crate) fn mint_count(value: u128, t: u128, s: u128, share_bits: u32, frac_bi
     }
 }
 
+/// What the pool owes in whole zats, split as the node's value pools are: see
+/// [`SharePool::pool_values`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolValues {
+    pub delegated: u64,
+    pub banks: u64,
+    pub unbonding: u64,
+}
+
+/// The pool's scalars and rosters as a caller stores them: see [`SharePool::from_rows`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolRow<F> {
+    pub total: u128,
+    pub burned_frac: u128,
+    pub shares: u128,
+    pub unit: u64,
+    pub group_r: u128,
+    pub group_i: u128,
+    pub group_n: u32,
+    pub burned: u128,
+    pub roster: Vec<F>,
+    pub paid_roster: Vec<F>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SharePool<B = BondId, F = FinId> {
     policy: Policy,
@@ -279,6 +315,15 @@ pub struct SharePool<B = BondId, F = FinId> {
     /// Fractions of zats burned by settlements, in the same scale.
     burned_frac: u128,
     shares: u128,
+    /// The shares every bond holds together (not banks), in `unit`: the bonds' part of the pool,
+    /// so the value the bonds hold together is one multiplication (see [`SharePool::pool_values`]).
+    bond_shares: u128,
+    /// Every idle bank together, scaled by `2^total_frac_bits`.
+    idle_total: u128,
+    /// Bonds (active or unbonding) and finalizers whose stored state changed since the last
+    /// [`SharePool::take_changed`], so a caller that stores the pool writes only those.
+    changed_bonds: BTreeSet<B>,
+    changed_fins: BTreeSet<F>,
     /// The unit exponent `shares` is written in: rescales so far times `rescale_bits`.
     unit: u64,
     /// The roster pool (`roster_index`): its global shares (in `unit`, the sum of its members'
@@ -356,6 +401,10 @@ impl<B: Key, F: Key> SharePool<B, F> {
             total: 0,
             burned_frac: 0,
             shares: 0,
+            bond_shares: 0,
+            idle_total: 0,
+            changed_bonds: BTreeSet::new(),
+            changed_fins: BTreeSet::new(),
             unit: 0,
             group_r: 0,
             group_i: INDEX_ONE,
@@ -502,6 +551,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
             self.kinetic.rescale(bits);
         }
         self.shares <<= bits;
+        self.bond_shares <<= bits;
         self.group_r <<= bits;
         self.unit += bits as u64;
         self.rescales += 1;
@@ -550,6 +600,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     }
 
     fn log_bond(&mut self, bond: B) {
+        self.changed_bonds.insert(bond);
         self.log(|me| Undo::Bond(bond, me.bonds.get(&bond).copied()));
     }
 
@@ -718,9 +769,15 @@ impl<B: Key, F: Key> SharePool<B, F> {
 
     /// Sets finalizer `f` to `fin` (or removes it), keeping the rank index and idle set in step.
     fn set_fin(&mut self, f: F, fin: Option<Fin>) {
+        let fb = self.opts.total_frac_bits;
         if let Some(before) = self.fins.get(&f) {
             self.rank_index.remove(&(before.key(), f));
+            self.idle_total -= before.idle(fb);
         }
+        if let Some(after) = fin.filter(|x| !x.is_empty()) {
+            self.idle_total += after.idle(fb);
+        }
+        self.changed_fins.insert(f);
         match fin.filter(|x| !x.is_empty()) {
             Some(x) => {
                 self.fins.insert(f, x);
@@ -752,6 +809,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         let () = ASSUME_REORG_DEPTH_BOUNDED;
         let record = BlockUndo {
             total: self.total,
+            bond_shares: self.bond_shares,
             burned_frac: self.burned_frac,
             shares: self.shares,
             unit: self.unit,
@@ -783,16 +841,22 @@ impl<B: Key, F: Key> SharePool<B, F> {
         for undo in record.entries.into_iter().rev() {
             match undo {
                 Undo::Bond(b, Some(old)) => {
+                    self.changed_bonds.insert(b);
                     self.bonds.insert(b, old);
                 }
                 Undo::Bond(b, None) => {
+                    self.changed_bonds.insert(b);
                     self.bonds.remove(&b);
                 }
                 Undo::Fin(f, old) => self.set_fin(f, old),
-                Undo::Unbonding(b, old) => self.unbondings.restore(b, old),
+                Undo::Unbonding(b, old) => {
+                    self.changed_bonds.insert(b);
+                    self.unbondings.restore(b, old)
+                }
             }
         }
         self.total = record.total;
+        self.bond_shares = record.bond_shares;
         self.burned_frac = record.burned_frac;
         self.shares = record.shares;
         self.burned = record.burned;
@@ -866,6 +930,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.total == other.total
             && self.burned_frac == other.burned_frac
             && self.shares == other.shares
+            && self.bond_shares == other.bond_shares
+            && self.idle_total == other.idle_total
             && self.unit == other.unit
             && self.group_r == other.group_r
             && self.group_i == other.group_i
@@ -883,11 +949,15 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.writes += 1;
         self.log(|me| Undo::Fin(f, me.fins.get(&f).copied()));
         let unit = self.unit;
+        let fb = self.opts.total_frac_bits;
         let entry = self.fins.entry(f).or_insert(Fin { unit, ..Fin::default() });
         let before = entry.key();
+        let idle_before = entry.idle(fb);
         *entry = entry.in_unit(unit);
         change(entry);
         let after = entry.key();
+        self.idle_total = self.idle_total - idle_before + entry.idle(fb);
+        self.changed_fins.insert(f);
         let in_group = entry.in_group;
         let (idle, empty) = (entry.idle(self.opts.total_frac_bits) > 0, entry.is_empty());
         if empty {
@@ -1247,6 +1317,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     pub fn create(&mut self, bond: B, amount: u64, finalizer: F) {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
         let shares = self.mint(amount);
+        self.bond_shares += shares;
         self.writes += 2;
         self.log_bond(bond);
         self.bonds.insert(bond, Bond { shares, unit: self.unit, fin: finalizer });
@@ -1270,6 +1341,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         self.log_bond(bond);
         let Bond { shares, fin: f, .. } = self.bond_now(bond).expect("the workload removes only active bonds");
+        self.bond_shares -= shares;
         self.bonds.remove(&bond);
         self.record_bond(bond);
         self.writes += 2;
@@ -1278,6 +1350,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     }
 
     fn log_unbonding(&mut self, bond: B) {
+        self.changed_bonds.insert(bond);
         self.log(|me| Undo::Unbonding(bond, me.unbondings.get(bond)));
     }
 
@@ -1334,6 +1407,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
             let (t, s) = self.price_parts();
             let moved = mul_div_ceil(need, s, t, &mut self.wide);
             assert!(moved <= fin.bank_shares, "the caller checked the bank covers the conversion");
+            self.bond_shares += moved;
             self.writes += 2;
             self.log_bond(bond);
             self.bonds.insert(bond, Bond { shares: moved, unit: self.unit, fin: finalizer });
@@ -1461,6 +1535,137 @@ impl<B: Key, F: Key> SharePool<B, F> {
             h.touched.push((Vec::new(), Vec::new()));
         }
         self.blocks_done += 1;
+    }
+
+    /// What the pool owes, in whole zats, split the way the node's value pools are: the bonds
+    /// together, the banks together (with whatever the pool holds that no holder can read yet,
+    /// so it is never less than the banks can read), and the unbonding bonds.
+    ///
+    /// Each part covers every holder in it: a bond reads `floor(shares · T / S)`, and the floor
+    /// of a sum is at least the sum of floors; the banks' part is `floor(T + idle) − delegated`,
+    /// which is at least `floor(T + idle − bonds' exact value)` because
+    /// `floor(a) − floor(b) ≥ floor(a − b)`. The parts together are at most what entered, since
+    /// every settlement paid at most its exact value.
+    pub fn pool_values(&self) -> PoolValues {
+        let fb = self.fb();
+        let delegated = self.worth_with(self.bond_shares, &mut 0) >> fb;
+        let held = (self.total + self.idle_total) >> fb;
+        PoolValues {
+            delegated: u64::try_from(delegated).expect("the pool holds at most MAX_MONEY"),
+            banks: u64::try_from(held - delegated).expect("the pool holds at most MAX_MONEY"),
+            unbonding: u64::try_from(self.unbondings.total()).expect("the pool holds at most MAX_MONEY"),
+        }
+    }
+
+    /// The pool's scalars and rosters, for a caller that stores the pool.
+    pub fn pool_row(&self) -> PoolRow<F> {
+        PoolRow {
+            total: self.total,
+            burned_frac: self.burned_frac,
+            shares: self.shares,
+            unit: self.unit,
+            group_r: self.group_r,
+            group_i: self.group_i,
+            group_n: self.group_n,
+            burned: self.burned,
+            roster: self.roster.clone(),
+            paid_roster: self.paid_roster.clone(),
+        }
+    }
+
+    /// A bond's stored state while it is active (its shares may be in an older unit).
+    pub fn bond_row(&self, bond: B) -> Option<Bond<F>> {
+        self.bonds.get(&bond).copied()
+    }
+
+    /// A finalizer's stored state (its counts may be in an older unit).
+    pub fn fin_row(&self, f: F) -> Option<Fin> {
+        self.fins.get(&f).copied()
+    }
+
+    /// A bond's state while it is unbonding.
+    pub fn unbonding_row(&self, bond: B) -> Option<Unbonding<F>> {
+        self.unbondings.get(bond)
+    }
+
+    /// The bonds and finalizers whose stored state changed since the last call: what a caller
+    /// that stores the pool writes (or deletes, where the row is now `None`) after a block.
+    pub fn take_changed(&mut self) -> (BTreeSet<B>, BTreeSet<F>) {
+        (std::mem::take(&mut self.changed_bonds), std::mem::take(&mut self.changed_fins))
+    }
+
+    /// The pool a caller stored with [`Self::pool_row`], [`Self::bond_row`], [`Self::fin_row`]
+    /// and [`Self::unbonding_row`]. Everything else (the rank index, the idle set and its
+    /// tournament, the totals of bond shares and idle banks) is rebuilt from the rows, so a
+    /// stored pool holds nothing that can disagree with them.
+    pub fn from_rows(
+        policy: Policy,
+        opts: Options,
+        pool: PoolRow<F>,
+        bonds: impl IntoIterator<Item = (B, Bond<F>)>,
+        fins: impl IntoIterator<Item = (F, Fin)>,
+        unbondings: impl IntoIterator<Item = (B, Unbonding<F>)>,
+    ) -> Self {
+        let mut me = Self::with_keys(policy, opts);
+        let PoolRow { total, burned_frac, shares, unit, group_r, group_i, group_n, burned, roster, paid_roster } = pool;
+        (me.total, me.burned_frac, me.shares, me.unit) = (total, burned_frac, shares, unit);
+        (me.group_r, me.group_i, me.group_n, me.burned) = (group_r, group_i, group_n, burned);
+        (me.roster, me.paid_roster) = (roster, paid_roster);
+        for (b, bond) in bonds {
+            me.bond_shares += up(bond.shares, bond.unit, me.unit);
+            assert!(me.bonds.insert(b, bond).is_none(), "a bond is stored once");
+        }
+        for (b, u) in unbondings {
+            me.unbondings.begin(b, u.value, u.fin);
+        }
+        for (f, fin) in fins {
+            me.set_fin(f, Some(fin));
+        }
+        assert!(me.bond_shares <= me.shares, "the bonds hold at most the pool's shares");
+        me.changed_bonds.clear();
+        me.changed_fins.clear();
+        me
+    }
+
+    /// Forgets the oldest block's undo record, once that block can no longer be undone.
+    pub fn forget_oldest_block(&mut self) {
+        let journal = self.journal.as_mut().expect("journaling is on");
+        assert!(journal.pop_front().is_some(), "a block to forget was recorded");
+    }
+
+    /// A slash burns finalizer `f`'s bank: its value leaves the pool. Returns the whole zats
+    /// burned; the fraction is burned with them.
+    pub fn burn_bank(&mut self, f: F) -> u64 {
+        let () = ASSUME_SLASH_BURNS_WHOLE_BONDS;
+        let in_group = self.fins.get(&f).is_some_and(|x| x.in_group);
+        if in_group {
+            self.group_leave(f);
+        }
+        let fb = self.fb();
+        let fin = self.fin_now(f);
+        let mut exact = fin.idle(fb);
+        if fin.bank_shares > 0 {
+            exact += self.settle_scaled(fin.bank_shares);
+        }
+        if exact > 0 {
+            self.update_fin(f, |x| {
+                x.bank_shares = 0;
+                x.bank_zats = 0;
+                x.bank_frac = 0;
+            });
+        }
+        if in_group && self.fins.get(&f).is_some_and(|x| x.line() > 0) {
+            self.group_join(f);
+        }
+        let whole = exact >> fb;
+        self.burned += whole;
+        self.burned_frac += exact & ((1u128 << fb) - 1);
+        u64::try_from(whole).expect("a bank is within MAX_MONEY")
+    }
+
+    /// Finalizer `f`'s stake (voting power) now: its bonds and bank, rounded down once.
+    pub fn stake(&self, f: F) -> u64 {
+        self.stake_of(f)
     }
 
     pub fn value(&self, bond: B) -> u64 {
