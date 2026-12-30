@@ -296,7 +296,10 @@ fn random_circuits() -> Result<()> {
         let batch = certificate(&mut rng, &finalizers, true);
         let st = batch.statement().map_err(anyhow::Error::msg)?;
         let tree = Tree::new(&batch)?;
-        let job = tree.circuit()?.job()?;
+        let circuit = tree.circuit()?;
+        let now = std::time::Instant::now();
+        let job = circuit.job()?;
+        let engine = now.elapsed().as_secs_f64();
         assert_eq!(quorum::root(&st)?.claim, job.claim, "statement");
         let (hints, defer) = job.witness()?;
         let public = job.claim.public(&defer);
@@ -304,7 +307,7 @@ fn random_circuits() -> Result<()> {
             .map_err(|e| anyhow!("refused: {e}"))?;
         let signers = batch.rows.iter().filter(|r| r.signature.is_some()).count();
         eprintln!(
-            "{seats} seats, {signers} signers, {} cycles of a program of {} instructions",
+            "{seats} seats, {signers} signers: hashes proven in {engine:.2} s, checked in {} cycles of a program of {} instructions",
             trace.cycles,
             unified_guest().prog.len()
         );
@@ -331,7 +334,7 @@ fn random_circuits() -> Result<()> {
             let mut circuit = tree.circuit()?;
             let row = loop {
                 let row = rng.below(circuit.calls.len());
-                if circuit.wires[row] != Default::default() {
+                if circuit.wires[row] != native_blake3::Wires::default() {
                     break row;
                 }
             };
