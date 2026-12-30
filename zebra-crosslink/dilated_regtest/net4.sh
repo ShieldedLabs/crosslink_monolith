@@ -310,6 +310,9 @@ check() {
   [ "$wt2" -gt "$wt" ] || fail "wallet3 stopped following node3 after its restart"
 
   #-- every transaction is mined, seen from node 2, and final there
+  # Finality trails the tip by more than σ blocks, so the last send needs that long.
+  t0=$(date +%s); h=$(tx_height 2 "$SEND2_TX")
+  while [ "$(fin 2)" -lt "$h" ] && [ $(( $(date +%s) - t0 )) -lt 120 ]; do sleep 2; done
   sleep 10; sample
   F2=$(fin 2)
   for t in "faucet:$FAUCET_TX" "send:$SEND_TX" "bond0:${BOND_TX[0]}" "bond1:${BOND_TX[1]}" "bond2:${BOND_TX[2]}" "bond3:${BOND_TX[3]}" "send2:$SEND2_TX"; do
@@ -325,7 +328,7 @@ check() {
   say "node2 roster: $roster"
 
   #-- agreement
-  agreement 2 40
+  agreement 2 66
   if [ $FAIL = 0 ]; then echo "PASS: 4-node net to tip ${T[0]}, final ${F[0]}, in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi
   exit $FAIL
 }

@@ -253,7 +253,7 @@ pub fn signer_identities_in(roster: &[SortedRosterMember], certificate: &Certifi
     certificate.positions().filter_map(|position| roster.get(position)).map(|member| member.pub_key).collect()
 }
 
-/// How many of the newest decided TFCs stay in memory. A block weighs about 15 KB, and
+/// How many of the newest decided TFCs stay in memory. A TFC weighs about 45 KB, and
 /// rules about the tip read only the last few; what reads further back (a PoW block that cites
 /// an old TFC during catch-up, the visualizer's history) reads the database.
 pub const TFCS_HELD: usize = 1024;

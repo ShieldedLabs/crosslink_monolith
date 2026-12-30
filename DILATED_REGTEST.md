@@ -50,7 +50,7 @@ clock stops its nodes and fails.
 - No panic, and no `ERROR` line.
   every BFT block it builds.
 - At least one BFT decision per four PoW blocks after activation, on both nodes.
-- The final height is within 40 blocks of the tip on both nodes.
+- The final height is within 66 blocks of the tip on both nodes.
 - Both nodes resumed BFT from their database after the restart, at no lower a height than they
   had decided before it, and neither re-ran the bootstrap. The resumed height may be one short
   of the decisions counted in the pre-restart log: a decision advances `bft_final_snapshot`

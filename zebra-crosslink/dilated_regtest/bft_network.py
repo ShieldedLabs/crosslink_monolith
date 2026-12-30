@@ -831,7 +831,7 @@ def parse_args(argv=None):
     parser.add_argument("--startup-timeout", type=int, default=180)
     parser.add_argument("--shutdown-grace", type=int, default=30)
     parser.add_argument("--sample-every", type=int, default=10, help="PoW blocks between mining samples")
-    parser.add_argument("--max-finality-lag", type=int, default=40)
+    parser.add_argument("--max-finality-lag", type=int, default=66)
     parser.add_argument("--require-log", default="starting tenderlink at BFT height", help="required tenderlink startup log regex, on EVERY node")
     parser.add_argument("--late-finalizer", action="store_true")
     parser.add_argument("--offline-finalizer", action="store_true")

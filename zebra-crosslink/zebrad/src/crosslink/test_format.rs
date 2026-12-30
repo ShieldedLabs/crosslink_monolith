@@ -5923,8 +5923,8 @@ mod tests {
     fn short_staking_follows_sigma_and_keeps_its_margins() {
         // Harness sigma 3 and liveness allowance 3 give a period of 2 * (3 + 3 + 1) = 14.
         assert_eq!(short_calendar(&HARNESS_PARAMETERS), StakingParameters { period: 14, day_window: 3, action_delay: 4 });
-        // The prototype's sigma of 4 gives 16.
-        assert_eq!(short_calendar(&PROTOTYPE_PARAMETERS).period, 16);
+        // The prototype's sigma of 30 gives 68.
+        assert_eq!(short_calendar(&PROTOTYPE_PARAMETERS).period, 68);
 
         let staking = short_calendar(&HARNESS_PARAMETERS);
         // Room for a withdrawal late in a later window: the delay leaves the rest of the period.
