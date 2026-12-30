@@ -117,7 +117,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Proof of chain work.** A sample of a chain's blocks, with the paths that tie each to the history tree roots in a tip's header, from which a peer's claim about the total work of its chain is checked. Defined in [Network Protocol § Proofs of chain work](zips/draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work).
 
-**Proposer.** The finalizer chosen, weighted by stake, to propose the certificate for one round of Tenderlink. Defined in [BFT Protocol § Proposer selection](zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection).
+**Proposer.** The finalizer chosen to propose the certificate for one round of Tenderlink. Defined in [BFT Protocol § Proposer selection](zips/draft-shieldedlabs-crosslink-bft-protocol.md#proposer-selection).
 
 **Quorum.** Votes from finalizers holding more than two thirds of the roster's voting power. Defined in [BFT Protocol § Terminology](zips/draft-shieldedlabs-crosslink-bft-protocol.md#terminology).
 
