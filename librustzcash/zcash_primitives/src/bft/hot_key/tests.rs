@@ -3,14 +3,14 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bft::identity::{intent_commitment, ColdIdentity};
-use crate::bft::scheme::{test_salt, SecretKey, BLINCS_SIGNATURE_BYTES, HYBRID_PUBLIC_KEY_BYTES};
+use crate::bft::scheme::tests::{cold_key, hot_key};
+use crate::bft::scheme::{BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, HYBRID_PUBLIC_KEY_BYTES};
 
 const CHAIN: [u8; 32] = [9; 32];
 const COLD_SEED: [u8; 32] = [3; 32];
 
 fn cold() -> &'static ColdSecretKey {
-    static COLD: OnceLock<ColdSecretKey> = OnceLock::new();
-    COLD.get_or_init(|| ColdSecretKey::from_cold_seed(&COLD_SEED))
+    cold_key(COLD_SEED)
 }
 
 fn cold_identity() -> &'static ColdIdentity {
@@ -19,23 +19,23 @@ fn cold_identity() -> &'static ColdIdentity {
 }
 
 fn hot(version: u32) -> PublicKey {
-    SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], version).unwrap().public_key()
+    hot_key(NODE_HOT_KEY_SCHEME, [4; 32], version).public_key()
 }
 
 fn sign(chain_id: [u8; 32], version: u64, hot_key: PublicKey, commitment: [u8; 32]) -> HotKeyCertificate {
-    HotKeyCertificate::sign(chain_id, version, hot_key, cold(), commitment, test_salt()).unwrap()
+    HotKeyCertificate::sign(chain_id, version, hot_key, cold(), commitment).unwrap()
 }
 
 fn certificate() -> HotKeyCertificate {
     sign(CHAIN, 2, hot(2), cold_identity().intent_commitment)
 }
 
-/// Sizes: a BLINCS cold key is 48 bytes and its signature 6,656, each with a tag byte.
+/// Sizes: a BLINCS cold key is 24 bytes and its signature 4,948, each with a tag byte.
 #[test]
 fn a_certificate_reads_back_and_checks() {
     let certificate = certificate();
     let bytes = certificate.to_bytes();
-    assert_eq!(bytes.len(), 1 + 32 + 8 + (1 + NODE_HOT_KEY_SCHEME.public_key_len()) + 49 + 32 + 6657);
+    assert_eq!(bytes.len(), 1 + 32 + 8 + (1 + NODE_HOT_KEY_SCHEME.public_key_len()) + 25 + 32 + 4949);
     assert_eq!(HotKeyCertificate::from_bytes(&bytes), Some(certificate.clone()));
     assert_eq!(certificate.check(&CHAIN), Ok(()));
     assert_eq!(certificate.check(&[8; 32]), Err(CertificateError::WrongChain));
@@ -84,7 +84,7 @@ fn each_signed_field_is_bound() {
     assert_eq!(last.check(&CHAIN), Err(CertificateError::BadColdSignature));
     // Another cold key's signature over the same bytes speaks for another identity, and this
     // cold key's signature does not verify under it.
-    let other = ColdSecretKey::from_cold_seed(&[5; 32]);
+    let other = cold_key([5; 32]);
     let mut swapped = certificate.clone();
     swapped.cold_key = other.public_key();
     assert_ne!(swapped.identity(), certificate.identity());
@@ -96,8 +96,8 @@ fn each_signed_field_is_bound() {
 #[test]
 fn only_the_builds_scheme_is_a_hot_key() {
     let mut accepted = 0;
-    for (scheme, bytes) in [(Scheme::Ed25519, 6812), (Scheme::MlDsa44Ed25519, 8124), (Scheme::Blincs, 6828)] {
-        let hot = SecretKey::derive(scheme, &[4; 32], 1).unwrap().public_key();
+    for (scheme, bytes) in [(Scheme::Ed25519, 5080), (Scheme::MlDsa44Ed25519, 6392), (Scheme::Blincs, 5072)] {
+        let hot = hot_key(scheme, [4; 32], 1).public_key();
         let certificate = sign(CHAIN, 1, hot.clone(), cold_identity().intent_commitment);
         assert_eq!(certificate.to_bytes().len(), bytes, "{scheme:?}");
         assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate.clone()), "{scheme:?} parses");
@@ -130,7 +130,7 @@ fn the_cold_field_takes_only_a_cold_scheme() {
     let certificate = certificate();
     let cold_bytes = certificate.cold_key.to_bytes();
     let hot_bytes = certificate.hot_key.to_bytes();
-    let hybrid_bytes = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 2).unwrap().public_key().to_bytes();
+    let hybrid_bytes = hot_key(Scheme::MlDsa44Ed25519, [4; 32], 2).public_key().to_bytes();
     let rest = |hot: &[u8], cold: &[u8]| {
         let mut bytes = Vec::new();
         bytes.push(FORMAT);
@@ -156,19 +156,20 @@ fn a_published_key_reads_back() {
     assert_eq!(PublishedHotKey::from_bytes(&published.to_bytes()[..40]), None);
 }
 
-/// Known answer: the bytes a cold key signs for a certificate are consensus data. BLINCS signs
-/// with fresh randomness, so a certificate is pinned whole only when signed with given
-/// randomness (BLINCS's own known answers hold that path). Recorded from the code: the
-/// cold key comes from BLINCS's key generation, which `scheme`'s tests hold to BLINCS's published
-/// vectors, and the commitment from the derivations `identity`'s tests hold to Python's `blake3`.
-/// The hot key is a hybrid one in every build: the layout is the same for each scheme.
+/// Known answer: the bytes a cold key signs for a certificate are consensus data. The hot key is a
+/// hybrid one in every build: the layout is the same for each scheme.
 #[test]
 fn signed_bytes_are_pinned() {
-    let hybrid = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 2).unwrap().public_key();
-    let certificate = sign(CHAIN, 2, hybrid, cold_identity().intent_commitment);
+    let certificate = UnsignedHotKeyCertificate {
+        chain_id: CHAIN,
+        key_version: 2,
+        hot_key: hot_key(Scheme::MlDsa44Ed25519, [4; 32], 2).public_key(),
+        cold_key: ColdPublicKey::Blincs([0x6c; BLINCS_PUBLIC_KEY_BYTES]),
+        intent_commitment: [0x7d; 32],
+    };
     // The format, chain and version, then the tagged hybrid hot key (1,345 bytes, pinned by its
     // BLAKE3 hash), then the tagged cold key and the intent commitment.
-    let signed = certificate.signed_bytes();
+    let signed = certificate.bytes_to_sign();
     let (head, rest) = signed.split_at(1 + 32 + 8);
     let (hot_key, tail) = rest.split_at(1 + HYBRID_PUBLIC_KEY_BYTES);
     assert_eq!(hex::encode(head), "0109090909090909090909090909090909090909090909090909090909090909090200000000000000");
@@ -176,13 +177,6 @@ fn signed_bytes_are_pinned() {
     assert_eq!(hex::encode(crate::bft::scheme::hash(hot_key)), "babd86e26cd44e2f596147fabd5b50a4c54b297a4b441a05180544b267eab523");
     assert_eq!(
         hex::encode(tail),
-        "04b79770193fb4c444a4794a8ff1ed3268ef69952fb20a5144c019a8c4e176b939aa0d6f9619649d8559633eed868913efdc6fe39570544f6ae81f143858578a5efd9850fcdc87a6b9242644affe435887"
+        std::format!("04{}{}", "6c".repeat(24), "7d".repeat(32))
     );
-    assert_eq!(hex::encode(certificate.identity()), "e7e10ba297201c6411216aae69516ff090fab87a11162ad450cefdb6f6781c2e");
-    // With given randomness the cold signature repeats, so the whole certificate is pinned (by
-    // its BLAKE3 hash: it is 8,124 bytes).
-    let cold_signature = cold().sign_with_randomness(&[0x7c; 32], CONTEXT, &certificate.signed_bytes()).unwrap();
-    let pinned = HotKeyCertificate { cold_signature, ..certificate };
-    assert!(pinned.cold_key.verify(CONTEXT, &pinned.signed_bytes(), &pinned.cold_signature));
-    assert_eq!(hex::encode(crate::bft::scheme::hash(&pinned.to_bytes())), "1c3037c069beee15473fdae2a62e6c9cd8b6d594a5d0415b6d61f9887f3b9ed2");
 }

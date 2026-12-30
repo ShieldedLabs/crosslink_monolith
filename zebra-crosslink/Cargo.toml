@@ -352,8 +352,8 @@ opt-level = 3
 [profile.dev.package.fips204]
 opt-level = 3
 
-# BLINCS, the other post-quantum hot key: unoptimized, making a key takes seconds.
-[profile.dev.package.blincs]
+# BLINCS, the other post-quantum hot key: unoptimized, making a key takes minutes.
+[profile.dev.package.zcash_primitives]
 opt-level = 3
 
 [profile.dev.package.blincs-verify]

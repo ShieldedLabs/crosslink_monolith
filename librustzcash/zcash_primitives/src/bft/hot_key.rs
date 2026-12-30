@@ -159,8 +159,7 @@ impl HotKeyCertificate {
             .bytes_to_sign()
     }
 
-    /// The certificate `cold` signs for its identity's `hot_key` of `key_version`, with its salt
-    /// state in the file `salt` (`ColdSecretKey::sign`).
+    /// The certificate `cold` signs for its identity's `hot_key` of `key_version`.
     #[cfg(any(test, feature = "blincs-signing"))]
     pub fn sign(
         chain_id: [u8; 32],
@@ -168,10 +167,9 @@ impl HotKeyCertificate {
         hot_key: PublicKey,
         cold: &ColdSecretKey,
         intent_commitment: [u8; 32],
-        salt: &std::path::Path,
     ) -> Result<HotKeyCertificate, scheme::Error> {
         let unsigned = UnsignedHotKeyCertificate { chain_id, key_version, hot_key, cold_key: cold.public_key(), intent_commitment };
-        let cold_signature = cold.sign(salt, CONTEXT, &unsigned.bytes_to_sign())?;
+        let cold_signature = cold.sign(CONTEXT, &unsigned.bytes_to_sign())?;
         Ok(unsigned.assemble(cold_signature))
     }
 
@@ -257,7 +255,7 @@ pub fn supersedes(key_version: u64, in_force: Option<u64>) -> bool {
     in_force.is_none_or(|in_force| key_version > in_force)
 }
 
-/// Whether a roster may name `key`: it must be of [`NODE_HOT_KEY_SCHEME`]. Any 48 bytes are a
+/// Whether a roster may name `key`: it must be of [`NODE_HOT_KEY_SCHEME`]. Any 24 bytes are a
 /// BLINCS key. A hybrid key's Ed25519 half must decode and must not be small order, or no vote
 /// could verify under it, or anyone could make that half's signature; any bytes are an ML-DSA-44
 /// key. Ed25519 alone is refused in every build: it gives no post-quantum security.

@@ -25,7 +25,6 @@ use super::PubKeyID;
 use {
     super::identity::ColdIdentity,
     super::scheme::ColdSecretKey,
-    std::path::PathBuf,
     std::sync::Mutex,
 };
 
@@ -449,31 +448,28 @@ pub trait ColdSigner {
 }
 
 /// A [`ColdSigner`] holding a cold seed: its BLINCS key, and its identity on each chain it is
-/// asked to sign for, derived once. Its salt state file is re-initialised before every signature
-/// (`ColdSecretKey::sign`).
+/// asked to sign for, derived once.
 #[cfg(any(test, feature = "blincs-signing"))]
 pub struct SeedColdSigner {
     cold_seed: [u8; 32],
     key: ColdSecretKey,
-    salt: PathBuf,
     identities: Mutex<Vec<([u8; 32], ColdIdentity)>>,
 }
 
 #[cfg(any(test, feature = "blincs-signing"))]
 impl SeedColdSigner {
-    /// The signer of `cold_seed`'s key (`ColdSecretKey::from_cold_seed`), its salt state in the
-    /// file `salt`.
-    pub fn new(cold_seed: [u8; 32], salt: PathBuf) -> SeedColdSigner {
-        SeedColdSigner::with_key(cold_seed, ColdSecretKey::from_cold_seed(&cold_seed), salt)
+    /// The signer of `cold_seed`'s key (`ColdSecretKey::from_cold_seed`, which takes seconds).
+    pub fn new(cold_seed: [u8; 32]) -> SeedColdSigner {
+        SeedColdSigner::with_key(cold_seed, ColdSecretKey::from_cold_seed(&cold_seed))
     }
 
     /// The signer of `cold_seed`, whose key `key` is, given: for a caller that made the key
     /// already.
-    pub fn with_key(cold_seed: [u8; 32], key: ColdSecretKey, salt: PathBuf) -> SeedColdSigner {
-        SeedColdSigner { cold_seed, key, salt, identities: Mutex::new(Vec::new()) }
+    pub fn with_key(cold_seed: [u8; 32], key: ColdSecretKey) -> SeedColdSigner {
+        SeedColdSigner { cold_seed, key, identities: Mutex::new(Vec::new()) }
     }
 
-    /// The cold key, for a caller that signs with it in another way (tests' fixed randomness).
+    /// The cold key.
     pub fn key(&self) -> &ColdSecretKey {
         &self.key
     }
@@ -521,7 +517,7 @@ impl ColdSigner for SeedColdSigner {
         if request.kind.intent_commitment() != self.identity_on(&request.chain).intent_commitment {
             return Err(ColdSignError::WrongIdentity);
         }
-        let sig = self.key.sign(&self.salt, request.kind.context(), &request.kind.bytes_to_sign()).map_err(ColdSignError::Signing)?;
+        let sig = self.key.sign(request.kind.context(), &request.kind.bytes_to_sign()).map_err(ColdSignError::Signing)?;
         Ok(ColdSignResponse { request_digest: request.digest(), cold, sig })
     }
 }

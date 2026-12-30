@@ -142,79 +142,31 @@ pub fn test_chain_id() -> [u8; 32] {
     *CHAIN_ID.get_or_init(|| zebra_chain::block::genesis::regtest_genesis_block().hash().0)
 }
 
-/// The per-signature randomness test fixtures' cold keys sign with in place of fresh randomness,
-/// so a scene's certificates, and so its blocks, are the same bytes in every run.
-const TEST_COLD_SIGNATURE_RANDOMNESS: [u8; 32] = [0x7c; 32];
-
-/// The certificate `cold` signs for the identity of `intent_commitment` on the chain `chain_id`,
-/// naming `hot_key` as version `key_version`, with [TEST_COLD_SIGNATURE_RANDOMNESS]
-/// (`ColdSecretKey::sign_with_randomness`): as a cold key signs one, but the same bytes each run.
-pub fn test_cold_certificate(
-    chain_id: [u8; 32],
-    key_version: u64,
-    hot_key: zcash_primitives::bft::scheme::PublicKey,
-    cold: &zcash_primitives::bft::scheme::ColdSecretKey,
-    intent_commitment: [u8; 32],
-) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
-    use zcash_primitives::bft::hot_key::{HotKeyCertificate, CONTEXT};
-    let cold_key = cold.public_key();
-    let signed = HotKeyCertificate::bytes_to_sign(&chain_id, key_version, &hot_key, &cold_key, &intent_commitment);
-    let cold_signature = cold.sign_with_randomness(&TEST_COLD_SIGNATURE_RANDOMNESS, CONTEXT, &signed).expect("the context fits");
-    HotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment, cold_signature }
-}
-
-/// The certificate `keys` sign for their hot key of `key_version` on their chain, as
-/// `NodeFinalizerKeys::certify` signs it but with [test_cold_certificate]'s fixed randomness. Kept
-/// once signed, in the process and in the temporary directory: signing with given randomness
-/// builds BLINCS's small-cache signer first, and a scene certifies every fixture it bonds to.
+/// The certificate `keys` sign for their hot key of `key_version` on their chain, whatever version
+/// is in force. Kept once signed: a scene certifies every fixture it bonds to.
 pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
     type Key = ([u8; 32], [u8; 32], u64, Vec<u8>);
     static CERTIFICATES: Mutex<Vec<(Key, zcash_primitives::bft::hot_key::HotKeyCertificate)>> = Mutex::new(Vec::new());
-    let hot_key = keys.hot_keys.public_key(key_version).expect("fixture keys derive every version");
+    let hot_key = keys.hot_keys.public_key(key_version).expect("a hot key derives for every version");
     let key = (keys.identity().0, keys.chain_id, key_version, hot_key.to_bytes());
     if let Some((_, held)) = CERTIFICATES.lock().unwrap().iter().find(|(held, _)| *held == key) {
         return held.clone();
     }
-    let cold_key = keys.cold_signer.key().public_key();
-    let wanted = |held: &zcash_primitives::bft::hot_key::HotKeyCertificate| {
-        held.chain_id == keys.chain_id
-            && held.key_version == key_version
-            && held.hot_key == hot_key
-            && held.cold_key == cold_key
-            && held.intent_commitment == keys.cold_identity.intent_commitment
-            && held.check(&keys.chain_id).is_ok()
-    };
-    // Kept on disk too, by everything the certificate signs and by how it is signed: nextest runs
-    // each test in a process of its own, and a fixture's first signature with given randomness
-    // builds BLINCS's small-cache signer (about a second), so each test signed its fixtures again.
-    // A kept certificate is taken only if it certifies this key and its cold signature verifies;
-    // any signature verifies, so the file's name also holds the randomness and the `blincs`
-    // signer the lockfile resolves (`CROSSLINK_BLINCS_SOURCE`, from the build script), and a
-    // change to either signs again instead of taking bytes a clean machine would not make.
-    let path = {
-        let mut material = cold_key.to_bytes();
-        material.extend_from_slice(&key.0);
-        material.extend_from_slice(&key.1);
-        material.extend_from_slice(&key_version.to_le_bytes());
-        material.extend_from_slice(&key.3);
-        material.extend_from_slice(&TEST_COLD_SIGNATURE_RANDOMNESS);
-        material.extend_from_slice(env!("CROSSLINK_BLINCS_SOURCE").as_bytes());
-        let mut name = [0u8; 32];
-        zcash_primitives::bft::scheme::derive("Crosslink test certificate file", &material, &mut name);
-        std::env::temp_dir().join("crosslink-test-certificates").join(format!("{}.cert", hex::encode(name)))
-    };
-    let kept = std::fs::read(&path).ok().and_then(|bytes| zcash_primitives::bft::hot_key::HotKeyCertificate::from_bytes(&bytes)).filter(wanted);
-    let certificate = kept.unwrap_or_else(|| {
-        let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, keys.cold_signer.key(), keys.cold_identity.intent_commitment);
-        keep_test_file(&path, &certificate.to_bytes());
-        certificate
-    });
+    let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
+        keys.chain_id,
+        key_version,
+        hot_key,
+        keys.cold_signer.key(),
+        keys.cold_identity.intent_commitment,
+    )
+    .expect("a fixture's cold key signs");
     CERTIFICATES.lock().unwrap().push((key, certificate.clone()));
     certificate
 }
 
-/// The keys `secret` derives on the chain `chain_id`, kept for each once derived: deriving an identity grinds its intent secret (about a fifth of a second) and
-/// generates a cold key ([test_cold_key]), and tests ask for a fixture's identity many times.
+/// The keys `secret` derives on the chain `chain_id`, kept for each once derived: deriving an
+/// identity grinds its intent secret (about a fifth of a second) and makes a cold key
+/// ([test_cold_key]), and tests ask for a fixture's identity many times.
 fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
     type Key = ([u8; 32], [u8; 32]);
     static KEYS: Mutex<Vec<(Key, zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
@@ -223,15 +175,13 @@ fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32]) -> zebra_state::
         return held.clone();
     }
     // Derived outside the lock, so fixtures derive in parallel; a race derives one twice, alike.
-    // Fixtures sign with `test_certify`; a node made from them would keep its salt here.
-    let salt = std::env::temp_dir().join("crosslink-test-blincs.salt");
     let derived = zebra_state::new_network::bft::NodeFinalizerKeys::from_cold_key(
         secret,
         test_cold_key(&zcash_primitives::bft::hot_key::node_cold_seed(secret)),
         chain_id,
-        salt,
         fixture_intent_counter(secret, chain_id),
     );
+    derived.hot_keys.hold(0, test_hot_key(&zcash_primitives::bft::hot_key::node_hot_key_seed(secret)));
     let mut keys = KEYS.lock().unwrap();
     if !keys.iter().any(|(held, _)| *held == key) {
         keys.push((key, derived.clone()));
@@ -239,28 +189,42 @@ fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32]) -> zebra_state::
     derived
 }
 
-/// The cold key of `cold_seed`, its public key kept in the temporary directory once generated, so
-/// the key is made without BLINCS's signing cache (`ColdSecretKey::from_cold_seed_and_public_key`):
-/// nextest runs each test in a process of its own, and a scene names some 65 fixtures, whose keys
-/// took most of a second of every core to generate in each test. The kept key's file is named by
-/// the cold seed and by the public key of the all-zero seed, generated once per process, so a
-/// change to key generation names other files; a kept key that is still wrong fails the first
-/// signature, which checks it.
+/// Where the BLINCS tree of the key of `seed` is kept in the temporary directory. Making a key
+/// takes about a second of every core, nextest runs each test in a process of its own, and a scene
+/// names some 65 fixtures; from its tree a key is made at once. A tree that is not the key's gives
+/// no key, or one that refuses to sign.
+fn test_tree_path(context: &str, seed: &[u8; 32]) -> std::path::PathBuf {
+    let mut name = [0u8; 32];
+    zcash_primitives::bft::scheme::derive(context, seed, &mut name);
+    std::env::temp_dir().join("crosslink-test-blincs-trees").join(format!("{}.tree", hex::encode(name)))
+}
+
+/// The cold key of `cold_seed`, its tree kept ([test_tree_path]).
 fn test_cold_key(cold_seed: &[u8; 32]) -> zcash_primitives::bft::scheme::ColdSecretKey {
-    use zcash_primitives::bft::scheme::{ColdPublicKey, ColdSecretKey};
-    static CANARY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let canary = CANARY.get_or_init(|| ColdSecretKey::from_cold_seed(&[0; 32]).public_key().to_bytes());
-    let path = {
-        let mut name = [0u8; 32];
-        zcash_primitives::bft::scheme::derive("Crosslink test cold key file", &[&cold_seed[..], canary].concat(), &mut name);
-        std::env::temp_dir().join("crosslink-test-cold-keys").join(format!("{}.key", hex::encode(name)))
-    };
-    if let Some(public_key) = std::fs::read(&path).ok().and_then(|bytes| ColdPublicKey::from_bytes(&bytes)) {
-        return ColdSecretKey::from_cold_seed_and_public_key(cold_seed, &public_key);
+    use zcash_primitives::bft::scheme::ColdSecretKey;
+    let path = test_tree_path("Crosslink test cold key tree file", cold_seed);
+    if let Some(key) = std::fs::read(&path).ok().and_then(|tree| ColdSecretKey::from_cold_seed_and_tree(cold_seed, &tree)) {
+        return key;
     }
-    let cold_key = ColdSecretKey::from_cold_seed(cold_seed);
-    keep_test_file(&path, &cold_key.public_key().to_bytes());
-    cold_key
+    let key = ColdSecretKey::from_cold_seed(cold_seed);
+    keep_test_file(&path, key.tree());
+    key
+}
+
+/// The version-0 hot key of `hot_seed`, its tree kept ([test_tree_path]) if it is a BLINCS key.
+fn test_hot_key(hot_seed: &[u8; 32]) -> zcash_primitives::bft::scheme::SecretKey {
+    use zcash_primitives::bft::{hot_key::NODE_HOT_KEY_SCHEME, scheme::{Scheme, SecretKey}};
+    let path = test_tree_path("Crosslink test hot key tree file", hot_seed);
+    if NODE_HOT_KEY_SCHEME == Scheme::Blincs {
+        if let Some(key) = std::fs::read(&path).ok().and_then(|tree| SecretKey::derive_from_tree(hot_seed, 0, &tree)) {
+            return key;
+        }
+    }
+    let key = SecretKey::derive(NODE_HOT_KEY_SCHEME, hot_seed, 0).expect("a hot key derives from any seed");
+    if let Some(tree) = key.blincs_tree() {
+        keep_test_file(&path, tree);
+    }
+    key
 }
 
 /// Writes `bytes` to `path` whole under another name, then renames it, so a test process reading
@@ -403,8 +367,7 @@ pub fn test_finalizer_certificate(seed: &[u8]) -> zcash_primitives::bft::hot_key
     test_certify(&test_finalizer_keys(seed), 0)
 }
 
-/// The test fixture named `seed`'s version-0 hot key, which signs its votes. Kept once derived: a
-/// BLINCS key builds its signer for its first signature, which takes longer than signing.
+/// The test fixture named `seed`'s version-0 hot key, which signs its votes. Kept once made.
 pub fn test_finalizer_hot_key(seed: &[u8]) -> &'static zcash_primitives::bft::scheme::SecretKey {
     static KEYS: Mutex<Vec<([u8; 32], &'static zcash_primitives::bft::scheme::SecretKey)>> = Mutex::new(Vec::new());
     let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
@@ -412,9 +375,7 @@ pub fn test_finalizer_hot_key(seed: &[u8]) -> &'static zcash_primitives::bft::sc
     if let Some((_, held)) = keys.iter().find(|(held, _)| *held == seed) {
         return held;
     }
-    let key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &seed, 0)
-        .expect("a hot key derives from any seed");
-    let key: &'static _ = Box::leak(Box::new(key));
+    let key: &'static _ = Box::leak(Box::new(test_hot_key(&seed)));
     keys.push((seed, key));
     key
 }
@@ -442,9 +403,7 @@ fn stand_in_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> V
     // key: a roster seats only members that name a usable one.
     static STAND_IN: std::sync::OnceLock<zcash_primitives::bft::scheme::PublicKey> = std::sync::OnceLock::new();
     let stand_in = STAND_IN.get_or_init(|| {
-        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
-            .expect("a hot key derives from any seed")
-            .public_key()
+        test_hot_key(&[0; 32]).public_key()
     });
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
@@ -483,7 +442,7 @@ pub fn synthetic_finalizer_identity(k: u64) -> [u8; 32] {
 }
 
 /// Derives the keys of synthetic finalizers 0 to [SYNTHETIC_FINALIZERS_MAX_N] on every core, the
-/// first time one is asked for: a scene names them all, and each costs a BLINCS key generation.
+/// first time one is asked for: a scene names them all, and each costs a grind or its check.
 fn derive_synthetic_finalizers() {
     static DERIVED: std::sync::Once = std::sync::Once::new();
     DERIVED.call_once(|| {

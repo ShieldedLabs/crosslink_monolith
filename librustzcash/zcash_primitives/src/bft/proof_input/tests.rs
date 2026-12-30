@@ -1,18 +1,37 @@
 use std::{eprintln, string::String, vec::Vec};
 
+use pq_blincs::FixtureKey;
 use pq_statement::compact::{self as prover, Batch, Seat};
 use pq_statement::Context;
 use rand::{rngs::StdRng, RngExt, SeedableRng};
 
 use super::*;
-use crate::bft::scheme::{Scheme, SecretKey, TaggedSignature};
-use crate::bft::{BftHeight64, Certificate, PubKeyID, TFCHash, Vote, CERTIFICATE_SEATS, VOTE_SIGNATURE_CONTEXT};
+use crate::bft::scheme::{blincs_vote_message, TaggedSignature};
+use crate::bft::{BftHeight64, Certificate, PubKeyID, TFCHash, Vote, CERTIFICATE_SEATS};
+
+/// A key whose signatures verify, made in milliseconds where a hot key takes seconds.
+/// `scheme::tests` holds a hot key's votes to the prover's verifier.
+struct Key(FixtureKey);
+
+impl Key {
+    fn new(seed: [u8; 32]) -> Key {
+        Key(FixtureKey::new(seed))
+    }
+
+    fn public_key(&self) -> PublicKey {
+        PublicKey::Blincs(self.0.public())
+    }
+
+    fn sign(&self, signed_vote: &[u8; 108]) -> TaggedSignature {
+        TaggedSignature::from(&Signature::Blincs(std::boxed::Box::new(self.0.sign(&blincs_vote_message(signed_vote)))))
+    }
+}
 
 struct Case<'a> {
     vote: Vote,
     namespace: VoteNamespace,
     identities: Vec<PubKeyID>,
-    keys: Vec<&'a SecretKey>,
+    keys: Vec<&'a Key>,
     stakes: Vec<u64>,
     signers: Vec<usize>,
 }
@@ -26,7 +45,7 @@ impl Case<'_> {
             let key = self.keys[member];
             let vote = Vote { validator_address: self.identities[member], ..self.vote.clone() };
             let signed_bytes = self.namespace.signed_vote_bytes(&vote.to_bytes());
-            (seat, TaggedSignature::from(&key.sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap()))
+            (seat, key.sign(&signed_bytes))
         }))
         .unwrap();
         let mut pointer = FatPointerToTFC::from_parts(self.vote.value, self.vote.height, self.vote.round as u32, certificate);
@@ -68,7 +87,7 @@ fn reference_batch(case: &Case, pointer: &FatPointerToTFC) -> Batch {
 
 /// Random rosters and quorums against the prover's own reference reader and checker: both take the
 /// same certificates, make the same statement of each, and the reference finds the signatures that
-/// this crate's hot keys made valid, and one with a bit changed invalid.
+/// this crate's votes carry valid, and one with a bit changed invalid.
 #[test]
 fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
     let seed: u64 = rand::random();
@@ -81,12 +100,12 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
         "none", "one key twice", "signature", "another member's signature",
         "genesis", "prevote", "stake of zero", "one identity twice", "no quorum", "signer past the roster",
     ];
-    let pool: Vec<SecretKey> = (0..24).map(|i| SecretKey::derive(Scheme::Blincs, &rng.random(), i).unwrap()).collect();
+    let pool: Vec<Key> = (0..24).map(|_| Key::new(rng.random())).collect();
     let mut seen = [0u32; FAULTS.len()];
     while seen.iter().any(|&count| count < 12) {
         let fault = rng.random_range(0..FAULTS.len());
         let seats = rng.random_range(1..=pool.len());
-        let mut keys: Vec<&SecretKey> = pool.iter().collect();
+        let mut keys: Vec<&Key> =pool.iter().collect();
         for i in 0..seats {
             keys.swap(i, rng.random_range(i..pool.len()));
         }
@@ -150,7 +169,7 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
             let vote = Vote { validator_address: case.identities[from], ..case.vote.clone() };
             let signed_bytes = case.namespace.signed_vote_bytes(&vote.to_bytes());
             let mut signatures = pointer.certificate.signatures().to_vec();
-            signatures[at] = TaggedSignature::from(&case.keys[from].sign(VOTE_SIGNATURE_CONTEXT, &signed_bytes).unwrap());
+            signatures[at] = case.keys[from].sign(&signed_bytes);
             pointer.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures).unwrap();
         }
         if FAULTS[fault] == "signature" {
@@ -191,7 +210,7 @@ fn fuzz_a_certificate_reads_in_the_prover_as_what_this_crate_says_it_is() {
     // `compact_v5 prove` of pq-fat-pointer/engine takes this file, so that a proof can be made of a
     // certificate as large as a network's.
     if let Some(path) = std::env::var_os("CROSSLINK_PROVER_INPUT") {
-        let secrets: Vec<SecretKey> = (0..100).map(|i| SecretKey::derive(Scheme::Blincs, &rng.random(), i).unwrap()).collect();
+        let secrets: Vec<Key> = (0..100).map(|_| Key::new(rng.random())).collect();
         let case = Case {
             vote: Vote {
                 validator_address: PubKeyID([0; 32]),

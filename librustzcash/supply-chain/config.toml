@@ -209,23 +209,19 @@ version = "1.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3-servil-core]]
-version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3-servil-version]]
-version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 criteria = "safe-to-deploy"
 
 [[exemptions.blanket]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.blincs]]
-version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
-criteria = "safe-to-deploy"
-
 [[exemptions.blincs-verify]]
-version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+version = "0.1.0@git:226c9583008a50903562e66bcf203bb862a2c3fa"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]

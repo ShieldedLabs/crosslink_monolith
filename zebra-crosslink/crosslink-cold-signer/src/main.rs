@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! crosslink-cold-signer show    REQUEST
-//! crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE
-//!                               --request FILE --response FILE [--yes]
+//! crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --request FILE
+//!                               --response FILE [--yes]
 //! crosslink-cold-signer convert --node-secret FILE --key-version N --chain HEX --bond-key HEX
 //!                               --amount-zats N --last-conversion HEX --signature FILE [--yes]
 //! crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX
@@ -15,8 +15,8 @@
 //!
 //! A seed or secret file holds 32 bytes, raw or as 64 hex characters. `--node-secret` is a node's
 //! finalizer secret, from which its cold seed derives (`zcash_primitives::bft::hot_key::
-//! node_cold_seed`), for a node whose cold key is derived that way. The salt file is BLINCS's
-//! salt state, re-initialised before the signature (made if missing; private to the user).
+//! node_cold_seed`), for a node whose cold key is derived that way. Every command but `show` makes
+//! the cold key again from its seed, which takes from about a second to about five.
 //! `sign` shows the request's summary and signs only once the person types `yes`, or with `--yes`.
 //!
 //! `convert` authorizes one conversion of the finalizer's rewards into a bond, with the node's hot
@@ -26,7 +26,7 @@
 //! `finalizer_signature` of the wallet's `ConvertFinalizerRewardSigned`, as hex.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use zcash_primitives::bft::cold_sign::{ColdSignRequest, ColdSigner, SeedColdSigner};
@@ -37,7 +37,7 @@ use zcash_protocol::consensus::NetworkType;
 
 const USAGE: &str = "usage:
   crosslink-cold-signer show    REQUEST
-  crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE --request FILE --response FILE [--yes]
+  crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --request FILE --response FILE [--yes]
   crosslink-cold-signer convert --node-secret FILE --key-version N --chain HEX --bond-key HEX --amount-zats N --last-conversion HEX --signature FILE [--yes]
   crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX --network mainnet|testnet|regtest";
 
@@ -140,7 +140,6 @@ fn read_request(path: &Path) -> Result<ColdSignRequest, String> {
 
 fn sign(options: &Options) -> Result<(), String> {
     let cold_seed = options.cold_seed()?;
-    let salt = PathBuf::from(options.required("--salt")?);
     let request = read_request(Path::new(options.required("--request")?))?;
     let response_path = Path::new(options.required("--response")?);
     // Refused before the person is asked: they are shown only requests this key would sign.
@@ -149,7 +148,7 @@ fn sign(options: &Options) -> Result<(), String> {
     println!("{}", request.summary());
     ask(options, "Sign this with the cold key? Type yes to sign: ")?;
 
-    let signer = SeedColdSigner::new(cold_seed, salt);
+    let signer = SeedColdSigner::new(cold_seed);
     let response = signer.sign_request(&request).map_err(|error| format!("not signed: {error}"))?;
     write_whole(response_path, &response.to_bytes())?;
     println!("signed; the response is in {}", response_path.display());
@@ -185,7 +184,7 @@ fn convert(options: &Options) -> Result<(), String> {
     let last_conversion = TxId::from_bytes(last_conversion);
     let signature_path = Path::new(options.required("--signature")?);
 
-    let cold = SeedColdSigner::new(node_cold_seed(&node_secret), PathBuf::new());
+    let cold = SeedColdSigner::new(node_cold_seed(&node_secret));
     let finalizer = FinalizerAddress::of(&cold.identity_on(&chain_id)).identity(&chain_id);
     println!(
         "Convert finalizer rewards into a bond\n  chain            {}\n  finalizer        {finalizer}\n  hot key version  {key_version}\n  bond key         {bond_key}\n  amount           {amount_zats} zats\n  last conversion  {last_conversion}",
@@ -210,7 +209,7 @@ fn address(options: &Options) -> Result<(), String> {
         "regtest" => NetworkType::Regtest,
         other => return Err(format!("unknown network {other}\n{USAGE}")),
     };
-    let signer = SeedColdSigner::new(cold_seed, PathBuf::new());
+    let signer = SeedColdSigner::new(cold_seed);
     println!("{}", FinalizerAddress::of(&signer.identity_on(&chain_id)).encode(network));
     Ok(())
 }

@@ -55,7 +55,7 @@ FUND=1000000                        # wallet 0 -> wallets 1 and 3, for their cer
 ROTATE=3                            # the node that rotates its hot key
 HOT_SCHEME=${HOT_SCHEME:-blincs}   # the binaries' hot-key scheme, with its tag and tagged signature length
 case $HOT_SCHEME in
-  blincs) HOT_TAG=4; HOT_SIG_BYTES=6657;;
+  blincs) HOT_TAG=4; HOT_SIG_BYTES=4949;;
   hybrid) HOT_TAG=3; HOT_SIG_BYTES=2485;;
   *) echo "HOT_SCHEME is blincs or hybrid"; exit 2;;
 esac
@@ -128,7 +128,7 @@ after_bonds() {
 
 # Node $1's hot key $2, certified offline, as a finalizer whose cold key is kept away from its
 # node does it: the node prepares the request, crosslink-cold-signer signs it from the node's seed
-# (its cold key's seed derives from it) with its own salt state, the node completes the
+# (its cold key's seed derives from it), the node completes the
 # certificate, and wallet $1 publishes it. Each step's files and output are in $OUT/op/v$2; the
 # signer's summary must name the request and hot key the node logged as it prepared it. Echoes the
 # wallet's answer, or why a step failed.
@@ -138,7 +138,7 @@ publish_offline() {
   mkdir -p "$d"
   "${ctl[@]}" prepare-hot-key "$v" "$d/request" > "$d/prepare.out" 2>&1 \
     || { echo "prepare-hot-key: $(tail -1 "$d/prepare.out")"; return 1; }
-  "$COLD_SIGNER" sign --node-secret "$OUT/seed$n/state.seed" --salt "$OUT/op/blincs.salt" \
+  "$COLD_SIGNER" sign --node-secret "$OUT/seed$n/state.seed" \
       --request "$d/request" --response "$d/response" --yes > "$d/sign.out" 2>&1 \
     || { echo "crosslink-cold-signer: $(tail -1 "$d/sign.out")"; return 1; }
   for _ in 1 2 3 4 5 6 7 8 9 10; do

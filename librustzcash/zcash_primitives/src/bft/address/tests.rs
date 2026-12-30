@@ -4,12 +4,12 @@ use super::*;
 use crate::bft::identity::{cold_key_hash, grind_intent_secret};
 use crate::bft::scheme::{ColdPublicKey, BLINCS_PUBLIC_KEY_BYTES};
 
-/// BLINCS's published known-answer key (`test_vectors/blincs_v2_kat.json`, `pk`).
-const BLINCS_KAT_PUBLIC_KEY: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf6f0a0da6f408a013220ab7bbba9c00bb";
+/// The key of the known answers in `pq-fat-pointer/blincs/tests/vote.json`.
+const BLINCS_KAT_PUBLIC_KEY: &str = "65d46666a8ad6c70a1c7ce4b5c6b73e449a743113374af6f";
 const CHAIN: [u8; 32] = [0x11; 32];
 /// The first passing intent secret of the cold seed 0x33 x 32 for the KAT key on [CHAIN]
 /// (`identity::tests`, computed independently there).
-const KAT_R: &str = "f19dcdc3923a90100fb96021b737c547";
+const KAT_R: &str = "797f84e9747998808604d939e4fdc4fc";
 const NETWORKS: [NetworkType; 3] = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
 
 fn kat_address() -> FinalizerAddress {
@@ -33,18 +33,18 @@ fn payload_of(address: &FinalizerAddress) -> std::vec::Vec<u8> {
 
 /// Known answers for the text form, computed independently: Python, with the BIP 350 reference
 /// bech32m (`segwit_addr.py`'s `bech32_encode` and `convertbits`, constant 0x2bc830a3, no
-/// 90-character limit) and `blake3` 1.0.12 for `K`, the stamp and the identity. Command, in
+/// 90-character limit) and a BLAKE3 for `K`, the stamp and the identity. Command, in
 /// `zcash_primitives/src/bft/testdata`:
 /// `python3 -m pip install blake3==1.0.12 && python3 zfin_address_kat.py`.
 #[test]
 fn text_form_matches_the_bip_350_reference() {
     let address = kat_address();
-    assert_eq!(hex::encode(address.cold_key_hash), "16a7385b16a7a10804d79dbbf258126e2f541545319275d60678ec5d58236eb4");
-    assert_eq!(hex::encode(address.identity(&CHAIN).0), "352950c0f6f2b7b91627a7a3344ecb988771a5630c142a479ef979d301fd03a7");
+    assert_eq!(hex::encode(address.cold_key_hash), "7e98300a279e41bbd0df536079bb7ce51eb59b5d7c0a71cca91b0930e548d9b3");
+    assert_eq!(hex::encode(address.identity(&CHAIN).0), "f1f77bbcf78cb9b4aa9b220b846deae987c1112e103e86ee9d5c2f16b739daee");
     let expected = [
-        (NetworkType::Main, "zfin1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cw45vnl"),
-        (NetworkType::Test, "zfintest1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23culn3sq"),
-        (NetworkType::Regtest, "zfinregtest1qgt2wwzmz6n6zzqy67wmhujczfhz74q4g5ceyawkqeuwch2cydhtfuvaehpeyw5szq8mjcppkumu23cfjhd2a"),
+        (NetworkType::Main, "zfin1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflqd2cms6"),
+        (NetworkType::Test, "zfintest1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflqlqlxn9"),
+        (NetworkType::Regtest, "zfinregtest1qflfsvq2y70yrw7smafkq7dm0nj3advmt47q5uwv4ydsjv89frvmx7tlsn5hg7vcszrqfkfeun7uflq2dm6fc"),
     ];
     for (network, text) in expected {
         assert_eq!(address.encode(network), text);

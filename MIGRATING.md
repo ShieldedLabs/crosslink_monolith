@@ -91,7 +91,8 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032. Later, a finalizer votes from the first BFT height whose roster snapshot has both, usually minutes after the hot key is mined.
 8. Check that your votes count. The node logs `bft.pq_stats` when it completes a certificate: `signed_as_version` is the hot key version you published, and your `identity` appears in `signer_ids`. A certificate needs only a quorum, so some leave you out.
 9. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
-10. To stop being a finalizer, take all stake off your address. Unconverted rewards count as stake, so a finalizer whose bonds are all unbonded keeps a small seat.
+10. Expect every start to take a few seconds more than on `main`: the node makes its signing keys again from the seed, on every core. See [Keys that a node derives from `secret.seed`](#keys-that-a-node-derives-from-secretseed).
+11. To stop being a finalizer, take all stake off your address. Unconverted rewards count as stake, so a finalizer whose bonds are all unbonded keeps a small seat.
     1. Turn the rewards into a bond, on any day. `getfinalizerrewardbalance` on the node gives the amount as `balance`. Do it at least `STAKING_ACTION_DELAY` blocks before the staking day you leave on, so that this bond can be unbonded on the same day as the others:
 
         ```sh
@@ -543,7 +544,7 @@ A fat pointer as JSON. A node that took the certificate on a proof has no signat
   "vote_for_block_without_finalizer_public_key": [0, 0, "... 44 numbers"],
   "certificate": {
     "signers": "<32 hex characters: the 16-byte bitmap>",
-    "signatures": [[4, "... 6657 numbers"], "... one array per signer"]
+    "signatures": [[4, "... 4949 numbers"], "... one array per signer"]
   }
 }
 ```
@@ -719,7 +720,7 @@ A null fat pointer adds no leaf. A block that cites the same TFC as its parent c
 - Bit `i % 8` of bitmap byte `i / 8`, counted from the least significant bit, is roster position `i`.
 - The roster is sorted by stake, largest first; equal stakes by identity, largest first.
 - The null fat pointer is 60 zero bytes.
-- A signature on this network has tag 4 and 6,657 bytes with its tag. So a fat pointer with its signatures has `60 + 6657 × signers` bytes, and up to 665,760 bytes with 100 signers. In a hybrid build a signature has tag 3 and 2,485 bytes, and a fat pointer up to 248,560. A PoW block has the first 60 bytes only.
+- A signature on this network has tag 4 and 4,949 bytes with its tag. So a fat pointer with its signatures has `60 + 4949 × signers` bytes, and up to 494,960 bytes with 100 signers. In a hybrid build a signature has tag 3 and 2,485 bytes, and a fat pointer up to 248,560. A PoW block has the first 60 bytes only.
 - A bit at position 100 or above is refused. `CERTIFICATE_SEATS` is 128.
 
 Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src/bft.rs`.
@@ -757,9 +758,9 @@ A key or signature starts with a one-byte scheme tag. Where: `librustzcash/zcash
 | 1 | Ed25519 (ZIP 215 rules) | 32 | 64 | engine tests; refused as a hot key on the chain |
 | 2 | unused | | | |
 | 3 | ML-DSA-44 and Ed25519 together | 1,344 = 1,312 + 32 | 2,484 = 2,420 + 64 | hot keys in hybrid builds only; refused as a hot key by a default build |
-| 4 | BLINCS (`SLINCS-128[BLAKE3] revision 2026-12-10-r2`), a hash-based scheme | 48 | 6,656 | hot keys: votes, proposals, reward conversion. Cold keys: hot-key certificates |
+| 4 | BLINCS, a hash-based scheme, as commit `226c9583008a50903562e66bcf203bb862a2c3fa` of `github.com/servil-software-factory/blincs` defines it, with trees of 14 and 20 levels | 24 | 4,948 | hot keys: votes, proposals, reward conversion. Cold keys: hot-key certificates |
 
-In tag 3 the ML-DSA-44 part comes first in both the key and the signature.
+In tag 3 the ML-DSA-44 part comes first in both the key and the signature. Every BLINCS signature starts with the bytes `39 14 00 08`, which name its two trees. The chain refuses any others, though BLINCS itself allows more.
 
 ## Finalizer identity, address and keys
 
@@ -777,7 +778,7 @@ All of these are BLAKE3 in key derivation mode: `derive_key(context, input)`, 32
 
 | Name | Context string | Input |
 |---|---|---|
-| K (cold key hash) | `Crosslink cold key v1` | tag 4 ‖ cold public key (49 bytes) |
+| K (cold key hash) | `Crosslink cold key v1` | tag 4 ‖ cold public key (25 bytes) |
 | c (intent commitment) | `Crosslink intent v1` | r (16 bytes) |
 | identity | `Crosslink identity v1` | chain ID (32) ‖ K (32) ‖ c (32) |
 | stamp | `Crosslink zfin v2` | chain ID (32) ‖ K (32) ‖ r (16) |
@@ -804,33 +805,35 @@ Where: `librustzcash/zcash_primitives/src/bft/hot_key.rs`, `scheme.rs`. All use 
 |---|---|---|
 | hot seed | `Crosslink hot seed v1` | the 32-byte node secret |
 | cold seed | `Crosslink cold seed v1` | the 32-byte node secret |
-| BLINCS seed (64 bytes) of the cold key | `Crosslink cold key v1 BLINCS seed` | cold seed |
-| BLINCS seed (64 bytes) of hot key version v, tag 4 | `Crosslink hot key v1 BLINCS seed` | tag 4 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+| BLINCS seed (32 bytes) of the cold key | `Crosslink cold key v1 BLINCS seed` | cold seed |
+| BLINCS seed (32 bytes) of hot key version v, tag 4 | `Crosslink hot key v1 BLINCS seed` | tag 4 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
 | Ed25519 half of hot key version v, tag 3 | `Crosslink hot key v1 Ed25519` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
 | ML-DSA-44 half of hot key version v, tag 3 | `Crosslink hot key v1 ML-DSA-44` | tag 3 ‖ `0x00` ‖ v u32 LE ‖ hot seed |
+
+A node makes its BLINCS keys from the seed again at every start, and keeps them in memory alone. By estimate each takes about a second on a fast laptop, and 3 to 5 seconds on a server with two cores. The node makes two when it starts, on every core. It logs `making the finalizer's cold key and hot key, which takes seconds on every core` first. It makes one more when it first uses another version of its hot key.
 
 To keep the cold key off the node, use the program `crosslink-cold-signer` (`zebra-crosslink/crosslink-cold-signer/src/main.rs`):
 
 ```text
 crosslink-cold-signer show    REQUEST
-crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --salt FILE --request FILE --response FILE [--yes]
+crosslink-cold-signer sign    (--cold-seed FILE | --node-secret FILE) --request FILE --response FILE [--yes]
 crosslink-cold-signer convert --node-secret FILE --key-version N --chain HEX --bond-key HEX --amount-zats N --last-conversion HEX --signature FILE [--yes]
 crosslink-cold-signer address (--cold-seed FILE | --node-secret FILE) --chain HEX --network mainnet|testnet|regtest
 ```
 
 ### Hot-key certificate
 
-The body of a PublishHotKey staking action, 6,828 bytes (8,124 in a hybrid build):
+The body of a PublishHotKey staking action, 5,072 bytes (6,392 in a hybrid build):
 
 | Bytes | Field |
 |---|---|
 | 1 | format, 1 |
 | 32 | chain ID |
 | 8 | key version, u64 LE |
-| 1 + 48 | hot key with its tag, 4 (1 + 1,344 with tag 3 in a hybrid build) |
-| 1 + 48 | cold key with its tag, 4 |
+| 1 + 24 | hot key with its tag, 4 (1 + 1,344 with tag 3 in a hybrid build) |
+| 1 + 24 | cold key with its tag, 4 |
 | 32 | c, the intent commitment |
-| 1 + 6,656 | cold signature with its tag, 4, over every byte before it |
+| 1 + 4,948 | cold signature with its tag, 4, over every byte before it |
 
 - The chain accepts a certificate whose version is higher than the finalizer's hot key in force. Versions may skip.
 - The finalizer needs an active bond delegated to it, or unconverted rewards.
@@ -872,7 +875,7 @@ The bundle's effecting data is one tag byte, then the body. Fields in order:
 | Unbond | bond key 32 ‖ spends 32 | none | none |
 | Withdraw | bond key 32 ‖ amount u64 LE ‖ spends 32 | none | type 8: +amount |
 | Redelegate | bond key 32 ‖ from address 48 ‖ to address 48 ‖ spends 32 | each address was 96 bytes | none |
-| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (6,657; 2,485 in a hybrid build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
+| ConvertFinalizerReward | bond key 32 ‖ salt 32 ‖ finalizer identity 32 ‖ amount u64 LE ‖ last conversion 32 ‖ finalizer signature with tag (4,949; 2,485 in a hybrid build) | the finalizer field was a key; there was no last conversion; the signature was 64 bytes with no tag | type 9: +amount, type 7: −amount |
 | PublishHotKey | the hot-key certificate | new | none |
 
 The bundle's authorizing data is the two bytes `01 00`, then the 64-byte bond signature. PublishHotKey has no authorizing data. A staking transaction may also hold Ironwood, the fee and voluntary removal; any other bundle beside staking is refused.
@@ -968,12 +971,12 @@ You need: BLAKE3, Ed25519 with ZIP 215 rules for bond keys, and BLINCS for hot a
 
 Inputs: the hot key, a context string, a message, a signature. Every hot key of a network has one tag: 4, or 3 in hybrid builds.
 
-With tag 4 (a key of 48 bytes and a signature of 6,656 after their tags):
+With tag 4 (a key of 24 bytes and a signature of 4,948 after their tags):
 
-1. Check that the key's tag and the signature's tag are both 4, and check both lengths.
-2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`), and the signed bytes are the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 32-byte identity. The context string is not signed. Two finalizers may have one hot key, so check each vote with the identity of the seat it is counted for.
-3. For anything else, signed bytes = `0x00` ‖ context length (1 byte) ‖ context ‖ message.
-4. Verify the BLINCS signature over the signed bytes with the hot key.
+1. Check that the key's tag and the signature's tag are both 4, and check both lengths. Check that the signature after its tag starts with `39 14 00 08`.
+2. For a prevote or precommit, the message is the 108 bytes of list C: identity (32) ‖ `info` (44) ‖ vote namespace (32). digest = derive_key(`crosslink_zkp_epoch 2026-12-18 identity v1`, vote namespace ‖ `info`). The BLINCS message is the 32 bytes of BLAKE3 in keyed mode, with digest as the key, over the 32-byte identity. The BLINCS context is `crosslink vote`. Two finalizers may have one hot key, so check each vote with the identity of the seat it is counted for.
+3. For anything else, the BLINCS context is the context string and the BLINCS message is the message.
+4. Verify the BLINCS signature with the hot key, that context and that message. `blincs-verify` takes all three. BLINCS puts `0x00` ‖ context length (1 byte) ‖ context before the message by itself.
 
 With tag 3 (a key of 1,344 bytes and a signature of 2,484 after their tags):
 
@@ -1003,12 +1006,10 @@ The first three also exist with `/cosign` appended, for a co-signature by the fi
 1. Parse the certificate as in [Hot-key certificate](#hot-key-certificate).
 2. Check that format is 1 and that the chain ID is your network's genesis hash in internal byte order.
 3. message = every certificate byte before the cold signature's tag.
-4. Signed bytes = `0x00` ‖ context length (1 byte, value 25) ‖ `Crosslink/hot-key-cert/v1` ‖ message.
-5. Verify the BLINCS signature over the signed bytes with the cold key.
+4. Check that the cold signature after its tag starts with `39 14 00 08`.
+5. Verify the BLINCS signature with the cold key, the context `Crosslink/hot-key-cert/v1` and that message.
 6. K = derive_key(`Crosslink cold key v1`, tagged cold key). identity = derive_key(`Crosslink identity v1`, chain ID ‖ K ‖ c).
 7. Record: from this block on, `identity` signs with this hot key, if the version is higher than the recorded one.
-
-BLINCS test vectors: `librustzcash/zcash_primitives/src/bft/testdata/blincs_v2_kat.json`.
 
 ### C. One finalizer's vote in a fat pointer
 
@@ -1116,7 +1117,7 @@ This file was written from the source. The lists for a [node operator](#node-ope
 3. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 4. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 5. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`, and a wallet answered calls that carried no password. No other way in was tried.
-6. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on.
+6. **BLINCS outside this repository.** No independent implementation was looked for. Use the `blincs-verify` crate that this repository depends on, at the same commit. This repository has no fixed test vectors of BLINCS signatures.
 7. **Deploylink.** Its config template, `seed_file` handling and `init.sh` were read. No server was created with the version that names no network.
 8. **Docker files.** `zebra-crosslink/docker/` differs between the branches and was not reviewed.
 9. **The hand-written `[network.testnet_parameters]` table.** It was put together from `crosslink_default` and the config parser. No node was started with it.

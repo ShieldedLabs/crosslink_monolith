@@ -21,8 +21,8 @@ fn tool(args: &[&str]) -> Output {
 
 /// The request a node with `NODE_SECRET` prepares for its hot key of `version`, made here as the
 /// node makes it, with the signer only for the public key and identity.
-fn request(node_secret: &[u8; 32], version: u32, salt: &Path) -> ColdSignRequest {
-    let signer = SeedColdSigner::new(node_cold_seed(node_secret), salt.to_path_buf());
+fn request(node_secret: &[u8; 32], version: u32) -> ColdSignRequest {
+    let signer = SeedColdSigner::new(node_cold_seed(node_secret));
     ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
         chain_id: CHAIN,
         key_version: u64::from(version),
@@ -39,10 +39,9 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn a_request_file_signed_offline_completes_to_a_certificate_the_chain_accepts() {
     let dir = tempfile::tempdir().unwrap();
-    let (secret, salt, request_path, response_path) =
-        (dir.path().join("node.secret"), dir.path().join("blincs.salt"), dir.path().join("request"), dir.path().join("response"));
+    let (secret, request_path, response_path) = (dir.path().join("node.secret"), dir.path().join("request"), dir.path().join("response"));
     std::fs::write(&secret, format!("{}\n", hex::encode(NODE_SECRET))).unwrap();
-    let request = request(&NODE_SECRET, 2, &salt);
+    let request = request(&NODE_SECRET, 2);
     std::fs::write(&request_path, request.to_bytes()).unwrap();
 
     let shown = tool(&["show", request_path.to_str().unwrap()]);
@@ -50,8 +49,7 @@ fn a_request_file_signed_offline_completes_to_a_certificate_the_chain_accepts() 
     assert_eq!(text(&shown.stdout).trim_end(), request.summary());
 
     let signed = tool(&[
-        "sign", "--node-secret", secret.to_str().unwrap(), "--salt", salt.to_str().unwrap(),
-        "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(), "--yes",
+        "sign", "--node-secret", secret.to_str().unwrap(), "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(), "--yes",
     ]);
     assert!(signed.status.success(), "{}", text(&signed.stderr));
     assert!(text(&signed.stdout).contains(&request.summary()), "the person is shown the summary: {}", text(&signed.stdout));
@@ -65,18 +63,17 @@ fn a_request_file_signed_offline_completes_to_a_certificate_the_chain_accepts() 
 #[test]
 fn the_tool_refuses_a_tampered_request_or_one_for_another_key() {
     let dir = tempfile::tempdir().unwrap();
-    let (secret, salt, response_path) = (dir.path().join("node.secret"), dir.path().join("blincs.salt"), dir.path().join("response"));
+    let (secret, response_path) = (dir.path().join("node.secret"), dir.path().join("response"));
     std::fs::write(&secret, NODE_SECRET).unwrap();
     let sign = |request_path: &Path| {
         tool(&[
-            "sign", "--node-secret", secret.to_str().unwrap(), "--salt", salt.to_str().unwrap(),
-            "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(), "--yes",
+            "sign", "--node-secret", secret.to_str().unwrap(), "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(), "--yes",
         ])
     };
 
     // The bytes to sign are another version's, while the parts the person is shown say version 2.
-    let mut tampered = request(&NODE_SECRET, 2, &salt);
-    tampered.to_sign = request(&NODE_SECRET, 3, &salt).to_sign;
+    let mut tampered = request(&NODE_SECRET, 2);
+    tampered.to_sign = request(&NODE_SECRET, 3).to_sign;
     let tampered_path = dir.path().join("tampered");
     std::fs::write(&tampered_path, tampered.to_bytes()).unwrap();
     let refused = sign(&tampered_path);
@@ -85,15 +82,14 @@ fn the_tool_refuses_a_tampered_request_or_one_for_another_key() {
     assert!(!response_path.exists(), "nothing is written for a refused request");
     // Refused before the person is asked: without --yes it neither shows the request nor prompts.
     let unasked = tool(&[
-        "sign", "--node-secret", secret.to_str().unwrap(), "--salt", salt.to_str().unwrap(),
-        "--request", tampered_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(),
+        "sign", "--node-secret", secret.to_str().unwrap(), "--request", tampered_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(),
     ]);
     assert!(!unasked.status.success());
     assert!(!text(&unasked.stdout).contains("Type yes"), "{}", text(&unasked.stdout));
     assert!(text(&unasked.stderr).contains("not the ones its parts give"), "{}", text(&unasked.stderr));
 
     let other = dir.path().join("other");
-    std::fs::write(&other, request(&OTHER_NODE_SECRET, 2, &salt).to_bytes()).unwrap();
+    std::fs::write(&other, request(&OTHER_NODE_SECRET, 2).to_bytes()).unwrap();
     let refused = sign(&other);
     assert!(!refused.status.success());
     assert!(text(&refused.stderr).contains("another cold key"), "{}", text(&refused.stderr));
@@ -105,15 +101,13 @@ fn the_tool_refuses_a_tampered_request_or_one_for_another_key() {
 fn the_tool_signs_only_once_the_person_agrees() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
-    let (secret, salt, request_path, response_path) =
-        (dir.path().join("node.secret"), dir.path().join("blincs.salt"), dir.path().join("request"), dir.path().join("response"));
+    let (secret, request_path, response_path) = (dir.path().join("node.secret"), dir.path().join("request"), dir.path().join("response"));
     std::fs::write(&secret, NODE_SECRET).unwrap();
-    std::fs::write(&request_path, request(&NODE_SECRET, 2, &salt).to_bytes()).unwrap();
+    std::fs::write(&request_path, request(&NODE_SECRET, 2).to_bytes()).unwrap();
     for (answer, signs) in [("no\n", false), ("yes\n", true)] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crosslink-cold-signer"))
             .args([
-                "sign", "--node-secret", secret.to_str().unwrap(), "--salt", salt.to_str().unwrap(),
-                "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(),
+                "sign", "--node-secret", secret.to_str().unwrap(), "--request", request_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(),
             ])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -147,7 +141,7 @@ fn a_conversion_signed_offline_verifies_under_the_published_hot_key() {
     let bytes = hex::decode(std::fs::read(&signature_path).unwrap()).unwrap();
     let signature = TaggedSignature::from_bytes(&bytes).expect("a tagged signature");
     let hot_key = SecretKey::derive(NODE_HOT_KEY_SCHEME, &node_hot_key_seed(&NODE_SECRET), 3).unwrap().public_key();
-    let signer = SeedColdSigner::new(node_cold_seed(&NODE_SECRET), dir.path().join("unused.salt"));
+    let signer = SeedColdSigner::new(node_cold_seed(&NODE_SECRET));
     let finalizer = FinalizerAddress::of(&signer.identity_on(&CHAIN)).identity(&CHAIN);
     let verifies = |bond_key: &BondKey, amount, last| verify_finalizer_reward_conversion(&hot_key, &CHAIN, finalizer, bond_key, amount, last, &signature);
     assert!(verifies(&bond_key, 1000, last_conversion));
@@ -163,6 +157,6 @@ fn the_tool_prints_the_address_the_library_derives() {
     std::fs::write(&secret, hex::encode(NODE_SECRET)).unwrap();
     let printed = tool(&["address", "--node-secret", secret.to_str().unwrap(), "--chain", &hex::encode(CHAIN), "--network", "regtest"]);
     assert!(printed.status.success(), "{}", text(&printed.stderr));
-    let signer = SeedColdSigner::new(node_cold_seed(&NODE_SECRET), dir.path().join("unused.salt"));
+    let signer = SeedColdSigner::new(node_cold_seed(&NODE_SECRET));
     assert_eq!(text(&printed.stdout).trim(), FinalizerAddress::of(&signer.identity_on(&CHAIN)).encode(NetworkType::Regtest));
 }

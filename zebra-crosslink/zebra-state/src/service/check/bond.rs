@@ -1114,9 +1114,8 @@ mod tests {
         let cold = ColdSecretKey::from_cold_seed(&[0x50; 32]);
         let chain_id = Network::Mainnet.genesis_hash().0;
         let identity = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
-        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
         let hot = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x51; 32], 0).unwrap().public_key();
-        let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, INTENT_COMMITMENT, &salt).unwrap();
+        let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, INTENT_COMMITMENT).unwrap();
         assert_eq!(certificate.identity(), identity.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         let finalized_state = finalized_state();
@@ -1189,9 +1188,8 @@ mod tests {
         let chain_id = Network::Mainnet.genesis_hash().0;
         let identity = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
         let hot = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x61; 32], version).unwrap().public_key();
-        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
         let publish = |version: u64| {
-            let certificate = HotKeyCertificate::sign(chain_id, version, hot(version as u32), &cold, INTENT_COMMITMENT, &salt).unwrap();
+            let certificate = HotKeyCertificate::sign(chain_id, version, hot(version as u32), &cold, INTENT_COMMITMENT).unwrap();
             StakingAction::PublishHotKey(std::sync::Arc::new(certificate))
         };
         let finalized_state = finalized_state();
@@ -1301,8 +1299,7 @@ mod tests {
         chain.last_conversions.remove(&finalizer);
 
         // A certificate earlier in the block replaces the key for the conversions after it.
-        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
-        let certificate = HotKeyCertificate::sign(chain_id, 2, hot(2).public_key(), &cold, INTENT_COMMITMENT, &salt).unwrap();
+        let certificate = HotKeyCertificate::sign(chain_id, 2, hot(2).public_key(), &cold, INTENT_COMMITMENT).unwrap();
         assert_eq!(certificate.identity(), finalizer.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         assert_eq!(invalid(&chain, &[publish.clone(), convert(&hot(1))]), vec![1], "replaced earlier in the block");
@@ -1336,9 +1333,8 @@ mod tests {
         let address = FinalizerAddress { cold_key_hash, intent_secret };
         let identity = address.identity(&chain_id);
         let (other, other_id) = address_on(&network, 2);
-        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
         let hot = SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x72; 32], 0).unwrap().public_key();
-        let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, intent_commitment(&intent_secret), &salt).unwrap();
+        let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, intent_commitment(&intent_secret)).unwrap();
         assert_eq!(certificate.identity(), identity.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
 
@@ -1384,7 +1380,7 @@ mod tests {
         const CONVERTED_KEY: BondKey = BondKey([0x73; 32]);
         const BANK: u64 = 100;
         let hot_secret = |version| SecretKey::derive(NODE_HOT_KEY_SCHEME, &[0x72; 32], version).unwrap();
-        let certificate = HotKeyCertificate::sign(chain_id, 1, hot_secret(1).public_key(), &cold, intent_commitment(&intent_secret), &salt).unwrap();
+        let certificate = HotKeyCertificate::sign(chain_id, 1, hot_secret(1).public_key(), &cold, intent_commitment(&intent_secret)).unwrap();
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         let mut banked = Chain::new(
             &network,

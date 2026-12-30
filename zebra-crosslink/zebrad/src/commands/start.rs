@@ -914,16 +914,18 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity on this chain, derived from the node seed. The cold key's salt
-            // state is kept beside the seed. Deriving the identity grinds its intent secret, unless
-            // the config names a counter that passes.
+            // The finalizer identity on this chain, derived from the node seed. Deriving the
+            // identity grinds its intent secret, unless the config names a counter that passes. The
+            // version-0 hot key is made here too, so tenderlink never waits for it.
             let chain_id = config.network.network.genesis_hash().0;
-            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_counted(
-                &global_seed,
-                chain_id,
-                zebra_state::new_network::bft::cold_salt_path_for_seed(&crate::seed::path(&config)?),
-                config.state.explicit_bft_intent_counter,
-            );
+            let intent_counter = config.state.explicit_bft_intent_counter;
+            info!("making the finalizer's cold key and hot key, which takes seconds on every core");
+            let finalizer_keys = tokio::task::spawn_blocking(move || {
+                let keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_counted(&global_seed, chain_id, intent_counter);
+                keys.hot_keys.public_key(0);
+                keys
+            })
+            .await?;
             let _ = node_hot_keys.set(finalizer_keys.hot_keys.clone());
             let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
             info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));

@@ -460,8 +460,13 @@ by finalizer and not by key (equivocation [^crosslink-bft-protocol-equivocation]
 
 | Key or signature | Size in bytes |
 |---|---|
-| Hot key or cold key | 48 |
-| Hot signature or cold signature | 6,656 |
+| Hot key or cold key | 24 |
+| Hot signature or cold signature | 4,948 |
+
+BLINCS signs with a stack of hash trees whose heights a signature's first four bytes name. Every
+hot signature and cold signature MUST have two trees, the lower of 14 levels and the upper of 20,
+whose four bytes are $\mathtt{0x39}$, $\mathtt{0x14}$, $\mathtt{0x00}$, $\mathtt{0x08}$. The heights
+fix the cost of proving a signature and the number of signatures one key can safely make.
 
 TODO: Encodings of the keys and signatures, and a reference that defines BLINCS.
 
@@ -682,7 +687,7 @@ finalizer signed, the bitmap is all zero and no signature follows. A decoder rea
 signatures as bits are set, so a bitmap whose bits do not count the signatures does not decode. Rule
 5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of the BFT height.
 
-TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (6,656 bytes of hot signature each).
+TODO: Byte encoding of the signatures under the post-quantum scheme, whose hot signatures are 4,948 bytes each.
 
 ### Block header encoding
 

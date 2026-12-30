@@ -181,7 +181,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # TODO: Remove the URLs once the patch table in Cargo.toml is removed.
 allow-git = [
     "https://github.com/ShieldedLabs/shielded_transport_pigeon",
-    # BLINCS (`blincs`, `blincs-verify`) for cold keys, unreleased, pinned to a revision.
+    # BLINCS (`blincs-verify`) for finalizer keys, unreleased, pinned to a revision.
     "https://github.com/servil-software-factory/blincs",
 ]
 

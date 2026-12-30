@@ -2,19 +2,24 @@ use std::sync::OnceLock;
 
 use super::*;
 use crate::bft::hot_key::NODE_HOT_KEY_SCHEME;
-use crate::bft::scheme::{test_salt, PublicKey, SecretKey};
+use crate::bft::scheme::tests::{cold_key, hot_key};
+use crate::bft::scheme::PublicKey;
 
 const CHAIN: [u8; 32] = [9; 32];
 const COLD_SEED: [u8; 32] = [3; 32];
 const OTHER_COLD_SEED: [u8; 32] = [5; 32];
 
+fn new_signer(cold_seed: [u8; 32]) -> SeedColdSigner {
+    SeedColdSigner::with_key(cold_seed, ColdSecretKey::from_cold_seed_and_tree(&cold_seed, cold_key(cold_seed).tree()).unwrap())
+}
+
 fn signer() -> &'static SeedColdSigner {
     static SIGNER: OnceLock<SeedColdSigner> = OnceLock::new();
-    SIGNER.get_or_init(|| SeedColdSigner::new(COLD_SEED, test_salt().to_path_buf()))
+    SIGNER.get_or_init(|| new_signer(COLD_SEED))
 }
 
 fn hot(version: u32) -> PublicKey {
-    SecretKey::derive(NODE_HOT_KEY_SCHEME, &[4; 32], version).unwrap().public_key()
+    hot_key(NODE_HOT_KEY_SCHEME, [4; 32], version).public_key()
 }
 
 /// The parts of the signer's certificate for its hot key of `version` on [`CHAIN`].
@@ -90,7 +95,7 @@ fn a_signer_refuses_a_tampered_request() {
 
 #[test]
 fn a_signer_refuses_a_request_for_another_key_or_identity() {
-    let other = SeedColdSigner::new(OTHER_COLD_SEED, test_salt().to_path_buf());
+    let other = new_signer(OTHER_COLD_SEED);
     let mut for_other_key = unsigned(2);
     for_other_key.cold_key = other.cold_key();
     assert!(matches!(signer().sign_request(&ColdSignRequest::hot_key_certificate(for_other_key)), Err(ColdSignError::WrongColdKey)));
@@ -115,7 +120,7 @@ fn a_response_completes_only_its_own_request() {
     assert_eq!(request.complete(&bad_signature), Err(ResponseError::BadSignature));
 
     // A response naming the request's digest but carrying another key's signature over it.
-    let other = SeedColdSigner::new(OTHER_COLD_SEED, test_salt().to_path_buf());
+    let other = new_signer(OTHER_COLD_SEED);
     let mut other_key = response.clone();
     other_key.cold = other.cold_key();
     assert_eq!(request.complete(&other_key), Err(ResponseError::WrongColdKey));
@@ -162,7 +167,7 @@ fn a_summary_names_the_identity_version_hot_key_and_request() {
 /// ground, so it signs for the identity it was given, and refuses the one it held before.
 #[test]
 fn a_known_identity_replaces_the_one_the_signer_ground() {
-    let signer = SeedColdSigner::new(COLD_SEED, test_salt().to_path_buf());
+    let signer = new_signer(COLD_SEED);
     let ground = signer.identity_on(&CHAIN);
     let later = (ground.intent_counter + 1..)
         .find_map(|counter| ColdIdentity::from_intent_counter(&COLD_SEED, &CHAIN, &signer.cold_key(), counter))
