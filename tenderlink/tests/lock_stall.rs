@@ -1,6 +1,8 @@
-//! Four real engines must still decide a height when two of them lock on a value every host then
-//! stops voting for: a lock on a value whose snapshot every node's best chain abandons (the pq4
-//! stall, 2026-12-23). Today they deadlock, so the test fails until the protocol is fixed.
+//! Four real engines must still decide a height when every host stops voting for a value some of
+//! them hold on to: a value whose snapshot every node's best chain abandons. Today they deadlock in
+//! both scenes below, so both tests fail until the protocol is fixed.
+//!
+//! # A lock (the pq4 stall, 2026-12-23)
 //!
 //! Round 0: proposer A proposes V. D never receives it and prevotes nil; C receives it and
 //! prevotes V but never sees B's prevote, so it times out and precommits nil; A and B see the
@@ -11,6 +13,17 @@
 //! prevote nil on any fresh value, and nobody prevotes V when a locked proposer offers it again:
 //! no value gathers a polka and the height is never decided. The control twin keeps voting for V,
 //! and V decides.
+//!
+//! # A valid value without a lock
+//!
+//! Round 0: proposer A proposes V. D does not receive it in time and prevotes nil; A, B and C
+//! prevote V, but until a node has precommitted it sees two of their three prevotes, so all four
+//! time out and precommit nil. Then the late prevotes arrive: V becomes every node's valid value,
+//! and nobody is locked.
+//!
+//! Every host then withholds V. Today each later proposer offers its valid value again without
+//! asking its host, so V is the only value ever proposed and nobody prevotes it. The control twin
+//! keeps voting for V, and V decides.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -56,6 +69,15 @@ struct Host {
     sent: Vec<Packet>,
     decided: Vec<(u64, Id)>,
     withheld: Rc<Cell<Option<Id>>>,
+    /// How often this host refused its node's vote.
+    refusals: u64,
+}
+
+/// How round 0 goes, as the module comment tells it.
+#[derive(Clone, Copy, PartialEq)]
+enum Scene {
+    Lock,
+    ValidWithoutLock,
 }
 
 impl Sink for Host {
@@ -72,19 +94,25 @@ impl Sink for Host {
         self.decided.push((height.0, p.header.content.id));
     }
     fn votes_for(&mut self, p: Proposal<'_>) -> bool {
-        self.withheld.get() != Some(p.header.content.id)
+        let votes = self.withheld.get() != Some(p.header.content.id);
+        self.refusals += u64::from(!votes);
+        votes
     }
 }
 
 /// What the run came to.
 struct Outcome {
-    /// Whether the scene was set: A and B locked on V in round 0, and nothing decided in round 0.
-    /// The reorg (every host withholding V) follows at once where the run withholds.
+    /// Whether the scene was set in round 0 without a decision there: A and B locked on V, or V
+    /// every node's valid value and nobody locked. The reorg (every host withholding V) follows at
+    /// once where the run withholds.
     set: bool,
     a: usize,
     b: usize,
     decisions: Vec<(usize, u64, Id)>,
     locks: Vec<Option<Id>>,
+    /// The round each node's valid value is from.
+    valid_rounds: Vec<Option<u64>>,
+    refusals: Vec<u64>,
     rounds: Vec<u64>,
     /// Every prevote sent after round 0: (round, signer, value).
     prevotes: Vec<(u64, usize, Option<Id>)>,
@@ -93,9 +121,9 @@ struct Outcome {
     v: Id,
 }
 
-/// The scene above at `height`, whose round-0 proposer is A; `withhold` false is the control,
-/// whose hosts keep voting for V.
-fn run(height: u64, withhold: bool) -> Outcome {
+/// `scene` at `height`, whose round-0 proposer is A; `withhold` false is the control, whose hosts
+/// keep voting for V.
+fn run(height: u64, scene: Scene, withhold: bool) -> Outcome {
     let c = config();
     let a = c.proposer(BftHeight64(height), 0);
     let (b, cc, d) = ((a + 1) % N, (a + 2) % N, (a + 3) % N);
@@ -107,7 +135,7 @@ fn run(height: u64, withhold: bool) -> Outcome {
     let mut hosts: Vec<Host> = Vec::new();
     for i in 0..N {
         let mut e = Engine::boot(MemoryStore::default(), key(i), c.clone()).unwrap();
-        let mut h = Host { sent: Vec::new(), decided: Vec::new(), withheld: withheld.clone() };
+        let mut h = Host { sent: Vec::new(), decided: Vec::new(), withheld: withheld.clone(), refusals: 0 };
         assert!(e.init(&c, BftHeight64(height), 0, &mut h).unwrap());
         engines.push(e);
         hosts.push(h);
@@ -118,8 +146,8 @@ fn run(height: u64, withhold: bool) -> Outcome {
     let (mut prevotes, mut reproposals) = (Vec::new(), Vec::new());
     let (mut set, mut decided_in_round_0) = (false, false);
     for _ in 0..MAX_TICKS {
-        // Proposers: V in round 0, a fresh value in every later round (a locked proposer
-        // re-proposes its valid value whatever it is offered).
+        // Proposers: V in round 0, a fresh value in every later round (a proposer with a valid
+        // value re-proposes it whatever it is offered).
         for i in 0..N {
             if let Some(tag) = engines[i].proposal_tag() {
                 let body = if tag.round == 0 { v_body.clone() } else { format!("W {} {} {i}", tag.height.0, tag.round).into_bytes() };
@@ -148,10 +176,17 @@ fn run(height: u64, withhold: bool) -> Outcome {
                         }
                     }
                     let mut packet = packet.clone();
-                    if round_0 && (to == cc || to == d) {
-                        // C and D never see B's round-0 prevote, so neither sees the polka; D
-                        // never receives V.
-                        let blocked = |vote: &Vote| vote.content.signer as usize == b && vote.content.kind == VoteKind::Prevote && vote.content.round == 0;
+                    let undecided = round(&engines[to]) == 0 && engines[to].view().is_some_and(|view| !matches!(view.step, Step::Precommit | Step::Decided));
+                    // The node whose round-0 prevote `to` does not see, which keeps the polka
+                    // from it. D does not receive V meanwhile either.
+                    let unseen = match scene {
+                        // C and D never see it.
+                        Scene::Lock => (round_0 && (to == cc || to == d)).then_some(b),
+                        // Each node sees it once it has precommitted nil.
+                        Scene::ValidWithoutLock => undecided.then_some(if to == a { cc } else if to == b { a } else if to == cc { b } else { cc }),
+                    };
+                    if let Some(unseen) = unseen {
+                        let blocked = |vote: &Vote| vote.content.signer as usize == unseen && vote.content.kind == VoteKind::Prevote && vote.content.round == 0;
                         if packet.outer.as_ref().is_some_and(blocked) {
                             packet.outer = None;
                         }
@@ -171,12 +206,16 @@ fn run(height: u64, withhold: bool) -> Outcome {
                 }
             }
         }
-        // The reorg, once A and B have locked on V and before any clock moves on: every host
-        // stops voting for V. Round 0's delivery holds until every node has left it.
+        // The reorg, once the scene is set and before any clock moves on: every host stops voting
+        // for V. Round 0's delivery holds until every node has left it.
         // The control twin checks the same scene was set, without the reorg.
         let locked = |i: usize| engines[i].view().and_then(|d| d.locked_id) == Some(v);
-        if !set && locked(a) && locked(b) {
-            assert!(engines.iter().all(|e| round(e) == 0), "the locks formed in round 0");
+        let ready = match scene {
+            Scene::Lock => locked(a) && locked(b),
+            Scene::ValidWithoutLock => engines.iter().all(|e| e.view().is_some_and(|d| d.valid_round == Some(0) && d.locked_id.is_none())),
+        };
+        if !set && ready {
+            assert!(engines.iter().all(|e| round(e) == 0), "the scene was set in round 0");
             set = hosts.iter().all(|h| h.decided.is_empty());
             if withhold {
                 withheld.set(Some(v));
@@ -208,6 +247,8 @@ fn run(height: u64, withhold: bool) -> Outcome {
         reproposals,
         decisions: hosts.iter().enumerate().flat_map(|(i, h)| h.decided.iter().map(move |&(height, id)| (i, height, id))).collect(),
         locks: engines.iter().map(|e| e.view().and_then(|d| d.locked_id)).collect(),
+        valid_rounds: engines.iter().map(|e| e.view().and_then(|d| d.valid_round)).collect(),
+        refusals: hosts.iter().map(|h| h.refusals).collect(),
         rounds: engines.iter().map(round).collect(),
         v,
     }
@@ -216,12 +257,11 @@ fn run(height: u64, withhold: bool) -> Outcome {
 /// Every node in turn is A: heights 0 to 3 give each its round-0 proposal.
 const HEIGHTS: std::ops::Range<u64> = 0..N as u64;
 
-#[test]
-fn a_lock_on_a_value_every_host_withholds_still_decides_the_height() {
+fn decides_though_every_host_withholds_v(scene: Scene) {
     for height in HEIGHTS {
-        let o = run(height, true);
+        let o = run(height, scene, true);
         let at = format!("height {height}, A {} B {}", o.a, o.b);
-        assert!(o.set, "{at}: A and B never both locked on V in round 0 without a decision, so the scene was not set");
+        assert!(o.set, "{at}: the scene was not set in round 0 without a decision");
         // What the engines did instead, for the failure message: who stayed locked, and each
         // round's prevotes after round 0, with V's re-proposals.
         let locked: Vec<usize> = (0..N).filter(|&i| o.locks[i] == Some(o.v)).collect();
@@ -238,8 +278,10 @@ fn a_lock_on_a_value_every_host_withholds_still_decides_the_height() {
             .collect();
         assert!(
             !o.decisions.is_empty(),
-            "{at}: no decision by rounds {:?}: deadlocked. Locked on V: {locked:?}; prevotes {}; V proposed again (round, valid round): {:?}",
+            "{at}: no decision by rounds {:?}: deadlocked. Locked on V: {locked:?}; valid value's round: {:?}; votes each host refused: {:?}; prevotes {}; V proposed again (round, valid round): {:?}",
             o.rounds,
+            o.valid_rounds,
+            o.refusals,
             rounds.join(", "),
             o.reproposals,
         );
@@ -249,13 +291,32 @@ fn a_lock_on_a_value_every_host_withholds_still_decides_the_height() {
     }
 }
 
-#[test]
-fn a_lock_on_a_value_every_host_withholds_still_decides_the_height_control() {
+fn decides_v_while_every_host_votes_for_it(scene: Scene) {
     for height in HEIGHTS {
-        let o = run(height, false);
+        let o = run(height, scene, false);
         let at = format!("height {height}, A {} B {}", o.a, o.b);
-        assert!(o.set, "{at}: A and B never both locked on V in round 0 without a decision, so the scene was not set");
+        assert!(o.set, "{at}: the scene was not set in round 0 without a decision");
         assert!(!o.decisions.is_empty(), "{at}: nothing decided by rounds {:?}; locks {:?}", o.rounds, o.locks);
         assert!(o.decisions.iter().all(|&(_, h, id)| h == height && id == o.v), "{at}: decided {:?}", o.decisions);
     }
+}
+
+#[test]
+fn a_lock_on_a_value_every_host_withholds_still_decides_the_height() {
+    decides_though_every_host_withholds_v(Scene::Lock);
+}
+
+#[test]
+fn a_lock_on_a_value_every_host_withholds_still_decides_the_height_control() {
+    decides_v_while_every_host_votes_for_it(Scene::Lock);
+}
+
+#[test]
+fn a_valid_value_every_host_withholds_without_a_lock_still_decides_the_height() {
+    decides_though_every_host_withholds_v(Scene::ValidWithoutLock);
+}
+
+#[test]
+fn a_valid_value_every_host_withholds_without_a_lock_still_decides_the_height_control() {
+    decides_v_while_every_host_votes_for_it(Scene::ValidWithoutLock);
 }
