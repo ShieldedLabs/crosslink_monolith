@@ -20,10 +20,10 @@ fn synthetic(n: usize) -> Batch {
         finalizer[..8].copy_from_slice(&(i as u64).to_le_bytes());
         bitmap[i / 32] |= 1 << (i % 32);
         rows.push(Seat {
-            key: vec![7; 48],
+            key: vec![7; 24],
             stake: u64::MAX,
             finalizer,
-            signature: Some(vec![0; 6656]),
+            signature: Some(vec![0; 4948]),
         });
     }
     Batch {
@@ -49,31 +49,32 @@ fn wide_stakes_strict_quorum_and_exact_slices() {
         context: b.context.clone(),
         roster: [0; 32],
     });
+    const HINTS: usize = 2 * wire::HINT;
     let mut payload = Vec::new();
     for row in &b.rows {
         payload.extend(row.member().unwrap().wire());
     }
-    payload.extend([33; 160]);
+    payload.extend([33; HINTS]);
     payload.extend([9, 10, 11]);
     assert!(b.statement().is_err());
     assert_eq!(compact::prefix_len(&public, &payload), 0);
     b.rows[2].stake -= 1;
-    payload[2 * wire::ROW + 48] -= 1;
+    payload[2 * wire::ROW + 24] -= 1;
     public = wire::encode(&b.statement().unwrap());
     let (rows, hints, rest) = compact::admit(&public, &payload).unwrap();
     assert_eq!(rows.len(), 3 * wire::ROW);
-    assert_eq!(hints, &[33; 160]);
+    assert_eq!(hints, &[33; HINTS]);
     assert_eq!(rest, &[9, 10, 11]);
     assert_eq!([rows, hints, rest].concat(), payload);
-    for n in 0..3 * wire::ROW + 160 {
+    for n in 0..3 * wire::ROW + HINTS {
         assert!(compact::admit(&public, &payload[..n]).is_none());
     }
-    assert!(compact::admit(&public, &payload[..3 * wire::ROW + 160]).is_some());
+    assert!(compact::admit(&public, &payload[..3 * wire::ROW + HINTS]).is_some());
     let mut duplicate = payload.clone();
-    duplicate.copy_within(56..88, 2 * wire::ROW + 56);
+    duplicate.copy_within(32..64, 2 * wire::ROW + 32);
     assert!(compact::admit(&public, &duplicate).is_none());
     let mut zero = payload;
-    zero[48..56].fill(0);
+    zero[24..32].fill(0);
     assert!(compact::admit(&public, &zero).is_none());
 }
 #[test]
@@ -84,12 +85,12 @@ fn capacity_and_full_u64_max_without_signature_authority() {
     for row in &b.rows {
         data.extend(row.member().unwrap().wire());
     }
-    data.extend(vec![0; 80 * 1024]);
-    assert_eq!(data.len(), 172_032);
-    assert_eq!(compact::prefix_len(&st, &data), 172_032);
+    data.extend(vec![0; wire::HINT * 1024]);
+    assert_eq!(data.len(), 212_992);
+    assert_eq!(compact::prefix_len(&st, &data), 212_992);
     assert!(b.check().is_err());
     let raw = bincode::serialize(&b).unwrap();
-    assert_eq!(raw.len(), 6_923_478);
+    assert_eq!(raw.len(), 5_149_910);
     assert_eq!(Batch::parse(&raw).unwrap(), b);
     data.resize(1 << 20, 0);
     assert!(compact::admit(&st, &data).is_some());
@@ -115,19 +116,19 @@ fn strict_witness_codec_and_validation() {
         214,
         221,
         222,
-        269,
-        277,
-        278,
-        309,
-        310,
-        311,
-        318,
-        319,
+        245,
+        253,
+        254,
+        285,
+        286,
+        287,
+        294,
+        295,
         raw.len() - 1,
     ] {
         assert!(Batch::parse(&raw[..i]).is_err());
     }
-    for i in [206, 213, 214, 221, 310, 311, 318] {
+    for i in [206, 213, 214, 221, 286, 287, 294] {
         let mut x = raw.clone();
         x[i] ^= 0xff;
         assert!(Batch::parse(&x).is_err());
@@ -177,7 +178,10 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
     expected[78..206].fill(0);
     assert!(v5::verify_for(&expected, false, &aw, &p));
     assert!(!v5::verify_for(&expected, true, &aw, &p));
-    for i in (0..12).chain([12, 60, 67, 124, 203, p.len() / 2, p.len() - 1]) {
+    // Each field of the first row, the second row's key, then the first
+    // signer's P, salt, digest and three roots, and the second signer's hint.
+    let fields = [12, 36, 43, 44, 76, 140, 172, 204, 236, 252, 268, 283, 284, 427];
+    for i in (0..12).chain(fields).chain([p.len() / 2, p.len() - 1]) {
         let mut bad = p.clone();
         bad[i] ^= 1;
         assert!(!v5::verify(&aw, &bad));
@@ -223,7 +227,7 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
             start,
             start + 3,
             body,
-            body + 55,
+            body + 31,
             body + len - 1,
             body + len,
         ] {
@@ -268,7 +272,7 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
                 _ => (i + 1) * 0x1_0000_0001,
             };
             Member {
-                key: [0x45; 48],
+                key: [0x45; 24],
                 stake,
                 finalizer,
             }
@@ -286,7 +290,7 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
             "roster length {count}",
         );
     }
-    for offset in [0, 1, 48, 56, 87, 89, rows.len() - 1] {
+    for offset in [0, 1, 24, 32, 63, 65, rows.len() - 1] {
         assert_eq!(digest(&rows[..offset]), [0; 32]);
     }
     let mut oversized = rows.clone();
@@ -295,10 +299,10 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
     oversized.extend_from_slice(&extra.wire());
     assert_eq!(digest(&oversized), [0; 32]);
     let last = rows.len() - wire::ROW;
-    rows.copy_within(56..88, last + 56);
+    rows.copy_within(32..64, last + 32);
     assert_eq!(digest(&rows), [0; 32]);
     rows[last..].copy_from_slice(&members[1023].wire());
-    rows[last + 48..last + 56].fill(0);
+    rows[last + 24..last + 32].fill(0);
     assert_eq!(digest(&rows), [0; 32]);
 }
 

@@ -163,6 +163,7 @@ dependencies = [
  "parallel",
  "pcs",
  "pq-blincs",
+ "pq-blincs-reference",
  "pq-statement",
  "primitives",
  "rayon",

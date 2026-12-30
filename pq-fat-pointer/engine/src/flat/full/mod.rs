@@ -91,9 +91,12 @@ impl Pair<'_> {
                             expected.pk == got.pk.map(|w| w.value().c0)
                                 && expected.finalizer
                                     == got.finalizer.map(|w| w.value().c0)
+                                && expected.p == got.p.map(|w| w.value().c0)
+                                && expected.salt == got.salt.map(|w| w.value().c0)
                                 && expected.digest == got.digest.map(|w| w.value().c0)
                                 && expected.messages
                                     == got.messages.map(|p| p.map(|w| w.value().c0))
+                                && expected.root == got.root.map(|w| w.value().c0)
                         }),
                     "unexpected signer input"
                 );
@@ -320,13 +323,7 @@ mod tests {
         assert_eq!(got.prefix, &data[..data.len() - tail.len()]);
         assert_eq!(got.ctx.key, ctx.key);
         assert_eq!(got.ctx.seed, ctx.seed);
-        assert_eq!(got.ctx.paths.len(), ctx.paths.len());
-        for (x, y) in got.ctx.paths.iter().zip(&ctx.paths) {
-            assert_eq!(x.pk, y.pk);
-            assert_eq!(x.finalizer, y.finalizer);
-            assert_eq!(x.digest, y.digest);
-            assert_eq!(x.messages, y.messages);
-        }
+        assert_eq!(got.ctx.paths, ctx.paths);
         assert_eq!(got.tape, v5::read_equations(&ctx, tail)?);
         let mut wrong = st.clone();
         wrong.roster[0] ^= 1;
@@ -452,7 +449,7 @@ mod tests {
         let end = changed_prefix.len() - 1;
         changed_prefix[end] ^= 1;
         for i in 0..2 {
-            for test in 0..16 {
+            for test in 0..20 {
                 let mut pair = make()?;
                 let a = &mut pair.advice.as_mut().unwrap()[i];
                 let tape = &mut a.tape;
@@ -472,10 +469,14 @@ mod tests {
                     }
                     9 => a.ctx.seed.0[0] ^= 1,
                     10 => a.ctx.key[1] ^= 1,
-                    11 => a.ctx.paths[0].messages[2][1] ^= 1,
+                    11 => a.ctx.paths[0].messages[1][1] ^= 1,
                     12 => a.ctx.paths.clear(),
                     13 => a.ctx.paths.push(a.ctx.paths[0]),
                     14 => a.ctx.paths[0].finalizer[3] ^= 1,
+                    15 => a.ctx.paths[0].p[3] ^= 1 << 63,
+                    16 => a.ctx.paths[0].salt[2] ^= 1,
+                    17 => a.ctx.paths[0].root[1] ^= 1,
+                    18 => a.ctx.paths[0].pk[2] ^= 1,
                     _ => {
                         tape.scalars.pop();
                     }

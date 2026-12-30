@@ -1,10 +1,16 @@
 //! In-circuit evaluation of the signature wiring polynomial at the
-//! child verifier's challenges. The public schedule visits 561 rows per
+//! child verifier's challenges. The public schedule visits 406 rows per
 //! signature. Only conditional copies and counter values depend on hints.
 use super::*;
+use crate::signature_trace::{self as trace, HEIGHTS, SHAPE, TREE_HEIGHT, TREES};
 use arith::{Dot, Group, Mode, Source, Tape};
 use equations::Links;
 use roster::Path;
+
+// The first chain row of the bottom layer, and the rows of one layer: 89
+// chain steps, 21 folds and a path of 14.
+const CHAINS: usize = 151;
+const LAYER: usize = 124;
 
 struct Weights<'a> {
     high: Vec<W<'a>>,
@@ -28,8 +34,14 @@ impl<'a> Weights<'a> {
 // signer rows. No wire identity or builder reference outlives a row.
 type Scratch = [Vec<[F; 2]>; 11];
 // The terminal publishes the counters, two path sums, then a diagonal
-// and a copied-source sum for each column pair.
-const DOT_WIDTHS: [usize; 11] = [CALLS, 206, 206, 312, 332, 48, 68, 48, 68, 48, 68];
+// and a copied-source sum for each column pair. Paths take 166 rows. Each
+// layer has 88 conditional steps, 16 folds of chain heads and five others.
+// The 11 FORS roots take four more folds, the last two of three nodes each.
+const DOT_WIDTHS: [usize; 11] = [CALLS, 166, 166, 208, 222, 32, 46, 32, 46, 32, 44];
+
+// The first column of each four-word copy: a key, a digest as the message
+// and a digest after the 16-byte frame.
+const QUADS: [usize; 3] = [0, 4, 6];
 
 /// The destinations' diagonal terms, fixed values and copied-source
 /// terms are accumulated separately. A span [i,j) is represented by two
@@ -43,7 +55,7 @@ struct Sums<'a> {
     fixed: [W<'a>; 18],
     own: [W<'a>; 19],
     pairs: [W<'a>; 4],
-    quads: [W<'a>; 2],
+    quads: [W<'a>; QUADS.len()],
 }
 impl<'a> Sums<'a> {
     fn new(b: &'a Builder, scratch: &'a mut Scratch) -> Self {
@@ -74,7 +86,7 @@ impl<'a> Sums<'a> {
             fixed: [b.zero(); 18],
             own: [b.zero(); 19],
             pairs: [b.zero(); 4],
-            quads: [b.zero(); 2],
+            quads: [b.zero(); QUADS.len()],
         }
     }
     fn span(&mut self, offset: usize, n: usize, w: W<'a>) {
@@ -103,8 +115,8 @@ impl<'a> Sums<'a> {
         for (j, &w) in self.pairs.iter().enumerate() {
             result = result + w * b.dot(&l.columns[4 + 2 * j..6 + 2 * j], &l.last[14..16]);
         }
-        for (j, &w) in self.quads.iter().enumerate() {
-            result = result + w * b.dot(&l.columns[4 * j..4 * j + 4], &l.last[14..18]);
+        for (&j, &w) in QUADS.iter().zip(&self.quads) {
+            result = result + w * b.dot(&l.columns[j..j + 4], &l.last[14..18]);
         }
         result
     }
@@ -117,7 +129,7 @@ struct Schedule<'a, 's> {
     e: Vec<W<'a>>,
     d: Vec<W<'a>>,
     prev: Vec<W<'a>>,
-    heads: [([W<'a>; 8], [W<'a>; 2]); 3],
+    heads: [([W<'a>; 8], [W<'a>; 2]); 2],
     low: [W<'a>; 7],
     sums: &'s mut Sums<'a>,
 }
@@ -126,13 +138,33 @@ fn shift(x: W<'_>, bits: u32) -> W<'_> {
     x.scale(F::new(1u64 << bits, 0, 0))
 }
 
+/// The label, P, the top root and the shape. The label is 12 bytes long, so
+/// each word of P and the root gives its halves to two words of the block.
+fn key_block<'a>(b: &'a Builder, p: &Path<'a>) -> [W<'a>; 8] {
+    let label = [&trace::KEY_LABEL[..], &[0; 4]].concat();
+    let [first, second] = words::<2>(&label);
+    let mut block = [b.zero(); 8];
+    block[0] = b.num(first);
+    block[1] = b.num(second);
+    block[7] = b.num(u64::from(SHAPE) << 32);
+    for (j, &word) in p.p.iter().chain(&p.root).enumerate() {
+        let bits = word.bits::<64>();
+        block[j + 1] = block[j + 1] + shift(b.pack(&bits[..32]), 32);
+        block[j + 2] = block[j + 2] + b.pack(&bits[32..]);
+    }
+    block
+}
+
 impl<'a> Schedule<'a, '_> {
     fn call(&mut self, counter: W<'a>, len: usize) -> usize {
+        self.call_with(counter, len, trace::KEYED)
+    }
+    fn call_with(&mut self, counter: W<'a>, len: usize, flags: u8) -> usize {
         let i = self.next;
         self.next += 1;
-        let first = 4 + len / 8;
+        let first = 4 + len.div_ceil(8);
         self.sums.span(first, 14 - first, self.d[i]);
-        let tag = F::new(len as u64 | (27 << 32), 0, 0);
+        let tag = F::new(len as u64 | (u64::from(flags) << 32), 0, 0);
         self.sums.counters.push((self.r[i], counter));
         self.sums.fixed[13] = self.sums.fixed[13] + self.r[i].scale(tag);
         i
@@ -143,14 +175,15 @@ impl<'a> Schedule<'a, '_> {
             self.sums.fixed[j + k] = self.sums.fixed[j + k] + self.r[i] * x;
         }
     }
-    fn copy4(&mut self, i: usize, j: usize, source: usize) {
-        self.sums.span(4 * j, 4, self.d[i]);
-        self.sums.quads[j] = self.sums.quads[j] + self.r[i] * self.e[source];
+    fn copy4(&mut self, i: usize, quad: usize, source: usize) {
+        self.sums.span(QUADS[quad], 4, self.d[i]);
+        self.sums.quads[quad] = self.sums.quads[quad] + self.r[i] * self.e[source];
     }
-    fn path(&mut self, mut prev: usize, index: &[W<'a>], base: W<'a>, power: u32) -> usize {
+    fn path(&mut self, mut prev: usize, index: &[W<'a>], base: W<'a>) -> usize {
         for (j, &side) in index.iter().enumerate() {
-            let counter =
-                base + self.b.num(((j + 1) as u64) << power) + self.b.pack(&index[j + 1..]);
+            // The root of a tree is 1 and the children of h are 2h and 2h + 1.
+            let rest = &index[j + 1..];
+            let counter = base + self.b.num(1 << rest.len()) + self.b.pack(rest);
             let i = self.call(counter, 32);
             assert_eq!(prev + 1, i);
             let cross = self.prev[i];
@@ -161,18 +194,23 @@ impl<'a> Schedule<'a, '_> {
         }
         prev
     }
-    fn quad(&mut self, mut nodes: [usize; 16], base: W<'a>, shift: u32, first: usize) -> usize {
-        let mut n = 16;
-        for level in first..first + 2 {
-            for j in 0..n / 4 {
-                let i = self.call(base + self.b.num(((level as u64) << shift) | j as u64), 64);
-                for k in 0..4 {
+    /// Groups of four, the last of which may be short. The counter runs on
+    /// from level to level.
+    fn fold(&mut self, nodes: &mut [usize], base: W<'a>, mut counter: u64) -> usize {
+        let mut n = nodes.len();
+        while n > 1 {
+            let groups = n.div_ceil(4);
+            for j in 0..groups {
+                let width = (n - 4 * j).min(4);
+                let i = self.call(base + self.b.num(counter), 16 * width);
+                for k in 0..width {
                     self.sums.span(4 + 2 * k, 2, self.d[i]);
                     self.sums.copied[k].push((self.r[i], self.e[nodes[4 * j + k]]));
                 }
                 nodes[j] = i;
+                counter += 1;
             }
-            n /= 4;
+            n = groups;
         }
         nodes[0]
     }
@@ -181,8 +219,9 @@ impl<'a> Schedule<'a, '_> {
     /// of the step counts. Only seven low index bits and one carry can
     /// change across 89 rows. A zero-length chain has no copied head.
     fn heads(&mut self, start: usize, ds: &wots::Schedule<'a>) {
-        assert!(matches!(start, 201 | 319 | 437));
-        let (bits, high) = self.heads[(start - 201) / 118];
+        let layer = (start - CHAINS) / LAYER;
+        assert_eq!(start, CHAINS + layer * LAYER);
+        let (bits, high) = self.heads[layer];
         let sources = wots::heads(self.b, ds, bits, high, &self.low);
         for (c, source) in sources.into_iter().enumerate() {
             let dest = start + wots::STEPS + c / 4;
@@ -191,7 +230,7 @@ impl<'a> Schedule<'a, '_> {
         }
     }
 
-    fn wots(&mut self, msg: [W<'a>; 2], chain: W<'a>, tree: W<'a>) -> usize {
+    fn wots(&mut self, msg: [W<'a>; 2], chain: W<'a>, fold: W<'a>) -> usize {
         let schedule = wots::schedule(self.b, msg);
         let start = self.next;
         for j in 0..wots::STEPS {
@@ -205,8 +244,9 @@ impl<'a> Schedule<'a, '_> {
             }
         }
         self.heads(start, &schedule);
-        let roots = std::array::from_fn(|i| self.call(tree + self.b.num(i as u64), 64));
-        self.quad(roots, tree, 4, 1)
+        let mut roots: [usize; 16] =
+            std::array::from_fn(|i| self.call(fold + self.b.num(i as u64), 64));
+        self.fold(&mut roots, fold, 16)
     }
 
     fn signature(&mut self, key: [u64; 4], p: &Path<'a>) {
@@ -214,48 +254,59 @@ impl<'a> Schedule<'a, '_> {
         let msg = self.call(b.zero(), 32);
         self.fix(msg, 0, &key.map(|x| b.num(x)));
         self.fix(msg, 4, &p.finalizer);
-        let salt = self.call(b.num(1 << 54), 32);
-        let inner = self.call(b.zero(), 32);
-        self.copy4(inner, 0, salt);
-        self.copy4(inner, 1, msg);
-        let digest = self.call(b.num(2 << 54), 32);
+        let message_key = self.call(b.num(trace::MESSAGE_KEY), 60);
+        self.fix(message_key, 4, &p.salt);
+        self.fix(message_key, 8, &p.pk);
+        self.fix(message_key, 11, &[b.num(u64::from(SHAPE))]);
+        let inner = self.call(b.zero(), 48);
+        self.copy4(inner, 0, message_key);
+        self.fix(inner, 4, &words::<2>(&trace::FRAME).map(|x| b.num(x)));
+        self.copy4(inner, 2, msg);
+        let digest = self.call(b.num(trace::SELECTOR), 64);
         self.copy4(digest, 1, inner);
+        self.fix(digest, 8, &p.salt);
         self.fix(digest, 14, &p.digest);
         let bits = p.digest.map(|x| x.bits::<64>());
         let window = bits.as_flattened();
-        let ht = b.pack(&window[176..206]);
-        let roots = std::array::from_fn(|t| {
-            let index = &window[t * 11..(t + 1) * 11];
-            let ctr = b.num((5 << 54) | ((t as u64) << 11)) + shift(ht, 15) + b.pack(index);
-            let at = self.call(ctr, 16);
-            let base = b.num((6 << 54) | ((t as u64) << 15)) + shift(ht, 19);
-            self.path(at, index, base, 11)
+        // Each index has 12 of 16 bits. The position is the low 34 bits of
+        // the last word.
+        let mut position = &window[192..226];
+        let at = b.pack(position);
+        let mut roots: [usize; TREES] = std::array::from_fn(|t| {
+            let index = &window[16 * t..16 * t + TREE_HEIGHT as usize];
+            let base = b.num((t as u64) << 12) + shift(at, 16);
+            let leaf = self.call(b.num(trace::FORS_LEAF) + base + b.pack(index), 16);
+            self.path(leaf, index, b.num(trace::FORS_NODE) + base)
         });
-        let mut node = self.quad(roots, b.num(7 << 54) + shift(ht, 4), 2, 0);
-        let mut remaining = &window[176..206];
-        for (l, height) in [8, 8, 14].into_iter().enumerate() {
+        let mut node = self.fold(&mut roots, b.num(trace::FORS_FOLD) + shift(at, 4), 0);
+        for (l, height) in HEIGHTS.into_iter().enumerate() {
             let message = p.messages[l];
             self.fix(node, 14, &message);
-            let (path, rest) = remaining.split_at(height);
-            remaining = rest;
-            let rem = b.pack(rest);
-            let leaf = b.pack(path);
+            let at = b.pack(position);
+            let (path, tree) = position.split_at(height as usize);
             let l = l as u64;
-            let chain = b.num((9 << 54) | (l << 44)) + shift(rem, 22) + shift(leaf, 8);
-            let tree = b.num((10 << 54) | (l << 42)) + shift(rem, 20) + shift(leaf, 6);
-            node = self.wots(message, chain, tree);
-            let base = b.num((11 << 54) | (l << 40)) + shift(rem, 18);
-            node = self.path(node, path, base, 14);
+            let chain = b.num(trace::CHAIN | (l << 49)) + shift(at, 8);
+            let fold = b.num(trace::CHAIN_FOLD | (l << 49)) + shift(at, 9);
+            node = self.wots(message, chain, fold);
+            let base = b.num(trace::TREE_NODE | (l << 40)) + shift(b.pack(tree), height);
+            node = self.path(node, path, base);
+            position = tree;
         }
-        self.fix(node, 14, &p.pk[4..]);
+        self.fix(node, 14, &p.root);
+        let key_hash = self.call_with(b.zero(), 64, trace::PLAIN);
+        let iv = trace::IV.map(u32::to_le_bytes);
+        self.fix(key_hash, 0, &words::<4>(iv.as_flattened()).map(|x| b.num(x)));
+        self.fix(key_hash, 4, &key_block(b, p));
+        self.fix(key_hash, 14, &p.pk);
         assert_eq!(self.next, CALLS);
-        // All calls except the vote-keyed first and the copied inner call
-        // use the same first four words of the public key.
-        let key_weight = b.sum(self.r.iter().copied()) + self.r[0] + self.r[2];
-        let diagonal = b.sum(self.d.iter().copied()) + self.d[0] + self.d[2];
+        // P keys all other calls. The first has the vote identity, the
+        // message a copied key and the last the plain BLAKE3 one.
+        let others = [msg, inner, key_hash];
+        let key_weight = b.sum(self.r.iter().copied().chain(others.map(|i| self.r[i])));
+        let diagonal = b.sum(self.d.iter().copied().chain(others.map(|i| self.d[i])));
         self.sums.span(0, 4, diagonal);
         for j in 0..4 {
-            self.sums.fixed[j] = self.sums.fixed[j] + key_weight * p.pk[j];
+            self.sums.fixed[j] = self.sums.fixed[j] + key_weight * p.p[j];
         }
     }
 }
@@ -273,8 +324,11 @@ fn external<'a>(
     let mut ports = Vec::with_capacity(96);
     ports.extend(path.pk.map(W::source));
     ports.extend(path.finalizer.map(W::source));
+    ports.extend(path.p.map(W::source));
+    ports.extend(path.salt.map(W::source));
     ports.extend(path.digest.map(W::source));
     ports.extend(path.messages.as_flattened().iter().copied().map(W::source));
+    ports.extend(path.root.map(W::source));
     // These direct wires come from one link claim and one set of
     // challenge coordinates, shared by every row of this child.
     let at = ports.len();
@@ -283,7 +337,7 @@ fn external<'a>(
     ports.push(l.multiplier.source());
     ports.extend(weights.low.map(W::source));
     let common = at..ports.len();
-    let counters = [200, 318, 436].map(|off| {
+    let counters = [CHAINS - 1, CHAINS + LAYER - 1].map(|off| {
         let before = start + off;
         let at = ports.len();
         ports.extend((0..8).map(|i| b.num(((before % 128) >> i & 1) as u64).source()));
@@ -343,8 +397,11 @@ fn row_with_scratch(
     let path = Path {
         pk: std::array::from_fn(|_| read(false)),
         finalizer: std::array::from_fn(|_| read(false)),
+        p: std::array::from_fn(|_| read(false)),
+        salt: std::array::from_fn(|_| read(false)),
         digest: std::array::from_fn(|_| read(false)),
         messages: std::array::from_fn(|_| std::array::from_fn(|_| read(false))),
+        root: std::array::from_fn(|_| read(false)),
     };
     let l = Links {
         random: Vec::new(),
@@ -635,11 +692,12 @@ pub(super) fn preview(
     let b = Builder::new(Mode::Row);
     let path = |p: &wiring::Path| Path {
         pk: p.pk.map(|v| b.word(v)),
-        finalizer: p
-            .finalizer
-            .map(|v| b.word(v)),
+        finalizer: p.finalizer.map(|v| b.word(v)),
+        p: p.p.map(|v| b.word(v)),
+        salt: p.salt.map(|v| b.word(v)),
         digest: p.digest.map(|v| b.word(v)),
         messages: p.messages.map(|pair| pair.map(|v| b.word(v))),
+        root: p.root.map(|v| b.word(v)),
     };
     let paths = a.ctx.paths.iter().map(path).collect::<Vec<_>>();
     let seed = hash::constant(&b, &a.ctx.seed.0);
@@ -687,10 +745,13 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         ..Default::default()
     };
     let blank = Path {
-        pk: [b.zero(); 6],
+        pk: [b.zero(); 3],
         finalizer: [b.zero(); 4],
+        p: [b.zero(); 4],
+        salt: [b.zero(); 4],
         digest: [b.zero(); 4],
-        messages: [[b.zero(); 2]; 3],
+        messages: [[b.zero(); 2]; 2],
+        root: [b.zero(); 2],
     };
     // Equal product counts do not suffice if the assignment would
     // route a different set of gates to the packed fold.
@@ -708,6 +769,8 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
     assert_eq!(err.to_string(), "signer routing mismatch");
     let (blank, roles) = external(&b, &l, &weights, &blank, 0);
     let (g, _, _, tape) = row(Mode::Verify, shape, key, &blank, &factors, 0)?;
+    // Every width in this range has the bands that Staging reserves.
+    assert!((13569..=13824).contains(&g.words), "{} words", g.words);
     let buckets = tape.selectors((0..g.gates).map(|i| F::new(i as u64, 0, 0)).collect());
     let shared = tape
         .shared_extensions(g, &roles)
@@ -720,7 +783,7 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
     altered.common.start -= 1;
     assert!(tape.shared_extensions(g, &altered).is_none());
     altered = roles.clone();
-    altered.counters[1] = 76..84;
+    altered.counters[1] = 80..88;
     assert!(tape.shared_extensions(g, &altered).is_none());
     assert!(
         tape.shared_extensions(
@@ -752,12 +815,14 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         let path = Path {
             pk: std::array::from_fn(|j| b.word(seed.rotate_left(j as u32))),
             finalizer: std::array::from_fn(|j| b.word(seed.rotate_left(17 + j as u32))),
+            p: std::array::from_fn(|j| b.word(seed.rotate_left(31 + j as u32))),
+            salt: std::array::from_fn(|j| b.word(seed.rotate_left(43 + j as u32))),
             digest: std::array::from_fn(|j| b.word(seed.rotate_right(j as u32))),
             messages: [
-                [b.word(0); 2],
-                [b.word(u64::MAX); 2],
+                [b.word(if index % 2 == 0 { 0 } else { u64::MAX }); 2],
                 [b.word(seed), b.word(!seed)],
             ],
+            root: [b.word(!seed), b.word(seed.rotate_left(5))],
         };
         let (src, layout) = external(&b, &l, &weights, &path, index);
         assert_eq!(layout, roles);

@@ -1,7 +1,7 @@
 //! Factor the four positional weights used throughout a signature row.
 //! All tables come from the child transcript inside the parent circuit.
 //! The only varying indices are public. A product over the low and high
-//! tables can therefore be checked once for all 561 calls of every row.
+//! tables can therefore be checked once for all 406 calls of every row.
 use super::*;
 use arith::Source;
 use primitives::field::F192Unreduced as Acc;
@@ -27,7 +27,7 @@ struct Slice {
 }
 
 impl Table {
-    // Only one signer here. The 561 consecutive positions can cross
+    // Only one signer here. The 406 consecutive positions can cross
     // one low-table boundary. The predecessor term can split once more.
     fn slices(&self, i: usize, mut f: impl FnMut(Slice)) {
         let mut local = 0;

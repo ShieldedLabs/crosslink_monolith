@@ -41,7 +41,7 @@ fn main() -> Result<()> {
             )?);
         }
     }
-    ensure!(calls.len() == 2 * 561);
+    ensure!(calls.len() == 2 * crosslink_engine::signature_trace::CALLS);
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut first = None;
     for group in calls.chunks(8) {

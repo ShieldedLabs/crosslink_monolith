@@ -1,7 +1,7 @@
 //! Dependency-free signer geometry and sample position decoding for the v5 walk.
 //! Kept separate so Charon can translate the production function directly.
 
-pub const CALLS_PER_SIGNER: usize = 561;
+pub const CALLS_PER_SIGNER: usize = 406;
 
 /// (log_calls, block_log, groups, high_log, mu, lanes), in protocol order.
 pub type Geometry = (usize, usize, usize, usize, usize, usize);
@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn matches_original_walk_for_every_signer_count() {
         // Keep the original ilog2-based walk as a separate oracle.
-        const CALLS: usize = 561;
+        const CALLS: usize = 406;
         for n in 1..=1024 {
             let log = ((CALLS * n - 1).ilog2() as usize + 1).max(10);
             let block = (log - 4).max(10);
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn rejects_before_multiplying_out_of_range_counts() {
-        for n in [0, 1025, usize::MAX / 561 + 1, usize::MAX] {
+        for n in [0, 1025, usize::MAX / 406 + 1, usize::MAX] {
             assert_eq!(shape(n), None, "n={n}");
         }
     }

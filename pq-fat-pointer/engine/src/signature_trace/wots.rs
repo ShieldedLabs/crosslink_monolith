@@ -1,4 +1,4 @@
-use super::{Call, hash_block};
+use super::Call;
 
 const BINOMIAL: [[u64; 24]; 64] = {
     let mut c = [[0; 24]; 64];
@@ -59,7 +59,7 @@ pub fn wots(
     key: [u32; 8],
     node: [u32; 4],
     base: u64,
-    pk_base: u64,
+    mut fold: u64,
     sig: &[u8],
 ) -> [u32; 4] {
     let digest = node
@@ -73,19 +73,16 @@ pub fn wots(
             u32::from_le_bytes(sig[16 * c + 4 * j..][..4].try_into().unwrap())
         });
         for step in 4 - u64::from(d)..4 {
-            let mut block = [0; 16];
-            block[..4].copy_from_slice(&x);
-            let counter = base | ((c as u64) << 2) | step;
-            x.copy_from_slice(&hash_block(h, key, block, counter, 16)[..4]);
+            x = super::node(h, key, &x, base | ((c as u64) << 2) | step);
         }
         nodes[c] = x;
     }
 
-    for (level, groups) in [16, 4, 1].into_iter().enumerate() {
+    for groups in [16, 4, 1] {
         for group in 0..groups {
-            let block = core::array::from_fn(|i| nodes[4 * group + i / 4][i % 4]);
-            let counter = pk_base | ((level as u64) << 4) | group as u64;
-            nodes[group].copy_from_slice(&hash_block(h, key, block, counter, 64)[..4]);
+            let children = *nodes[4 * group..].first_chunk::<4>().unwrap();
+            nodes[group] = super::node(h, key, children.as_flattened(), fold);
+            fold += 1;
         }
     }
     nodes[0]
