@@ -34,7 +34,7 @@ fn cell_words(call: &Call, cell: usize) -> &[u32] {
 }
 
 /// Whether every repeated cell repeats what the wires say.
-pub(crate) fn check(calls: &[Call], wires: &[Wires]) -> Result<()> {
+pub fn check(calls: &[Call], wires: &[Wires]) -> Result<()> {
     ensure!(calls.len() == wires.len(), "one row of wires a call");
     for (i, row) in wires.iter().enumerate() {
         for (m, wire) in row.iter().enumerate() {

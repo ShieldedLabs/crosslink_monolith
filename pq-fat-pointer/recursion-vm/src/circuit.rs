@@ -103,9 +103,31 @@ fn cells_of(words: &[u32]) -> Vec<F192> {
     cells::pack_bytes(&bytes)
 }
 
+/// A certificate as a circuit, before the compressions are proven.
+pub(crate) struct Circuit {
+    pub calls: Vec<Call>,
+    pub wires: Vec<Wires>,
+    hints: Hints,
+    /// The digest of all public cells.
+    seed: Hash,
+    claim: Claim,
+}
+
+impl Circuit {
+    pub(crate) fn job(mut self) -> Result<Job> {
+        let (stream, paths) = native_blake3::wired_witness(&self.calls, &self.wires, self.seed)?;
+        let log = 8 + self.calls.len().ilog2() as usize;
+        child::compression_hints(&mut self.hints, stream, &paths, log)?;
+        Ok(Job {
+            claim: self.claim,
+            hints: self.hints,
+            children: vec![],
+        })
+    }
+}
+
 impl Tree<'_> {
-    /// The whole certificate as one job.
-    pub(crate) fn circuit(&self) -> Result<Job> {
+    pub(crate) fn circuit(&self) -> Result<Circuit> {
         let width = self.seats();
         ensure!(proves(width), "no circuit of this size");
         let mut h = self.start(1);
@@ -186,14 +208,13 @@ impl Tree<'_> {
         }
         self.certify(&mut h, 1);
 
-        let (stream, paths) =
-            native_blake3::wired_witness(&calls, &wires, keccak256::hash(&hashes))?;
-        let log = 18 + width.ilog2() as usize;
-        child::compression_hints(&mut h, stream, &paths, log)?;
-        Ok(Job {
-            claim: self.claim(1),
+        native_blake3::check_wires(&calls, &wires)?;
+        Ok(Circuit {
+            calls,
+            wires,
             hints: h,
-            children: vec![],
+            seed: keccak256::hash(&hashes),
+            claim: self.claim(1),
         })
     }
 }

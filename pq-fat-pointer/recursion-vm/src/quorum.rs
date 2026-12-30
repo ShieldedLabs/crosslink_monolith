@@ -253,7 +253,7 @@ impl<'a> Tree<'a> {
     pub(crate) fn leaf(&self, index: usize) -> Result<Job> {
         let width = self.width(index);
         if index == 1 && circuit::proves(width) {
-            return self.circuit();
+            return self.circuit()?.job();
         }
         ensure!(width <= LEAF_SEATS, "too many seats for one proof");
         let mut h = self.start(index);

@@ -280,6 +280,84 @@ fn random_quorums() -> Result<()> {
     Ok(())
 }
 
+/// One proof of a whole certificate refuses a changed witness, and a prover who hashes correctly but
+/// not what the certificate says.
+#[test]
+fn random_circuits() -> Result<()> {
+    init();
+    let mut rng = Rng::new();
+    for round in 0..setting("ROUNDS").unwrap_or(4) {
+        let seats = if round % 2 == 0 {
+            5 + rng.below(4)
+        } else {
+            65 + rng.below(64)
+        };
+        let finalizers = roster(&mut rng, seats);
+        let batch = certificate(&mut rng, &finalizers, true);
+        let st = batch.statement().map_err(anyhow::Error::msg)?;
+        let tree = Tree::new(&batch)?;
+        let job = tree.circuit()?.job()?;
+        assert_eq!(quorum::root(&st)?.claim, job.claim, "statement");
+        let (hints, defer) = job.witness()?;
+        let public = job.claim.public(&defer);
+        let trace = lean_vm_core::cpu::execute(unified_guest(), &hints.streams, public)
+            .map_err(|e| anyhow!("refused: {e}"))?;
+        let signers = batch.rows.iter().filter(|r| r.signature.is_some()).count();
+        eprintln!(
+            "{seats} seats, {signers} signers, {} cycles of a program of {} instructions",
+            trace.cycles,
+            unified_guest().prog.len()
+        );
+        job.refuses_changes(
+            &mut rng,
+            &[
+                "seat",
+                "stake_digits",
+                "nibbles",
+                "ranks",
+                "kdigits",
+                "roster_root",
+                "totals",
+                "slack",
+                "weight",
+                "index",
+                "width",
+                "packed",
+            ],
+            24,
+        )?;
+
+        for _ in 0..8 {
+            let mut circuit = tree.circuit()?;
+            let row = loop {
+                let row = rng.below(circuit.calls.len());
+                if circuit.wires[row] != Default::default() {
+                    break row;
+                }
+            };
+            let call = &mut circuit.calls[row];
+            let word = rng.below(28);
+            call[word] ^= 1 << rng.below(32);
+            let answer = native_blake3::compress(call[..28].try_into().unwrap());
+            call[28..].copy_from_slice(&answer);
+            assert!(
+                circuit.job()?.execute().is_err(),
+                "accepted row {row} with word {word} changed"
+            );
+        }
+        let mut circuit = tree.circuit()?;
+        let row = rng.below(circuit.calls.len());
+        let cell = rng.below(native_blake3::CELLS);
+        let wire = &mut circuit.wires[row][cell];
+        *wire = match *wire {
+            native_blake3::Wire::Free => native_blake3::Wire::Public,
+            _ => native_blake3::Wire::Free,
+        };
+        assert!(circuit.job()?.execute().is_err(), "accepted another circuit");
+    }
+    Ok(())
+}
+
 /// Whole quorum proofs through one and two levels of joins.
 #[test]
 fn random_joins() -> Result<()> {

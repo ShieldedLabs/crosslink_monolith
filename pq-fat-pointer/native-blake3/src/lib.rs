@@ -19,7 +19,7 @@ use sumcheck::Reduction;
 
 pub use circuit::compress;
 pub use recursive::{batch_witness, recursive_witness, wired_witness};
-pub use wiring::{CELLS, Wire, Wires};
+pub use wiring::{CELLS, Wire, Wires, check as check_wires};
 pub type Call = [u32; 36];
 const CALL_LOG: usize = 10;
 pub const CALLS: usize = 1 << CALL_LOG;

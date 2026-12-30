@@ -253,13 +253,12 @@ pub fn batch_witness(calls: &[Call], digest: [u8; 32]) -> Result<(Vec<F>, Vec<Ve
 }
 
 /// Build the guest's advice for a circuit of calls. The opening and the calls' hashing are checked.
-/// The guest computes the public cells itself and compares them, so a wrong one shows up only there.
+/// Only the guest checks the wires, so the caller runs `check_wires` first.
 pub fn wired_witness(
     calls: &[Call],
     wires: &[Wires],
     digest: [u8; 32],
 ) -> Result<(Vec<F>, Vec<Vec<MerklePath>>)> {
-    wiring::check(calls, wires)?;
     witness(Protocol::Wired(wires), calls, digest)
 }
 
