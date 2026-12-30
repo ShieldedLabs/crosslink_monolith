@@ -103,6 +103,10 @@ Finalizer commission
 Finalizer rewards
 : A finalizer's ledger balance of earned commission, which a staking action turns into a bond.
 
+Share pool
+: The pool whose shares hold the worth of every active bond and of the finalizer rewards of the
+  rewards roster (see [Share pool](#share-pool)).
+
 Staking pools
 : The chain value pools that hold the value of active bonds (the delegated pool), of unbonding bonds
   (the undelegated pool) and of finalizer rewards (the finalizer rewards pool).
@@ -344,8 +348,8 @@ A bond has a value in zatoshi, is delegated to one finalizer, and is controlled 
 Bonds are atomic: redelegate, unbond and withdraw act on the whole bond. The total value delegated
 to each finalizer is public, since voting power is computed from it.
 
-A bond's value starts as the amount it was created with and grows with the rewards it earns (see
-[Distribution to bonds](#distribution-to-bonds)). The value of every bond is a function of the chain
+A bond's value starts as the amount it was created with, less any fraction of a zatoshi that its
+shares round away, and grows with the rewards it earns (see [Share pool](#share-pool)). The value of every bond is a function of the chain
 alone: no transaction states it, except that a withdrawal repeats the value that the unbond fixed.
 
 A bond has a record while it is active or unbonding. A withdrawal or a burn removes the record, and
@@ -569,9 +573,12 @@ last conversion. That is kept for the life of the chain: neither spending all of
 rewards nor a burn clears it.
 
 Effects: the amount leaves the finalizer's rewards and the finalizer rewards pool, and becomes a new
-active bond targeting that finalizer, with the amount as its value, which need not be a power of
-ten, and this transaction as its current transaction. The finalizer's stake does not change: the
-amount counts in the stake as finalizer rewards before the action and as a bond after it.
+active bond targeting that finalizer, with this transaction as its current transaction (Rule P4).
+The bond's value is the amount, which need not be a power of ten, less any fraction of a zatoshi
+that its shares round away; the finalizer's rewards, as read, fall by the amount or by one zatoshi
+more, since the shares that leave are worth at least the amount. The amount counts in the stake as
+finalizer rewards before the action and as a bond after it, so the finalizer's stake changes by
+less than one share's worth.
 
 A redelegate does not reset the staking action delay.
 
@@ -846,17 +853,16 @@ For a block at height $n$:
 - $F(n) ⦂ \mathbb{N}$ is the sum of everything that Zcash takes from $S(n)$ before the miner, that
   is, the funding stream outputs and any deferred or lockbox contribution, in zatoshi.
 - $R(n) ⦂ \mathbb{N} = S(n) - F(n)$ is the remaining subsidy.
-- $\mathsf{Act}_n$ is the set of active bonds in the state that the staking actions of the block
-  leave (see [Order of updates](#order-of-updates)), each bond $b$ with value $v_b$ in zatoshi, and
-  $\ell_f$ is the finalizer rewards of finalizer $f$ in the same state, zero if it has none.
-- $s_f = \sum_{b \in \mathsf{Act}_n,\ \text{target}(b) = f} v_b + \ell_f$ is the stake of finalizer
-  $f$ in the same state.
+- $\ell_f$ is the finalizer rewards of finalizer $f$ in the state that the staking actions of the
+  block leave (see [Order of updates](#order-of-updates)), zero if it has none, and $s_f$ is the
+  stake of $f$ in the same state: the worth of its active bonds and its finalizer rewards together,
+  rounded down once.
 - $\mathcal{R}_n$ is the rewards roster of the block (see [Rewards roster](#rewards-roster)).
 - $Y(n) ⦂ \mathbb{N}$, $M(n) ⦂ \mathbb{N}$, $C(n) ⦂ \mathbb{N}$ and $B(n) ⦂ \mathbb{N}$ are the
   staking subsidy, the miner subsidy, the finalizer pool and the bond pool of the block, defined by
   Rule I1.
-- $\Omega ⦂ \mathbb{N}$ is the total weight of the bond pool participants (Rule D3) and
-  $\tau ⦂ \mathbb{N}$ is the total stake of the rewards roster (Rule CM1).
+- $T$ and $S ⦂ \mathbb{N}$ are the total and the share count of the share pool (see
+  [Share pool](#share-pool)).
 
 All divisions in this section are integer divisions, $\lfloor x / y \rfloor$, evaluated exactly: an
 implementation MUST use arithmetic wide enough that a product of two amounts does not overflow.
@@ -875,17 +881,16 @@ that speaks of "the state" at a point of a block means the state at that point.
    rewards it burns are burned (the burning of bonds [^crosslink-slash-forks-burning-bonds]).
 2. **O2.** The staking actions of the block's transactions are applied one by one, in block order,
    each judged in the state the earlier ones leave. A coinbase transaction carries none.
-3. **O3.** From $h_2$, the rewards are computed from the state that O2 leaves, in one step: the
-   rewards roster, the pools of Rule I1, every bond pool share and every commission share. No share
-   is computed from a state that another share of the block has changed.
-4. **O4.** The shares are credited together: each bond's value and each finalizer's rewards rise by
-   their shares, and the staking pools rise as the [Accounting](#accounting) invariants say.
+3. **O3.** The rewards roster is computed from the state that O2 leaves, the finalizer
+   rewards of finalizers that enter or leave it move into or out of the share pool (Rule P3), the
+   bond pool is credited (Rule D1) and then the finalizer pool (Rule CM1). Below $h_2$ both pools
+   are zero.
+4. **O4.** The staking pools are set from the share pool, as [Accounting](#accounting) says.
 5. **O5.** The stakes at the end of the block, after O4, are the stakes that a snapshot at this
    block selects a voting roster from (see [Finalizers](#finalizers)).
 
-The rewards roster and the stakes of the shares are those after O2 and before O4. A bond that O2
-creates takes part in O3; a bond that O2 unbonds, withdraws or redelegates takes part as its state
-after O2 says.
+The rewards roster and the commission weights are those after O2. A bond that O2 creates takes part
+in O3; a bond that O2 unbonds, withdraws or redelegates takes part as its state after O2 says.
 
 ### Issuance split
 
@@ -904,8 +909,8 @@ staking pools.
 **Rule I3.** Every block pays $Y(n)$ whatever the state of finality: no vote, certificate or
 finality gap enters $Y$, $B$ or $C$.
 
-**Rule I4.** The part of $Y(n)$ not credited under the rules below is never issued, given to the
-miner, or carried forward.
+**Rule I4.** The part of $Y(n)$ that the rules below credit to no holder is added to the NSM Value
+Balance [^zip-0237] (see [Accounting](#accounting)). It is not given to the miner.
 
 TODO: What a block from $h_2$ does with $Y(n)$ when nothing is at stake: the node stops there (GitHub issue #547, a chain whose roster is empty).
 
@@ -914,56 +919,48 @@ TODO: The lockbox identifier 2 is provisional until the ZIP editors assign one (
 The miner takes the larger half when $R(n)$ is odd. Transaction fees are not part of $R(n)$ and are
 not shared.
 
+### Share pool
+
+The worth of every active bond, and of the finalizer rewards of every finalizer in the rewards
+roster, is held as shares of one pool, with a total $T$ in zatoshi, kept with 32 fractional bits,
+and a share count $S$. A holder of $x$ shares is worth $x \cdot T / S$, and its value is
+$\lfloor x \cdot T / S \rfloor$, rounded once, when it is read.
+
+**Rule P1 (entry).** A create adds its amount to $T$ and mints the shares that amount buys at
+$T / S$, rounded down.
+
+**Rule P2 (exit).** An unbond or a burn of an active bond removes its shares from $S$ and their worth
+from $T$. An unbond fixes the bond's value at the whole zatoshi of that worth.
+
+**Rule P3 (rewards roster).** Before the bond pool is credited, the finalizer rewards of a finalizer
+that leaves the rewards roster leave the pool, their worth held with its fraction as finalizer
+rewards outside the pool, and those of a finalizer that enters it enter the pool as a create does.
+Finalizer rewards outside the pool earn nothing.
+
+**Rule P4 (conversion).** A conversion from finalizer rewards in the pool moves to the new bond the
+fewest of the finalizer's shares worth at least the amount. A conversion from finalizer rewards
+outside the pool takes the amount from them and enters the pool as a create does.
+
+TODO: The share pool's exact arithmetic (shares per zatoshi of an empty pool, the rescaling of share counts, the commission index, each rounding) is that of `zebra-crosslink/bond-accel/src/share_pool.rs` under `Options::node`.
+
 ### Distribution to bonds
 
-The rewards roster $\mathcal{R}_n$ is the one defined in [Rewards roster](#rewards-roster). Keys
-compare as byte strings, the first byte most significant, as 256-bit big-endian integers do.
+**Rule D1 (bond pool).** If the share pool is worth at least one zatoshi, $B(n)$ is added to $T$, so
+that every holder in it gains in proportion to its worth. Otherwise $B(n)$ is credited to no
+holder.
 
-**Rule D1 (state).** The shares are computed from the state after O2 of [Order of
-updates](#order-of-updates), before any share of the block is credited.
-
-**Rule D2 (participants).** The bond pool participants are
-$\Pi_n = \mathsf{Act}_n \cup \{\ell_f : f \in \mathcal{R}_n,\ \ell_f > 0\}$, each finalizer's
-rewards counting as one bond delegated to it.
-
-**Rule D3 (weights).** The weight $w_i$ of a participant is its value, and
-$\Omega = \sum_{i \in \Pi_n} w_i$.
-
-**Rule D4 (shares).** If $\Omega = 0$ the bond pool is not issued. Otherwise each participant $i$ is credited
-$$g_i = \left\lfloor \frac{w_i \cdot B(n)}{\Omega} \right\rfloor,$$
-a bond's value or a finalizer's rewards rising by $g_i$.
-
-**Rule D5 (remainder).** The remainder $\rho = B(n) - \sum_{i \in \Pi_n} g_i < |\Pi_n|$ is credited,
-in addition, to the participant of greatest weight. Ties go to a bond over finalizer rewards, then
-to the smaller key (the bond key or the finalizer key).
-
-**Rule D6 (who earns).** A bond earns whether or not its finalizer is in a roster. An unbonding
-bond earns nothing. A bond created or converted in the block takes part at its
-creation value, so a bond earns from the block that creates it; a bond unbonded in the block does
-not take part, and keeps the value it had before the block's shares. The rewards of a finalizer
-outside the rewards roster earn nothing from the bond pool.
-
-Every participant has a positive weight: a bond is created with a positive amount, and finalizer
-rewards take part only when positive. They are one participant per finalizer, whatever the number of
-bonds that finalizer has.
+A bond earns whether or not its finalizer is in a roster. An unbonding bond earns nothing. A bond
+created or converted in the block earns from that block; a bond unbonded in the block does not.
 
 ### Finalizer commission
 
-**Rule CM1 (denominator).** $\tau = \sum_{f \in \mathcal{R}_n} s_f$, with the stakes of Rule D1
-taken before any share is credited. If $\tau = 0$, which includes an empty rewards roster, the
-finalizer pool is not issued.
+**Rule CM1 (commission).** After the bond pool, $C(n)$ is added to $T$, and the shares it buys at
+$T / S$ are minted, rounded down, to the finalizer rewards of the members of the rewards roster in
+proportion to their lines. A member's line is the shares of its active bonds and of its finalizer
+rewards together. If the members hold no shares, $C(n)$ is credited to no holder.
 
-**Rule CM2 (shares).** Each $f \in \mathcal{R}_n$ is credited, in its finalizer rewards,
-$$c_f = \left\lfloor \frac{s_f \cdot C(n)}{\tau} \right\rfloor.$$
-
-**Rule CM3 (remainder).** $\rho' = C(n) - \sum_{f \in \mathcal{R}_n} c_f$ is credited, in addition,
-to the first finalizer of $\mathcal{R}_n$, the one with the most stake and, among equal stakes, the
-larger key.
-
-A finalizer in the rewards roster is credited from both pools: its finalizer rewards earn from the
-bond pool as a participant (Rule D2) and receive its share $c_f$ of the finalizer pool. The ties of
-Rule D5 and Rule CM3 differ: the bond pool's remainder goes to the smaller key, the finalizer pool's
-to the larger.
+A finalizer in the rewards roster is credited from both pools: its finalizer rewards gain from the
+bond pool as a bond does and receive its share of the finalizer pool.
 
 The denominator is the rewards roster's stake and not that of all finalizers, so bonds delegated
 outside the roster do not dilute commission. A finalizer's commission depends on its stake, not on
@@ -979,100 +976,44 @@ and, while the finalizer is in the rewards roster, earns from the bond pool as a
 the balance is not a bond, it has no key: the finalizer authorizes each conversion with its own
 signature.
 
-Nothing but the credits of a block, a conversion and a burn changes the balance: no transaction pays
-into it, and none pays out of it except by converting it into a bond. The value therefore leaves the
+Nothing but the credits of a block, a conversion and a burn changes the balance, except the share
+pool's rounding, by less than one share, when a bond of a finalizer in the rewards roster is
+created, redelegated or unbonded: no transaction pays into it, and none pays out of it except by
+converting it into a bond. The value therefore leaves the
 staking pools only through a bond's withdrawal, or is burned.
 
 ### Accounting
 
-Every node computes the same value for every bond and every finalizer's rewards at every block. A
-bond's value changes only by its creation amount, the shares credited to it, and its being paid out
-or burned. Let $g^{\mathrm{bond}}(n)$ be the sum of the shares credited to bonds in block $n$, and
-$g^{\mathrm{fin}}(n)$ the sum credited to finalizer rewards, both the bond pool shares and the
-commission. These invariants hold after every block:
+Every node computes the same share pool, and so the same value for every bond and every finalizer's
+rewards, at every block. After the rewards of a block, the staking pools are set from it:
 
-1. $g^{\mathrm{bond}}(n) + g^{\mathrm{fin}}(n) \le Y(n)$, with equality when both pools have a
-   recipient. Both pools have a recipient unless there is no active bond and no finalizer of the
-   rewards roster has finalizer rewards ($\Omega = 0$, so $B(n)$ is not issued), or the rewards
-   roster has no stake ($\tau = 0$, so $C(n)$ is not issued). The unissued part of $Y(n)$ is not
-   part of the supply.
-2. The delegated pool equals the sum of the values of the active bonds. A block raises it by
-   $g^{\mathrm{bond}}(n)$ and by the amounts of its creations and conversions, and lowers it by the
-   values of its unbonds and of the active bonds it burns.
-3. The undelegated pool equals the sum of the values of the unbonding bonds. It rises by the values
-   of the block's unbonds and falls by the amounts of its withdrawals and the values of the unbonding
-   bonds it burns.
-4. The finalizer rewards pool equals the sum of all finalizer rewards. A block raises it by
-   $g^{\mathrm{fin}}(n)$ and lowers it by the amounts of its conversions and the finalizer rewards it
-   burns.
-5. The block that burns value adds all of it to the NSM Value Balance [^zip-0237]. The addition
-   follows every other change of the block to that balance, and the block subsidy of the burning block
-   itself is computed without it.
+1. The delegated pool is the worth of the shares of all active bonds, rounded down. It is at least
+   the sum of their values.
+2. The finalizer rewards pool is $T$ plus the finalizer rewards outside the pool, rounded down, less
+   the delegated pool. It is at least the sum of all finalizer rewards.
+3. The undelegated pool is the sum of the values of the unbonding bonds.
+4. What entered the staking pools is their values at the parent block, changed by the block's
+   transaction value balances, plus $Y(n)$. A block whose staking pools, set as above, hold more
+   than entered is invalid. What entered and is not in them is added to the NSM Value Balance
+   [^zip-0237]: the part of $Y(n)$ credited to no holder, the fractions of a zatoshi that the
+   share pool's roundings leave to no holder, and the value of burned bonds and finalizer rewards.
+5. The addition follows every other change of the block to that balance, and the block subsidy of
+   the block itself is computed without it.
 6. Every other movement of value between a shielded pool and a staking pool is a create (into the
    delegated pool) or a withdrawal (out of the undelegated pool), by the transaction's value
    balance.
 
-The supply issued by block $n$ is therefore $M(n) + F(n)$ as Zcash defines the funding streams, plus
-$g^{\mathrm{bond}}(n) + g^{\mathrm{fin}}(n)$, and the miner's fees move value between transactions
-and the coinbase as for any block.
+The supply issued by block $n$ is therefore $M(n) + F(n)$ as Zcash defines the funding streams,
+plus the part of $Y(n)$ that stays in the staking pools, and the miner's fees move value between
+transactions and the coinbase as for any block.
 
-A node MAY compute a bond's value lazily, when it is queried or when the bond is unbonded, if the
-result equals the value that a block-by-block computation gives.
-
-A reorganization restores every bond, every finalizer's rewards and every pool to the values of the
-new chain at each height: no reward, burn or action of a removed block persists across it, and the
-actions and rewards of the replacing blocks are computed afresh.
-
-A bond's value at the end of a block is its creation amount plus the sum of its shares over the
-blocks from its creation to the block before its unbond, so two nodes that agree on the chain agree
-on every value to the zatoshi.
+A reorganization restores the share pool and every pool to their values on the new chain at each
+height: no reward, burn or action of a removed block persists across it, and the actions and
+rewards of the replacing blocks are computed afresh.
 
 ### Worked example
 
-Let $\mathsf{ROSTER\_SIZE} = 2$ and $R(n) = 1{,}000{,}000{,}001$ zatoshi. Then
-$Y = 500{,}000{,}000$, $M = 500{,}000{,}001$, $C = 50{,}000{,}000$ and $B = 450{,}000{,}000$.
-
-After the block's staking actions the state is:
-
-| Holder | Target | Value (zatoshi) |
-|---|---|---|
-| Bond 1 (smaller key) | $X$ | 10,000,000,000 |
-| Bond 2 | $X$ | 10,000,000,000 |
-| Bond 3 | $Y'$ | 1,000,000,000 |
-| Bond 4 | $Z$ | 1,000,000,000 |
-| Finalizer rewards of $X$ | | 300,000,000 |
-
-The stakes are $s_X = 20{,}300{,}000{,}000$, $s_{Y'} = s_Z = 1{,}000{,}000{,}000$. $Z$ has the
-larger key, so the rewards roster is $(X, Z)$ and $Y'$ is outside it.
-
-Bond pool, with $\Omega = 22{,}300{,}000{,}000$: bonds 1 and 2 are credited 201,793,721 each, bonds
-3 and 4 are credited 20,179,372 each, and the finalizer rewards of $X$ are credited 6,053,811. These
-sum to 449,999,997, so $\rho = 3$. Bonds 1 and 2 tie for greatest weight, bonds precede finalizer
-rewards, and bond 1 has the smaller key: bond 1 is credited 3 more, 201,793,724. Bond 3 earns
-although $Y'$ is outside the roster.
-
-Finalizer pool, with $\tau = 21{,}300{,}000{,}000$: $c_X = 47{,}652{,}582$ and
-$c_Z = 2{,}347{,}417$, which sum to 49,999,999, so $\rho' = 1$ and $X$ is credited 1 more,
-47,652,583.
-
-After the block, the finalizer rewards of $X$ are
-$300{,}000{,}000 + 6{,}053{,}811 + 47{,}652{,}583 = 353{,}706{,}394$ and those of $Z$ are 2,347,417.
-The delegated pool rose by 443,946,189 and the finalizer rewards pool by 56,053,811; together
-500,000,000 $= Y$.
-
-Edge cases, with the same $\mathsf{ROSTER\_SIZE}$:
-
-- $R(n) = 3$: $Y = 1$, $M = 2$, $C = 0$, $B = 1$. The finalizer pool is empty and every $c_f$ is 0.
-  The one zatoshi of the bond pool goes to the participant of greatest weight, since every other
-  share rounds to 0.
-- No active bond and no finalizer rewards: $\Omega = 0$, $B(n)$ is not issued, and the finalizer
-  pool is not issued either, since $\tau = 0$. The block's $Y(n)$ is not part of the supply, and the
-  miner does not receive it.
-- One active bond and no finalizer rewards: the bond is credited the whole of $B(n)$, however small
-  it is, and its finalizer, alone in the rewards roster, is credited the whole of $C(n)$ as its
-  first finalizer rewards.
-- A bond created in the block with value $10^8$ and a bond unbonded in the block: the first takes
-  part with weight $10^8$, the second does not take part.
+TODO: A worked example of one block's rewards under the share pool (`zebra-crosslink/bond-accel/src/share_pool.rs`).
 
 ## Slashing
 
@@ -1239,9 +1180,10 @@ The staking subsidy is paid in every block, so that staking resembles mining: pu
 Stakers are rewarded for the mechanism as a whole, never for particular finalizer or miner
 behaviour. The distribution comes from a fixed pool, so there is no guaranteed yield: the more
 stake, the less each bond earns. Determinism beats precision, since every node must agree exactly on
-the value produced for each recipient, so divisions are integer divisions with a fixed rule for each
-remainder, and the rounding of the half-and-tenth splits favours the miner and the bond pool, the
-larger parts.
+the value produced for each recipient. Every bond and finalizer rewards balance is a number of
+shares of one pool, so a block's bond pool is one addition to the pool's total, whatever the number
+of bonds, and each value is rounded once, when it is read. The rounding of the half-and-tenth
+splits favours the miner and the bond pool, the larger parts.
 
 The split in half is a fixed share of what remains after the funding streams, so that Crosslink
 leaves Zcash's issuance schedule and its funding streams untouched and only divides the miner's
@@ -1251,20 +1193,22 @@ stake, so that a finalizer's income follows the trust delegated to it.
 Commission is credited to a balance on the ledger, so that finalizers need no transaction to be paid
 and a conversion into a bond can be authorized offline. Finalizer rewards earn from the bond pool as
 a bond does so that commission left there does not fall behind. Only those of rewards roster
-finalizers earn, since the bound on their number keeps the number of participants in the
-distribution of a block independent of the number of finalizers that have ever received commission.
+finalizers earn, since the bound on their number keeps the work of a block independent of the
+number of finalizers that have ever received commission. Commission is weighted by share count, so
+every roster member's line grows by one factor in a block, and the roster's commission is one
+index for the whole roster.
 
 The distribution is computed after the block's staking actions, on the state those actions leave,
 because a bond's value is a function of the chain at every block and an action takes effect at the
-block that carries it. It is computed before the shares of the same block are credited, so that no
-participant's weight depends on its own share. A bond earns from the block that creates it, so that
+block that carries it. A bond earns from the block that creates it, so that
 waiting a block for a better share gains nothing and the rule needs no special case for the creating
-block: the shares are a function of the state the actions leave, and nothing else.
+block.
 
 A burned value goes to the NSM Value Balance because that balance is where Zcash puts value removed
 from circulation, and it is reissued through the block subsidies of later blocks. No holder,
-finalizer or miner is paid by a burn, and each staking pool holds exactly what its bonds or finalizer
-rewards account for.
+finalizer or miner is paid by a burn. The fractions of a zatoshi that the share pool rounds away go
+there for the same reason: no holder can read them, and a staking pool that kept them would hold
+value nobody owns.
 
 ## Incentive analysis
 

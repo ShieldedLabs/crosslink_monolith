@@ -181,7 +181,7 @@ fn raw_reads_from_non_finalized_chain() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Mainnet),
         std::iter::empty(),
     )
     .push(block.clone().prepare().test_with_zero_spent_utxos())?;
@@ -217,7 +217,7 @@ fn raw_reads_from_non_finalized_chain() -> Result<()> {
             Default::default(),
             ValueBalance::fake_populated_pool(),
             std::iter::empty(),
-            std::iter::empty(),
+            crate::service::staking_pool::new_staking_pool(&Mainnet),
             std::iter::empty(),
         )
         .push(side_block.clone().prepare().test_with_zero_spent_utxos())?,

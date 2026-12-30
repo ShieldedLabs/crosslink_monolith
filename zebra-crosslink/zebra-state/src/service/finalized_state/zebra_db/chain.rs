@@ -286,50 +286,25 @@ impl DiskWriteBatch {
                 height: Some(finalized.height),
             })?;
 
-        // Crosslink: apply bond rewards to the staking_delegated tally FIRST, before unbonding
-        // moves value between pools, to match the order the non-finalized state uses.
-        let total_rewards: u64 = finalized.bond_rewards.iter().map(|(_, amount)| amount).sum();
-        if total_rewards > 0 {
-            let current_delegated = new_value_pool.staking_delegated_amount();
-            let new_delegated: Amount<NonNegative> = (current_delegated
-                + Amount::try_from(total_rewards as i64)
-                    .expect("bond rewards fit in an Amount"))
-            .expect("staking_delegated pool should not overflow from rewards");
-            new_value_pool.set_staking_delegated_amount(new_delegated);
+        // Crosslink: the staking pools and the NSM value balance as the chain settled them at the
+        // end of this block, after its PoS issuance, unbonds and slash burns: each staking pool is
+        // what the staking pool holds for its holders, and the dust goes to the NSM value balance
+        // (`settle_staking_value_pools`). Every other pool is this block's value change alone.
+        if let Some(staking) = &finalized.staking {
+            let outside_staking = |mut pools: ValueBalance<NonNegative>| {
+                pools.set_staking_delegated_amount(Amount::zero());
+                pools.set_staking_undelegated_amount(Amount::zero());
+                pools.set_finalizer_rewards_amount(Amount::zero());
+                pools.set_nsm_amount(Amount::zero());
+                pools
+            };
+            assert_eq!(
+                outside_staking(new_value_pool),
+                outside_staking(staking.value_pools),
+                "the chain and the finalized state agree on every value pool the staking pool does not settle"
+            );
+            new_value_pool = staking.value_pools;
         }
-
-        // Crosslink: the finalizer commissions minted alongside those rewards.
-        let total_commissions: u64 = finalized.finalizer_rewards.iter().map(|(_, amount)| amount).sum();
-        if total_commissions > 0 {
-            let current = new_value_pool.finalizer_rewards_amount();
-            let new_amount: Amount<NonNegative> = (current
-                + Amount::try_from(total_commissions as i64)
-                    .expect("finalizer commissions fit in an Amount"))
-            .expect("finalizer_rewards pool should not overflow from commissions");
-            new_value_pool.set_finalizer_rewards_amount(new_amount);
-        }
-
-        // Crosslink: Unbond moves value from staking_delegated to
-        // staking_undelegated. `chain_value_pool_change` only accounts for value entering or
-        // leaving the chain, not transfers between pools, so it is applied here using the
-        // pre-computed unbonding amounts (which already include rewards).
-        for (_bond_key, bond_amount) in &finalized.unbonding_amounts {
-            let bond_amount: Amount<NonNegative> =
-                Amount::try_from(*bond_amount as i64).expect("bond amount fits in an Amount");
-
-            let current_delegated = new_value_pool.staking_delegated_amount();
-            let new_delegated: Amount<NonNegative> =
-                (current_delegated - bond_amount).expect("staking_delegated pool should not underflow");
-            new_value_pool.set_staking_delegated_amount(new_delegated);
-
-            let current_undelegated = new_value_pool.staking_undelegated_amount();
-            let new_undelegated: Amount<NonNegative> =
-                (current_undelegated + bond_amount).expect("staking_undelegated pool should not overflow");
-            new_value_pool.set_staking_undelegated_amount(new_undelegated);
-        }
-
-        // Crosslink: a slash fork's burns, last, as the non-finalized state applies them.
-        finalized.burned_value.move_to_nsm(&mut new_value_pool);
 
         // Update value pool metrics for observability (ZIP-209 compliance monitoring)
         value_pool_metrics(&new_value_pool);

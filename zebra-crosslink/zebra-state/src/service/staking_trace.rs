@@ -73,7 +73,7 @@ pub(super) fn after_rewards(chain: &Chain, hash: Hash) {
 fn balances(chain: &Chain) -> String {
     let mut bonds = chain.bonds.iter().collect::<Vec<_>>();
     bonds.sort_unstable_by_key(|(key, _)| key.0);
-    let mut targets = chain.finalizer_rewards.keys().copied().collect::<Vec<_>>();
+    let mut targets = chain.staking_pool.stakes().into_iter().map(|(finalizer, _)| finalizer).collect::<Vec<_>>();
     let entries = list(bonds.into_iter().map(|(key, (bond, state))| {
         targets.push(bond.target_finalizer);
         let status = match state {
@@ -81,13 +81,17 @@ fn balances(chain: &Chain) -> String {
             BondStatusInChain::Unbonding { unbonded_at } => format!("U{}", unbonded_at.height.0),
         };
         let tx = bond.bond_txid;
-        format!("{}:{}:{}:{}:{}:{tx}:{status}", blake3::hash(&key.0), u64::from(bond.amount),
+        let value = match state {
+            BondStatusInChain::Active => chain.staking_pool.value(*key),
+            BondStatusInChain::Unbonding { .. } => u64::from(bond.amount),
+        };
+        format!("{}:{}:{}:{}:{}:{tx}:{status}", blake3::hash(&key.0), value,
                 blake3::hash(&bond.target_finalizer.0), bond.created_at.height.0, bond.created_at.index.as_usize())
     }));
     targets.sort_unstable_by_key(|key| key.0);
     targets.dedup();
     let banks = list(targets.into_iter().map(|key| {
-        format!("{}:{}", blake3::hash(&key.0), chain.finalizer_rewards.get(&key).copied().unwrap_or(0))
+        format!("{}:{}", blake3::hash(&key.0), chain.staking_pool.bank(key))
     }));
     let pools = &chain.chain_value_pools;
     format!("{entries} {banks} {}:{}:{}", u64::from(pools.staking_delegated_amount()),

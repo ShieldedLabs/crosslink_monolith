@@ -499,3 +499,127 @@ impl FromDisk for BondStatus {
         }
     }
 }
+
+// Staking pool rows (#172): fixed-width big-endian fields, in declaration order.
+
+/// Reads fixed-width fields off the front of a stored row.
+struct RowReader<'a>(&'a [u8]);
+
+impl RowReader<'_> {
+    fn take<const N: usize>(&mut self) -> [u8; N] {
+        assert!(self.0.len() >= N, "a stored staking pool row is truncated");
+        let (head, rest) = self.0.split_at(N);
+        self.0 = rest;
+        head.try_into().expect("split at N")
+    }
+    fn u128(&mut self) -> u128 {
+        u128::from_be_bytes(self.take())
+    }
+    fn u64(&mut self) -> u64 {
+        u64::from_be_bytes(self.take())
+    }
+    fn u32(&mut self) -> u32 {
+        u32::from_be_bytes(self.take())
+    }
+    fn key(&mut self) -> PubKeyID {
+        PubKeyID(self.take())
+    }
+    fn keys(&mut self) -> Vec<PubKeyID> {
+        let n = self.u32() as usize;
+        (0..n).map(|_| self.key()).collect()
+    }
+    fn done(self) {
+        assert!(self.0.is_empty(), "a stored staking pool row has trailing bytes");
+    }
+}
+
+impl IntoDisk for crate::service::staking_pool::StakingPoolBond {
+    type Bytes = [u8; 56];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        let mut bytes = [0; 56];
+        bytes[..16].copy_from_slice(&self.shares.to_be_bytes());
+        bytes[16..24].copy_from_slice(&self.unit.to_be_bytes());
+        bytes[24..].copy_from_slice(&self.fin.0);
+        bytes
+    }
+}
+
+impl FromDisk for crate::service::staking_pool::StakingPoolBond {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        let mut r = RowReader(bytes.as_ref());
+        let bond = Self { shares: r.u128(), unit: r.u64(), fin: r.key() };
+        r.done();
+        bond
+    }
+}
+
+impl IntoDisk for crate::service::staking_pool::StakingPoolFin {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        let mut bytes = Vec::with_capacity(97);
+        bytes.extend_from_slice(&self.bond_shares.to_be_bytes());
+        bytes.extend_from_slice(&self.bank_shares.to_be_bytes());
+        bytes.extend_from_slice(&self.bank_zats.to_be_bytes());
+        bytes.extend_from_slice(&self.bank_frac.to_be_bytes());
+        bytes.extend_from_slice(&self.unit.to_be_bytes());
+        bytes.extend_from_slice(&self.line0.to_be_bytes());
+        bytes.extend_from_slice(&self.i0.to_be_bytes());
+        bytes.push(self.in_group as u8);
+        bytes
+    }
+}
+
+impl FromDisk for crate::service::staking_pool::StakingPoolFin {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        let mut r = RowReader(bytes.as_ref());
+        let fin = Self {
+            bond_shares: r.u128(),
+            bank_shares: r.u128(),
+            bank_zats: r.u64(),
+            bank_frac: r.u128(),
+            unit: r.u64(),
+            line0: r.u128(),
+            i0: r.u128(),
+            in_group: match r.take::<1>()[0] {
+                0 => false,
+                1 => true,
+                other => panic!("a stored finalizer's roster flag is {other}"),
+            },
+        };
+        r.done();
+        fin
+    }
+}
+
+impl IntoDisk for crate::service::staking_pool::StakingPoolRow {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        let mut bytes = Vec::with_capacity(16 * 6 + 8 + 4 + 8 + 32 * (self.roster.len() + self.paid_roster.len()));
+        for x in [self.total, self.burned_frac, self.shares, self.group_r, self.group_i, self.burned] {
+            bytes.extend_from_slice(&x.to_be_bytes());
+        }
+        bytes.extend_from_slice(&self.unit.to_be_bytes());
+        bytes.extend_from_slice(&self.group_n.to_be_bytes());
+        for roster in [&self.roster, &self.paid_roster] {
+            bytes.extend_from_slice(&u32::try_from(roster.len()).expect("a roster is small").to_be_bytes());
+            for member in roster {
+                bytes.extend_from_slice(&member.0);
+            }
+        }
+        bytes
+    }
+}
+
+impl FromDisk for crate::service::staking_pool::StakingPoolRow {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        let mut r = RowReader(bytes.as_ref());
+        let (total, burned_frac, shares, group_r, group_i, burned) = (r.u128(), r.u128(), r.u128(), r.u128(), r.u128(), r.u128());
+        let (unit, group_n) = (r.u64(), r.u32());
+        let (roster, paid_roster) = (r.keys(), r.keys());
+        r.done();
+        Self { total, burned_frac, shares, unit, group_r, group_i, group_n, burned, roster, paid_roster }
+    }
+}

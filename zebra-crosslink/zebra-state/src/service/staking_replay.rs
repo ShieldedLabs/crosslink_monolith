@@ -23,25 +23,24 @@ use zcash_primitives::{
     transaction::{zip248::LockboxId, StakingAction, StakingActionKind, TxId},
 };
 use zebra_chain::{
-    amount::{Amount, NonNegative, MAX_MONEY},
     block::{Block, Height},
     parameters::{
         subsidy::{block_subsidy, pos_subsidy},
         Network, SlashForkSchedule,
     },
     transaction,
-    value_balance::ValueBalance,
 };
 
 use crate::{
     service::{
-        burn_bonds, burn_finalizer_banks,
+        burn_bonds,
         finalized_state::{
             disk_format::{BondKey, Bond, TransactionLocation},
             slashing::slash_burn_set,
         },
         non_finalized_state::BondStatusInChain,
-        update_bonds_with_pos_issuance, update_chain_tip_with_bond,
+        staking_pool::{staking_pool_options, staking_pool_policy, StakingPool},
+        update_chain_tip_with_bond,
     },
     ValidateContextError,
 };
@@ -51,10 +50,11 @@ use crate::{
 // No `Default`: a defaulted `slash_analysis_window` of 0 would silently empty every slash window.
 #[derive(Clone, Debug)]
 pub struct StakingReplay {
-    /// Every live bond, with its current amount and status.
+    /// Every live bond, with its status. An active bond's amount is its deposit, and an
+    /// unbonding bond's the value its unbond fixed: read values with [`Self::value`].
     pub bonds: HashMap<BondKey, (Bond, BondStatusInChain)>,
-    /// Each finalizer's commission bank, a virtual bond on that finalizer.
-    pub finalizer_rewards: HashMap<PubKeyID, u64>,
+    /// The value of every bond and finalizer bank.
+    pub pool: StakingPool,
     /// Each identity's hot key in force: what its newest published certificate names.
     pub hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
     /// The txid of each finalizer's last conversion.
@@ -72,17 +72,18 @@ pub struct StakingReplay {
 pub struct SlashBurns {
     /// The finalizers the slashfork terminated.
     pub finalizers: BTreeSet<PubKeyID>,
-    /// The bonds burned for delegating to one of them inside the slash window, as they were.
+    /// The bonds burned for delegating to one of them inside the slash window, as they were,
+    /// each with its amount the value the slash burned.
     pub burned: Vec<(BondKey, (Bond, BondStatusInChain))>,
     /// Their reward banks the slash emptied, with the balance each held.
     pub banks: Vec<(PubKeyID, u64)>,
 }
 
 impl StakingReplay {
-    /// An empty replay subject to the slash rules of `slashfork_schedule`, which must be the
-    /// node's canonical schedule, and the network's `slash_analysis_window`, on the chain whose
-    /// genesis block hash is `chain_id`.
-    pub fn new(chain_id: [u8; 32], slashfork_schedule: &SlashForkSchedule, slash_analysis_window: u32) -> Self {
+    /// An empty replay of `network`, subject to the slash rules of `slashfork_schedule`, which
+    /// must be the node's canonical schedule, and the network's `slash_analysis_window`.
+    pub fn new(network: &Network, slashfork_schedule: &SlashForkSchedule, slash_analysis_window: u32) -> Self {
+        let chain_id = network.genesis_hash().0;
         let slash_rules = slashfork_schedule
             .rules()
             .iter()
@@ -92,7 +93,24 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), last_conversions: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+        // A replay never undoes a block, so its pool keeps no journal.
+        let pool = StakingPool::with_keys(staking_pool_policy(network), staking_pool_options());
+        Self { bonds: HashMap::new(), pool, hot_keys: HashMap::new(), last_conversions: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+    }
+
+    /// The value of a live bond: an active bond's value now, or the value an unbonding bond's
+    /// unbond fixed.
+    pub fn value(&self, bond_key: &BondKey) -> Option<u64> {
+        let (bond, status) = self.bonds.get(bond_key)?;
+        Some(match status {
+            BondStatusInChain::Active => self.pool.value(*bond_key),
+            BondStatusInChain::Unbonding { .. } => u64::from(bond.amount),
+        })
+    }
+
+    /// Every finalizer's non-empty reward bank.
+    pub fn banks(&self) -> Vec<(PubKeyID, u64)> {
+        self.pool.stakes().into_iter().map(|(finalizer, _)| (finalizer, self.pool.bank(finalizer))).filter(|(_, bank)| *bank != 0).collect()
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -143,11 +161,6 @@ impl StakingReplay {
         transaction_hash: &transaction::Hash,
         location: TransactionLocation,
     ) -> Result<(), ValidateContextError> {
-        // A replay tracks no value pools. Unbonding debits the delegated pool, so seed it with
-        // enough balance that the debit cannot fail and abort the replay.
-        let mut pools: ValueBalance<NonNegative> = ValueBalance::zero();
-        pools.set_staking_delegated_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
-
         // As the commit paths do: a certificate takes effect only above the version in force.
         if let Some(certificate) = staking_action.hot_key_certificate() {
             let identity = PubKeyID(certificate.identity());
@@ -161,9 +174,8 @@ impl StakingReplay {
         }
 
         update_chain_tip_with_bond(
-            &mut pools,
             &mut self.bonds,
-            &mut self.finalizer_rewards,
+            &mut self.pool,
             &self.chain_id,
             staking_action,
             transaction_hash,
@@ -191,7 +203,10 @@ impl StakingReplay {
                     block_hash: block.hash(),
                 })?,
         };
-        update_bonds_with_pos_issuance(network, reward, &mut self.bonds, &mut self.finalizer_rewards);
+        let _ = network;
+        self.pool.pay(reward);
+        // Nothing stores the replay's pool, so the record of what changed is dropped each block.
+        let _ = self.pool.take_changed();
         Ok(())
     }
 
@@ -219,8 +234,15 @@ impl StakingReplay {
             return None;
         }
         let burn_set = slash_burn_set(&self.chain_id, &self.bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
-        let burned = burn_bonds(&mut self.bonds, &burn_set);
-        let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
+        let mut burned = burn_bonds(&mut self.bonds, &burn_set);
+        for (bond_key, (bond, _status)) in &mut burned {
+            bond.amount = zebra_chain::amount::Amount::try_from(self.pool.burn(*bond_key)).expect("a bond's value is within the supply");
+        }
+        let banks = finalizers
+            .iter()
+            .map(|finalizer| (*finalizer, self.pool.burn_bank(*finalizer)))
+            .filter(|(_, bank)| *bank != 0)
+            .collect();
         Some(SlashBurns { finalizers, burned, banks })
     }
 }

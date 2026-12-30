@@ -51,7 +51,7 @@ fn chain_above(network: &Network, finalized_tip: Height, blocks: &[Arc<Block>]) 
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(network),
         std::iter::empty(),
     );
     for block in blocks {

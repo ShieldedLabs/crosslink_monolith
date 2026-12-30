@@ -141,7 +141,9 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "bond_by_key",
     "bond_status_by_key",
     "aggregated_stakes_by_hash",
-    "finalizer_reward_by_key",
+    "staking_pool",
+    "staking_pool_bond_by_key",
+    "staking_pool_fin_by_key",
     "finalizer_last_conversion_by_key",
     "finalizer_address_by_key",
     "finalizer_hot_key_by_id",
@@ -451,12 +453,7 @@ impl FinalizedState {
             FinalizableBlock::Contextual {
                 contextually_verified,
                 treestate,
-                bond_rewards,
-                finalizer_rewards,
-                bond_burns,
-                bank_burns,
-                burned_value,
-                unbonding_amounts,
+                staking,
             } => {
                 let height = contextually_verified.height;
                 let deferred_pool_balance_change = calculate_deferred_pool_balance_change(
@@ -477,12 +474,7 @@ impl FinalizedState {
                         contextually_verified,
                         treestate,
                         deferred_pool_balance_change,
-                        bond_rewards,
-                        finalizer_rewards,
-                        bond_burns,
-                        bank_burns,
-                        burned_value,
-                        unbonding_amounts,
+                        staking,
                     ),
                     prev_note_commitment_trees,
                 )

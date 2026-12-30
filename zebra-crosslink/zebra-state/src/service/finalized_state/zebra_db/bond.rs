@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::{StakingAction, TxId}};
-use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
+use zebra_chain::{amount::Amount, block, block::Height};
 
 use crate::{
     request::FinalizedBlock,
+    service::staking_pool::{staking_pool_from_rows, staking_pool_options, StakingPool, StakingPoolBond, StakingPoolFin, StakingPoolRow, StakingRows},
     service::finalized_state::{
         disk_db::{DiskWriteBatch, WriteDisk},
         disk_format::{AggregatedStakes, BondKey, BondStatus, Bond, HotKeyVersion, SnapshotHotKey, TransactionLocation},
@@ -25,9 +26,19 @@ pub const BOND_STATUS_BY_KEY: &str = "bond_status_by_key";
 /// The name of the aggregated stakes by hash column family.
 pub const AGGREGATED_STAKES_BY_HASH: &str = "aggregated_stakes_by_hash";
 
-/// The name of the finalizer reward bank column family: finalizer key -> unconverted
-/// commission. Only keys that have ever earned commission have a row.
-pub const FINALIZER_REWARD_BY_KEY: &str = "finalizer_reward_by_key";
+/// The name of the staking pool column family: one row, under the empty key, holding the pool's
+/// total, share count, roster index and rosters ([`StakingPoolRow`]). No row until the first
+/// block that changes the pool.
+pub const STAKING_POOL: &str = "staking_pool";
+
+/// The name of the staking pool bond column family: bond key -> an active bond's shares and
+/// finalizer ([`StakingPoolBond`]). An unbonding bond has no row: its fixed value is its
+/// [`Bond`]'s amount.
+pub const STAKING_POOL_BOND_BY_KEY: &str = "staking_pool_bond_by_key";
+
+/// The name of the staking pool finalizer column family: finalizer key -> its bonds' shares and
+/// its reward bank ([`StakingPoolFin`]). A finalizer with no bonds and an empty bank has no row.
+pub const STAKING_POOL_FIN_BY_KEY: &str = "staking_pool_fin_by_key";
 
 /// The type for reading bonds from the database.
 pub type BondByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, Bond>;
@@ -38,8 +49,14 @@ pub type BondStatusByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, BondStatus>;
 /// The type for reading aggregated stakes from the database.
 pub type AggregatedStakesByHashCf<'cf> = TypedColumnFamily<'cf, block::Hash, AggregatedStakes>;
 
-/// The type for reading finalizer reward banks from the database.
-pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<NonNegative>>;
+/// The type for reading the staking pool row from the database.
+pub type StakingPoolCf<'cf> = TypedColumnFamily<'cf, (), StakingPoolRow>;
+
+/// The type for reading the staking pool's bonds from the database.
+pub type StakingPoolBondByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, StakingPoolBond>;
+
+/// The type for reading the staking pool's finalizers from the database.
+pub type StakingPoolFinByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, StakingPoolFin>;
 
 /// The name of the last conversion column family: finalizer -> the txid of the last conversion of
 /// its rewards, which its next conversion must name. Only finalizers that have converted have a
@@ -110,10 +127,53 @@ impl ZebraDb {
             .expect("column family was created when database was created")
     }
 
-    /// Returns a typed handle to the finalizer reward by key column family.
-    pub(crate) fn finalizer_reward_by_key_cf(&self) -> FinalizerRewardByKeyCf<'_> {
-        FinalizerRewardByKeyCf::new(&self.db, FINALIZER_REWARD_BY_KEY)
-            .expect("column family was created when database was created")
+    fn staking_pool_cf(&self) -> StakingPoolCf<'_> {
+        StakingPoolCf::new(&self.db, STAKING_POOL).expect("column family was created when database was created")
+    }
+
+    fn staking_pool_bond_by_key_cf(&self) -> StakingPoolBondByKeyCf<'_> {
+        StakingPoolBondByKeyCf::new(&self.db, STAKING_POOL_BOND_BY_KEY).expect("column family was created when database was created")
+    }
+
+    fn staking_pool_fin_by_key_cf(&self) -> StakingPoolFinByKeyCf<'_> {
+        StakingPoolFinByKeyCf::new(&self.db, STAKING_POOL_FIN_BY_KEY).expect("column family was created when database was created")
+    }
+
+    /// The staking pool as the finalized state stores it, to seed a non-finalized chain: reads
+    /// every active bond's, finalizer's and unbonding bond's row.
+    pub fn staking_pool(&self) -> StakingPool {
+        let unbondings = self
+            .all_bonds()
+            .filter(|(_key, _bond, status)| status.is_unbonding())
+            .map(|(key, bond, _status)| (key, u64::from(bond.amount), bond.target_finalizer));
+        staking_pool_from_rows(
+            &self.network(),
+            self.staking_pool_cf().zs_get(&()),
+            self.staking_pool_bond_by_key_cf().zs_items_in_range_ordered(..),
+            self.staking_pool_fin_by_key_cf().zs_items_in_range_ordered(..),
+            unbondings,
+        )
+    }
+
+    /// The value of an active bond in the finalized state, read from its row alone.
+    pub fn active_bond_value(&self, bond_key: &BondKey) -> Option<u64> {
+        let pool = self.staking_pool_cf().zs_get(&())?;
+        let bond = self.staking_pool_bond_by_key_cf().zs_get(bond_key)?;
+        Some(StakingPool::value_from_rows(staking_pool_options(), &pool, &bond))
+    }
+
+    /// Every finalizer's stake (active bonds and bank) in the finalized state, read from the
+    /// stored rows: one row per finalizer.
+    pub fn finalizer_stakes(&self) -> Vec<(PubKeyID, u64)> {
+        let Some(pool) = self.staking_pool_cf().zs_get(&()) else {
+            return Vec::new();
+        };
+        self.staking_pool_fin_by_key_cf()
+            .zs_items_in_range_ordered(..)
+            .into_iter()
+            .map(|(finalizer, fin)| (finalizer, StakingPool::stake_from_rows(staking_pool_options(), &pool, &fin)))
+            .filter(|(_, stake)| *stake != 0)
+            .collect()
     }
 
     /// The txid of the last conversion of a finalizer's rewards in the finalized state, or
@@ -175,18 +235,21 @@ impl ZebraDb {
 
     /// A finalizer's unconverted commission in the finalized state; zero if it has none.
     pub fn finalizer_reward(&self, finalizer: &PubKeyID) -> u64 {
-        self.finalizer_reward_by_key_cf()
-            .zs_get(finalizer)
-            .map(|a| a.into())
-            .unwrap_or(0)
+        let (Some(pool), Some(fin)) = (self.staking_pool_cf().zs_get(&()), self.staking_pool_fin_by_key_cf().zs_get(finalizer)) else {
+            return 0;
+        };
+        StakingPool::bank_from_rows(staking_pool_options(), &pool, &fin)
     }
 
-    /// Every finalizer reward bank, used to seed a non-finalized chain.
+    /// Every finalizer's reward bank in the finalized state, empty ones included.
     pub fn all_finalizer_rewards(&self) -> Vec<(PubKeyID, u64)> {
-        self.finalizer_reward_by_key_cf()
+        let Some(pool) = self.staking_pool_cf().zs_get(&()) else {
+            return Vec::new();
+        };
+        self.staking_pool_fin_by_key_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
-            .map(|(key, amount)| (key, amount.into()))
+            .map(|(finalizer, fin)| (finalizer, StakingPool::bank_from_rows(staking_pool_options(), &pool, &fin)))
             .collect()
     }
 
@@ -339,8 +402,6 @@ pub(crate) fn snapshot_hot_keys(
 pub struct BondBatchOverlay {
     /// Each bond this block touched as it is after it, or `None` once withdrawn or burned.
     bonds: HashMap<BondKey, Option<(Bond, BondStatus)>>,
-    /// Post-block bank balance of every finalizer this block touched.
-    banks: HashMap<PubKeyID, u64>,
     /// The hot key each identity this block published a certificate for has after it.
     hot_keys: HashMap<PubKeyID, PublishedHotKey>,
 }
@@ -404,18 +465,14 @@ impl DiskWriteBatch {
         // Process transactions to update bond state
         use zcash_primitives::transaction::StakingActionKind;
 
-        // Each action, and then the rewards, must see the bonds that earlier ones in this same
-        // block changed, which aren't in the DB yet. The slash burns come first, as in the
-        // non-finalized state, so an action may create a bond under a burned bond's key.
+        // Each action must see the bonds that earlier ones in this same block changed, which
+        // aren't in the DB yet. The slash burns come first, as in the non-finalized state, so an
+        // action may create a bond under a burned bond's key.
+        let staking = finalized.staking.as_ref();
         let mut overlay = BondBatchOverlay {
-            bonds: finalized.bond_burns.iter().map(|bond_key| (*bond_key, None)).collect(),
+            bonds: staking.into_iter().flat_map(|staking| &staking.bond_burns).map(|bond_key| (*bond_key, None)).collect(),
             ..Default::default()
         };
-        // Finalizer banks this block changes (ConvertFinalizerReward debits, commission credits),
-        // read once from the db and written once at the end.
-        // A slash empties its finalizers' banks before the block's staking actions and
-        // commissions, as the non-finalized state does, so they start from zero.
-        let mut banks: HashMap<PubKeyID, u64> = finalized.bank_burns.iter().map(|finalizer| (*finalizer, 0)).collect();
         let chain_id = db.network().genesis_hash().0;
 
         self.prepare_finalizer_addresses_batch(
@@ -450,6 +507,13 @@ impl DiskWriteBatch {
 
                         let after = match staking_action.kind() {
                             StakingActionKind::Unbond if status.is_active() => {
+                                // An unbonding bond keeps the value its unbond fixed, which the
+                                // pool computed for this block.
+                                let value = staking
+                                    .and_then(|staking| staking.rows.bonds.iter().find(|(key, _, _)| *key == bond_key))
+                                    .and_then(|(_, _, unbonding)| unbonding.as_ref())
+                                    .ok_or_else(|| format!("no staking pool row fixes the value of unbonded bond {bond_key}"))?;
+                                bond.amount = Amount::try_from(value.value)?;
                                 Some((bond, BondStatus::Unbonding { unbonded_at: transaction_location }))
                             }
                             StakingActionKind::Withdraw if status.is_unbonding() => None,
@@ -464,11 +528,6 @@ impl DiskWriteBatch {
                     StakingActionKind::ConvertFinalizerReward => {
                         let finalizer = staking_action.target_finalizer(&chain_id);
                         let amount_zats = staking_action.amount_zats();
-                        let bank = banks.entry(finalizer).or_insert_with(|| db.finalizer_reward(&finalizer));
-                        *bank = bank.checked_sub(amount_zats).ok_or_else(|| {
-                            format!("finalizer {} bank cannot cover conversion of {amount_zats}", finalizer)
-                        })?;
-
                         let bond = Bond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location, transaction_id);
                         overlay.bonds.insert(bond_key, Some((bond, BondStatus::Active)));
                         let last_conversion_cf = db.db.cf_handle(FINALIZER_LAST_CONVERSION_BY_KEY).unwrap();
@@ -483,23 +542,10 @@ impl DiskWriteBatch {
             }
         }
 
-        // Credit this block's commissions, then write every bank this block touched.
-        for (finalizer, commission) in &finalized.finalizer_rewards {
-            let bank = banks.entry(*finalizer).or_insert_with(|| db.finalizer_reward(finalizer));
-            *bank += commission;
-        }
-        let finalizer_reward_by_key_cf = db.db.cf_handle(FINALIZER_REWARD_BY_KEY).unwrap();
-        for (finalizer, bank) in &banks {
-            self.zs_insert(&finalizer_reward_by_key_cf, *finalizer, Amount::<NonNegative>::try_from(*bank)?);
-        }
-        overlay.banks = banks;
-
-        // Apply bond rewards accumulated in the non-finalized state
-        for (bond_key, reward_amount) in &finalized.bond_rewards {
-            if let Some((mut bond, status)) = overlay.bond(db, bond_key) {
-                bond.amount = (bond.amount + Amount::try_from(*reward_amount as i64)?)?;
-                overlay.bonds.insert(*bond_key, Some((bond, status)));
-            }
+        if staking.is_none() && !overlay.bonds.is_empty() {
+            // A checkpointed block was not validated in a chain, so no staking pool applied its
+            // bond actions.
+            return Err(format!("checkpointed block {} at {height:?} has bond actions", finalized.hash).into());
         }
 
         // Write every bond this block touched, and delete the withdrawn and burned ones.
@@ -518,7 +564,33 @@ impl DiskWriteBatch {
             }
         }
 
+        if let Some(staking) = staking {
+            self.prepare_staking_pool_batch(db, &staking.rows);
+        }
+
         Ok(overlay)
+    }
+
+    /// Writes the rows a block left in the staking pool, as the chain computed them: the pool row,
+    /// and every bond and finalizer row the block changed, deleting the ones it emptied.
+    pub(crate) fn prepare_staking_pool_batch(&mut self, db: &ZebraDb, rows: &StakingRows) {
+        let pool_cf = db.db.cf_handle(STAKING_POOL).unwrap();
+        self.zs_insert(&pool_cf, (), rows.pool.clone());
+        let bond_cf = db.db.cf_handle(STAKING_POOL_BOND_BY_KEY).unwrap();
+        for (bond_key, bond, _unbonding) in &rows.bonds {
+            // An unbonding bond's value is in its `Bond` row, written with its status.
+            match bond {
+                Some(bond) => self.zs_insert(&bond_cf, *bond_key, *bond),
+                None => self.zs_delete(&bond_cf, *bond_key),
+            }
+        }
+        let fin_cf = db.db.cf_handle(STAKING_POOL_FIN_BY_KEY).unwrap();
+        for (finalizer, fin) in &rows.fins {
+            match fin {
+                Some(fin) => self.zs_insert(&fin_cf, *finalizer, *fin),
+                None => self.zs_delete(&fin_cf, *finalizer),
+            }
+        }
     }
 
     /// Puts `certificate`'s hot key in force for its identity, in this batch with its earlier
@@ -557,42 +629,28 @@ impl DiskWriteBatch {
     pub fn prepare_aggregated_stakes_batch(
         &mut self,
         db: &ZebraDb,
-        hash: block::Hash,
-        height: Height,
+        finalized: &FinalizedBlock,
         overlay: &BondBatchOverlay,
     ) {
-        let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
-        let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
-
-        let untouched = db
-            .all_bonds()
-            .filter(|(key, _bond, _status)| !overlay.bonds.contains_key(key))
-            .map(|(_key, bond, status)| (bond, status));
-        for (bond, status) in untouched.chain(overlay.bonds.values().copied().flatten()) {
-            if status.is_active() {
-                active_bonds.push((bond.target_finalizer, bond.amount.into()));
-            }
+        let (hash, height) = (finalized.hash, finalized.height);
+        let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
+        if let Some(staking) = &finalized.staking {
+            // The chain took this block's snapshot as it committed it; the finalized row is the
+            // same row.
+            self.zs_insert(&cf, hash, staking.aggregated_stakes.clone());
+            return;
         }
 
-        for (finalizer, bank) in db.all_finalizer_rewards() {
-            let bank = overlay.banks.get(&finalizer).copied().unwrap_or(bank);
-            banks.push((finalizer, bank));
-        }
-        for (finalizer, bank) in &overlay.banks {
-            // banks first credited in this block have no db row yet
-            if !db.finalizer_reward_by_key_cf().zs_contains(finalizer) {
-                banks.push((*finalizer, *bank));
-            }
-        }
-
-        crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.iter().copied(), banks.iter().copied());
-        let aggregated = aggregate_stakes(active_bonds, banks);
+        // A checkpointed block moved no value into a bond (`prepare_bonds_batch`), so the stakes
+        // are the stored pool's.
+        let stakes = db.finalizer_stakes();
+        crate::new_network::bft::trace_stake_inputs(hash, height, std::iter::empty(), stakes.iter().copied());
+        let aggregated = aggregate_stakes(std::iter::empty(), stakes);
         let hot_keys = snapshot_hot_keys(
             &aggregated,
             |finalizer| overlay.hot_keys.get(finalizer).cloned().or_else(|| db.finalizer_hot_key(finalizer)),
             db.network().crosslink_parameters().active_roster_max_n,
         );
-        let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
     }
 }

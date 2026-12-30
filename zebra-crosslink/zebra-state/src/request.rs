@@ -11,6 +11,7 @@ use std::{
 
 use tower::{BoxError, Service, ServiceExt};
 use zcash_primitives::bft::{BondKey, PubKeyID};
+use crate::service::staking_pool::FinalizedStaking;
 use zebra_chain::{
     amount::{Amount, DeferredPoolBalanceChange, NegativeAllowed, NonNegative},
     block::{self, Block, HeightDiff},
@@ -411,18 +412,8 @@ pub enum FinalizableBlock {
     Contextual {
         contextually_verified: ContextuallyVerifiedBlock,
         treestate: Treestate,
-        /// Bond rewards accumulated for this block: (bond_key, reward_amount)
-        bond_rewards: Vec<(BondKey, u64)>,
-        /// Finalizer commissions accumulated for this block: (finalizer, commission)
-        finalizer_rewards: Vec<(PubKeyID, u64)>,
-        /// Bonds burned by finalizer slashing in this block: bond_key
-        bond_burns: Vec<BondKey>,
-        /// Finalizer reward banks emptied by finalizer slashing in this block
-        bank_burns: Vec<PubKeyID>,
-        /// The value of those bonds and banks, which goes to the NSM value balance
-        burned_value: crate::service::BurnedValue,
-        /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
-        unbonding_amounts: Vec<(BondKey, u64)>,
+        /// The block's staking, as the chain computed it.
+        staking: FinalizedStaking,
     },
 }
 
@@ -447,67 +438,33 @@ pub struct FinalizedBlock {
     pub(super) treestate: Treestate,
     /// This block's deferred pool value balance change.
     pub(super) deferred_pool_balance_change: DeferredPoolBalanceChange,
-    /// Bond rewards accumulated for this block: (bond_key, reward_amount)
-    pub(super) bond_rewards: Vec<(BondKey, u64)>,
-    /// Finalizer commissions accumulated for this block: (finalizer, commission)
-    pub(super) finalizer_rewards: Vec<(PubKeyID, u64)>,
-    /// Bonds burned by finalizer slashing in this block: bond_key
-    pub(super) bond_burns: Vec<BondKey>,
-    /// Finalizer reward banks emptied by finalizer slashing in this block
-    pub(super) bank_burns: Vec<PubKeyID>,
-    /// The value of those bonds and banks, which goes to the NSM value balance
-    pub(super) burned_value: crate::service::BurnedValue,
-    /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
-    pub(super) unbonding_amounts: Vec<(BondKey, u64)>,
+    /// The block's staking as the chain computed it; `None` for a checkpointed block, which no
+    /// chain validated.
+    pub(super) staking: Option<FinalizedStaking>,
 }
 
 impl FinalizedBlock {
     /// Constructs [`FinalizedBlock`] from [`CheckpointVerifiedBlock`] and its [`Treestate`].
     ///
-    /// A checkpoint-verified block is not contextually validated, so it carries no
-    /// Crosslink bond rewards, burns or unbonding amounts.
+    /// A checkpoint-verified block is not contextually validated, so no chain computed its
+    /// staking.
     pub fn from_checkpoint_verified(
         block: CheckpointVerifiedBlock,
         treestate: Treestate,
         deferred_pool_balance_change: DeferredPoolBalanceChange,
     ) -> Self {
-        Self::from_semantically_verified(
-            SemanticallyVerifiedBlock::from(block),
-            treestate,
-            deferred_pool_balance_change,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Default::default(),
-            Vec::new(),
-        )
+        Self::from_semantically_verified(SemanticallyVerifiedBlock::from(block), treestate, deferred_pool_balance_change, None)
     }
 
-    /// Constructs [`FinalizedBlock`] from [`ContextuallyVerifiedBlock`], [`Treestate`], bond
-    /// rewards, burned bonds, and unbonding amounts.
+    /// Constructs [`FinalizedBlock`] from [`ContextuallyVerifiedBlock`], [`Treestate`], and the
+    /// block's staking as the chain computed it.
     pub fn from_contextually_verified(
         block: ContextuallyVerifiedBlock,
         treestate: Treestate,
         deferred_pool_balance_change: DeferredPoolBalanceChange,
-        bond_rewards: Vec<(BondKey, u64)>,
-        finalizer_rewards: Vec<(PubKeyID, u64)>,
-        bond_burns: Vec<BondKey>,
-        bank_burns: Vec<PubKeyID>,
-        burned_value: crate::service::BurnedValue,
-        unbonding_amounts: Vec<(BondKey, u64)>,
+        staking: FinalizedStaking,
     ) -> Self {
-        Self::from_semantically_verified(
-            SemanticallyVerifiedBlock::from(block),
-            treestate,
-            deferred_pool_balance_change,
-            bond_rewards,
-            finalizer_rewards,
-            bond_burns,
-            bank_burns,
-            burned_value,
-            unbonding_amounts,
-        )
+        Self::from_semantically_verified(SemanticallyVerifiedBlock::from(block), treestate, deferred_pool_balance_change, Some(staking))
     }
 
     /// Constructs [`FinalizedBlock`] from [`SemanticallyVerifiedBlock`] and [`Treestate`].
@@ -515,12 +472,7 @@ impl FinalizedBlock {
         block: SemanticallyVerifiedBlock,
         treestate: Treestate,
         deferred_pool_balance_change: DeferredPoolBalanceChange,
-        bond_rewards: Vec<(BondKey, u64)>,
-        finalizer_rewards: Vec<(PubKeyID, u64)>,
-        bond_burns: Vec<BondKey>,
-        bank_burns: Vec<PubKeyID>,
-        burned_value: crate::service::BurnedValue,
-        unbonding_amounts: Vec<(BondKey, u64)>,
+        staking: Option<FinalizedStaking>,
     ) -> Self {
         Self {
             block: block.block,
@@ -530,29 +482,16 @@ impl FinalizedBlock {
             transaction_hashes: block.transaction_hashes,
             treestate,
             deferred_pool_balance_change,
-            bond_rewards,
-            finalizer_rewards,
-            bond_burns,
-            bank_burns,
-            burned_value,
-            unbonding_amounts,
+            staking,
         }
     }
 }
 
 impl FinalizableBlock {
-    /// Create a new [`FinalizableBlock`] given a [`ContextuallyVerifiedBlock`], treestate, bond rewards, and unbonding amounts.
-    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, bond_rewards: Vec<(BondKey, u64)>, finalizer_rewards: Vec<(PubKeyID, u64)>, bond_burns: Vec<BondKey>, bank_burns: Vec<PubKeyID>, burned_value: crate::service::BurnedValue, unbonding_amounts: Vec<(BondKey, u64)>) -> Self {
-        Self::Contextual {
-            contextually_verified,
-            treestate,
-            bond_rewards,
-            finalizer_rewards,
-            bond_burns,
-            bank_burns,
-            burned_value,
-            unbonding_amounts,
-        }
+    /// Create a new [`FinalizableBlock`] given a [`ContextuallyVerifiedBlock`], its treestate,
+    /// and its staking as the chain computed it.
+    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, staking: FinalizedStaking) -> Self {
+        Self::Contextual { contextually_verified, treestate, staking }
     }
 
     /// Extract a [`Block`] from a [`FinalizableBlock`] variant.

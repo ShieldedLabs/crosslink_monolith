@@ -75,6 +75,7 @@ mod queued_blocks;
 pub(crate) mod read;
 pub(crate) mod shielded_pool_freeze;
 pub mod staking_replay;
+pub mod staking_pool;
 mod staking_trace;
 mod traits;
 pub mod write;
@@ -950,7 +951,7 @@ impl ReadStateService {
                     self.db.history_tree(),
                     self.db.finalized_value_pool(),
                     self.db.all_bonds(),
-                    self.db.all_finalizer_rewards(),
+                    self.db.staking_pool(),
                     // Validation reads a key the chain holds none for from the finalized state.
                     std::iter::empty(),
                 ));
@@ -1955,7 +1956,7 @@ impl Service<ReadRequest> for ReadStateService {
                     .with_watch_data(|non_finalized_state| {
                         non_finalized_state
                             .best_chain()
-                            .map(|chain| chain.finalizer_rewards.get(&finalizer).copied().unwrap_or(0))
+                            .map(|chain| chain.staking_pool.bank(finalizer))
                     })
                     .unwrap_or_else(|| state.db.finalizer_reward(&finalizer));
 
@@ -1968,7 +1969,10 @@ impl Service<ReadRequest> for ReadStateService {
                     .with_watch_data(|non_finalized_state| {
                         non_finalized_state
                             .best_chain()
-                            .map(|chain| chain.finalizer_rewards.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>())
+                            .map(|chain| {
+                                let pool = &chain.staking_pool;
+                                pool.stakes().into_iter().map(|(finalizer, _)| (finalizer, pool.bank(finalizer))).collect::<Vec<_>>()
+                            })
                     })
                     .unwrap_or_else(|| state.db.all_finalizer_rewards());
                 banks.retain(|(_, v)| *v != 0);
@@ -2268,15 +2272,17 @@ pub async fn init_test_services(
 
 /// Process a bond from a staking action.
 ///
-/// Updates the chain's bond state based on the staking action kind:
-/// - Create: creates new bond
-/// - Unbond: looks up bond from self.bonds, updates status,
-///   decreases staking_delegated pool, increases staking_undelegated pool
-/// - Withdraw: removes the bond from self.bonds
+/// Updates the bond records and the staking pool based on the staking action kind:
+/// - Create: creates a new bond, whose record keeps its deposit
+/// - Unbond: fixes the bond's value, which its record keeps, and marks it unbonding
+/// - Withdraw: removes the bond
+/// - Redelegate: aims the bond at another finalizer
+/// - ConvertFinalizerReward: moves part of a bank into a new bond
+///
+/// The value pools are settled from the staking pool at the end of the block.
 pub fn update_chain_tip_with_bond(
-    chain_value_pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>,
     bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::Bond, non_finalized_state::BondStatusInChain)>,
-    finalizer_rewards: &mut HashMap<PubKeyID, u64>,
+    pool: &mut staking_pool::StakingPool,
     chain_id: &[u8; 32],
     staking_action: &zcash_primitives::transaction::StakingAction,
     transaction_hash: &zebra_chain::transaction::Hash,
@@ -2285,6 +2291,17 @@ pub fn update_chain_tip_with_bond(
     use zcash_primitives::transaction::StakingActionKind;
 
     let bond_key = staking_action.bond_key();
+    if staking_action.kind() == StakingActionKind::ConvertFinalizerReward {
+        let finalizer = staking_action.target_finalizer(chain_id);
+        let bank = pool.bank(finalizer);
+        if bank < staking_action.amount_zats() {
+            return Err(ValidateContextError::InvalidBond(format!(
+                "finalizer {finalizer:?} bank of {bank} cannot cover a conversion of {}",
+                staking_action.amount_zats()
+            )));
+        }
+    }
+    let unbonded_value = staking_pool::apply_staking_action(pool, chain_id, staking_action);
 
     match staking_action.kind() {
         StakingActionKind::Create => {
@@ -2313,23 +2330,8 @@ pub fn update_chain_tip_with_bond(
             let (bond, status) = bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain (should have been validated)");
             *status = non_finalized_state::BondStatusInChain::Unbonding { unbonded_at: transaction_location };
-            let bond = *bond;
-
-            // Decrease staking_delegated pool by bond amount
-            let current_delegated = chain_value_pools.staking_delegated_amount();
-            let new_delegated = (current_delegated - bond.amount)
-                .map_err(|e| ValidateContextError::InvalidBond(
-                        format!("staking_delegated pool underflow when unbonding: {:?}", e)
-                ))?;
-            chain_value_pools.set_staking_delegated_amount(new_delegated);
-
-            // Increase staking_undelegated pool by bond amount
-            let current_undelegated = chain_value_pools.staking_undelegated_amount();
-            let new_undelegated = (current_undelegated + bond.amount)
-                .map_err(|e| ValidateContextError::InvalidBond(
-                        format!("staking_undelegated pool overflow when unbonding: {:?}", e)
-                ))?;
-            chain_value_pools.set_staking_undelegated_amount(new_undelegated);
+            let value = unbonded_value.expect("an unbond fixes the bond's value");
+            bond.amount = zebra_chain::amount::Amount::try_from(value).expect("a bond's value is within the supply");
         }
         StakingActionKind::Withdraw => {
             let (_bond, status) = bonds.remove(&bond_key)
@@ -2364,16 +2366,10 @@ pub fn update_chain_tip_with_bond(
             bond.target_finalizer = new_target;
         }
         StakingActionKind::ConvertFinalizerReward => {
-            // The bank pays for the bond. Pool balances move through the transaction's
-            // own value balance (finalizer_rewards -> staking_delegated), so only the
-            // per-finalizer ledger and the bond set change here.
+            // The bank pays for the bond, in the staking pool. The transaction's own value balance
+            // moves the value from finalizer_rewards to staking_delegated.
             let finalizer = staking_action.target_finalizer(chain_id);
             let amount_zats = staking_action.amount_zats();
-            let bank = finalizer_rewards.get_mut(&finalizer)
-                .expect("finalizer reward balance should have been validated");
-            *bank = bank.checked_sub(amount_zats)
-                .expect("finalizer reward balance should have been validated to cover the conversion");
-
             let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                 .expect("bond amount should have been validated");
             let bond = finalized_state::disk_format::Bond::new(amount, finalizer, transaction_location, TxId::from(*transaction_hash));
@@ -2431,24 +2427,6 @@ pub fn burn_bonds(bonds: &mut HashMap<BondKey, (Bond, BondStatusInChain)>, burn_
     burn_set.iter().filter_map(|bond_key| bonds.remove_entry(bond_key)).collect()
 }
 
-/// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
-/// banked along with the bonds delegated to it. Returns each emptied bank's prior balance, for
-/// [`BurnedValue`] and for a revert to add back.
-///
-/// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
-/// a missing entry would let the finalized balance show through.
-pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, finalizers: impl IntoIterator<Item = &'a PubKeyID>) -> Vec<(PubKeyID, u64)> {
-    let mut reverts = Vec::new();
-    for finalizer in finalizers {
-        if let Some(bank) = finalizer_rewards.get_mut(finalizer) {
-            if *bank != 0 {
-                reverts.push((*finalizer, *bank));
-                *bank = 0;
-            }
-        }
-    }
-    reverts
-}
 
 
 /// The staking reward every block at `height` pays (variable reward disabled): the block subsidy's
@@ -2466,207 +2444,5 @@ pub fn pos_block_reward(
     Ok(pos_subsidy(height, network, subsidy)?.into())
 }
 
-/// The value a slash fork's burns take out of each staking pool. All of it goes to the NSM value
-/// balance, at the end of the activation block: that block's own subsidy is computed from the
-/// balance after its parent, without the burned value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BurnedValue {
-    /// From bonds that were active.
-    pub delegated: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
-    /// From bonds that were unbonding.
-    pub undelegated: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
-    /// From the slashed finalizers' reward banks.
-    pub finalizer_rewards: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>,
-}
 
-impl BurnedValue {
-    fn total(&self) -> zebra_chain::amount::Amount<zebra_chain::amount::NonNegative> {
-        [self.delegated, self.undelegated, self.finalizer_rewards]
-            .into_iter()
-            .sum::<Result<_, _>>()
-            .expect("burned value was issued, so it is within the supply")
-    }
 
-    /// Moves the burned value from the staking pools to the NSM value balance.
-    pub fn move_to_nsm(&self, pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>) {
-        const BACKED: &str = "a staking pool holds at least the value of the bonds and banks it backs";
-        pools.set_staking_delegated_amount((pools.staking_delegated_amount() - self.delegated).expect(BACKED));
-        pools.set_staking_undelegated_amount((pools.staking_undelegated_amount() - self.undelegated).expect(BACKED));
-        pools.set_finalizer_rewards_amount((pools.finalizer_rewards_amount() - self.finalizer_rewards).expect(BACKED));
-        pools.set_nsm_amount((pools.nsm_amount() + self.total()).expect("all issued value is within the supply"));
-    }
-
-    /// Undoes [`Self::move_to_nsm`].
-    pub fn move_from_nsm(&self, pools: &mut zebra_chain::value_balance::ValueBalance<zebra_chain::amount::NonNegative>) {
-        const WITHIN: &str = "all issued value is within the supply";
-        pools.set_nsm_amount((pools.nsm_amount() - self.total()).expect("the burn put this value in the balance"));
-        pools.set_staking_delegated_amount((pools.staking_delegated_amount() + self.delegated).expect(WITHIN));
-        pools.set_staking_undelegated_amount((pools.staking_undelegated_amount() + self.undelegated).expect(WITHIN));
-        pools.set_finalizer_rewards_amount((pools.finalizer_rewards_amount() + self.finalizer_rewards).expect(WITHIN));
-    }
-}
-
-/// A position that shares a block's PoS issuance: an active bond, or a roster finalizer's
-/// reward bank, a virtual bond on itself. The derived order, bonds before banks and then by
-/// key, breaks ties between equal amounts when picking who takes the rounding remainder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum StakeHolder {
-    Bond(BondKey),
-    Bank(PubKeyID),
-}
-
-#[cfg(test)]
-mod stake_holder_tests {
-    use super::{BondKey, PubKeyID, StakeHolder};
-
-    /// The remainder holder rule both issuance paths use, `amount > a || (amount == a &&
-    /// holder < h)`, against the (key, is_bank) expressions it replaced: the current path's,
-    /// and the legacy path's two loops, which see bonds first and then banks.
-    #[test]
-    fn remainder_tie_break_matches_the_key_and_bool_rules() {
-        let keys = [[0u8; 32], [1; 32], [2; 32]];
-        let holder = |key: [u8; 32], is_bank: bool| if is_bank { StakeHolder::Bank(PubKeyID(key)) } else { StakeHolder::Bond(BondKey(key)) };
-        let mut cases = 0;
-        for (key, is_bank, amount) in keys.iter().flat_map(|&k| [(k, false), (k, true)]).flat_map(|(k, b)| [(k, b, 1u64), (k, b, 2)]) {
-            for (k, b, a) in keys.iter().flat_map(|&k| [(k, false), (k, true)]).flat_map(|(k, b)| [(k, b, 1u64), (k, b, 2)]) {
-                let typed = amount > a || (amount == a && holder(key, is_bank) < holder(k, b));
-                let current = amount > a || (amount == a && ((b && !is_bank) || (b == is_bank && key < k)));
-                let legacy = amount > a || (amount == a && if is_bank { b && key < k } else { b || key < k });
-                assert_eq!(typed, current, "{key:?} {is_bank} {amount} against {k:?} {b} {a}");
-                assert_eq!(typed, legacy, "{key:?} {is_bank} {amount} against {k:?} {b} {a}");
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 144);
-
-        let (bond, bank) = (holder([2; 32], false), holder([0; 32], true));
-        assert!(bond < bank, "at equal amounts a bond beats a bank, whatever the keys");
-        assert!(holder([0; 32], false) < holder([1; 32], false), "of two bonds the smaller key wins");
-        assert!(holder([0; 32], true) < holder([1; 32], true), "of two banks the smaller key wins");
-    }
-}
-
-/// Pays one block's PoS issuance, `bond_reward_total`.
-///
-/// The issuance is split once at the top: one part in [`FINALIZER_COMMISSION_DIVISOR`] (rounded
-/// down) is the finalizer pool and the rest is the bond pool.
-///
-/// * The bond pool is shared by all active bonds and the non-empty banks of roster
-///   finalizers (a bank is a virtual bond) in proportion to their amounts, with no regard to
-///   whether a bond's target finalizer is in the active roster. A bank's share is credited to
-///   the bank. The rounding remainder goes to the biggest of them.
-/// * The finalizer pool is shared by the finalizers in the active roster (top
-///   the network's `active_roster_max_n` by active bonds plus bank) in proportion to that same stake, and
-///   credited to their banks. The rounding remainder goes to the biggest roster finalizer.
-///
-/// With nothing at stake nobody is paid. Returns the amounts actually paid, per bond and per
-/// finalizer, so a revert can undo exactly what was done.
-pub fn update_bonds_with_pos_issuance(
-    network: &Network,
-    bond_reward_total: u64,
-    bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::Bond, non_finalized_state::BondStatusInChain)>,
-    finalizer_rewards: &mut HashMap<PubKeyID, u64>,
-    ) -> (Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>)
-{
-    use zebra_chain::amount::Amount;
-    use crate::constants::FINALIZER_COMMISSION_DIVISOR;
-    let active_roster_max_n = network.crosslink_parameters().active_roster_max_n;
-
-    let finalizer_pool = bond_reward_total / FINALIZER_COMMISSION_DIVISOR;
-    let bond_pool = bond_reward_total - finalizer_pool;
-
-    // Stake per finalizer as of this block's state (active bonds plus bank), before any
-    // payment below, and the roster ranked from it.
-    let mut stakes: HashMap<PubKeyID, u64> = HashMap::new();
-    for (bond, status) in bonds.values() {
-        if *status == non_finalized_state::BondStatusInChain::Active {
-            *stakes.entry(bond.target_finalizer).or_insert(0) += bond.amount.zatoshis() as u64;
-        }
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank != 0 {
-            *stakes.entry(*finalizer).or_insert(0) += bank;
-        }
-    }
-    let mut ranked: Vec<(u64, PubKeyID)> = stakes.into_iter().map(|(k, v)| (v, k)).collect();
-    ranked.sort_by_key(|&(stake, key)| std::cmp::Reverse((stake, key)));
-    let roster: Vec<(u64, PubKeyID)> = ranked.into_iter().take(active_roster_max_n).collect();
-
-    // Bond pool: every active bond plus every non-empty roster bank (a bank is a virtual
-    // bond), stake-weighted. The remainder goes to the biggest staker (ties: bonds before
-    // banks, then the smallest key). A bank's share is credited to the bank.
-    let mut reward_per_bond: Vec<(BondKey, u64)> = Vec::new();
-    let mut bank_rewards: HashMap<PubKeyID, u64> = HashMap::new();
-    let roster_set: std::collections::HashSet<PubKeyID> = roster.iter().map(|&(_, k)| k).collect();
-    let mut total_staked = 0u64;
-    let mut biggest: Option<(StakeHolder, u64)> = None;
-    let mut consider = |holder: StakeHolder, amount: u64| {
-        if biggest.map_or(true, |(h, a)| amount > a || (amount == a && holder < h)) {
-            biggest = Some((holder, amount));
-        }
-    };
-    for (bond_key, (bond, status)) in bonds.iter() {
-        if *status != non_finalized_state::BondStatusInChain::Active { continue; }
-        let amount = bond.amount.zatoshis() as u64;
-        total_staked += amount;
-        consider(StakeHolder::Bond(*bond_key), amount);
-    }
-    for (finalizer, bank) in finalizer_rewards.iter() {
-        if *bank == 0 || !roster_set.contains(finalizer) { continue; }
-        total_staked += bank;
-        consider(StakeHolder::Bank(*finalizer), *bank);
-    }
-    if let (Some((biggest_key, _)), true) = (biggest, total_staked > 0) {
-        let share = |amount: u64| ((amount as u128 * bond_pool as u128) / total_staked as u128) as u64;
-        let mut paid = 0u64;
-        for (bond_key, (bond, status)) in bonds.iter_mut() {
-            if *status != non_finalized_state::BondStatusInChain::Active { continue; }
-            let reward = share(bond.amount.zatoshis() as u64);
-            paid += reward;
-            bond.amount = (bond.amount + Amount::new(reward as i64)).unwrap();
-            reward_per_bond.push((*bond_key, reward));
-        }
-        for (finalizer, bank) in finalizer_rewards.iter() {
-            if *bank == 0 || !roster_set.contains(finalizer) { continue; }
-            let reward = share(*bank);
-            paid += reward;
-            *bank_rewards.entry(*finalizer).or_insert(0) += reward;
-        }
-        let remainder = bond_pool - paid;
-        if remainder > 0 {
-            match biggest_key {
-                StakeHolder::Bond(key) => {
-                    let (bond, _) = bonds.get_mut(&key).expect("checked earlier");
-                    bond.amount = (bond.amount + Amount::new(remainder as i64)).unwrap();
-                    match reward_per_bond.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, r)) => *r += remainder,
-                        None => reward_per_bond.push((key, remainder)),
-                    }
-                }
-                StakeHolder::Bank(key) => *bank_rewards.entry(key).or_insert(0) += remainder,
-            }
-        }
-    }
-
-    // Finalizer pool: roster members by stake (roster is sorted biggest first, ties to the
-    // larger key, so the biggest is the first entry). Remainder to the biggest.
-    let roster_stake: u64 = roster.iter().map(|&(stake, _)| stake).sum();
-    if roster_stake > 0 {
-        let mut paid = 0u64;
-        for &(stake, finalizer) in &roster {
-            let reward = ((stake as u128 * finalizer_pool as u128) / roster_stake as u128) as u64;
-            paid += reward;
-            *bank_rewards.entry(finalizer).or_insert(0) += reward;
-        }
-        *bank_rewards.entry(roster[0].1).or_insert(0) += finalizer_pool - paid;
-    }
-
-    // One entry per finalizer: its bank's total credit from both pools.
-    bank_rewards.retain(|_, r| *r > 0);
-    let commission_per_finalizer: Vec<(PubKeyID, u64)> = bank_rewards.into_iter().collect();
-    for (finalizer, reward) in &commission_per_finalizer {
-        *finalizer_rewards.entry(*finalizer).or_insert(0) += reward;
-    }
-
-    (reward_per_bond, commission_per_finalizer)
-}

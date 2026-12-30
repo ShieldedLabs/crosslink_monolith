@@ -40,6 +40,7 @@ use crate::{
         finalized_state::disk_format::{
             self, BondKey,
         },
+        staking_pool::{settle_staking_value_pools, with_pos_issuance, ChainStakingPool, FinalizedStaking, StakingPool},
     },
     ContextuallyVerifiedBlock, HashOrHeight, OutputLocation, TransactionLocation,
     ValidateContextError,
@@ -135,8 +136,8 @@ impl From<BondStatusInChain> for disk_format::BondStatus {
 pub struct SlashBurnReverts {
     /// Each burned bond as it was before the burn.
     pub bonds: Vec<(disk_format::BondKey, (disk_format::Bond, BondStatusInChain))>,
-    /// Each emptied reward bank's balance before the burn.
-    pub banks: Vec<(PubKeyID, u64)>,
+    /// The slashed finalizers whose reward banks were emptied.
+    pub banks: Vec<PubKeyID>,
 }
 
 /// The internal state of [`Chain`].
@@ -175,18 +176,18 @@ pub struct ChainInner {
     pub(crate) bonds:
         HashMap<disk_format::BondKey, (disk_format::Bond, BondStatusInChain)>,
 
-    /// Staking rewards distributed to each bond at each block height.
-    /// Indexed by block position in the chain (0 = first non-finalized block).
-    /// Used for exact reverting without rounding issues.
-    pub(crate) bond_rewards: Vec<Vec<(disk_format::BondKey, u64)>>,
+    /// The value of every active bond, unbonding bond and finalizer reward bank at this chain's
+    /// tip, seeded from the finalized state. It journals each of this chain's blocks, oldest
+    /// first, so a tip revert undoes one and finalizing the root hands its rows on.
+    pub(crate) staking_pool: ChainStakingPool,
 
-    /// Finalizer reward banks: unconverted commission per finalizer key, seeded from
-    /// the finalized state and updated by issuance and Convert actions in this chain.
-    pub(crate) finalizer_rewards: HashMap<PubKeyID, u64>,
+    /// Whether the staking pool's record of the block being committed is open: a slash fork's
+    /// burns open it before the block is validated, and the commit closes it.
+    pub(crate) staking_block_open: bool,
 
-    /// Commission credited to each finalizer at each block height, the bank-side
-    /// twin of `bond_rewards`, for exact reverting.
-    pub(crate) finalizer_commissions: Vec<Vec<(PubKeyID, u64)>>,
+    /// The chain value pools before each block, to restore when it is reverted. Indexed by block
+    /// position in the chain (0 = first non-finalized block).
+    pub(crate) value_pools_before: Vec<ValueBalance<NonNegative>>,
 
     /// The validator set as of each block in this chain, indexed the same way, from the same
     /// aggregation the finalized path uses, with the hot keys it names. A roster read at a block
@@ -220,9 +221,6 @@ pub struct ChainInner {
     /// Indexed by block position in the chain (0 = first non-finalized block).
     pub(crate) bond_burns: Vec<Vec<(disk_format::BondKey, (disk_format::Bond, BondStatusInChain))>>,
 
-    /// Prior balance per slashed finalizer's reward bank emptied at each block height, to
-    /// add back on revert. Indexed by block position in the chain (0 = first non-finalized block).
-    pub(crate) bank_burns: Vec<Vec<(PubKeyID, u64)>>,
 
     // Note commitment trees
     //
@@ -381,7 +379,7 @@ impl Chain {
         history_tree: Arc<HistoryTree>,
         finalized_tip_chain_value_pools: ValueBalance<NonNegative>,
         finalized_bonds: impl IntoIterator<Item = (disk_format::BondKey, disk_format::Bond, disk_format::BondStatus)>,
-        finalized_finalizer_rewards: impl IntoIterator<Item = (PubKeyID, u64)>,
+        finalized_staking_pool: StakingPool,
         finalized_hot_keys: impl IntoIterator<Item = (PubKeyID, PublishedHotKey)>,
     ) -> Self {
         // Passing the trees in a named struct (rather than four adjacent positional arguments, two
@@ -412,9 +410,9 @@ impl Chain {
             tx_loc_by_hash: Default::default(),
             spent_utxos: Default::default(),
             bonds,
-            bond_rewards: Vec::new(),
-            finalizer_rewards: finalized_finalizer_rewards.into_iter().collect(),
-            finalizer_commissions: Vec::new(),
+            staking_pool: ChainStakingPool(finalized_staking_pool),
+            staking_block_open: false,
+            value_pools_before: Vec::new(),
             aggregated_stakes: Vec::new(),
             hot_keys: finalized_hot_keys.into_iter().collect(),
             hot_key_reverts: Vec::new(),
@@ -422,7 +420,6 @@ impl Chain {
             last_conversion_reverts: Vec::new(),
             bond_reverts: Vec::new(),
             bond_burns: Vec::new(),
-            bank_burns: Vec::new(),
             sprout_anchors: MultiSet::new(),
             sprout_anchors_by_height: Default::default(),
             sprout_trees_by_anchor: Default::default(),
@@ -521,11 +518,10 @@ impl Chain {
         Ok(self)
     }
 
-    /// Pops the lowest height block of the non-finalized portion of a chain,
-    /// and returns it with its associated treestate, bond rewards, finalizer commissions,
-    /// burned bonds, and unbonding amounts for that block.
+    /// Pops the lowest height block of the non-finalized portion of a chain, and returns it with
+    /// its treestate and its staking as this chain computed it.
     #[instrument(level = "debug", skip(self))]
-    pub(crate) fn pop_root(&mut self) -> (Arc<ContextuallyVerifiedBlock>, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<PubKeyID>, crate::service::BurnedValue, Vec<(BondKey, u64)>) {
+    pub(crate) fn pop_root(&mut self) -> (Arc<ContextuallyVerifiedBlock>, Treestate, FinalizedStaking) {
         // Obtain the lowest height.
         let block_height = self.non_finalized_root_height();
 
@@ -553,65 +549,19 @@ impl Chain {
             .expect("only called while blocks is populated");
         self.index_entries_by_height.remove(&block_height);
 
-        // Extract bond rewards for this block BEFORE revert_chain_with discards them
-        let bond_rewards = if !self.bond_rewards.is_empty() {
-            self.bond_rewards.remove(0)
-        } else {
-            Vec::new()
-        };
-        let finalizer_commissions = if !self.finalizer_commissions.is_empty() {
-            self.finalizer_commissions.remove(0)
-        } else {
-            Vec::new()
-        };
-
-        if !self.aggregated_stakes.is_empty() {
-            self.aggregated_stakes.remove(0);
-        }
-        if !self.hot_key_reverts.is_empty() {
-            self.hot_key_reverts.remove(0);
-        }
-        if !self.last_conversion_reverts.is_empty() {
-            self.last_conversion_reverts.remove(0);
-        }
-
-        let bond_reverts = if !self.bond_reverts.is_empty() {
-            self.bond_reverts.remove(0)
-        } else {
-            Vec::new()
-        };
-
-        let burned_value = match (self.bond_burns.first(), self.bank_burns.first()) {
-            (Some(bonds), Some(banks)) => Self::burned_value(bonds, banks),
-            _ => Default::default(),
-        };
-
-        // Extract burned bond keys BEFORE revert_chain_with discards them (the burn is now permanent on finalization)
-        let bond_burns: Vec<BondKey> = if !self.bond_burns.is_empty() {
-            self.bond_burns.remove(0).into_iter().map(|(bond_key, _bond)| bond_key).collect()
-        } else {
-            Vec::new()
-        };
-        let bank_burns: Vec<PubKeyID> = if !self.bank_burns.is_empty() {
-            self.bank_burns.remove(0).into_iter().map(|(finalizer, _prior)| finalizer).collect()
-        } else {
-            Vec::new()
-        };
-
-        // Extract full bond amounts for bonds that will be unbonded in this block
-        // (needed for finalized state pool accounting)
-        use zcash_primitives::transaction::StakingActionKind;
-        let bond_actions = block.block.transactions.iter()
-            .filter_map(|tx| tx.staking_action())
-            .filter(|staking_action| staking_action.is_bond_signed());
-        let unbonding_amounts: Vec<(BondKey, u64)> = bond_actions
-            .zip(bond_reverts)
-            .filter(|(staking_action, _)| staking_action.kind() == StakingActionKind::Unbond)
-            .map(|(_, (bond_key, before))| {
-                let (bond, _status) = before.expect("bond must exist when unbonding");
-                (bond_key, bond.amount.into())
-            })
-            .collect();
+        // The block's staking, taken BEFORE revert_chain_with discards its logs. Each log holds
+        // one entry per block, oldest first.
+        let aggregated_stakes = self.aggregated_stakes.remove(0);
+        self.hot_key_reverts.remove(0);
+        self.last_conversion_reverts.remove(0);
+        self.bond_reverts.remove(0);
+        // The burn is permanent once the block is finalized.
+        let bond_burns: Vec<BondKey> = self.bond_burns.remove(0).into_iter().map(|(bond_key, _bond)| bond_key).collect();
+        self.value_pools_before.remove(0);
+        let value_pools = self.value_pools_before.first().copied().unwrap_or(self.chain_value_pools);
+        let rows = self.staking_pool.oldest_block_rows();
+        self.staking_pool.forget_oldest_block();
+        let staking = FinalizedStaking { rows, value_pools, aggregated_stakes, bond_burns };
 
         // Update cumulative data members.
         self.revert_chain_with(block.as_ref(), RevertPosition::Root);
@@ -622,7 +572,7 @@ impl Chain {
             self.detached_index_entries.clear();
         }
 
-        (block, treestate, bond_rewards, finalizer_commissions, bond_burns, bank_burns, burned_value, unbonding_amounts)
+        (block, treestate, staking)
     }
 
     /// Returns the height of the chain root.
@@ -2384,7 +2334,7 @@ impl Chain {
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
         let chain_id = self.network().genesis_hash().0;
-        let ChainInner { chain_value_pools, bonds, bond_reverts, finalizer_rewards, hot_keys, hot_key_reverts, last_conversions, last_conversion_reverts, .. } = &mut self.inner;
+        let ChainInner { bonds, bond_reverts, staking_pool, hot_keys, hot_key_reverts, last_conversions, last_conversion_reverts, .. } = &mut self.inner;
         if let Some(certificate) = staking_action.hot_key_certificate() {
             // Unconditional: contextual validation has applied the version rule
             // (`check::check_hot_key_version`) to every block a chain is extended with.
@@ -2411,9 +2361,8 @@ impl Chain {
                 .push((bond_key, bonds.get(&bond_key).copied()));
         }
         crate::service::update_chain_tip_with_bond(
-            chain_value_pools,
             bonds,
-            finalizer_rewards,
+            staking_pool,
             &chain_id,
             staking_action,
             transaction_hash,
@@ -2421,27 +2370,24 @@ impl Chain {
         )
     }
 
-    /// Undoes the tip block's staking actions, last first: each bond key names again the bond its
-    /// action found, or none, and an unbonded bond's value moves back to the delegated pool. The
-    /// value other actions move reverts through their transactions' value balances.
+    /// Undoes the tip block's staking actions on the bond records, last first: each bond key
+    /// names again the bond its action found, or none. The staking pool and the value pools are
+    /// restored whole by the caller.
     fn revert_bonds(&mut self) {
         let bond_reverts = self.bond_reverts.pop().expect("bond reverts must exist for tip block");
         for (bond_key, before) in bond_reverts.into_iter().rev() {
-            let after = match before {
+            match before {
                 Some(before) => self.bonds.insert(bond_key, before),
                 None => self.bonds.remove(&bond_key),
             };
-            if let (Some((bond, BondStatusInChain::Active)), Some((_, BondStatusInChain::Unbonding { .. }))) = (before, after) {
-                let current_delegated = self.chain_value_pools.staking_delegated_amount();
-                let new_delegated = (current_delegated + bond.amount)
-                    .expect("reverting unbonding should not overflow delegated pool");
-                self.chain_value_pools.set_staking_delegated_amount(new_delegated);
+        }
+    }
 
-                let current_undelegated = self.chain_value_pools.staking_undelegated_amount();
-                let new_undelegated = (current_undelegated - bond.amount)
-                    .expect("reverting unbonding should not underflow undelegated pool");
-                self.chain_value_pools.set_staking_undelegated_amount(new_undelegated);
-            }
+    /// Opens the staking pool's record of the block being committed, if it is not open yet.
+    fn open_staking_block(&mut self) {
+        if !self.staking_block_open {
+            self.inner.staking_pool.begin_block(usize::MAX);
+            self.inner.staking_block_open = true;
         }
     }
 
@@ -2480,9 +2426,11 @@ impl Chain {
         self.partial_cumulative_work += block_work;
 
         // Each log holds one entry per block, so a block that changes nothing pushes an empty one.
+        self.open_staking_block();
+        let parent_pools = self.chain_value_pools;
+        self.value_pools_before.push(parent_pools);
         self.bond_reverts.push(Vec::new());
         self.bond_burns.push(Vec::new());
-        self.bank_burns.push(Vec::new());
         self.hot_key_reverts.push(Vec::new());
         self.last_conversion_reverts.push(Vec::new());
 
@@ -2568,66 +2516,60 @@ impl Chain {
 
         // update the chain value pool balances
         let size = block.zcash_serialized_size();
-        let parent_pools = self.chain_value_pools;
         self.update_chain_tip_with(&(*chain_value_pool_change, height, size))?;
 
         // PoS issuance is paid by EVERY block (zero below the height at which BFT finality starts):
-        // the staking share goes 90/10 to bonds and their finalizers' banks.
+        // the staking pool shares it between bonds and finalizer banks.
         //
         // VARIABLE REWARD DISABLED. It paid only a block that advanced finality promptly, as
         // decided by the crosslink fat-pointer gate (`pos_payout`: cert changed vs the parent's,
-        // carried no more than sigma + FINALITY_LIVENESS_ALLOWANCE above what it finalizes):
-        //     let (bond_rewards, commissions) = if pos_payout { ... } else { (Vec::new(), Vec::new()) };
-        // A block that pays nothing still pushes empty reward/commission entries, because both
-        // logs are positional twins of the block list and `pop_tip` pops one entry per block.
+        // carried no more than sigma + FINALITY_LIVENESS_ALLOWANCE above what it finalizes).
         //
         // The amount is the staking share the consensus check already withheld from the
         // coinbase (`pos_subsidy`).
         {
             crate::service::staking_trace::after_actions(self, hash, height);
-            let ChainInner { bonds, finalizer_rewards, chain_value_pools, .. } = &mut self.inner;
             let _ = pos_payout; // variable reward disabled; see above
-            let (bond_rewards, commissions) = if height.0 > 0 {
-                let reward = crate::service::pos_block_reward(height, &self.network, parent_pools).map_err(|subsidy_error| {
+            let reward = if height.0 > 0 {
+                crate::service::pos_block_reward(height, &self.network, parent_pools).map_err(|subsidy_error| {
                     ValidateContextError::InvalidSubsidy { subsidy_error: subsidy_error.into(), height, block_hash: hash }
-                })?;
-                network_trace::staking::record(|| format!("Issue {hash} {reward}"));
-                let paid = crate::service::update_bonds_with_pos_issuance(&self.network, reward, bonds, finalizer_rewards);
-                // @Todo: Decide with the roster rule (#547, the empty roster) where a staking share with nobody to receive it goes; ZIP 237 counts unissued value into the NSM value balance.
-                if reward > 0
-                    && paid.0.is_empty()
-                    && paid.1.is_empty()
-                    && self.network.crosslink_parameters().bootstrap.activation_height().is_some()
-                {
-                    tracing::error!(?height, %hash, reward, "nothing is at stake, so nobody can receive this block's staking share");
-                    panic!("block {hash} at {height:?} owes a staking share of {reward} zatoshis and nothing is at stake to receive it");
-                }
-                paid
+                })?
             } else {
-                (Vec::new(), Vec::new())
+                0
             };
-            let to_bonds: u64 = bond_rewards.iter().map(|(_, r)| r).sum();
-            let commission_total: u64 = commissions.iter().map(|(_, c)| c).sum();
-            chain_value_pools.set_staking_delegated_amount((chain_value_pools.staking_delegated_amount() + Amount::new(to_bonds as i64)).unwrap());
-            chain_value_pools.set_finalizer_rewards_amount((chain_value_pools.finalizer_rewards_amount() + Amount::new(commission_total as i64)).unwrap());
-            let pools = *chain_value_pools;
-            self.bond_rewards.push(bond_rewards);
-            self.finalizer_commissions.push(commissions);
+            network_trace::staking::record(|| format!("Issue {hash} {reward}"));
+            // @Todo: Decide with the roster rule (#547, the empty roster) where a staking share with nobody to receive it goes; ZIP 237 counts unissued value into the NSM value balance.
+            if reward > 0
+                && !crate::service::staking_pool::anything_at_stake(&self.staking_pool)
+                && self.network.crosslink_parameters().bootstrap.activation_height().is_some()
+            {
+                tracing::error!(?height, %hash, reward, "nothing is at stake, so nobody can receive this block's staking share");
+                panic!("block {hash} at {height:?} owes a staking share of {reward} zatoshis and nothing is at stake to receive it");
+            }
+            self.inner.staking_pool.pay(reward);
+            // The chain stores the rows its journal names (`oldest_block_rows`), so it needs no
+            // record of what changed, which would otherwise grow with every key ever touched.
+            let _ = self.inner.staking_pool.take_changed();
+            self.inner.staking_block_open = false;
+
+            // The staking pools are what the staking pool holds for its holders, and what they
+            // fall short of the value that entered them goes to the NSM value balance. A block
+            // that would leave them holding more than entered is invalid: no block creates value.
+            let accounted = with_pos_issuance(self.chain_value_pools, reward);
+            let pools = settle_staking_value_pools(accounted, self.staking_pool.pool_values())
+                .map_err(|excess| ValidateContextError::InvalidBond(format!("block {hash} at {height:?}: {excess}")))?;
+            self.inner.chain_value_pools = pools;
             self.block_info_by_height.insert(height, BlockInfo::new(pools, size as u32));
             crate::service::staking_trace::after_rewards(self, hash);
         }
 
         // The validator set as of this block, taken once its bond state is final. `Chain` is the
         // only place that knows it for a block the finalized state does not hold yet.
-        let active_bonds = self.bonds
-            .values()
-            .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
-            .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount)));
-        let banks = self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank));
+        let stakes = self.staking_pool.stakes();
         if network_trace::roster::enabled() {
-            crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.clone(), banks.clone());
+            crate::new_network::bft::trace_stake_inputs(hash, height, std::iter::empty(), stakes.iter().copied());
         }
-        let stakes = crate::service::finalized_state::zebra_db::bond::aggregate_stakes(active_bonds, banks);
+        let stakes = crate::service::finalized_state::zebra_db::bond::aggregate_stakes(std::iter::empty(), stakes);
         let hot_keys = crate::service::finalized_state::zebra_db::bond::snapshot_hot_keys(
             &stakes,
             |finalizer| self.hot_keys.get(finalizer).cloned(),
@@ -2637,18 +2579,10 @@ impl Chain {
         Ok(())
     }
 
-    /// The identities this chain's snapshot rows may name: every target of an active bond, and
-    /// every finalizer with a non-empty bank.
+    /// The identities this chain's snapshot rows may name: every finalizer with a stake.
     pub(crate) fn staked_identities(&self) -> Vec<PubKeyID> {
-        let mut identities: Vec<PubKeyID> = self
-            .bonds
-            .values()
-            .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
-            .map(|(bond, _)| bond.target_finalizer)
-            .chain(self.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, _)| *finalizer))
-            .collect();
+        let mut identities: Vec<PubKeyID> = self.staking_pool.stakes().into_iter().filter(|(_, stake)| *stake != 0).map(|(finalizer, _)| finalizer).collect();
         identities.sort();
-        identities.dedup();
         identities
     }
 
@@ -2688,41 +2622,42 @@ impl Chain {
     // Burns before the activation block is pushed: the bonds in the slash window and the
     // slashed finalizers' reward banks. Returns what they held for `record_slash_burns` to
     // file under that block once it is pushed.
+    ///
+    /// The burns open the staking pool's record of the activation block, so reverting that block
+    /// undoes them with it. The value they burn leaves the staking pools when the block settles
+    /// them, for the NSM value balance.
     pub(crate) fn apply_slash_burns(&mut self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[PubKeyID], activation: Height) -> SlashBurnReverts {
         let burn_set = self.slash_window_burns(db, finalizers, activation);
-        let bonds = crate::service::burn_bonds(&mut self.inner.bonds, &burn_set);
-        let banks = crate::service::burn_finalizer_banks(&mut self.inner.finalizer_rewards, finalizers);
+        self.burn(&burn_set, finalizers)
+    }
+
+    /// Burns the bonds of `burn_set` and empties the banks of `finalizers`, before the block
+    /// being committed, in its staking pool record.
+    pub(crate) fn burn(&mut self, burn_set: &BTreeSet<BondKey>, finalizers: &[PubKeyID]) -> SlashBurnReverts {
+        self.open_staking_block();
+        let bonds = crate::service::burn_bonds(&mut self.inner.bonds, burn_set);
+        for (bond_key, _bond) in &bonds {
+            self.inner.staking_pool.burn(*bond_key);
+        }
+        let mut banks = Vec::new();
+        for finalizer in finalizers {
+            if self.inner.staking_pool.burn_bank(*finalizer) != 0 {
+                banks.push(*finalizer);
+            }
+        }
         SlashBurnReverts { bonds, banks }
     }
 
-    /// The value of the burned `bonds` and of the emptied `banks`, each as it was before the burn.
-    fn burned_value(bonds: &[(BondKey, (disk_format::Bond, BondStatusInChain))], banks: &[(PubKeyID, u64)]) -> crate::service::BurnedValue {
-        let (mut delegated, mut undelegated) = (0u64, 0u64);
-        for (_bond_key, (bond, status)) in bonds {
-            match status {
-                BondStatusInChain::Active => delegated += u64::from(bond.amount),
-                BondStatusInChain::Unbonding { .. } => undelegated += u64::from(bond.amount),
-            }
-        }
-        let zats = |value: u64| Amount::try_from(value).expect("burned value was issued, so it is within the supply");
-        crate::service::BurnedValue {
-            delegated: zats(delegated),
-            undelegated: zats(undelegated),
-            finalizer_rewards: zats(banks.iter().map(|(_, prior)| prior).sum()),
-        }
+    /// Puts `zats` into `finalizer`'s bank from outside the chain, for a test.
+    #[cfg(test)]
+    pub(crate) fn seed_bank(&mut self, finalizer: PubKeyID, zats: u64) {
+        self.inner.staking_pool.seed_bank(finalizer, zats);
     }
 
-    /// Files `reverts` under the activation block, which is the chain's tip, and moves the burned
-    /// value to the NSM value balance.
+    /// Files the burned bonds of `reverts` under the activation block, which is the chain's tip,
+    /// to put back if it is reverted.
     pub(crate) fn record_slash_burns(&mut self, reverts: SlashBurnReverts) {
-        let burned = Self::burned_value(&reverts.bonds, &reverts.banks);
-        burned.move_to_nsm(&mut self.inner.chain_value_pools);
-        let pools = self.inner.chain_value_pools;
-        let mut info = self.inner.block_info_by_height.last_entry().expect("the activation block was just pushed");
-        let size = info.get().size();
-        info.insert(BlockInfo::new(pools, size));
         self.inner.bond_burns.last_mut().expect("the activation block was just pushed").extend(reverts.bonds);
-        self.inner.bank_burns.last_mut().expect("the activation block was just pushed").extend(reverts.banks);
     }
 }
 
@@ -2843,14 +2778,10 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         if position == RevertPosition::Root {
             // Block being finalized - rewards already extracted by pop_root, nothing to do here
         } else {
-            // The burned value moved to the NSM value balance last, so it moves back first.
-            let burned = Self::burned_value(
-                self.bond_burns.last().expect("burns must exist for tip block"),
-                self.bank_burns.last().expect("bank burns must exist for tip block"),
-            );
-            burned.move_from_nsm(&mut self.chain_value_pools);
-
-            // Block being reverted from tip, reverse the rewards
+            // The staking pool undoes the block's burns, actions and payout as one, and the value
+            // pools go back to the parent's.
+            self.inner.staking_pool.undo_block();
+            self.inner.chain_value_pools = self.value_pools_before.pop().expect("pools must exist for tip block");
             self.aggregated_stakes.pop();
 
             // Revert hot keys - restore each one a certificate replaced, last first
@@ -2870,35 +2801,6 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                     None => self.last_conversions.remove(&finalizer),
                 };
             }
-            let rewards = self.bond_rewards.pop().expect("rewards must exist for tip block");
-            for (bond_key, reward_amount) in rewards {
-                // Subtract reward from bond amount
-                let (bond, _status) = self.bonds.get_mut(&bond_key)
-                    .expect("bond must exist if it received rewards");
-                bond.amount = (bond.amount - Amount::try_from(reward_amount as i64).unwrap())
-                    .expect("reverting reward should not underflow bond amount");
-
-                // Subtract from staking_delegated pool
-                let current_delegated = self.chain_value_pools.staking_delegated_amount();
-                let new_delegated = (current_delegated - Amount::try_from(reward_amount as i64).unwrap())
-                    .expect("reverting reward should not underflow delegated pool");
-                self.chain_value_pools.set_staking_delegated_amount(new_delegated);
-            }
-
-            // Revert finalizer commissions from the banks and the pool
-            let commissions = self.finalizer_commissions.pop().expect("commissions must exist for tip block");
-            for (finalizer, commission) in commissions {
-                let bank = self.finalizer_rewards.get_mut(&finalizer)
-                    .expect("finalizer must have a bank if it was paid commission");
-                *bank = bank.checked_sub(commission)
-                    .expect("reverting commission should not underflow the finalizer bank");
-
-                let current = self.chain_value_pools.finalizer_rewards_amount();
-                let reverted = (current - Amount::try_from(commission as i64).unwrap())
-                    .expect("reverting commission should not underflow finalizer_rewards pool");
-                self.chain_value_pools.set_finalizer_rewards_amount(reverted);
-            }
-
             self.revert_bonds();
 
             // Revert slash burns - put each burned bond back. The staking actions, undone above,
@@ -2908,12 +2810,6 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 self.bonds.insert(bond_key, bond);
             }
 
-            // Revert slash bank burns. The commission revert above already took this block's
-            // credits back out, so adding the prior balance restores the pre-block bank.
-            let bank_burns = self.bank_burns.pop().expect("bank burns must exist for tip block");
-            for (finalizer, prior) in bank_burns {
-                *self.finalizer_rewards.entry(finalizer).or_insert(0) += prior;
-            }
         }
 
         let (block, hash, height, transaction_hashes, chain_value_pool_change) = (
@@ -2953,17 +2849,6 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         {
             // reset the utxos this consumed
             self.remove_spent_outpoints(transaction);
-
-            // refund the bank if this transaction converted finalizer rewards
-            if let Some(staking_action) = transaction.staking_action() {
-                if position == RevertPosition::Tip
-                    && staking_action.kind() == zcash_primitives::transaction::StakingActionKind::ConvertFinalizerReward
-                {
-                    let chain_id = self.network().genesis_hash().0;
-                    *self.finalizer_rewards.entry(staking_action.target_finalizer(&chain_id)).or_insert(0)
-                        += staking_action.amount_zats();
-                }
-            }
 
             // TODO: move this to the history tree UpdateWith.revert...()?
             // remove `transaction.hash` from `tx_loc_by_hash`
@@ -3086,32 +2971,19 @@ impl UpdateWith<(ValueBalance<NegativeAllowed>, Height, usize)> for Chain {
         Ok(())
     }
 
-    /// Revert the chain state using a block chain value pool change.
+    /// Forgets the block's value pools.
     ///
-    /// When forking from the tip, subtract the block's chain value pool change.
-    ///
-    /// When finalizing the root, leave the chain value pool balances unchanged.
-    /// [`ChainInner::chain_value_pools`] tracks the chain value pools for all finalized blocks, and
-    /// the non-finalized blocks in this chain. So finalizing the root doesn't change the set of
-    /// blocks it tracks.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the chain pool value balance is invalid after we subtract the block value pool
-    /// change.
+    /// The chain value pools themselves are restored by the block's own revert, to the parent's
+    /// as `value_pools_before` saved them: a block's staking pools are settled from the staking
+    /// pool, so they are not its value change applied to the parent's, and subtracting that
+    /// change would not give the parent's back. Finalizing the root leaves them unchanged:
+    /// [`ChainInner::chain_value_pools`] tracks the chain value pools for all finalized blocks,
+    /// and the non-finalized blocks in this chain.
     fn revert_chain_with(
         &mut self,
-        (block_value_pool_change, height, _size): &(ValueBalance<NegativeAllowed>, Height, usize),
-        position: RevertPosition,
+        (_block_value_pool_change, height, _size): &(ValueBalance<NegativeAllowed>, Height, usize),
+        _position: RevertPosition,
     ) {
-        use std::ops::Neg;
-
-        if position == RevertPosition::Tip {
-            self.chain_value_pools = self
-                .chain_value_pools
-                .add_chain_value_pool_change(block_value_pool_change.neg())
-                .expect("reverting the tip will leave the pools in a previously valid state");
-        }
         self.block_info_by_height.remove(height);
     }
 }
@@ -3192,10 +3064,9 @@ mod staking_pool_fuzz {
         burned_bonds: u32,
         burned_banks: u32,
         popped_tips: u32,
-        pops_leaving_an_empty_bank: u32,
         finalized_blocks: u32,
-        blocks_paying_bonds: u32,
-        blocks_paying_banks: u32,
+        blocks_burning_dust: u32,
+        blocks_paying_nobody: u32,
         withdrawals_held_by_finality: u32,
     }
 
@@ -3246,17 +3117,30 @@ mod staking_pool_fuzz {
             .collect()
     }
 
-    /// The bonded, unbonded and finalizer reward totals the chain's bonds and banks account
-    /// for.
+    /// The bonded, unbonded and finalizer reward totals the chain's bonds and banks are worth.
     fn backed_pools(chain: &Chain) -> (u64, u64, u64) {
         let (mut bonded, mut unbonded) = (0u64, 0u64);
-        for (bond, status) in chain.bonds.values() {
+        for (key, (bond, status)) in &chain.bonds {
             match status {
-                BondStatusInChain::Active => bonded += u64::from(bond.amount),
+                BondStatusInChain::Active => bonded += chain.staking_pool.value(*key),
                 BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
             }
         }
-        (bonded, unbonded, chain.finalizer_rewards.values().sum())
+        let banked = chain.staking_pool.stakes().into_iter().map(|(finalizer, _)| chain.staking_pool.bank(finalizer)).sum();
+        (bonded, unbonded, banked)
+    }
+
+    /// Asserts the staking pools are what the chain's staking pool holds for its holders, and
+    /// that each covers what its bonds or banks are worth.
+    fn assert_pools_cover_holders(chain: &Chain, context: &str) {
+        let values = chain.staking_pool.pool_values();
+        let tracked = tracked_pools(&chain.chain_value_pools);
+        assert_eq!(tracked, (values.delegated, values.unbonding, values.banks), "{context}: the pools are not the staking pool's");
+        let backed = backed_pools(chain);
+        assert!(
+            tracked.0 >= backed.0 && tracked.1 == backed.1 && tracked.2 >= backed.2,
+            "{context}: the (delegated, undelegated, finalizer rewards) pools {tracked:?} do not cover the bonds and banks {backed:?}",
+        );
     }
 
     fn tracked_pools(pools: &ValueBalance<NonNegative>) -> (u64, u64, u64) {
@@ -3298,26 +3182,15 @@ mod staking_pool_fuzz {
         })
     }
 
-    /// Asserts that `chain`, its tip popped, is the chain `before` that block. Returns whether they
-    /// differ in the one way allowed: undoing a finalizer's first commission leaves it a bank of
-    /// zero, which holds no value, where it had none.
-    fn assert_undone(chain: &Chain, before: &Chain, context: &str) -> bool {
-        if chain.eq_internal_state(before) {
-            return false;
-        }
-        let live_banks = |chain: &Chain| -> BTreeMap<PubKeyID, u64> {
-            chain.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect()
-        };
-        let mut with_banks_before = chain.clone();
-        with_banks_before.finalizer_rewards = before.finalizer_rewards.clone();
+    /// Asserts that `chain`, its tip popped, is the chain `before` that block.
+    fn assert_undone(chain: &Chain, before: &Chain, context: &str) {
         assert!(
-            live_banks(chain) == live_banks(before) && with_banks_before.eq_internal_state(before),
-            "{context} did not restore the chain: bonds equal {}, banks with value equal {}, pools equal {}",
+            chain.eq_internal_state(before),
+            "{context} did not restore the chain: bonds equal {}, staking pool equal {}, pools equal {}",
             chain.bonds == before.bonds,
-            live_banks(chain) == live_banks(before),
+            chain.staking_pool == before.staking_pool,
             chain.chain_value_pools == before.chain_value_pools,
         );
-        true
     }
 
     struct BlockContext<'a> {
@@ -3400,7 +3273,7 @@ mod staking_pool_fuzz {
             }
             _ => {
                 let this_finalizer = finalizers.choose(rng).expect("every run has a finalizer").identity(&chain.network().genesis_hash().0);
-                let bank = chain.finalizer_rewards.get(&this_finalizer).copied().unwrap_or(0);
+                let bank = chain.staking_pool.bank(this_finalizer);
                 let amount_zats = match rng.random_range(0..10) {
                     0 => bank + 1,
                     1 => 0,
@@ -3526,8 +3399,10 @@ mod staking_pool_fuzz {
                 BlockCommitmentTreeRoots { sapling: &trees.sapling.root(), orchard: &trees.orchard.root(), ironwood: &trees.ironwood.root() },
             )
             .expect("a history tree starts from any block");
-            let mut chain = Chain::new(&network, Height(start - 1), trees, Arc::new(history_tree), pools, bonds, banks, Vec::new());
+            let pool = crate::service::staking_pool::ChainStakingPool::seeded(&network, bonds.clone(), banks.clone());
+            let mut chain = Chain::new(&network, Height(start - 1), trees, Arc::new(history_tree), pools, bonds, pool, Vec::new());
             assert_eq!(tracked_pools(&chain.chain_value_pools), backed_pools(&chain), "{context}: seeded");
+            assert_pools_cover_holders(&chain, &format!("{context}: seeded"));
 
             let mut tip = start - 1;
             let mut tip_hash = block::Hash([0; 32]);
@@ -3543,18 +3418,13 @@ mod staking_pool_fuzz {
                 let op = rng.random_range(0..100);
 
                 if len >= 2 && (op < 8 || len > 30) {
-                    let (block, treestate, bond_rewards, commissions, burns, bank_burns, burned_value, unbonding_amounts) = chain.pop_root();
+                    let (block, treestate, staking) = chain.pop_root();
                     let height = block.height;
                     let finalized = FinalizedBlock::from_contextually_verified(
                         Arc::unwrap_or_clone(block),
                         treestate,
                         DeferredPoolBalanceChange::zero(),
-                        bond_rewards,
-                        commissions,
-                        burns,
-                        bank_burns,
-                        burned_value,
-                        unbonding_amounts,
+                        staking,
                     );
                     let spent = spent_coins(&finalized.block, &coins).into_iter().map(|(outpoint, coin)| (outpoint, coin.utxo)).collect();
                     let mut batch = DiskWriteBatch::new();
@@ -3574,7 +3444,7 @@ mod staking_pool_fuzz {
                 } else if len >= 2 && !undo.is_empty() && op < 14 {
                     let (before, hash_before) = undo.pop().expect("checked above");
                     chain.pop_tip();
-                    seen.pops_leaving_an_empty_bank += assert_undone(&chain, &before, &format!("{context}: popping {tip}")) as u32;
+                    assert_undone(&chain, &before, &format!("{context}: popping {tip}"));
                     tip_hash = hash_before;
                     pools_after.remove(&Height(tip));
                     tip -= 1;
@@ -3593,13 +3463,12 @@ mod staking_pool_fuzz {
                             .into_iter()
                             .filter(|_| rng.random_bool(chance))
                             .collect();
-                        burns.bonds = crate::service::burn_bonds(&mut chain.inner.bonds, &burn_set);
                         let slashed: Vec<PubKeyID> = finalizers
                             .iter()
                             .filter(|_| rng.random_bool(chance))
                             .map(|address| address.identity(&network.genesis_hash().0))
                             .collect();
-                        burns.banks = crate::service::burn_finalizer_banks(&mut chain.inner.finalizer_rewards, &slashed);
+                        burns = chain.burn(&burn_set, &slashed);
                         seen.burned_bonds += burns.bonds.len() as u32;
                         seen.burned_banks += burns.banks.len() as u32;
                     }
@@ -3653,6 +3522,8 @@ mod staking_pool_fuzz {
 
                     seen.rejected += invalid.len() as u32;
                     let mut accepted = Vec::new();
+                    // Value the block's actions bring into the staking pools, and take out of them.
+                    let (mut deposited, mut withdrawn) = (0u64, 0u64);
                     for (i, ((action, _hash), transaction)) in candidates.iter().zip(transactions).enumerate() {
                         let key = action.bond_key();
                         let held = match chain.bonds.get(&key) {
@@ -3670,10 +3541,12 @@ mod staking_pool_fuzz {
                             StakingActionKind::Create => {
                                 created_in_run.insert(key);
                                 seen.creates += 1;
+                                deposited += action.amount_zats();
                             }
                             StakingActionKind::Unbond => seen.unbonds += 1,
                             StakingActionKind::Withdraw => {
                                 seen.withdrawals += 1;
+                                withdrawn += action.amount_zats();
                                 seen.withdrawals_of_bonds_created_in_run += created_in_run.contains(&key) as u32;
                             }
                             StakingActionKind::Redelegate => seen.redelegates += 1,
@@ -3694,22 +3567,22 @@ mod staking_pool_fuzz {
                     )
                     .unwrap_or_else(|error| panic!("{context}: the pools of {height:?} have no change: {error:?}"));
                     tip_hash = block.hash;
+                    // What the block's transactions put into the NSM value balance: the share of
+                    // their fees that ZIP 235 removes from circulation.
+                    let block_nsm = u64::try_from(i64::from(block.chain_value_pool_change.nsm_amount())).expect("a block only adds to the NSM value balance");
+                    let staked = |chain: &Chain| {
+                        let (bonded, unbonded, banked) = tracked_pools(&chain.chain_value_pools);
+                        bonded + unbonded + banked
+                    };
+                    let nsm = |chain: &Chain| u64::from(chain.chain_value_pools.nsm_amount());
+                    let (staked_before, nsm_before) = (staked(&chain), nsm(&chain));
+                    let before_tracked = tracked_pools(&chain.chain_value_pools);
+                    let burned_before = chain.staking_pool.ledger().burned;
                     chain = chain
                         .push(block)
                         .unwrap_or_else(|error| panic!("{context}: the chain refused a block its validator accepted at {height:?}: {error:?}"));
                     if burns != SlashBurnReverts::default() {
-                        let staked = |chain: &Chain| {
-                            let (bonded, unbonded, banked) = tracked_pools(&chain.chain_value_pools);
-                            bonded + unbonded + banked
-                        };
-                        let nsm = |chain: &Chain| u64::from(chain.chain_value_pools.nsm_amount());
-                        let (staked_before, nsm_before) = (staked(&chain), nsm(&chain));
                         chain.record_slash_burns(burns);
-                        assert_eq!(
-                            staked_before - staked(&chain),
-                            nsm(&chain) - nsm_before,
-                            "{context}: {height:?} burned value that the NSM value balance did not get",
-                        );
                     }
                     assert_eq!(
                         chain.block_info(height.into()).map(|info| *info.value_pools()),
@@ -3717,27 +3590,29 @@ mod staking_pool_fuzz {
                         "{context}: the pools recorded for {height:?} differ from the chain's",
                     );
 
-                    let paid_bonds: u64 = chain.bond_rewards.last().expect("a pushed block has a rewards entry").iter().map(|(_, reward)| reward).sum();
-                    let paid_banks: u64 =
-                        chain.finalizer_commissions.last().expect("a pushed block has a commissions entry").iter().map(|(_, commission)| commission).sum();
+                    // No value is created or lost: the staking pools and the NSM value balance
+                    // together gain the staking share and the deposits, and lose the withdrawals.
+                    // What the staking pool does not hold for a holder (dust, burns) is in the NSM.
                     let share = crate::service::pos_block_reward(height, &network, parent_pools).expect("the subsidy is valid at every height");
-                    assert!(
-                        [0, share].contains(&(paid_bonds + paid_banks)),
-                        "{context}: {height:?} paid {paid_bonds} to bonds and {paid_banks} to banks, of a staking share of {share}",
+                    assert_eq!(
+                        staked(&chain) + nsm(&chain),
+                        staked_before + nsm_before + block_nsm + share + deposited - withdrawn,
+                        "{context}: {height:?} created or lost value: staking pools {:?} to {:?}, NSM {nsm_before} to {} with {block_nsm} from the block, share {share}, deposited {deposited}, withdrawn {withdrawn}, actions {:?}",
+                        before_tracked,
+                        tracked_pools(&chain.chain_value_pools),
+                        nsm(&chain),
+                        chain.blocks.values().last().map(|block| block.block.transactions.iter().filter_map(|transaction| transaction.staking_action()).collect::<Vec<_>>()),
                     );
-                    seen.blocks_paying_bonds += (paid_bonds > 0) as u32;
-                    seen.blocks_paying_banks += (paid_banks > 0) as u32;
+                    assert!(nsm(&chain) >= nsm_before, "{context}: {height:?} took value out of the NSM value balance");
+                    seen.blocks_burning_dust += (nsm(&chain) - nsm_before > block_nsm) as u32;
+                    seen.blocks_paying_nobody += (chain.staking_pool.ledger().burned > burned_before) as u32;
 
                     undo.push(before);
                     pools_after.insert(height, chain.chain_value_pools);
                     tip += 1;
                 }
 
-                assert_eq!(
-                    tracked_pools(&chain.chain_value_pools),
-                    backed_pools(&chain),
-                    "{context}: the (delegated, undelegated, finalizer rewards) pools differ from the bonds and banks at tip {tip}",
-                );
+                assert_pools_cover_holders(&chain, &format!("{context}: tip {tip}"));
             }
         }
 
@@ -3874,7 +3749,7 @@ mod staking_pool_fuzz {
         fn view(chain: &Chain, db: &crate::service::finalized_state::ZebraDb, finalizers: &[Finalizer]) -> View {
             View {
                 bonds: chain.bonds.iter().map(|(key, (bond, status))| (*key, (*bond, (*status).into()))).collect(),
-                banks: chain.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(key, bank)| (*key, *bank)).collect(),
+                banks: chain.staking_pool.stakes().into_iter().map(|(key, _)| (key, chain.staking_pool.bank(key))).filter(|(_, bank)| *bank != 0).collect(),
                 last_conversions: finalizers.iter().map(|f| check::bond::last_reward_conversion(&f.identity, Some(chain), db)).collect(),
                 hot_keys: finalizers.iter().map(|f| check::bond::published_hot_key(&f.identity, Some(chain), db)).collect(),
                 pools: chain.chain_value_pools,
@@ -3892,10 +3767,7 @@ mod staking_pool_fuzz {
         }
 
         fn burn(chain: &mut Chain, bonds: &BTreeSet<BondKey>, banks: &[PubKeyID]) -> SlashBurnReverts {
-            SlashBurnReverts {
-                bonds: crate::service::burn_bonds(&mut chain.inner.bonds, bonds),
-                banks: crate::service::burn_finalizer_banks(&mut chain.inner.finalizer_rewards, banks),
-            }
+            chain.burn(bonds, banks)
         }
 
         /// `chain`, which `burns` has been taken from, extended by `block`.
@@ -4001,7 +3873,7 @@ mod staking_pool_fuzz {
                     spends,
                 },
                 4 => {
-                    let bank = chain.finalizer_rewards.get(&finalizer.identity).copied().unwrap_or(0).max(1);
+                    let bank = chain.staking_pool.bank(finalizer.identity).max(1);
                     let amount_zats = if rng.random_bool(0.5) { bank } else { rng.random_range(1..=bank) };
                     let last_conversion = in_block_conversions
                         .get(&finalizer.identity)
@@ -4105,7 +3977,7 @@ mod staking_pool_fuzz {
                         tree.clone(),
                         pools,
                         db.all_bonds(),
-                        db.all_finalizer_rewards(),
+                        db.staking_pool(),
                         db.all_finalizer_hot_keys(),
                     )
                 };
@@ -4129,18 +4001,13 @@ mod staking_pool_fuzz {
                     if steps.len() >= 2 && (op < 12 || steps.len() > 12) {
                         // Finalize the root. The saved chains lose it too, as side chains do.
                         let stakes = chain.aggregated_stakes[0].clone();
-                        let (block, treestate, bond_rewards, commissions, burns, bank_burns, burned_value, unbonding_amounts) = chain.pop_root();
+                        let (block, treestate, staking) = chain.pop_root();
                         let (height, hash) = (block.height, block.hash);
                         let root = FinalizedBlock::from_contextually_verified(
                             Arc::unwrap_or_clone(block),
                             treestate,
                             DeferredPoolBalanceChange::zero(),
-                            bond_rewards,
-                            commissions,
-                            burns,
-                            bank_burns,
-                            burned_value,
-                            unbonding_amounts,
+                            staking,
                         );
                         let root_coins = spent_coins(&root.block, &coins).into_iter().map(|(outpoint, coin)| (outpoint, coin.utxo)).collect();
                         let mut batch = DiskWriteBatch::new();
@@ -4148,7 +4015,7 @@ mod staking_pool_fuzz {
                         let overlay = batch
                             .prepare_bonds_batch(db, &root, &height)
                             .unwrap_or_else(|error| panic!("{context}: the finalized state refused the staking actions of {height:?}: {error:?}"));
-                        batch.prepare_aggregated_stakes_batch(db, hash, height, &overlay);
+                        batch.prepare_aggregated_stakes_batch(db, &root, &overlay);
                         batch
                             .prepare_chain_value_pools_batch(db, &root, root_coins, finalized_pools)
                             .unwrap_or_else(|error| panic!("{context}: the finalized state refused the pools of {height:?}: {error:?}"));
@@ -4309,7 +4176,7 @@ mod staking_pool_fuzz {
                         tip += 1;
                         let parent = std::mem::replace(&mut tip_hash, block.hash());
                         let after = view(&chain, db, &finalizers);
-                        assert_eq!(tracked_pools(&chain.chain_value_pools), backed_pools(&chain), "{context}: the pools differ from the bonds and banks");
+                        assert_pools_cover_holders(&chain, &context);
                         steps.push(Step {
                             before,
                             parent,

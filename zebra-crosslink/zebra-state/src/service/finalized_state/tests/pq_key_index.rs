@@ -135,7 +135,7 @@ fn empty_chain_above(tip: Height) -> Chain {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     )
 }

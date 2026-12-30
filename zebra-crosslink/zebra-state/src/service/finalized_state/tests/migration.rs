@@ -57,7 +57,7 @@ use crate::{
             bond::{
                 BOND_BY_KEY, BOND_STATUS_BY_KEY, FINALIZER_ADDRESS_BY_KEY, FINALIZER_HOT_KEY_BY_ID,
                 FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION, FINALIZER_LAST_CONVERSION_BY_KEY,
-                FINALIZER_REWARD_BY_KEY,
+                STAKING_POOL, STAKING_POOL_BOND_BY_KEY, STAKING_POOL_FIN_BY_KEY,
             },
             chain::{BLOCK_INFO, CHAIN_VALUE_POOLS},
             fin::CROSSLINK_FIN,
@@ -815,7 +815,9 @@ fn state_column_families_are_unique_registered_and_exercised() {
 const CROSSLINK_EMPTY_AFTER_GENESIS_BLOCKS_CFS: &[&str] = &[
     BOND_BY_KEY,
     BOND_STATUS_BY_KEY,
-    FINALIZER_REWARD_BY_KEY,
+    STAKING_POOL,
+    STAKING_POOL_BOND_BY_KEY,
+    STAKING_POOL_FIN_BY_KEY,
     FINALIZER_ADDRESS_BY_KEY,
     FINALIZER_HOT_KEY_BY_ID,
     FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION,
@@ -885,6 +887,28 @@ fn crosslink_column_families_are_registered_and_exercised() {
 /// One block with a bond `Create` and a hot key publication, committed with a finalizer's
 /// commission, through the writer a finalized block's staking actions go through.
 fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
+    use crate::service::staking_pool::{apply_staking_action, new_staking_pool, FinalizedStaking};
+
+    // The staking a chain computes for a block: its actions on the pool, and the rows they leave.
+    let mut pool = new_staking_pool(network);
+    let mut staking_of = |block: &Block, bank: Option<(PubKeyID, u64)>| {
+        if pool.blocks_journaled() > 0 {
+            pool.forget_oldest_block();
+        }
+        pool.begin_block(usize::MAX);
+        for action in block.transactions.iter().filter_map(|transaction| transaction.staking_action()) {
+            apply_staking_action(&mut pool, &network.genesis_hash().0, &action);
+        }
+        if let Some((finalizer, bank)) = bank {
+            pool.seed_bank(finalizer, bank);
+        }
+        Some(FinalizedStaking {
+            rows: pool.oldest_block_rows(),
+            value_pools: Default::default(),
+            aggregated_stakes: crate::service::finalized_state::disk_format::AggregatedStakes(Vec::new(), Vec::new()),
+            bond_burns: Vec::new(),
+        })
+    };
     use zcash_primitives::{
         bft::{
             hot_key::{HotKeyCertificate, NODE_HOT_KEY_SCHEME},
@@ -939,11 +963,11 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
         )));
     }
     let mut finalized = crate::FinalizedBlock::from_checkpoint_verified(
-        crate::CheckpointVerifiedBlock::from(Arc::new(block)),
+        crate::CheckpointVerifiedBlock::from(Arc::new(block.clone())),
         crate::Treestate::default(),
         DeferredPoolBalanceChange::zero(),
     );
-    finalized.finalizer_rewards = vec![(finalizer, 7)];
+    finalized.staking = staking_of(&block, Some((finalizer, 7)));
 
     let mut batch = DiskWriteBatch::new();
     batch
@@ -955,7 +979,7 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
     let bond = db.bond(&bond_key).expect("bond_by_key must hold the created bond");
     assert_eq!(bond.target_finalizer, finalizer, "bond_by_key must keep the bond's finalizer");
     assert!(db.is_bond_active(&bond_key), "bond_status_by_key must hold the new bond as active");
-    assert_eq!(db.finalizer_reward(&finalizer), 7, "finalizer_reward_by_key must hold the commission");
+    assert_eq!(db.finalizer_reward(&finalizer), 7, "staking_pool_fin_by_key must hold the commission");
     assert_eq!(
         db.finalizer_address(&finalizer),
         Some(target_finalizer),
@@ -993,18 +1017,19 @@ fn exercise_bond_columns(db: &ZebraDb, network: &Network, block_1: &Block) {
     )));
     let converting = Arc::new(block);
     let conversion_txid = converting.transactions.last().expect("the conversion was pushed").hash();
-    let finalized = crate::FinalizedBlock::from_checkpoint_verified(
-        crate::CheckpointVerifiedBlock::from(converting),
+    let mut finalized = crate::FinalizedBlock::from_checkpoint_verified(
+        crate::CheckpointVerifiedBlock::from(converting.clone()),
         crate::Treestate::default(),
         DeferredPoolBalanceChange::zero(),
     );
+    finalized.staking = staking_of(&converting, None);
     let mut batch = DiskWriteBatch::new();
     batch
         .prepare_bonds_batch(db, &finalized, &Height(2))
         .expect("a conversion the bank covers is a valid bond operation");
     db.write_batch(batch)
         .expect("writing conversion batch should succeed");
-    assert_eq!(db.finalizer_reward(&finalizer), 2, "finalizer_reward_by_key must hold what the conversion left");
+    assert_eq!(db.finalizer_reward(&finalizer), 2, "staking_pool_fin_by_key must hold what the conversion left");
     assert_eq!(
         zcash_primitives::transaction::TxId::from_bytes(conversion_txid.0),
         db.finalizer_last_conversion(&finalizer),

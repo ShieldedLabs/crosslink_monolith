@@ -54,7 +54,7 @@ fn retired_termination_column_is_preserved_on_reopen() {
             false,
         ).unwrap();
         db.put_cf(db.cf_handle(OLD).unwrap(), b"old-key", b"terminated").unwrap();
-        db.put_cf(db.cf_handle("finalizer_reward_by_key").unwrap(), b"reward-key", b"credit").unwrap();
+        db.put_cf(db.cf_handle("staking_pool_fin_by_key").unwrap(), b"reward-key", b"credit").unwrap();
     }
     let reopened = DiskDb::new(
         &config,
@@ -65,7 +65,7 @@ fn retired_termination_column_is_preserved_on_reopen() {
         false,
     ).unwrap();
     assert_eq!(reopened.get_cf(reopened.cf_handle(OLD).unwrap(), b"old-key").unwrap().as_deref(), Some(&b"terminated"[..]));
-    assert_eq!(reopened.get_cf(reopened.cf_handle("finalizer_reward_by_key").unwrap(), b"reward-key").unwrap().as_deref(), Some(&b"credit"[..]));
+    assert_eq!(reopened.get_cf(reopened.cf_handle("staking_pool_fin_by_key").unwrap(), b"reward-key").unwrap().as_deref(), Some(&b"credit"[..]));
 }
 
 /// Check that zs_iter_opts returns an upper bound one greater than provided inclusive end bounds.

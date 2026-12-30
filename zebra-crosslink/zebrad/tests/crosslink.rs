@@ -7079,18 +7079,16 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
 
     // A bond withdraws exactly what it holds: what it earned up to the block before it unbonded.
     let bond_key = |seed: &[u8]| zebrad::crosslink::test_format::test_finalizer_key(seed).1 .0;
-    let mut model = PayoutModel {
-        bonds: vec![(bond_key(b"supplied-bond"), SUPPLIED_STAKE, supplied.identity(&test_chain_id()).0)],
-        banks: Default::default(),
-        active_roster_max_n: params.active_roster_max_n,
-    };
+    let mut model = PayoutModel::new(&network, &[(bond_key(b"supplied-bond"), SUPPLIED_STAKE, supplied.identity(&test_chain_id()).0)]);
     for height in BONDED_SHIFT as u32..unbonded_at {
         if height == created_at {
-            model.bonds.extend(seeds.iter().map(|seed| (bond_key(seed), AMOUNT, target.identity(&test_chain_id()).0)));
+            for seed in seeds {
+                model.create(bond_key(seed), AMOUNT, target.identity(&test_chain_id()).0);
+            }
         }
         model.pay_split(pos_issuance(&network, height));
     }
-    let holds = |seed: &[u8]| model.bonds.iter().find(|bond| bond.0 == bond_key(seed)).expect("the bond was made above").1;
+    let holds = |seed: &[u8]| model.value(bond_key(seed));
 
     while height(&gen) + 1 < unbonded_at {
         load(&mut tf, gen.next_block(&miner));
@@ -7234,18 +7232,15 @@ fn withdrawal_finality_scene(case: WithdrawalCase) -> Vec<u8> {
     const BONDED: u64 = 10_000_000;
     let bond_key = zebrad::crosslink::test_format::test_finalizer_key(BOND).1 .0;
     let withdrawn = {
-        let mut model = PayoutModel {
-            bonds: vec![(zebrad::crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.identity(&test_chain_id()).0)],
-            banks: Default::default(),
-            active_roster_max_n: params.active_roster_max_n,
-        };
+        let supplied = zebrad::crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0;
+        let mut model = PayoutModel::new(&network, &[(supplied, SUPPLIED_STAKE, target.identity(&test_chain_id()).0)]);
         for height in BONDED_SHIFT as u32..unbonded_at {
             if height == created_at {
-                model.bonds.push((bond_key, BONDED, target.identity(&test_chain_id()).0));
+                model.create(bond_key, BONDED, target.identity(&test_chain_id()).0);
             }
             model.pay_split(pos_issuance(&network, height));
         }
-        model.bonds.iter().find(|bond| bond.0 == bond_key).expect("the bond was made above").1
+        model.value(bond_key)
     };
 
     let block = gen.next_coin_block(1);
@@ -7380,7 +7375,14 @@ fn crosslink_staking_actions_follow_their_branch() {
     tf.push_instr_load_pow_rejected(&right.clone().next_block_with_txs(&miner, &[create.clone(), unbond(&create)]), "staking action delay");
     let first = redelegate(a, b, &create);
     tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[create, first.clone()]), 0);
-    let bank = pos_issuance(&network, staking.period) / 10;
+    let bank = {
+        let mut model = PayoutModel::new(&network, &[(test_finalizer_key(BOND).1 .0, 100_000_000, a.identity(&test_chain_id()).0)]);
+        model.redelegate(test_finalizer_key(BOND).1 .0, b.identity(&test_chain_id()).0);
+        model.pay_split(pos_issuance(&network, staking.period));
+        model.bank(b.identity(&test_chain_id()).0)
+    };
+    // From the description alone: B, the only finalizer, takes the whole commission, rounded.
+    assert!(bank.abs_diff(pos_issuance(&network, staking.period) / 10) <= 1, "{bank}");
     tf.push_instr_expect_finalizer_bank(b.identity(&test_chain_id()).0, bank, 0);
 
     let mut left = right.clone();
@@ -7554,114 +7556,64 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// The staking state one block's PoS issuance acts on, and the payout rule, written from its
-/// description so the scenarios below check the node against something other than itself.
-/// Rounding follows the description too: every share rounds down and the remainder goes to the
-/// biggest staker.
-///
-/// One tenth of the issuance, rounded down, is the finalizer pool and the rest the bond pool
-/// (`pay_split`). Active bonds and roster banks share the bond pool by amount. Roster finalizers
-/// share the finalizer pool by stake, bonds plus bank.
-#[derive(Clone, Debug, PartialEq)]
+/// The staking state a scenario's blocks act on, in the node's share pool: the scenario's own
+/// bonds, created and redelegated as its description says, and each block's PoS issuance paid,
+/// so the scenarios check the node's wiring (which blocks pay, which bonds take part, the roster,
+/// the value pools) against a pool driven by the description alone. The pool's arithmetic is
+/// checked against exact rules in `bond-accel`'s tests.
 struct PayoutModel {
-    /// (bond key, amount, target finalizer)
-    bonds: Vec<([u8; 32], u64, [u8; 32])>,
-    banks: std::collections::BTreeMap<[u8; 32], u64>,
-    /// The network's roster cap.
-    active_roster_max_n: usize,
+    pool: zebra_state::staking_pool::StakingPool,
+    /// The bonds the scenario made, in order, by key.
+    bonds: Vec<[u8; 32]>,
 }
 
 impl PayoutModel {
-    /// Finalizers with stake, biggest first, ties to the larger key; the first
-    /// `active_roster_max_n` are the roster.
-    fn ranked(&self) -> Vec<(u64, [u8; 32])> {
-        let mut stakes = std::collections::BTreeMap::<[u8; 32], u64>::new();
-        for &(_, amount, target) in &self.bonds {
-            *stakes.entry(target).or_insert(0) += amount;
+    /// The pool of `network`, whose roster cap it takes, holding `bonds` (key, amount, target).
+    fn new(network: &Network, bonds: &[([u8; 32], u64, [u8; 32])]) -> Self {
+        let pool = zebra_state::staking_pool::StakingPool::with_keys(
+            zebra_state::staking_pool::staking_pool_policy(network),
+            zebra_state::staking_pool::staking_pool_options(),
+        );
+        let mut model = PayoutModel { pool, bonds: Vec::new() };
+        for &(key, amount, target) in bonds {
+            model.create(key, amount, target);
         }
-        for (&finalizer, &bank) in &self.banks {
-            if bank != 0 {
-                *stakes.entry(finalizer).or_insert(0) += bank;
-            }
-        }
-        let mut ranked: Vec<(u64, [u8; 32])> = stakes.into_iter().map(|(finalizer, stake)| (stake, finalizer)).collect();
-        ranked.sort_by(|a, b| b.cmp(a));
-        ranked
+        model
     }
 
-    fn roster(&self) -> Vec<[u8; 32]> {
-        self.ranked().into_iter().take(self.active_roster_max_n).map(|(_, finalizer)| finalizer).collect()
+    fn create(&mut self, key: [u8; 32], amount: u64, target: [u8; 32]) {
+        self.pool.create(zcash_primitives::bft::BondKey(key), amount, PubKeyID(target));
+        self.bonds.push(key);
     }
 
-    /// The stakers that share a pool: every bond, then every roster bank with something in it.
-    /// The biggest takes the remainder; ties go to a bond over a bank, then to the smaller key.
-    fn stakers(&self, roster: &[[u8; 32]]) -> (Vec<(bool, [u8; 32], u64)>, usize) {
-        let mut stakers: Vec<(bool, [u8; 32], u64)> = self.bonds.iter().map(|&(key, amount, _)| (false, key, amount)).collect();
-        for (&finalizer, &bank) in &self.banks {
-            if bank != 0 && roster.contains(&finalizer) {
-                stakers.push((true, finalizer, bank));
-            }
-        }
-        let biggest = (0..stakers.len())
-            .max_by(|&a, &b| {
-                let (a_bank, a_key, a_amount) = stakers[a];
-                let (b_bank, b_key, b_amount) = stakers[b];
-                a_amount.cmp(&b_amount).then(b_bank.cmp(&a_bank)).then(b_key.cmp(&a_key))
-            })
-            .expect("the scenario has stake");
-        (stakers, biggest)
+    fn redelegate(&mut self, key: [u8; 32], to: [u8; 32]) {
+        self.pool.redelegate(zcash_primitives::bft::BondKey(key), PubKeyID(to));
     }
 
-    fn shares(stakers: &[(bool, [u8; 32], u64)], biggest: usize, pool: u64) -> Vec<u64> {
-        let total: u64 = stakers.iter().map(|&(_, _, amount)| amount).sum();
-        let mut shares: Vec<u64> = stakers.iter().map(|&(_, _, amount)| (amount as u128 * pool as u128 / total as u128) as u64).collect();
-        let paid: u64 = shares.iter().sum();
-        shares[biggest] += pool - paid;
-        shares
+    /// What the bond `key` holds.
+    fn value(&self, key: [u8; 32]) -> u64 {
+        self.pool.value(zcash_primitives::bft::BondKey(key))
     }
 
+    fn bank(&self, finalizer: [u8; 32]) -> u64 {
+        self.pool.bank(PubKeyID(finalizer))
+    }
+
+    /// Pays one block's staking issuance: a tenth, rounded down, to the roster's banks by stake,
+    /// the rest to every bond and roster bank by worth.
     fn pay_split(&mut self, issuance: u64) {
-        let finalizer_pool = issuance / 10;
-        let bond_pool = issuance - finalizer_pool;
-        let ranked: Vec<(u64, [u8; 32])> =
-            self.ranked().into_iter().take(self.active_roster_max_n).collect();
-        let roster: Vec<[u8; 32]> = ranked.iter().map(|&(_, finalizer)| finalizer).collect();
-
-        let (stakers, biggest) = self.stakers(&roster);
-        let shares = Self::shares(&stakers, biggest, bond_pool);
-        let mut credits = std::collections::BTreeMap::<[u8; 32], u64>::new();
-        for (index, &(is_bank, key, _)) in stakers.iter().enumerate() {
-            if is_bank {
-                *credits.entry(key).or_insert(0) += shares[index];
-            } else {
-                self.bonds.iter_mut().find(|bond| bond.0 == key).expect("a staker that is not a bank is a bond").1 += shares[index];
-            }
-        }
-
-        let roster_stake: u64 = ranked.iter().map(|&(stake, _)| stake).sum();
-        let mut paid = 0;
-        for &(stake, finalizer) in &ranked {
-            let share = (stake as u128 * finalizer_pool as u128 / roster_stake as u128) as u64;
-            paid += share;
-            *credits.entry(finalizer).or_insert(0) += share;
-        }
-        *credits.entry(ranked[0].1).or_insert(0) += finalizer_pool - paid;
-
-        for (finalizer, credit) in credits {
-            *self.banks.entry(finalizer).or_insert(0) += credit;
-        }
+        self.pool.pay(issuance);
     }
 
     fn expect(&self, tf: &mut TF) {
-        for &(key, amount, _) in &self.bonds {
-            tf.push_instr_expect_bond(key, TF_BOND_ACTIVE, amount, 0);
+        for &key in &self.bonds {
+            tf.push_instr_expect_bond(key, TF_BOND_ACTIVE, self.value(key), 0);
         }
-        for (&finalizer, &bank) in &self.banks {
-            tf.push_instr_expect_finalizer_bank(finalizer, bank, 0);
+        for (finalizer, _) in self.pool.stakes() {
+            tf.push_instr_expect_finalizer_bank(finalizer.0, self.bank(finalizer.0), 0);
         }
-        let bonded: u64 = self.bonds.iter().map(|&(_, amount, _)| amount).sum();
-        let banked: u64 = self.banks.values().sum();
-        tf.push_instr_expect_pool_totals(bonded, 0, banked, 0);
+        let pools = self.pool.pool_values();
+        tf.push_instr_expect_pool_totals(pools.delegated, pools.unbonding, pools.banks, 0);
     }
 }
 
@@ -7674,11 +7626,12 @@ fn pos_issuance(network: &Network, height: u32) -> u64 {
     u64::from(pos_subsidy(height, network, subsidy).expect("the staking share is a valid amount"))
 }
 
-/// D5 and CM3 go in opposite key directions. Seven tied bonds share one
-/// pool. Only the four largest finalizer keys share the other. Three would
-/// divide the regtest commission exactly, leaving no tie-break to check.
+/// Tied stakes, where neither pool divides evenly: seven tied bonds share the bond pool, and only
+/// the four largest finalizer keys, which win the roster's ties, share the commission. Three
+/// would divide the regtest commission exactly. Every bond, bank and pool total is the share
+/// pool's, whatever the rounding leaves to no holder.
 #[test]
-fn crosslink_reward_remainders_follow_opposite_key_orders() {
+fn crosslink_reward_rounding_with_tied_stakes() {
     set_test_name(function_name!());
     const SEATS: usize = 4;
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: SEATS, ..HARNESS_PARAMETERS };
@@ -7689,11 +7642,11 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     let coins = bond_coins(&mut tf, &mut gen, 7);
-    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: SEATS };
+    let mut model = PayoutModel::new(&network, &[]);
     let bonds = coins.iter().enumerate().map(|(i, coin)| {
         let target = fixture_finalizer(format!("tie-finalizer-{i}").as_bytes());
         let tx = staking_tx_create_bond_funded(&gen, format!("tie-bond-{i}").as_bytes(), target, 10_000_000, coin);
-        model.bonds.push((tx.staking_action().unwrap().bond_key().0, 10_000_000, target.identity(&test_chain_id()).0));
+        model.create(tx.staking_action().unwrap().bond_key().0, 10_000_000, target.identity(&test_chain_id()).0);
         tx
     }).collect::<Vec<_>>();
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
@@ -7701,6 +7654,14 @@ fn crosslink_reward_remainders_follow_opposite_key_orders() {
     assert_ne!((issue - issue / 10) % 7, 0);
     assert_ne!((issue / 10) % SEATS as u64, 0);
     model.pay_split(issue);
+    // From the description alone: the commission goes to exactly the four largest keys.
+    let finalizers: Vec<[u8; 32]> = (0..7).map(|i| fixture_finalizer(format!("tie-finalizer-{i}").as_bytes()).identity(&test_chain_id()).0).collect();
+    let mut largest = finalizers.clone();
+    largest.sort_by(|a, b| b.cmp(a));
+    largest.truncate(SEATS);
+    for finalizer in &finalizers {
+        assert_eq!(model.bank(*finalizer) > 0, largest.contains(finalizer), "only the {SEATS} largest keys earn commission");
+    }
     model.expect(&mut tf);
     test_bytes(tf.write_to_bytes());
 }
@@ -7727,7 +7688,7 @@ fn crosslink_payout_splits_the_issuance_over_the_roster() {
     let coins = bond_coins(&mut tf, &mut gen, SEATS + 1);
 
     // Twelve bonds of 1 ZEC and one of 0.1 ZEC, each to its own finalizer.
-    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: SEATS };
+    let mut model = PayoutModel::new(&network, &[]);
     let mut bonds = Vec::new();
     for (index, coin) in coins.iter().enumerate() {
         // Not a registered fixture, so no hot-key certificate follows its bond: the payout rules
@@ -7741,12 +7702,18 @@ fn crosslink_payout_splits_the_issuance_over_the_roster() {
             amount,
             coin,
         );
-        model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.identity(&test_chain_id()).0));
+        model.create(bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.identity(&test_chain_id()).0);
         bonds.push(bond);
     }
     for txs in [&bonds[..], &[]] {
         tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, txs), 0);
         model.pay_split(pos_issuance(&network, gen.tip.coinbase_height().expect("generated blocks have a height").0));
+        // From the description alone: the 0.1 ZEC finalizer is outside the roster and earns no
+        // commission; the twelve inside all do.
+        for index in 0..=SEATS {
+            let finalizer = zebrad::crosslink::test_format::test_finalizer_address(format!("payout-finalizer-{index}").as_bytes()).identity(&test_chain_id()).0;
+            assert_eq!(model.bank(finalizer) > 0, index != SEATS, "payout-finalizer-{index}");
+        }
         model.expect(&mut tf);
     }
     // The replay the wallet scanner uses agrees with the node.

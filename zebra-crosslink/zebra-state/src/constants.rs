@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 40;
+const DATABASE_FORMAT_VERSION: u64 = 41;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,11 @@ const DATABASE_FORMAT_VERSION: u64 = 40;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 41.0.0: the staking pool's rows replace stored bond and bank amounts. Adds the `staking_pool`,
+///   `staking_pool_bond_by_key` and `staking_pool_fin_by_key` column families and removes
+///   `finalizer_reward_by_key`. An active bond's `bond_by_key` amount is its deposit, and an
+///   unbonding bond's is the value its unbond fixed. No compatibility code: the node starts a new
+///   database under `v41`.
 /// - 40.0.0: a `bft_block_by_height` row has the digest of the parent's signatures. The fat pointers in
 ///   `bft_fat_pointer_by_height` and `block_header_by_height` rows are 60 bytes, the vote and the
 ///   signers. Adds the `certificate_signatures` column family, which has all signatures, and removes

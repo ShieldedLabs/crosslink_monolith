@@ -20,17 +20,29 @@ use crate::service::{
 ///
 /// A chain carries every live bond the finalized state holds, so a key it lacks names none, even
 /// while the finalized state still holds a bond the chain has withdrawn or burned. The finalized
-/// state answers only without a chain. Returns the bond data and its status if found.
+/// state answers only without a chain. Returns the bond data and its status if found, with an
+/// active bond's amount its value now.
 pub fn bond(
     finalized_state: &ZebraDb,
     non_finalized_state: Option<&Chain>,
     bond_key: &BondKey,
 ) -> Option<(Bond, BondStatus)> {
+    // A bond's record keeps its deposit while it is active; its value is the staking pool's.
+    let with_value = |(mut bond, status): (Bond, BondStatus), value: Option<u64>| {
+        if let (BondStatus::Active, Some(value)) = (status, value) {
+            bond.amount = zebra_chain::amount::Amount::try_from(value).expect("a bond's value is within the supply");
+        }
+        (bond, status)
+    };
     if let Some(chain) = non_finalized_state {
-        return chain.bonds.get(bond_key).map(|(bond, status)| (*bond, BondStatus::from(*status)));
+        return chain.bonds.get(bond_key).map(|(bond, status)| {
+            let status = BondStatus::from(*status);
+            with_value((*bond, status), status.is_active().then(|| chain.staking_pool.value(*bond_key)))
+        });
     }
 
-    finalized_state.bond_with_status(bond_key)
+    let (bond, status) = finalized_state.bond_with_status(bond_key)?;
+    Some(with_value((bond, status), finalized_state.active_bond_value(bond_key)))
 }
 
 /// Check if a bond exists and is active in the state, as [`bond`] reads it.
@@ -356,7 +368,7 @@ mod finalizer_address_tests {
             Default::default(),
             ValueBalance::zero(),
             std::iter::empty(),
-            std::iter::empty(),
+            crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
             std::iter::empty(),
         );
         chain.blocks.insert(block.height, Arc::new(block));

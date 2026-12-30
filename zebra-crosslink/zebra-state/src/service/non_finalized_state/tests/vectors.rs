@@ -37,7 +37,7 @@ fn construct_empty() {
         Default::default(),
         ValueBalance::zero(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     );
 }
@@ -55,7 +55,7 @@ fn construct_single() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     );
 
@@ -201,7 +201,7 @@ fn construct_many() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     );
 
@@ -229,7 +229,7 @@ fn chain_selection_preserves_ties_until_more_work_arrives() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     );
     let sibling = less_block.clone().set_block_commitment([42; 32]);
@@ -243,7 +243,7 @@ fn chain_selection_preserves_ties_until_more_work_arrives() -> Result<()> {
         Default::default(),
         ValueBalance::zero(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&Network::Mainnet),
         std::iter::empty(),
     );
     bigger_chain = bigger_chain.push(more_block.prepare().test_with_zero_spent_utxos())?;
@@ -856,7 +856,7 @@ fn fork_drops_subtrees_above_fork_point() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         Vec::new(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&network),
         std::iter::empty(),
     );
     chain = chain.push(block1.clone().prepare().test_with_zero_spent_utxos())?;
@@ -2247,7 +2247,7 @@ fn address_indexes_track_spent_outputs() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&network),
         std::iter::empty(),
     );
     chain = chain.push(block1.prepare().test_with_zero_spent_utxos())?;
@@ -2437,7 +2437,7 @@ fn transparent_transfers_chain(
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(network),
         std::iter::empty(),
     );
 
@@ -2715,7 +2715,7 @@ fn transparent_balance_change_does_not_overflow_with_large_overlapping_transfers
         Default::default(),
         ValueBalance::zero(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&network),
         std::iter::empty(),
     );
     let mut previous_block_hash = template.header.previous_block_hash;

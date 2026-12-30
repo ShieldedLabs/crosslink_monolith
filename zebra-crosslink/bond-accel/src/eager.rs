@@ -1,6 +1,6 @@
 //! The baseline: every block, every earner's share is computed and added to it, O(bonds) per
-//! block. With [`Dust::ToBiggest`] this is the node's `update_bonds_with_pos_issuance`;
-//! `tests/real_code.rs` checks that block by block. The other dust modes change only what happens to the leftover.
+//! block. With [`Dust::ToBiggest`] this is the payout the node ran before the share pool. The
+//! other dust modes change only what happens to the leftover.
 
 use std::collections::{BTreeMap, BTreeSet};
 

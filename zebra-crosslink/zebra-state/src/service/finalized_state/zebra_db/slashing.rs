@@ -174,13 +174,15 @@ mod tests {
     fn bond_created_before_window_and_unbonded_inside_it_is_burned() {
         let key = BondKey([1; 32]);
         let mut bonds = HashMap::from([(key, (bond(SLASHED, 100), BondStatusInChain::Active))]);
-        let mut pools = ValueBalance::<NonNegative>::zero();
-        pools.set_staking_delegated_amount(Amount::try_from(BOND_ZATS).unwrap());
+        let mut pool = crate::service::staking_pool::ChainStakingPool::seeded(
+            &Network::Mainnet,
+            bonds.iter().map(|(key, (bond, _))| (*key, *bond, BondStatus::Active)),
+            [],
+        );
 
         update_chain_tip_with_bond(
-            &mut pools,
             &mut bonds,
-            &mut HashMap::new(),
+            &mut pool,
             &[0; 32],
             &StakingAction::Unbond { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT },
             &transaction::Hash([0; 32]),
@@ -210,7 +212,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(key, bond(SLASHED, 100), BondStatus::Unbonding { unbonded_at: loc(INSIDE) })],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(key, bond(SLASHED, 100), BondStatus::Unbonding { unbonded_at: loc(INSIDE) })], []),
             std::iter::empty(),
         );
 

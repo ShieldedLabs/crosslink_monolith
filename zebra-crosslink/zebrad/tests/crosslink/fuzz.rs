@@ -1027,7 +1027,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 /// active bond, unbonded every unbonding one, and finalizer rewards every bank. A generated input
 /// schedules no slashfork, so nothing is burned.
 fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u32, blocks: &[Arc<Block>]) {
-    let mut replay = zebra_state::StakingReplay::new(network.genesis_hash().0, &Default::default(), slash_analysis_window);
+    let mut replay = zebra_state::StakingReplay::new(network, &Default::default(), slash_analysis_window);
     for (i, block) in blocks.iter().enumerate() {
         let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize - 1].clone();
         // Every block pays issuance, as on the node (see staking_replay_matches).
@@ -1035,19 +1035,13 @@ fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u3
             .apply_block(network, zebra_chain::block::Height(i as u32 + 1), block, true, block_at)
             .expect("the generated chain replays");
     }
-    let (mut bonded, mut unbonded) = (0, 0);
-    for (bond, status) in replay.bonds.values() {
-        match status {
-            zebra_state::BondStatusInChain::Active => bonded += u64::from(bond.amount),
-            zebra_state::BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
-        }
-    }
-    let banks: std::collections::BTreeMap<[u8; 32], u64> =
-        replay.finalizer_rewards.iter().filter(|&(_, &bank)| bank != 0).map(|(&finalizer, &bank)| (finalizer.0, bank)).collect();
+    let banks: std::collections::BTreeMap<[u8; 32], u64> = replay.banks().into_iter().map(|(finalizer, bank)| (finalizer.0, bank)).collect();
     for (&finalizer, &bank) in &banks {
         tf.push_instr_expect_finalizer_bank(finalizer, bank, 0);
     }
-    tf.push_instr_expect_pool_totals(bonded, unbonded, banks.values().sum(), 0);
+    // The node's pools are what its staking pool holds for its holders, rounded down.
+    let values = replay.pool.pool_values();
+    tf.push_instr_expect_pool_totals(values.delegated, values.unbonding, values.banks, 0);
 }
 
 /// The deepest a replayed transaction's first copy sits below the tip while it stays in the
@@ -1472,18 +1466,7 @@ impl EngineFuzz {
                 .expect("the generated chain replays");
         }
         self.replayed_to = snapshot;
-        let mut stakes: std::collections::HashMap<[u8; 32], u64> = Default::default();
-        for (bond, status) in self.replay.bonds.values() {
-            if matches!(status, zebra_state::BondStatusInChain::Active) {
-                *stakes.entry(bond.target_finalizer.0).or_default() += u64::from(bond.amount);
-            }
-        }
-        for (finalizer, bank) in &self.replay.finalizer_rewards {
-            if *bank != 0 {
-                *stakes.entry(finalizer.0).or_default() += bank;
-            }
-        }
-        stakes.into_iter().collect()
+        self.replay.pool.stakes().into_iter().filter(|(_, stake)| *stake != 0).map(|(finalizer, stake)| (finalizer.0, stake)).collect()
     }
 
     /// Who proposes at the engine's height and round: a synthetic finalizer, or TF_BFT_THE_NODE.
@@ -2348,7 +2331,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             main.push(Some(Arc::new(block)));
         }
     }
-    let replay = zebra_state::StakingReplay::new(scene.gen.network.genesis_hash().0, &Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
+    let replay = zebra_state::StakingReplay::new(&scene.gen.network, &Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
     let mut f = EngineFuzz {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
@@ -3766,7 +3749,7 @@ fn mine_bonds(gen: &mut BlockGen, chain: &mut Vec<Arc<Block>>, bonds: &mut [With
 
 /// The staking state at the tip of `chain`, the blocks from height 1 on.
 fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Block>]) -> zebra_state::StakingReplay {
-    let mut replay = zebra_state::StakingReplay::new(network.genesis_hash().0, &Default::default(), slash_analysis_window);
+    let mut replay = zebra_state::StakingReplay::new(network, &Default::default(), slash_analysis_window);
     for (i, block) in chain.iter().enumerate() {
         let block_at = |at: zebra_chain::block::Height| chain[at.0 as usize - 1].clone();
         replay
@@ -3779,7 +3762,7 @@ fn replay_staking(network: &Network, slash_analysis_window: u32, chain: &[Arc<Bl
 /// What `replay` says the bond `seed` names holds.
 fn bond_holds(replay: &zebra_state::StakingReplay, seed: &[u8]) -> u64 {
     let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(seed).1 .0);
-    u64::from(replay.bonds[&key].0.amount)
+    replay.value(&key).expect("the bond is live")
 }
 
 #[test]

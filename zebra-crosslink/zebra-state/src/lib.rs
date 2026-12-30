@@ -98,7 +98,7 @@ pub use service::{
     chain_prefix::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem},
     finalized_state::{disk_format::{BondKey, BondStatus, Bond}, DiskWriteBatch, FromDisk, IntoDisk, WriteDisk, ZebraDb},
     staking_replay::{slash_window, SlashBurns, StakingReplay},
-    update_bonds_with_pos_issuance,
+    staking_pool,
     update_chain_tip_with_bond,
     shielded_pool_freeze::FrozenShieldedPoolBlockError,
     ReadStateService,

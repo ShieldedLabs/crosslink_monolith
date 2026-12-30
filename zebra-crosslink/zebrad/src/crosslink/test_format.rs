@@ -3891,7 +3891,7 @@ async fn best_tip_staking(internal_handle: &NodeHandle, snapshot: ZebBlockHash) 
             Ok(Ok(ReadResponse::BondInfo(Some(info)))) => info,
             other => return Err(format!("known bond {key} at {snapshot} is unavailable: {other:?}")),
         };
-        if info.amount != bond.amount || info.status != BondStatus::Active
+        if Some(u64::from(info.amount)) != replay.value(&key) || info.status != BondStatus::Active
             || info.target_finalizer != bond.target_finalizer || info.bond_txid != bond.bond_txid
             || info.last_action_height != bond.created_at.height || info.chain_finalized_height.is_some()
         {
@@ -3964,16 +3964,7 @@ async fn read_staking_prefix(
 }
 
 fn replayed_voting_power(replay: &zebra_state::StakingReplay) -> std::collections::BTreeMap<PubKeyID, u64> {
-    let mut stakes = std::collections::BTreeMap::<PubKeyID, u64>::new();
-    for (bond, status) in replay.bonds.values() {
-        if *status == zebra_state::BondStatusInChain::Active {
-            *stakes.entry(bond.target_finalizer).or_default() += u64::from(bond.amount);
-        }
-    }
-    for (&identity, &bank) in replay.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0) {
-        *stakes.entry(identity).or_default() += bank;
-    }
-    stakes
+    replay.pool.stakes().into_iter().filter(|(_, stake)| *stake != 0).collect()
 }
 
 fn staking_observation(
@@ -3998,7 +3989,7 @@ fn staking_observation(
 fn replay_staking(internal_handle: &NodeHandle, blocks: &[Arc<Block>]) -> Result<zebra_state::StakingReplay, String> {
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
     let mut replay = zebra_state::StakingReplay::new(
-        internal_handle.network.genesis_hash().0,
+        &internal_handle.network,
         &slashfork_schedule,
         internal_handle.params.staking.slash_analysis_window(),
     );
@@ -4042,7 +4033,8 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::BondInfo(*key))).await;
         match answer {
             Ok(Ok(StateResponse::BondInfo(Some(info)))) => {
-                if info.amount != bond.amount
+                let replayed_value = replay.value(key).expect("a replayed bond is live");
+                if u64::from(info.amount) != replayed_value
                     || info.status.code() != replayed_status
                     || info.target_finalizer != bond.target_finalizer
                     || info.bond_txid != bond.bond_txid
@@ -4050,7 +4042,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
                     differences.push(format!(
                         "bond {}: replay has amount {} status {replayed_status} bond txid {}, node has amount {} status {} bond txid {}",
                         key,
-                        u64::from(bond.amount),
+                        replayed_value,
                         bond.bond_txid,
                         u64::from(info.amount),
                         info.status.code(),
@@ -4068,7 +4060,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         other => return (false, format!("staking replay: no verdict, the banks request answered {other:?}")),
     };
     let replayed_banks: std::collections::BTreeMap<PubKeyID, u64> =
-        replay.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect();
+        replay.banks().into_iter().collect();
     let node_banks: std::collections::BTreeMap<PubKeyID, u64> = node_banks.into_iter().filter(|(_, bank)| *bank != 0).collect();
     for finalizer in replayed_banks.keys().chain(node_banks.keys()).collect::<std::collections::BTreeSet<_>>() {
         let (replayed, node) = (replayed_banks.get(finalizer), node_banks.get(finalizer));
@@ -4096,16 +4088,10 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
-    // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
-    // no bond or bank backs was minted from nothing.
-    let (mut bonded, mut unbonded) = (0u64, 0u64);
-    for (bond, status) in replay.bonds.values() {
-        match status {
-            BondStatusInChain::Active => bonded += u64::from(bond.amount),
-            BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
-        }
-    }
-    let banked: u64 = replayed_banks.values().sum();
+    // Each staking pool holds exactly what the replayed staking pool holds for its bonds or
+    // banks: value in a pool that none of them backs was minted from nothing.
+    let values = replay.pool.pool_values();
+    let (bonded, unbonded, banked) = (values.delegated, values.unbonding, values.banks);
     let pools = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.read_state(zebra_state::ReadRequest::TipPoolValues)).await {
         Ok(Ok(zebra_state::ReadResponse::TipPoolValues { tip_hash, value_balance, .. })) => {
             (Some(tip_hash) == blocks.last().map(|block| block.hash())).then_some(value_balance)

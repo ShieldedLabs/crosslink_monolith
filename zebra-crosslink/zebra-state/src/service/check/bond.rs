@@ -112,9 +112,14 @@ pub(crate) fn invalid_staking_actions_when_finalized(
 struct InBlockBonds {
     // bond key -> the bond it names after in-block actions, or `None` once it is withdrawn
     bonds: HashMap<BondKey, Option<(Bond, BondStatusInChain)>>,
-    // finalizer -> bank balance after in-block conversions; the block's own
-    // commission is paid after its transactions, so it never funds them
-    banks: HashMap<PubKeyID, u64>,
+    // The chain's staking pool with this block's earlier actions applied, from the block's first
+    // conversion on: a bank reads what the commit will read, which earlier actions in the block
+    // can move by a zat. Before a conversion no bank can have changed since the block's parent,
+    // and the chain's pool is read, uncopied. The block's own commission is paid after its
+    // transactions, so it never funds them.
+    pool: Option<crate::service::staking_pool::StakingPool>,
+    // The actions that passed before the block's first conversion, which the pool is copied with.
+    passed: Vec<zcash_primitives::transaction::StakingAction>,
     // the extended chain's finalized height, read at the block's first withdrawal
     chain_finalized_height: std::cell::OnceCell<Option<zebra_chain::block::Height>>,
     // identity -> hot key after in-block certificates, so a second certificate for one identity
@@ -184,8 +189,9 @@ pub fn check_hot_key_staked(identity: PubKeyID, staked: bool) -> Result<(), Vali
 }
 
 /// Whether `identity` has stake on `chain`, which carries every bond and bank the finalized state
-/// holds as well as its own: an active bond targets it or its bank is non-empty, as for
-/// `Chain::staked_identities`.
+/// holds as well as its own: an active bond targets it or its bank reads at least one zat. An
+/// active bond counts whatever it reads, since a fresh bond of one zat can read 0; such an
+/// identity is in no snapshot row (`Chain::staked_identities`) until its stake reads a zat.
 pub fn has_stake(identity: &PubKeyID, chain: &Chain, finalized_state: &ZebraDb) -> bool {
     InBlockBonds::default().has_stake(identity, chain, finalized_state)
 }
@@ -225,6 +231,19 @@ pub fn check_reward_conversion_authorized(
 }
 
 impl InBlockBonds {
+    /// Copies the chain's staking pool and applies the block's earlier actions to it, once: the
+    /// block's first conversion reads a bank from it.
+    fn copy_pool(&mut self, non_finalized_chain: &Chain) {
+        if self.pool.is_none() {
+            let chain_id = non_finalized_chain.network().genesis_hash().0;
+            let mut pool = non_finalized_chain.staking_pool.0.clone();
+            for action in self.passed.drain(..) {
+                crate::service::staking_pool::apply_staking_action(&mut pool, &chain_id, &action);
+            }
+            self.pool = Some(pool);
+        }
+    }
+
     fn skip_invalid(
         mut self,
         staking_actions: &[(zcash_primitives::transaction::StakingAction, zebra_chain::transaction::Hash)],
@@ -251,18 +270,17 @@ impl InBlockBonds {
         self.hot_keys.get(identity).cloned().or_else(|| published_hot_key(identity, Some(non_finalized_chain), finalized_state))
     }
 
-    /// `finalizer`'s bank, after this block's earlier conversions.
-    fn bank(&self, finalizer: &PubKeyID, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> u64 {
-        // The chain's banks are seeded from the finalized state, so the chain alone is
-        // authoritative for a fork; only a chain that is being created fresh could lack the key,
-        // and then the db has it.
-        self.banks.get(finalizer).copied().unwrap_or_else(|| {
-            non_finalized_chain.finalizer_rewards.get(finalizer).copied().unwrap_or_else(|| finalized_state.finalizer_reward(finalizer))
-        })
+    /// `finalizer`'s bank, after this block's earlier actions. The chain's staking pool is
+    /// seeded from the finalized state, so it alone is authoritative.
+    fn bank(&self, finalizer: &PubKeyID, non_finalized_chain: &Chain, _finalized_state: &ZebraDb) -> u64 {
+        match &self.pool {
+            Some(pool) => pool.bank(*finalizer),
+            None => non_finalized_chain.staking_pool.bank(*finalizer),
+        }
     }
 
     /// Whether `identity` has stake after this block's earlier actions: an active bond targets it
-    /// or its bank is non-empty, as for `Chain::staked_identities`. A conversion that empties
+    /// or its bank reads at least one zat, as for [`has_stake`]. A conversion that empties
     /// the bank makes a bond targeting the identity, which a later redelegate or unbond in the
     /// block may take away.
     fn has_stake(&self, identity: &PubKeyID, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> bool {
@@ -486,6 +504,7 @@ impl InBlockBonds {
                     )));
                 }
                 let finalizer = staking_action.target_finalizer(&chain_id);
+                self.copy_pool(non_finalized_chain);
                 let bank = self.bank(&finalizer, non_finalized_chain, finalized_state);
                 if bank < amount_zats {
                     return Err(ValidateContextError::InvalidBond(format!(
@@ -495,7 +514,6 @@ impl InBlockBonds {
                 }
                 let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                     .map_err(|e| ValidateContextError::InvalidBond(format!("invalid bond amount: {:?}", e)))?;
-                self.banks.insert(finalizer, bank - amount_zats);
                 self.last_conversions.insert(finalizer, TxId::from(transaction_hash));
                 let bond = Bond::new(
                     amount,
@@ -507,6 +525,13 @@ impl InBlockBonds {
             }
             StakingActionKind::Null => {}
             StakingActionKind::PublishHotKey => unreachable!("a certificate returned above"),
+        }
+
+        match &mut self.pool {
+            Some(pool) => {
+                crate::service::staking_pool::apply_staking_action(pool, &chain_id, staking_action);
+            }
+            None => self.passed.push(staking_action.clone()),
         }
 
         Ok(())
@@ -679,7 +704,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond(), status)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond(), status)], []),
             std::iter::empty(),
         )
     }
@@ -777,7 +802,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond, BondStatus::Active)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&network, [(KEY, bond, BondStatus::Active)], []),
             std::iter::empty(),
         );
         let finalized_state = finalized_state();
@@ -875,7 +900,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond, BondStatus::Active)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond, BondStatus::Active)], []),
             std::iter::empty(),
         );
         let finalized_state = finalized_state();
@@ -907,7 +932,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond(), BondStatus::Active)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&network, [(KEY, bond(), BondStatus::Active)], []),
             std::iter::empty(),
         );
         let (target_finalizer, _) = address_on(&network, 1);
@@ -951,7 +976,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond(), BondStatus::Active)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&network, [(KEY, bond(), BondStatus::Active)], []),
             std::iter::empty(),
         );
         let create = |target_finalizer| StakingAction::Create {
@@ -1020,7 +1045,7 @@ mod tests {
             Default::default(),
             pools,
             [(KEY, bond(), BondStatus::Active)],
-            [(SLASHED, 1500), (OTHER, 500)],
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond(), BondStatus::Active)], [(SLASHED, 1500), (OTHER, 500)]),
             std::iter::empty(),
         );
         // Each finalizer's current hot key authorizes its conversions.
@@ -1037,10 +1062,7 @@ mod tests {
         };
         let height = Height(CREATED + 1);
         let stakes = |chain: &Chain| {
-            let mut stakes = aggregate_stakes(
-                chain.bonds.values().filter(|(_, status)| matches!(status, BondStatusInChain::Active)).map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
-                chain.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
-            );
+            let mut stakes = aggregate_stakes(std::iter::empty(), chain.staking_pool.stakes());
             stakes.sort();
             stakes
         };
@@ -1053,11 +1075,10 @@ mod tests {
         let reverts = chain.apply_slash_burns(&finalized_state.db, &[SLASHED], Height(1));
         assert_eq!(reverts.bonds, vec![(KEY, (bond(), BondStatusInChain::Active))]);
         assert!(chain.bonds.is_empty());
-        assert_eq!(reverts.banks, vec![(SLASHED, 1500)]);
+        assert_eq!(reverts.banks, vec![SLASHED]);
 
-        // The bank is zero, not missing, so the finalized balance can't show through it.
-        assert_eq!(chain.finalizer_rewards.get(&SLASHED), Some(&0));
-        assert_eq!(chain.finalizer_rewards.get(&OTHER), Some(&500));
+        assert_eq!(chain.staking_pool.bank(SLASHED), 0);
+        assert_eq!(chain.staking_pool.bank(OTHER), 500);
         assert_eq!(stakes(&chain), vec![(OTHER, 500)]);
         assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
         assert_eq!(invalid_in_order(&[convert(OTHER)], height, &chain, &finalized_state.db), Vec::<usize>::new());
@@ -1069,9 +1090,9 @@ mod tests {
         let empty_burn = chain.apply_slash_burns(&finalized_state.db, &[EMPTY], Height(1));
         assert!(empty_burn.banks.is_empty());
         for key in [SLASHED, EMPTY] {
-            chain.finalizer_rewards.insert(key, 99);
+            chain.seed_bank(key, 99);
             assert_eq!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db), vec![0]);
-            chain.finalizer_rewards.insert(key, 100);
+            chain.seed_bank(key, 1);
             assert!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db).is_empty());
         }
     }
@@ -1108,7 +1129,7 @@ mod tests {
                 Default::default(),
                 ValueBalance::zero(),
                 [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED), SPENT), status)],
-                bank.map(|bank| (identity, bank)),
+                crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED), SPENT), status)], bank.map(|bank| (identity, bank))),
                 std::iter::empty(),
             )
         };
@@ -1128,7 +1149,7 @@ mod tests {
         let empty = Chain::new(
             &Network::Mainnet, Height(CREATED), NoteCommitmentTrees::default(),
             Default::default(), ValueBalance::zero(), std::iter::empty(),
-            std::iter::empty(), std::iter::empty(),
+            crate::service::staking_pool::new_staking_pool(&Network::Mainnet), std::iter::empty(),
         );
         assert!(refusal("no-stake", (false, false), &empty).is_some());
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &unbonded, &finalized_state.db), vec![0]);
@@ -1188,7 +1209,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED), SPENT), BondStatus::Active)],
-            std::iter::empty(),
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED), SPENT), BondStatus::Active)], []),
             std::iter::empty(),
         );
         assert!(chain.hot_keys.is_empty());
@@ -1245,7 +1266,7 @@ mod tests {
             Default::default(),
             pools,
             [(KEY, bond(), BondStatus::Active), (BondKey([2; 32]), finalizer_bond, BondStatus::Active)],
-            [(finalizer, 1000)],
+            crate::service::staking_pool::ChainStakingPool::seeded(&Network::Mainnet, [(KEY, bond(), BondStatus::Active), (BondKey([2; 32]), finalizer_bond, BondStatus::Active)], [(finalizer, 1000)]),
             std::iter::empty(),
         );
         let height = Height(CREATED + 1);
@@ -1331,7 +1352,7 @@ mod tests {
                 Default::default(),
                 ValueBalance::zero(),
                 [(KEY, bond, BondStatus::Active)],
-                std::iter::empty(),
+                crate::service::staking_pool::ChainStakingPool::seeded(&network, [(KEY, bond, BondStatus::Active)], []),
                 std::iter::empty(),
             )
         };
@@ -1372,7 +1393,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED), SPENT), BondStatus::Active)],
-            [(identity, BANK)],
+            crate::service::staking_pool::ChainStakingPool::seeded(&network, [(KEY, Bond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED), SPENT), BondStatus::Active)], [(identity, BANK)]),
             std::iter::empty(),
         );
         banked.hot_keys.insert(identity, PublishedHotKey { key_version: 0, hot_key: hot_secret(0).public_key() });

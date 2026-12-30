@@ -388,7 +388,7 @@ fn coinbase_pq_coins_mature_after_100_blocks() {
         Default::default(),
         ValueBalance::zero(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&network),
         std::iter::empty(),
     );
     let spend_at = |height: Height| {

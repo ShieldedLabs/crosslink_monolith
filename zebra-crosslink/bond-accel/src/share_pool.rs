@@ -51,7 +51,7 @@ pub enum BankRep {
     RosterShares,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub share_bits: u32,
     pub dust: Dust,
@@ -1712,6 +1712,11 @@ impl<B: Key, F: Key> SharePool<B, F> {
         BlockRows { pool, bonds: bonds.into_iter().map(|(b, (bond, unbonding))| (b, bond, unbonding)).collect(), fins: fins.into_iter().collect() }
     }
 
+    /// How many blocks the journal holds undo records for.
+    pub fn blocks_journaled(&self) -> usize {
+        self.journal.as_ref().map_or(0, |journal| journal.len())
+    }
+
     /// Forgets the oldest block's undo record, once that block can no longer be undone.
     pub fn forget_oldest_block(&mut self) {
         let journal = self.journal.as_mut().expect("journaling is on");
@@ -1779,6 +1784,16 @@ impl<B: Key, F: Key> SharePool<B, F> {
         } else {
             mul_div(shares, pool.total, pool.shares, &mut 0)
         }
+    }
+
+    /// Puts `zats` into finalizer `f`'s bank from outside the pool, as an idle bank: for a caller
+    /// that seeds a pool with a bank a test names. Before any payout only, while no bank is held
+    /// as shares.
+    pub fn seed_bank(&mut self, f: F, zats: u64) {
+        let fb = self.fb();
+        let fin = self.fin_now(f);
+        assert!(!fin.in_group && fin.bank_shares == 0, "a seeded bank is idle");
+        self.update_fin(f, |x| x.set_idle(x.idle(fb) + ((zats as u128) << fb), fb));
     }
 
     /// Finalizer `f`'s stake (voting power) now: its bonds and bank, rounded down once.

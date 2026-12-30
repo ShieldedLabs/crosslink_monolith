@@ -17,7 +17,7 @@ pub(crate) async fn total_issuance_from_key(
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
     let slash_analysis_window = internal_handle.params.staking.slash_analysis_window();
-    let mut staking = zebra_state::StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, slash_analysis_window);
+    let mut staking = zebra_state::StakingReplay::new(&internal_handle.network, &slashfork_schedule, slash_analysis_window);
     // The certificate carried by the previously scanned block, to tell whether the next one
     // advances it. `None` until the first block of the range, whose parent is outside it.
     // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
@@ -177,7 +177,8 @@ pub(crate) async fn total_issuance_from_key(
         for bond in std::mem::take(&mut scan_info.bonds) {
             let live = staking.bonds.get(&bond.pk).filter(|(state, _)| state.created_at.height.0 == bond.create_height);
             let Some((final_val, burned)) = live
-                .map(|(state, _)| (u64::from(state.amount), false))
+                .and_then(|_| staking.value(&bond.pk))
+                .map(|value| (value, false))
                 .or_else(|| ended.get(&(bond.pk, bond.create_height)).copied())
             else {
                 return Err(format!("couldn't find bond {:?}", bond));

@@ -8606,6 +8606,7 @@ version = "22.0.0"
 dependencies = [
  "bincode",
  "blake3",
+ "bond-accel",
  "chrono",
  "color-eyre",
  "crossbeam-channel",

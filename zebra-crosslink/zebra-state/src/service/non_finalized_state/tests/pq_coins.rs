@@ -96,7 +96,7 @@ pub(super) fn fixtures() -> (FinalizedState, Chain, Arc<Block>, transparent::Out
         Default::default(),
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
-        std::iter::empty(),
+        crate::service::staking_pool::new_staking_pool(&network),
         std::iter::empty(),
     );
 
