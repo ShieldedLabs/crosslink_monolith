@@ -19,21 +19,21 @@ const LEAF_SEATS: usize = 8;
 pub(crate) struct Node {
     pub root: Hash,
     pub bitmap: Hash,
-    total: u64,
-    signed: u64,
+    pub(crate) total: u64,
+    pub(crate) signed: u64,
 }
 
 pub(crate) struct Tree<'a> {
-    batch: &'a Batch,
-    vote: Hash,
+    pub(crate) batch: &'a Batch,
+    pub(crate) vote: Hash,
     pub(crate) nodes: Vec<Node>,
     /// The first compression of each seat's roster row.
-    heads: Vec<Call>,
+    pub(crate) heads: Vec<Call>,
     /// By node, the compression that ends in its roster digest.
-    calls: Vec<Call>,
+    pub(crate) calls: Vec<Call>,
 }
 
-fn dummy() -> Call {
+pub(crate) fn dummy() -> Call {
     call([0; 8], &[], 0, 0)
 }
 
@@ -204,7 +204,8 @@ impl<'a> Tree<'a> {
     }
 
     pub(crate) fn prove(&self, index: usize) -> Result<Vec<u8>> {
-        if self.width(index) <= LEAF_SEATS {
+        let whole = index == 1 && circuit::proves(self.width(1));
+        if whole || self.width(index) <= LEAF_SEATS {
             return self.leaf(index)?.prove();
         }
         let fan = self.fan(index);
@@ -222,7 +223,7 @@ impl<'a> Tree<'a> {
         (self.width(index) / LEAF_SEATS).clamp(2, 8)
     }
 
-    fn start(&self, index: usize) -> Hints {
+    pub(crate) fn start(&self, index: usize) -> Hints {
         let mut h = Hints::default();
         h.cells("index", vec![cells::count(index)]);
         h.cells("width", vec![cells::count(self.width(index))]);
@@ -239,7 +240,7 @@ impl<'a> Tree<'a> {
     }
 
     /// The digits of the weights a node's `certify` reads after its caller's own.
-    fn certify(&self, h: &mut Hints, index: usize) {
+    pub(crate) fn certify(&self, h: &mut Hints, index: usize) {
         if index == 1 {
             let n = &self.nodes[1];
             for v in [n.total, n.signed, self.slack()] {
@@ -251,6 +252,9 @@ impl<'a> Tree<'a> {
     /// Check the signatures of the seats under a node.
     pub(crate) fn leaf(&self, index: usize) -> Result<Job> {
         let width = self.width(index);
+        if index == 1 && circuit::proves(width) {
+            return self.circuit();
+        }
         ensure!(width <= LEAF_SEATS, "too many seats for one proof");
         let mut h = self.start(index);
         let first = index * width - self.seats();
@@ -366,20 +370,8 @@ fn compressions(h: &mut Hints, mut rows: Vec<Call>, tail: &[Call]) -> Result<()>
     }
     emit(&bytes(tail.as_flattened()));
     rows.extend_from_slice(tail);
-    let (mut stream, paths) = native_blake3::batch_witness(&rows, keccak256::hash(&hashes))?;
-    // The folded columns, then the opening, as `batch_verify` reads them.
-    let cap = 11904 + child::STREAM_CAP;
-    ensure!(
-        stream.len() <= cap,
-        "the BLAKE3 proof exceeds the guest's stream"
-    );
-    stream.resize(cap, F192::ZERO);
-    h.cells("packed", stream);
-    let mu = 18 + seats.ilog2() as usize;
-    let (config, _, depth) =
-        child::whir_levels(mu, placeholders::LOG_INV_RATE).context("no opening of this size")?;
-    h.extend(child::merkle_hints(config.queries, &depth, 0, &paths));
-    Ok(())
+    let (stream, paths) = native_blake3::batch_witness(&rows, keccak256::hash(&hashes))?;
+    child::compression_hints(h, stream, &paths, 18 + seats.ilog2() as usize)
 }
 
 /// The bytes and carries of one compression, in the order `b3` in guest/roster.py checks them.

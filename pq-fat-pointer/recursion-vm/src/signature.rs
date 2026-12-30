@@ -113,7 +113,7 @@ const BINOMIAL: [[u64; 24]; 64] = {
 
 /// The constant-weight code of a node: 23 zeros, 14 ones, 12 twos, 9 threes and 6 fours,
 /// placed by the combinadic ranks in the node's bits.
-fn digits(mut digest: u128) -> [u8; 64] {
+pub(crate) fn digits(mut digest: u128) -> [u8; 64] {
     let mut out = [4; 64];
     let mut available = 64;
     let slices = [(23, 57), (14, 35), (12, 24), (9, 12)];

@@ -208,10 +208,11 @@ def batch_verify(rows, k: Const):
     slices = HeapBuf(64)
     map_first, unused, state, cursor = opening_message(state, bits * GEN ** 11904, slices, 64, 0)
     batch_slices(bits, z, slices)
-    batch_open(state, map_first, slices, cursor, root0, root1, z, ood_z, ood, k)
+    batch_open(state, map_first, slices, cursor, root0, root1, z, ood_z, ood, 0, 0, k, 0)
     return
 
-def batch_open(sp, map_first, slices, cursor, root0, root1, z, ood_z, ood, k: Const):
+# With `wired`, one more claim: the words' value at `wire_point`.
+def batch_open(sp, map_first, slices, cursor, root0, root1, z, ood_z, ood, wire_value, wire_point, k: Const, wired: Const):
     rate = StackBuf(8)
     ch = StackBuf(2 * RING_MAP_WIDTH)  # f_0 .. f_7, then g_0 .. g_7
     ch[0] = map_first
@@ -233,11 +234,18 @@ def batch_open(sp, map_first, slices, cursor, root0, root1, z, ood_z, ood, k: Co
     target = ring_switch_target(slices, map_challenges)
     sp, lam = squeeze(sp, rate, 0)
     target += lam * ood
+    if const(wired == 1):
+        target += lam * lam * wire_value
     gs = exponent_tables()
     tabs = gs * GEN ** WIN_TAB_AT
     final_claim, point, point1, inner, tail = open_stacked(18+k - LIG_MIN_LOG_SIZE, 1, fs_ptr(sp), target, root0, root1, GEN ** (2 ** (18+k)), cursor, tabs, gs)
     weight = ring_switch_weight(z, point1, c_table, GEN ** (18+k))
-    chain = HeapBuf(22)
+    chain = HeapBuf(28)
     eq_prefix_chain(chain, lam, ood_z, point1, GEN ** (18+k))
-    assert (inner + weight + chain[GEN ** (18+k)]) * tail == final_claim
+    weight += chain[GEN ** (18+k)]
+    wire_chain = HeapBuf(28)
+    if const(wired == 1):
+        eq_prefix_chain(wire_chain, lam * lam, wire_point, point1, GEN ** (18+k))
+        weight += wire_chain[GEN ** (18+k)]
+    assert (inner + weight) * tail == final_claim
     return

@@ -99,11 +99,12 @@ pub fn verify(
     require(t.next_scalars(point.len())? == point, VerifierError::Claim)?;
     require(t.next_scalar()? == value, VerifierError::Claim)?;
 
-    verify_tail(t, root, &z, ood, point, value).map(drop)
+    verify_tail(t, root, &z, ood, point, value, None).map(drop)
 }
 
 /// Finish an already bound opening, returning the scalars and Merkle paths
-/// seen during verified replay in guest consumption order.
+/// seen during verified replay in guest consumption order. `extra` is a second claim, on the words
+/// themselves, over all of them.
 pub fn verify_tail(
     mut t: Transcript<'_>,
     root: Digest,
@@ -111,6 +112,7 @@ pub fn verify_tail(
     ood: E,
     point: &[E],
     value: E,
+    extra: Option<(&[E], E)>,
 ) -> Result<Read, VerifierError> {
     let log_n = z.len();
     require(
@@ -128,14 +130,22 @@ pub fn verify_tail(
     )?;
     let (target, weight) = ring_switch::ring_switch(point[6..].to_vec(), &slices, &mut t);
     let lambda = t.sample();
+    let (extra_point, extra_value) = extra.unwrap_or((z, E::ZERO));
+    let extra_lambda = if extra.is_some() {
+        lambda * lambda
+    } else {
+        E::ZERO
+    };
     whir::verify_whir(
         &mut t,
         log_n,
         1 << whir::INITIAL_FOLDING_FACTOR,
         LOG_INV_RATE,
-        target + lambda * ood,
+        target + lambda * ood + extra_lambda * extra_value,
         root,
-        &|x| weight(x) + lambda * eq_eval(z, x),
+        &|x| {
+            weight(x) + lambda * eq_eval(z, x) + extra_lambda * eq_eval(extra_point, x)
+        },
     )?;
     t.finish()
 }

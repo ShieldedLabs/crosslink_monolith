@@ -4,6 +4,7 @@
 use crate::{
     CALL_LOG, Call, F, IO_BITS, ROW_LOG, Reduction, USED_BITS, build_rows, fold_public, fold_rows,
     pcs, sumcheck,
+    wiring::{self, CELLS, SENT, Wires},
 };
 use anyhow::{Result, ensure};
 use fiat_shamir_prover::ProverState;
@@ -16,12 +17,14 @@ const RECURSIVE_CALLS: usize = 565;
 const CALLS_PER_SEAT: usize = 563;
 
 #[derive(Clone, Copy)]
-enum Protocol {
+enum Protocol<'a> {
     Single,
     Batch,
+    /// The calls of a circuit, whose cells a second sumcheck holds to its wires.
+    Wired(&'a [Wires]),
 }
 
-impl Protocol {
+impl Protocol<'_> {
     fn parameters(self, count: usize) -> Result<(usize, [u64; 4])> {
         match self {
             Self::Single => {
@@ -41,6 +44,14 @@ impl Protocol {
                 );
                 let call_log = CALL_LOG + seats.ilog2() as usize;
                 Ok((call_log, [0x33424c43, 2, call_log as u64, 0]))
+            }
+            Self::Wired(_) => {
+                ensure!(
+                    count.is_power_of_two() && (1 << 10..=1 << 20).contains(&count),
+                    "a circuit fills a power of two rows, 1,024 or more"
+                );
+                let call_log = count.ilog2() as usize;
+                Ok((call_log, [0x33424c43, 3, call_log as u64, 0]))
             }
         }
     }
@@ -108,17 +119,29 @@ fn fused_proof(protocol: Protocol, calls: &[Call], digest: Digest) -> Result<Pro
     reduction.finish(&folded)?;
     match protocol {
         Protocol::Single => t.add_scalars(&folded),
-        Protocol::Batch => t.add_root(&folded_digest(&folded)),
+        Protocol::Batch | Protocol::Wired(_) => t.add_root(&folded_digest(&folded)),
     }
     let mut point = t.sample_vec(ROW_LOG);
     let value = opening_value(&point, &folded);
     point.extend(reduction.point);
+    let mut extra = None;
+    if let Protocol::Wired(wires) = protocol {
+        let at = t.sample_vec(call_log);
+        let columns: [F; CELLS] = std::array::from_fn(|_| t.sample());
+        let (end, sent) = wiring::prove(&rows, wires, &at, &columns, |message| {
+            t.add_scalars(&message);
+            t.sample()
+        });
+        t.add_scalars(&sent);
+        let select = t.sample_vec(SENT.ilog2() as usize);
+        extra = Some(wiring::claim(&end, &sent, &select));
+    }
     Ok(Proof {
-        bytes: pcs::open_bound(commitment, &point, value)?,
-        preimage: if matches!(protocol, Protocol::Batch) {
-            folded
-        } else {
+        bytes: pcs::open_bound(commitment, &point, value, extra)?,
+        preimage: if matches!(protocol, Protocol::Single) {
             Vec::new()
+        } else {
+            folded
         },
     })
 }
@@ -157,7 +180,7 @@ fn replay(
                 .collect::<Vec<_>>();
             &inline
         }
-        Protocol::Batch => {
+        Protocol::Batch | Protocol::Wired(_) => {
             ensure!(
                 proof.preimage.len() == USED_BITS,
                 "wrong folded field count"
@@ -169,18 +192,41 @@ fn replay(
             &proof.preimage
         }
     };
-    let expected = fold_public(calls, &reduction.point);
-    ensure!(
-        folded[..IO_BITS] == expected[..IO_BITS],
-        "incorrect folded calls"
-    );
+    if !matches!(protocol, Protocol::Wired(_)) {
+        let expected = fold_public(calls, &reduction.point);
+        ensure!(
+            folded[..IO_BITS] == expected[..IO_BITS],
+            "incorrect folded calls"
+        );
+    }
     reduction.finish(folded)?;
     let mut point = t.samples(ROW_LOG);
     let coords = point.iter().copied().map(field).collect::<Vec<_>>();
     let value = opening_value(&coords, folded);
     point.extend(reduction.point.into_iter().map(pcs::scalar));
-    let mut read = packed_verifier::verify_tail(t, root, &z, ood, &point, pcs::scalar(value))?;
-    if matches!(protocol, Protocol::Batch) {
+    let mut extra = None;
+    if let Protocol::Wired(_) = protocol {
+        // The guest alone evaluates the wires, so the rounds go unchecked here.
+        t.samples(call_log + CELLS);
+        let mut end = Vec::with_capacity(call_log);
+        for _ in 0..call_log {
+            t.next_scalars(2)?;
+            end.push(field(t.sample()));
+        }
+        let sent: Vec<F> = t.next_scalars(SENT)?.into_iter().map(field).collect();
+        let select: Vec<F> = t
+            .samples(SENT.ilog2() as usize)
+            .into_iter()
+            .map(field)
+            .collect();
+        let (point, value) = wiring::claim(&end, &sent, &select);
+        let point: Vec<E> = point.into_iter().map(pcs::scalar).collect();
+        extra = Some((point, pcs::scalar(value)));
+    }
+    let extra = extra.as_ref().map(|(point, value)| (&point[..], *value));
+    let value = pcs::scalar(value);
+    let mut read = packed_verifier::verify_tail(t, root, &z, ood, &point, value, extra)?;
+    if !matches!(protocol, Protocol::Single) {
         // Remove both root halves and give the guest their preimage instead.
         read.scalars
             .splice(offset..offset + 2, folded.iter().copied().map(pcs::scalar));
@@ -204,6 +250,17 @@ pub fn recursive_witness(
 /// folded fields in 186 consecutive groups of 64 before sampling the bit point.
 pub fn batch_witness(calls: &[Call], digest: [u8; 32]) -> Result<(Vec<F>, Vec<Vec<MerklePath>>)> {
     witness(Protocol::Batch, calls, digest)
+}
+
+/// Build the guest's advice for a circuit of calls. The opening and the calls' hashing are checked.
+/// The guest computes the public cells itself and compares them, so a wrong one shows up only there.
+pub fn wired_witness(
+    calls: &[Call],
+    wires: &[Wires],
+    digest: [u8; 32],
+) -> Result<(Vec<F>, Vec<Vec<MerklePath>>)> {
+    wiring::check(calls, wires)?;
+    witness(Protocol::Wired(wires), calls, digest)
 }
 
 fn witness(

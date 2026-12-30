@@ -1,7 +1,8 @@
 //! The guest's witness for one child proof, and the opening shapes it shares with the guest's constants.
 
 use super::cells::count;
-use super::hints::SubHints;
+use super::hints::{Hints, SubHints};
+use super::placeholders::LOG_INV_RATE;
 use anyhow::{Context, Result, ensure};
 use fiat_shamir_prover::merkle::{hash_pair, hash_to_scalars, hash_words};
 use lean_vm_core::cpu::{from_scalar, layout_of};
@@ -72,6 +73,26 @@ fn group_runs(groups: impl Iterator<Item = usize>) -> Vec<F192> {
     let mut runs: Vec<usize> = groups.collect();
     runs.dedup();
     runs.into_iter().map(count).collect()
+}
+
+/// A proof of BLAKE3 calls as `batch_verify` and `circuit_verify` read it: the folded columns, then
+/// the opening of `2^log` words.
+pub(super) fn compression_hints(
+    h: &mut Hints,
+    mut stream: Vec<F192>,
+    paths: &[Vec<verifier::MerklePath>],
+    log: usize,
+) -> Result<()> {
+    let cap = 11904 + STREAM_CAP;
+    ensure!(
+        stream.len() <= cap,
+        "the BLAKE3 proof exceeds the guest's stream"
+    );
+    stream.resize(cap, F192::ZERO);
+    h.cells("packed", stream);
+    let (config, _, depth) = whir_levels(log, LOG_INV_RATE).context("no opening of this size")?;
+    h.extend(merkle_hints(config.queries, &depth, 0, paths));
+    Ok(())
 }
 
 /// The guest's witness for verifying one child (`guests/lean_ethereum.py`), built from the layout of an execution of

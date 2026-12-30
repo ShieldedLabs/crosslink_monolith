@@ -8,6 +8,7 @@ pub mod engine;
 mod pcs;
 mod recursive;
 mod sumcheck;
+mod wiring;
 
 use anyhow::{Result, ensure};
 use fiat_shamir_prover::{FiatShamirState, merkle::hash_to_scalars};
@@ -17,7 +18,8 @@ use rayon::prelude::*;
 use sumcheck::Reduction;
 
 pub use circuit::compress;
-pub use recursive::{batch_witness, recursive_witness};
+pub use recursive::{batch_witness, recursive_witness, wired_witness};
+pub use wiring::{CELLS, Wire, Wires};
 pub type Call = [u32; 36];
 const CALL_LOG: usize = 10;
 pub const CALLS: usize = 1 << CALL_LOG;

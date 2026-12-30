@@ -196,11 +196,21 @@ def quorum_node(child, n, end, t0, t1):
             a, b = roster_leaf(lut, index,width, end, t0, t1, 2)
             result[0] = a
             result[1] = b
-        else:
-            assert width == GEN ** 8
-            a, b = roster_leaf(lut, index,width, end, t0, t1, 3)
+        elif width == GEN ** 128:
+            assert index == GEN
+            a, b = circuit(lut, index, width, end, t0, t1, 7)
             result[0] = a
             result[1] = b
+        else:
+            assert width == GEN ** 8
+            if index == GEN:
+                a, b = circuit(lut, index, width, end, t0, t1, 3)
+                result[0] = a
+                result[1] = b
+            else:
+                a, b = roster_leaf(lut, index,width, end, t0, t1, 3)
+                result[0] = a
+                result[1] = b
     elif n == GEN ** 2:
         a, b = branch(lut, child, index, width, 1)
         result[0] = a

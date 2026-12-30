@@ -9,6 +9,7 @@
 mod cells;
 mod chain;
 mod child;
+mod circuit;
 mod claim_pool;
 mod deferred;
 mod guest;

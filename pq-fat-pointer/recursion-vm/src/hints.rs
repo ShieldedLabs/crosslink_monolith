@@ -28,6 +28,12 @@ impl Hints {
         }
     }
 
+    /// Every entry of one stream, in order.
+    pub fn stream(&self, name: &str) -> &[Vec<F192>] {
+        let found = self.streams.iter().find(|(n, _)| n == name);
+        found.map_or(&[], |(_, entries)| entries)
+    }
+
     pub fn extend(&mut self, entries: SubHints) {
         for (name, entry) in entries {
             self.cells(name, entry);

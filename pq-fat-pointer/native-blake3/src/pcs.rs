@@ -69,10 +69,16 @@ pub(super) fn open(
     c.transcript.add_root(&transcript_seed);
     c.transcript.add_scalars(bit_point);
     c.transcript.add_scalar(value);
-    open_bound(c, bit_point, value)
+    open_bound(c, bit_point, value, None)
 }
 
-pub(super) fn open_bound(c: Commitment, bit_point: &[F192], value: F192) -> Result<Vec<u8>> {
+/// `extra` is a second claim, on the words themselves, over all of them.
+pub(super) fn open_bound(
+    c: Commitment,
+    bit_point: &[F192],
+    value: F192,
+    extra: Option<(Vec<F192>, F192)>,
+) -> Result<Vec<u8>> {
     ensure!(bit_point.len() == c.log_n + 6, "wrong packed point length");
     let (low, high) = bit_point.split_at(6);
     let slices = fold_1b_rows(&c.words, &eq_table(high));
@@ -95,13 +101,19 @@ pub(super) fn open_bound(c: Commitment, bit_point: &[F192], value: F192) -> Resu
             s_hat_v: Some(slices.to_vec()),
         }],
     };
+    let mut claims = vec![c.ood];
+    claims.extend(extra.map(|(low_point, value)| StackClaim::Point {
+        offset: 0,
+        low_point,
+        value,
+    }));
     open_batch_mixed_whir_stacked(
         &mut t,
         c.log_n,
         c.words,
         c.data,
         &verifier::derive_config(c.log_n, LOG_INV_RATE)?,
-        &[c.ood],
+        &claims,
         &ring,
     );
     Ok(t.into_proof())

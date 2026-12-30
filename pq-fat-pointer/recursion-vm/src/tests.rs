@@ -236,6 +236,10 @@ fn random_quorums() -> Result<()> {
                 "index",
                 "width",
                 "packed",
+                "seat",
+                "stake_digits",
+                "nibbles",
+                "roster_root",
             ],
             16,
         )?;

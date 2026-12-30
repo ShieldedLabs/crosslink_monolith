@@ -21,6 +21,8 @@ pub(crate) fn fiat_shamir_iv_scalars() -> [F192; 2] {
 
 pub(crate) fn source() -> String {
     [
+        // Constants come before every function.
+        include_str!("../guest/circuit_layout.py"),
         include_str!("../guest/recursion.py"),
         include_str!("../guest/roster.py"),
         include_str!("../guest/compressions.py"),
@@ -28,6 +30,7 @@ pub(crate) fn source() -> String {
         include_str!("../guest/cell_tables.py"),
         include_str!("../guest/cell_ranks.py"),
         include_str!("../guest/blincs.py"),
+        include_str!("../guest/circuit.py"),
         include_str!("../guest/quorum.py"),
         include_str!("../guest/chain.py"),
         include_str!("../guest/main.py"),
