@@ -316,7 +316,7 @@ fn lose_backed_up_blocks(state: &std::path::Path, from: u32) {
             }
             let height = std::fs::read(&path)
                 .ok()
-                .and_then(|bytes| Block::zcash_deserialize(bytes.get(9..)?).ok())
+                .and_then(|bytes| Block::zcash_deserialize_with_signatures(bytes.get(9..)?).ok())
                 .and_then(|block| block.coinbase_height());
             if height.is_some_and(|height| height.0 >= from) {
                 let _ = std::fs::remove_file(&path);
@@ -386,7 +386,7 @@ fn regtest_block_hashes() -> [BlockHash; REGTEST_BLOCK_BYTES_N] {
     let mut hashes = [BlockHash([0; 32]); REGTEST_BLOCK_BYTES_N];
     for i in 0..REGTEST_BLOCK_BYTES_N {
         // ALT: BlockHeader::
-        hashes[i] = Block::zcash_deserialize(REGTEST_BLOCK_BYTES[i])
+        hashes[i] = Block::zcash_deserialize_with_signatures(REGTEST_BLOCK_BYTES[i])
             .unwrap()
             .hash();
     }
@@ -599,9 +599,9 @@ fn fat_pointer_binding_node() -> (TF, Network) {
 /// bft0 is the BFT genesis, which the bootstrap decides with an empty certificate; bft1 carries a
 /// certificate SUPPLIED_FINALIZER signs. Both are certificates the node admits, so the copy
 /// passes the certificate check and fails only the commitment. A pointer with a changed height
-/// byte or signature list is not a variant this scene offers: the certificate check would refuse
-/// it as well, so its refusal would prove nothing about the binding. Changed signature lists
-/// are covered by `crosslink_fat_pointer_binding_covers_the_signature_list`.
+/// byte or signer list is not a variant this scene offers: the certificate check would refuse
+/// it as well, so its refusal would prove nothing about the binding. Changed signer lists
+/// are covered by `crosslink_fat_pointer_binding_covers_the_signers`.
 fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<Arc<Block>>) {
     let (mut gen, miner, pow) = bonded_six_blocks(tf, network);
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
@@ -1033,7 +1033,18 @@ fn crosslink_block_hashes_are_pinned() {
     );
 
     let (_, pow) = diagram_scene_1(false);
-    let recorded = ["UNRECORDED"; 10]; // @Todo: Record.
+    let recorded = [
+        "282ea5f01e3baa28837dd46dcf37f7d628084e0fcff8e52fbd87647b8d97dcfe",
+        "de8915f068e32f746226e4b163d5241de791127d9df9a7d0ffaf2ea703e3d4a5",
+        "c285754439e46489cd8c6105309d42335b5ff3a0b5bc352deac684ebf3e29ddb",
+        "46a0247efe1267c1df2abbeea789fde71427ad42068b4a2cc1094f3b4402fdda",
+        "14ad8fabe0c6f2bd8d35194d4a4b9199b6c6cebb4efe4913b5a75aa2f440859d",
+        "b7679e23dc0a8b030d794bf5ecf060021fca97167a4a8dbe3fd5ef3eece6c5ff",
+        "64d59ce6c6126b297ee5ef150bd9096c7d08ad1d75f567c892f8a67cf5b3b210",
+        "85112d577951ae94fb8480073a3b261a498c1627bee9fbe7c4eef9e1ba0457ce",
+        "a11404ec13da31cea46de6d803860dd75bf71395ee733ab6b82e0e5dbb3d1226",
+        "216833d848807079a13d38e6fcaef135ab2a1ae0cac39f4dfa4b6f2a1833191e",
+    ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded);
     assert!(pow[6..].iter().all(|b| b.fat_pointer_to_tfc != FatPointerToTFC::null()));
 }
@@ -1117,20 +1128,45 @@ fn crosslink_kat_signed_staked_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(bond_block_hash.to_string(), "998152b7fef1626039c688ddc652a0e71443ad381fe330d71494921f5cc3baf1");
     // Heights 4 to 10; the last is the block citing BFT height 1.
-    let recorded_pow = ["UNRECORDED"; 7]; // @Todo: Record.
+    let recorded_pow = [
+        "415a9f675d073e393bcf9eb98b3ed0494e449a7b38bfa4573aecba395dda0a4f",
+        "35adcf64856c23ee0255b3b303772b1d1f4a1728842a76728800afa9a663662f",
+        "66800cfaf914c92412cf5ca4c12fa55651edcf01919cee201d22fa2a3a43e9f1",
+        "02823f2e710c3689e1d3867e69f4d11742c02740cbbc1d8bbc50700d97b450e0",
+        "cfce004a9610166ea11ee52e2c87ae08c2d5c964ba4f88d3416fbb9688809202",
+        "af37a7c498a179028e458adcfbb627fffd1c307eab9075ee8425869fe2df60fa",
+        "0ff11ab6789ed1ea4779eb9d0a09a824d77e08420b34a2fbe54c6a2fe0440c0d",
+    ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
-    let recorded_bft = ["UNRECORDED"; 3]; // @Todo: Record.
+    let recorded_bft = [
+        "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c",
+        "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d",
+        "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b8781",
+    ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // Height 2's namespace, the slashfork's.
-    assert_eq!(hex(&namespace_2.0), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hex(&namespace_2.0), "ff894a5baed2b6303342ec3912e4dd3e19107a754de86026c7297b8bccc21ce1");
     // The fat pointers: the vote template (hash, height, round with the commit bit), then the
     // certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature, whose scheme tag (4, BLINCS) is the last byte shown. A BLINCS signature is
     // 6,657 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
-    let recorded_fat_pointers = [("UNRECORDED", "UNRECORDED"); 3]; // @Todo: Record.
+    let recorded_fat_pointers = [
+        (
+            "b6824ceccf8be7eb621225df7e8f129434d1241e85438a6d9fe3e95b4589d05c00000000000000000000008000000000000000000000000000000000",
+            "8cbe184442fee2773a562b848893016bc2b4b1ed53d3205ee3f028dcfd227711",
+        ),
+        (
+            "448047c71121b0e05c11db89288e317607eb9d08fb5d2b54f721d08b92b2729d0100000000000000000000800100000000000000000000000000000004",
+            "5c6af74eef27a65617daff88bece4bbfebb36f464bf3e63b4760b13fde3b153a",
+        ),
+        (
+            "a2a62e561b4af16679bf2c9d599df5c2f89000772daf9b85cb43ff08407b87810200000000000000000000800100000000000000000000000000000004",
+            "623971918a9385be4c5476a19c4dd30e0cde72129e2665a23ccdf5941aa2f9df",
+        ),
+    ];
     assert_eq!(
         [&bft0, &bft1, &bft2].map(|bft| {
             let bytes = bft.0.fat_ptr.to_bytes();
@@ -1140,8 +1176,8 @@ fn crosslink_kat_signed_staked_scene() {
     );
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let digest = zebra_chain::block::fat_pointer_digest(&honest.fat_pointer_to_tfc);
-    assert_eq!(hex(&digest), "UNRECORDED"); // @Todo: Record.
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "UNRECORDED"); // @Todo: Record.
+    assert_eq!(hex(&digest), "0303c233fa3c659b52a5485cd1a35167cd1dd40d8a9ad64cb79052f1972bc761");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "823678c873d281955d6370e830065e3c2ac5e3da1397df25c7762464ded03384");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -1249,7 +1285,7 @@ fn regen_test_data() {
     }
 
     for i in 0..REGTEST_BLOCK_BYTES_N {
-        let bytes = pow[i].zcash_serialize_to_vec().unwrap();
+        let bytes = pow[i].zcash_serialize_with_signatures().unwrap();
         std::fs::write(dir.join(format!("test_pow_block_{}.bin", POW_FILE_IDX[i])), bytes).unwrap();
     }
 
@@ -2084,7 +2120,6 @@ fn pos_from_headers(
         height: BftHeight(bft_height),
         previous_block_fat_ptr: parent_fat_ptr,
         fat_pointer_history_root: [0; 32],
-        fat_pointer_history_path: Vec::new(),
         headers: pow_blocks
             .iter()
             .map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref()))
@@ -2326,6 +2361,73 @@ fn configured_slashfork_scene(configured: bool) {
     tf.push_instr_expect_pos_chain_length(1, 0);
     tf.push_instr_load_pos(&accepted, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+/// A node decides BFT height 1 with no slash fork rule, then restarts with a rule configured at
+/// that height. It comes back with the decision at height 1 gone and its state below kept,
+/// refuses the TFC it held before, and takes the one that carries the rule. `_control` has the
+/// rule from the start and never takes the first TFC.
+#[test]
+fn crosslink_slashfork_configured_at_a_decided_height_is_decided_again() {
+    set_test_name(function_name!());
+    slashfork_at_a_decided_height_scene(true);
+}
+
+#[test]
+fn crosslink_slashfork_configured_at_a_decided_height_is_decided_again_control() {
+    set_test_name(function_name!());
+    slashfork_at_a_decided_height_scene(false);
+}
+
+fn slashfork_at_a_decided_height_scene(restart: bool) {
+    use zebra_chain::parameters::SlashForkConfig;
+    use zebra_state::new_network::bft::namespace_for_bft_height;
+
+    let terminated = PubKeyID([0x5a; 32]);
+    let rule = SlashForkConfig {
+        pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
+        bft_certificate_height: BftHeight64(1),
+        terminated_finalizers: vec![terminated],
+    };
+    let node_config = format!(
+        "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
+        rule.pow_activation_height,
+        rule.bft_certificate_height,
+        terminated,
+    );
+    let mut tf = if restart { TF::new(&HARNESS_PARAMETERS) } else { TF::new_with_node_config(&HARNESS_PARAMETERS, &node_config) };
+    let (_gen, _miner_addr, pow) = bonded_pow_chain_for(&mut tf, 8);
+
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos(pos_h, fat_ptr, &pow[4..7]);
+    push_decided_pos(&mut tf, &bft0, 0);
+
+    let at_height_1 = |slashforks: Vec<SlashForkConfig>| {
+        let height = u64::from(*pos_h);
+        let mut block = create_pos_and_ptr_to_finalize_pow_at_round(*pos_h, fat_ptr.clone(), &pow[5..8], 1).0.block;
+        block.do_not_include_until_bc_height = slashforks.last().map_or(BlockHeight64(0), |rule| rule.pow_activation_height);
+        let namespace = namespace_for_bft_height(&slashforks, BftHeight64(height));
+        block.slashforks = slashforks;
+        let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
+        let fat_ptr = signed_fat_pointer(&block, height, 1, &roster_of(&[seed.as_bytes()]), &[seed.as_bytes()], &namespace);
+        TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr })
+    };
+    let plain = at_height_1(Vec::new());
+    let carrying = at_height_1(vec![rule]);
+    if restart {
+        tf.push_instr_load_pos(&plain, 0);
+        tf.push_instr_expect_pos_chain_length(2, 0);
+        tf.push_instr_restart_with_config(false, &node_config);
+    }
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_load_pos(&plain, SHOULD_FAIL);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_load_pos(&carrying, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
 }
@@ -3185,12 +3287,10 @@ terminated_finalizers = ["{}"]
         with_full_parent.previous_block_fat_ptr = alternate.clone();
         assert_eq!(intrinsic.blake3_hash(), with_full_parent.blake3_hash());
         assert_eq!(intrinsic.fat_pointer_history_root, valid.fat_pointer_history_root);
-        assert_eq!(intrinsic.fat_pointer_history_path, valid.fat_pointer_history_path);
-        let mut digest_bytes = Vec::new();
-        intrinsic.write_without_signatures(&mut digest_bytes).expect("fixture serializes");
-        assert_eq!(TFC::from_canonical_bytes_without_signatures(&digest_bytes), Some(intrinsic.clone()));
-        let full_bytes = with_full_parent.zcash_serialize_to_vec().unwrap();
-        assert_eq!(TFC::from_canonical_bytes(&full_bytes), Some(with_full_parent));
+        assert_eq!(TFC::from_canonical_bytes(&intrinsic.zcash_serialize_to_vec().unwrap()), Some(intrinsic.clone()));
+        assert!(intrinsic.to_proposal_bytes().is_err(), "a proposal needs its parent's signatures");
+        let proposal = with_full_parent.to_proposal_bytes().unwrap();
+        assert_eq!(TFC::from_proposal_bytes(&proposal), Some(with_full_parent));
         if let Some(kind) = header_count_kind {
             println!("P121 HeaderCount {kind} {sigma} {} {}", intrinsic.headers.len(), valid.headers.len());
         } else {
@@ -3226,12 +3326,7 @@ terminated_finalizers = ["{}"]
         );
     }
     let check_digest = |tf: &mut TF, candidate: &TFCAndFatPointerToItWrap, flags| {
-        let mut bytes = Vec::new();
-        candidate
-            .0
-            .block
-            .write_without_signatures(&mut bytes)
-            .expect("fixture serializes");
+        let bytes = candidate.0.block.zcash_serialize_to_vec().expect("fixture serializes");
         tf.push_instr_ex(TFInstr::CHECK_POS, flags, &bytes, [1, 0]);
     };
     if contextual {
@@ -4365,7 +4460,7 @@ fn child_of_genesis_at_height(height: u32, blocks_first: usize, node_config: &st
     } else {
         let parent = if height == 1 { BlockGen::REGTEST_GENESIS_HASH } else { chain[height as usize - 2].hash() };
         let claim = StpClaim { hash: child.hash(), parent, height };
-        tf.push_instr_recv_pow_claimed(claim, &child.zcash_serialize_to_vec().expect("a block serializes"), 0, flags);
+        tf.push_instr_recv_pow_claimed(claim, &child.zcash_serialize_with_signatures().expect("a block serializes"), 0, flags);
     }
     if height != 1 {
         tf.push_instr_expect_rejection_reason("NonSequentialBlock", 0);
@@ -4726,7 +4821,7 @@ fn bft_needs_a_block(another: bool) -> Vec<u8> {
     tf.push_instr_advance_time(1_000, 0);
     // The node reads the block only from a peer it asked.
     let height = side[0].coinbase_height().expect("generated blocks have a height").0;
-    let bytes = side[0].zcash_serialize_to_vec().expect("a block serializes");
+    let bytes = side[0].zcash_serialize_with_signatures().expect("a block serializes");
     for peer in peers {
         for packet in zebra_state::new_network::block_chunk_packets(&bytes, height, side[0].hash(), 0) {
             tf.push_instr_recv_stp_packet(&packet, peer, 0);
@@ -5057,6 +5152,24 @@ fn crosslink_invalid_fat_pointer_the_commitment_binds_makes_every_peer_wait_cont
     test_bytes(invalid_fat_pointer_from_two_peers(true));
 }
 
+/// The hash covers who signed a block's certificate and leaves out their signatures. A copy with a bad
+/// one is refused, and the next peer that advertises the block is asked at once.
+#[test]
+fn crosslink_copies_with_a_bad_certificate_signature_do_not_delay_the_honest_block() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_six_blocks(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let decided = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], 0);
+    push_decided_pos(&mut tf, &decided, 0);
+    gen.next_block(&miner);
+    let honest = point_tip_at_bft(&mut gen, &decided.0.fat_ptr);
+    let copy = copy_citing(&honest, &with_signature_flipped(&decided.0.fat_ptr, 0));
+    push_copies_then_the_honest_block(&mut tf, &honest, &[(copy, "signatures: ")]);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// `honest` with its last transaction repeated. With three transactions, that leaves the merkle root
 /// as it was (CVE-2012-2459).
 fn copy_with_a_repeated_transaction(honest: &Block) -> Block {
@@ -5090,7 +5203,7 @@ fn forged_copy_before_its_parent(spends_n: usize, forge: Option<(fn(&Block) -> B
     let status = stp_status_of(&[parent.clone(), honest.clone()], 0);
     let chunks = |block: &Block| {
         let height = honest.coinbase_height().expect("generated blocks have a height").0;
-        block_chunk_packets(&block.zcash_serialize_to_vec().expect("a block serializes"), height, block.hash(), 0)
+        block_chunk_packets(&block.zcash_serialize_with_signatures().expect("a block serializes"), height, block.hash(), 0)
     };
     // Both peers are asked for both blocks.
     for peer in [0, 1] {
@@ -5298,7 +5411,7 @@ fn decided_snapshot_served_with_another_height(forge: bool) -> Vec<u8> {
         tf.push_instr_recv_stp_packet_not_asked(&stp_status_of(&[tip.clone()], 0), peer, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(&format!("asked peer {peer} for block {}", snapshot.hash()), 0);
         let height = copy.coinbase_height().expect("a copy has a height").0;
-        let packets = block_chunk_packets(&copy.zcash_serialize_to_vec().expect("a block serializes"), height, copy.hash(), 0);
+        let packets = block_chunk_packets(&copy.zcash_serialize_with_signatures().expect("a block serializes"), height, copy.hash(), 0);
         let (last, before) = packets.split_last().expect("a block has a chunk");
         for packet in before {
             tf.push_instr_recv_stp_packet(packet, peer, 0);
@@ -5986,7 +6099,7 @@ fn bft_proposal(
 
 /// The bytes a proposer sends for `block`: what tenderlink carries as the proposal value.
 fn bft_proposal_value(block: &TFC) -> Vec<u8> {
-    block.zcash_serialize_to_vec().expect("a TFC serializes")
+    block.to_proposal_bytes().expect("the parent's certificate has its signatures")
 }
 
 /// The fat pointer finalizers make by precommitting `block` at BFT `height` and `round`: one
@@ -6073,7 +6186,7 @@ fn signed_fat_pointer_verifies_under_its_own_namespace_only() {
     let block = bft_proposal(&HARNESS_PARAMETERS, 0, FatPointerToTFC::null(), 0, &pow[1..1 + sigma]);
     assert_eq!(block.version, TFC_VERSION);
     let value = bft_proposal_value(&block);
-    assert_eq!(TFC::zcash_deserialize(&value[..]).expect("the value parses as a TFC"), block);
+    assert_eq!(TFC::from_proposal_bytes(&value).expect("the value parses as a proposal"), block);
 
     let seeds: [&[u8]; 3] = [b"finalizer-0", b"finalizer-1", b"finalizer-2"];
     for seed in seeds {
@@ -6772,7 +6885,7 @@ fn diagram_scene_2_chain_prefix() -> zebra_state::ChainPrefix {
         .iter()
         .filter(|instr| instr.kind == TFInstr::LOAD_POW)
         .take(BONDED_SHIFT)
-        .map(|instr| Arc::new(Block::zcash_deserialize(instr.data_slice(&bytes)).expect("the scene's blocks parse")))
+        .map(|instr| Arc::new(Block::zcash_deserialize_with_signatures(instr.data_slice(&bytes)).expect("the scene's blocks parse")))
         .collect();
     assert_eq!(setup.last().map(|block| block.hash()), Some(pow[0].header.previous_block_hash), "the setup ends below P1");
     let decisions = instrs
@@ -8611,7 +8724,7 @@ fn decided_search_through_the_queue_scene(name: &'static str, control: bool) {
         tf.push_instr_recv_pow(&later[0], 0, SHOULD_DEFER);
     }
     let claim = StpClaim { parent: BlockHash([0x5a; 32]), ..StpClaim::of(&parent).expect("a generated block has a height") };
-    let bytes = parent.zcash_serialize_to_vec().expect("a block serializes");
+    let bytes = parent.zcash_serialize_with_signatures().expect("a block serializes");
     tf.push_instr_recv_pow_claimed(claim, &bytes, 0, 0);
     for block in &later[1..] {
         tf.push_instr_load_pow(block, 0);
@@ -9710,7 +9823,7 @@ enum CertificateBlocks {
 
 /// Asks `getblocktemplate` whether the node would accept `block`.
 fn push_block_proposal(tf: &mut TF, block: &Block, flags: u32) {
-    let data = hex::encode(block.zcash_serialize_to_vec().expect("a block serializes"));
+    let data = hex::encode(block.zcash_serialize_with_signatures().expect("a block serializes"));
     tf.push_instr_call_rpc("getblocktemplate", &format!(r#"[{{"mode":"proposal","data":"{data}"}}]"#), flags);
 }
 
@@ -9933,10 +10046,9 @@ fn crosslink_pointer_histories_across_reorg_and_restart() {
         tf.push_instr_expect_pos_chain_length(2, 0);
     }
     let cert = signed_fat_pointer(&second, 2, 0, &scene.roster(), &keys[..9], &namespace(2));
-    // B's certificate in A's place leaves the hash, and so the votes, as they are. Refusing it
-    // must not count against the TFC with that hash.
+    // The hash binds the parent's certificate, so B's in A's place makes a TFC that nobody signed.
     let swapped = TFC { previous_block_fat_ptr: b.clone(), ..second.clone() };
-    assert_eq!(swapped.blake3_hash(), second.blake3_hash());
+    assert_ne!(swapped.blake3_hash(), second.blake3_hash());
     push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
         block: swapped, fat_ptr: cert.clone(),
     }), SHOULD_FAIL);
@@ -10064,7 +10176,7 @@ fn crosslink_pointer_histories_repeat_the_parents_certificate() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// The block commitment binds the whole certificate.
+/// The block commitment binds the certificate's signers.
 /// Nine of twelve seats is a quorum, so several signer sets can certify
 /// the same TFC. Swapping a pointer leaves the block hash unchanged (#417).
 /// Validation must still detect a different certificate under the old commitment.
@@ -10076,7 +10188,7 @@ fn crosslink_pointer_histories_repeat_the_parents_certificate() {
 /// commitment check can refuse it: that is what makes these copies isolate the binding. Each copy is
 /// refused with the commitment error and the honest block accepted.
 #[test]
-fn crosslink_fat_pointer_binding_covers_the_signature_list() {
+fn crosslink_fat_pointer_binding_covers_the_signers() {
     set_test_name(function_name!());
     let mut tf = TF::new(&TWELVE_SEATS_PARAMETERS);
     let CertifiedTip { honest, other_signers, honest_block, copies } =
@@ -10240,20 +10352,19 @@ fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bo
     test_bytes(tf.write_to_bytes());
 }
 
-/// A block's certificate section is its 16-byte signer bitmap and then one signature per set bit,
-/// and nothing else marks where it ends: a peer's copy of the honest block with one bit more set than
-/// it has signatures reads the start of the transactions as another signature, and one with a bit
-/// fewer reads its last signature as the transactions. Neither parses, so each is refused and
-/// its peer dropped; the honest block then commits from another peer. The control serves the
+/// A block has the 16-byte signer bitmap of its certificate, and one signature per set bit follows
+/// the block: a peer's copy of the honest block with one bit more set than it has signatures lacks
+/// one at the end, and one with a bit fewer has one left over. Neither parses, so each is refused
+/// and its peer dropped; the honest block then commits from another peer. The control serves the
 /// honest block's own bytes under the same claim, and it commits.
 fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<CertificateBits>) {
     set_test_name(name);
     let (mut tf, tip) = body_certificate_scene();
-    let mut bytes = tip.honest_block.zcash_serialize_to_vec().expect("a block serializes");
+    let mut bytes = tip.honest_block.zcash_serialize_with_signatures().expect("a block serializes");
     let section = tip.honest_block.header.zcash_serialize_to_vec().expect("a header serializes").len()
         + zcash_primitives::bft::BFT_INFO_SIZE;
     let bitmap = tip.honest.certificate.signer_bitmap();
-    assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the section opens with the bitmap, with no length before it");
+    assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the bitmap follows the vote, with no length before it");
     let positions: Vec<usize> = tip.honest.certificate.positions().collect();
     let flip = match bits {
         None => None,
@@ -10262,7 +10373,7 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
     };
     if let Some(position) = flip {
         bytes[section + position / 8] ^= 1 << (position % 8);
-        assert!(Block::zcash_deserialize(&bytes[..]).is_err(), "the bits no longer count the signatures, so the block does not parse");
+        assert!(Block::zcash_deserialize_with_signatures(&bytes[..]).is_err(), "the bits no longer count the signatures, so they do not parse");
     }
 
     let claim = StpClaim::of(&tip.honest_block).expect("a generated block has a height");

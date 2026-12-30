@@ -283,7 +283,7 @@ mod tests {
     }
 
     fn bytes(rng: &mut StdRng, most: usize) -> Vec<u8> {
-        (0..rng.random_range(0..=most)).map(|_| rng.random()).collect()
+        (0..rng.random_range(0..=most)).map(|_| rng.random::<u8>()).collect()
     }
 
     fn statement(rng: &mut StdRng) -> Statement {

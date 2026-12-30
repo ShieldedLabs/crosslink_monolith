@@ -29,7 +29,6 @@ use zebra_state::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem};
 use crate::crosslink::node::NodeHandle;
 use crate::crosslink::test_format::{self, tf_read_instr, TFCAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
 use zebra_chain::block::Block;
-use zebra_chain::serialization::ZcashDeserialize;
 
 /// The test file for `prefix`, with the TFCs `cutoff` selects.
 pub fn prefix_tf(params: &ZcashCrosslinkParameters, prefix: &ChainPrefix, cutoff: BftCutoff) -> TF {
@@ -197,7 +196,7 @@ pub fn instrs_through_height(bytes: &[u8], instrs: &[TFInstr], height: u32) -> u
                 Some(TestInstr::LoadPoW(block)) => block.coinbase_height(),
                 Some(TestInstr::RecvPoW { claim: Some(claim), .. }) => Some(zebra_chain::block::Height(claim.height)),
                 Some(TestInstr::RecvPoW { block, .. }) => {
-                    Block::zcash_deserialize(&block[..]).ok().and_then(|block| block.coinbase_height())
+                    Block::zcash_deserialize_with_signatures(&block[..]).ok().and_then(|block| block.coinbase_height())
                 }
                 _ => None,
             };

@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 39;
+const DATABASE_FORMAT_VERSION: u64 = 40;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,11 @@ const DATABASE_FORMAT_VERSION: u64 = 39;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 40.0.0: a `bft_block_by_height` row has the digest of the parent's signatures. The fat pointers in
+///   `bft_fat_pointer_by_height` and `block_header_by_height` rows are 60 bytes, the vote and the
+///   signers. Adds the `certificate_signatures` column family, which has all signatures, and removes
+///   `bft_block_without_signatures_by_height` and `bft_fat_pointer_without_signatures_by_height`. No
+///   compatibility code: the node starts a new database under `v40`.
 /// - 39.0.0: `bond_by_key` holds live bonds only: a withdrawal or a burn deletes the bond's row. Every
 ///   row stores the bond's txid. No compatibility code: the node starts a new database under `v39`.
 /// - 38.0.0: a stored finalizer reward conversion names the finalizer's last conversion. Adds the

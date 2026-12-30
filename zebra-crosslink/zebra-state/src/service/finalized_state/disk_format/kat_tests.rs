@@ -14,7 +14,7 @@ use zebra_chain::{
 };
 
 use super::{
-    bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
+    bft::{BftConflictKey, BftHeight, StoredProposal, StoredFatPointer},
     fin::{FinKey, FinMarker},
     AggregatedStakes, BondKey, BondStatus, Bond, FromDisk, IntoDisk, SnapshotHotKey,
     TransactionLocation,
@@ -55,7 +55,6 @@ fn kat_block() -> TFC {
         height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
         fat_pointer_history_root: [0x77; 32],
-        fat_pointer_history_path: vec![[0x88; 32], [0x99; 32]],
         headers: vec![BcBlockHeader {
             version: 4,
             prev_block: BlockHash([0x01; 32]),
@@ -97,16 +96,17 @@ fn kat_bft_conflict_key() {
     );
 }
 
-/// A stored TFC is its canonical encoding. This one is the block of
-/// `new_network::kat_tests::kat_bft_decisions_packet_one` but for the history root, which that
-/// one computes. The bytes its hash covers come first, then the rest of the parent's pointer,
-/// signatures included, and the history path.
+/// A stored proposal is the TFC's encoding, whose parent pointer ends with the digest of the
+/// signatures, then the parent's two signatures. The block is the one of
+/// `new_network::kat_tests::kat_bft_decisions_packet_one`.
 #[test]
-fn kat_stored_tfc() {
-    let ledger = "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a7777777777777777777777777777777777777777777777777777777777777777010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000";
-    let pointer = "09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04";
-    let path = format!("02{}{}", "88".repeat(32), "99".repeat(32));
-    assert_disk_kat(StoredTFC(kat_block()), &[ledger, pointer, &path].concat());
+fn kat_stored_proposal() {
+    let before = "000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+    let parent = "09000000000000000200008003000000000000000000000000000000aeb4e76404379881d0c139e779d85a6125c4199ca5f5db9a1c5480a19151e154";
+    let after = "7777777777777777777777777777777777777777777777777777777777777777010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000";
+    let signatures = "017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04";
+    assert_eq!(hex::encode(kat_block().zcash_serialize_to_vec().unwrap()), [before, parent, after].concat());
+    assert_disk_kat(StoredProposal(kat_block()), &[before, parent, after, signatures].concat());
 }
 
 /// A stored fat pointer, null and 2-signer: 44 template bytes, the 16-byte signer bitmap (all

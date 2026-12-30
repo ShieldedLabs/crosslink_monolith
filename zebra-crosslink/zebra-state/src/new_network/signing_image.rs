@@ -20,7 +20,12 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use tenderlink::engine::{atomic::validate_regions, AtomicBlockStore, Error, Result};
+use tenderlink::engine::{
+    atomic::validate_regions,
+    durable::{DurableStore, Limits},
+    AtomicBlockStore, Error, Result, Storage,
+};
+use zcash_primitives::bft::BftHeight64;
 
 /// The image file, in the seed's directory.
 pub const IMAGE_FILE_NAME: &str = "tenderlink.img";
@@ -72,11 +77,229 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 /// file, whatever it holds. Any entry at either path counts, a symlink to nowhere included, and so
 /// does a failure to tell: none of them may read as a fresh key.
 pub fn exists(image_path: &Path) -> bool {
-    let present = |path: &Path| match fs::symlink_metadata(path) {
+    present(image_path) || present(&image_path.with_file_name(JOURNAL_FILE_NAME))
+}
+
+fn present(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
         Ok(_) => true,
         Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether the key of the seed whose image would be at `image_path` may have signed: [`exists`],
+/// or an image was set aside there.
+pub fn has_signed(image_path: &Path) -> bool {
+    exists(image_path)
+        || present(&image_path.with_file_name(FLOOR_FILE_NAME))
+        || !set_aside_images(image_path).is_ok_and(|aside| aside.images.is_empty())
+}
+
+/// The floor file, in the seed's directory: how high the key signed in any image set aside, and
+/// how many images were. The names of those files say more closely where the key may sign, so the
+/// height counts only once they are not all there.
+pub const FLOOR_FILE_NAME: &str = "tenderlink.floor";
+
+/// What [`FLOOR_FILE_NAME`] holds, as a line of text.
+struct Floor {
+    height: BftHeight64,
+    images: u32,
+    /// The last of `images` is being moved, or has just been. The image moves in one rename and
+    /// no other is written meanwhile, so one still in place has not moved.
+    moving: bool,
+}
+
+const FLOOR_MOVING: &str = "moving";
+const FLOOR_SETTLED: &str = "settled";
+
+fn read_floor(image_path: &Path) -> io::Result<Option<Floor>> {
+    let path = image_path.with_file_name(FLOOR_FILE_NAME);
+    if !present(&path) {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path)?;
+    let parse = || {
+        let [height, images, state]: [&str; 3] = text.strip_suffix('\n')?.split(' ').collect::<Vec<_>>().try_into().ok()?;
+        let moving = match state {
+            FLOOR_MOVING => true,
+            FLOOR_SETTLED => false,
+            _ => return None,
+        };
+        Some(Floor { height: BftHeight64(height.parse().ok()?), images: images.parse().ok()?, moving })
     };
-    present(image_path) || present(&image_path.with_file_name(JOURNAL_FILE_NAME))
+    parse().map(Some).ok_or_else(|| io::Error::other(format!("{} is damaged", path.display())))
+}
+
+fn write_floor(image_path: &Path, floor: &Floor) -> io::Result<()> {
+    let state = if floor.moving { FLOOR_MOVING } else { FLOOR_SETTLED };
+    let line = format!("{} {} {state}\n", floor.height.0, floor.images);
+    write_whole(&image_path.with_file_name(FLOOR_FILE_NAME), line.as_bytes())
+}
+
+/// Writes `bytes` at `path`, synced, so that a crash leaves there what was there or all of them.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut temp_name = path.file_name().expect("a file name").to_owned();
+    temp_name.push(".new");
+    let temp_path = path.with_file_name(temp_name);
+    {
+        let mut temp = OpenOptions::new().write(true).create(true).truncate(true).open(&temp_path)?;
+        temp.write_all(bytes)?;
+        temp.sync_all()?;
+    }
+    fs::rename(&temp_path, path)?;
+    sync_directory(path)
+}
+
+/// What the name of every file set aside starts with (`set_aside`).
+pub const ASIDE_PREFIX: &str = "tenderlink.aside.";
+
+/// What an image set aside says its key signed: at any height up to `last`'s, under the slash
+/// fork rules the image was written under. Each height comes with those rules' tag there
+/// (`bft::slashforks_tag`). The file names hold all of it, so no aside image is opened again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SetAside {
+    /// The lowest height known to have other rules when the image was set aside, at most
+    /// `last`'s. It is `last` where only that is known.
+    pub changed: (BftHeight64, u64),
+    /// The height the image was at.
+    pub last: (BftHeight64, u64),
+}
+
+/// What the files beside a signing image say of the images set aside there.
+#[derive(Default)]
+pub(crate) struct SetAsideImages {
+    /// What each file name says. An image and its journal can both say it.
+    pub images: Vec<SetAside>,
+    /// The highest height the key signed at in any image set aside, where the images found are not
+    /// as many as were: what the missing ones say of lower heights is then unknown.
+    pub incomplete_up_to: Option<BftHeight64>,
+    found: u32,
+    /// How many images were set aside, by the floor file.
+    expected: u32,
+    highest: Option<BftHeight64>,
+}
+
+/// The images set aside beside `image_path`. Fails on a file with [`ASIDE_PREFIX`] whose name
+/// says anything else, since what the key signed is then unknown, and so does a damaged
+/// [`FLOOR_FILE_NAME`].
+pub(crate) fn set_aside_images(image_path: &Path) -> io::Result<SetAsideImages> {
+    let dir = image_path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(SetAsideImages::default()),
+        Err(err) => return Err(err),
+    };
+    let mut aside = SetAsideImages::default();
+    for entry in entries {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix(ASIDE_PREFIX) else { continue };
+        let image = parse_aside(rest)
+            .ok_or_else(|| io::Error::other(format!("{} is not the name of a signing image this node set aside", dir.join(&*name).display())))?;
+        aside.images.push(image);
+        aside.found += u32::from(rest.ends_with(".img"));
+    }
+    let floor = read_floor(image_path)?;
+    aside.expected = floor.as_ref().map_or(0, |floor| {
+        floor.images.saturating_sub(u32::from(floor.moving && present(image_path)))
+    });
+    aside.highest = aside.images.iter().map(|image| image.last.0).chain(floor.map(|floor| floor.height)).max();
+    aside.incomplete_up_to = aside.highest.filter(|_| aside.found != aside.expected);
+    Ok(aside)
+}
+
+impl SetAsideImages {
+    /// How many images the floor file is to say were set aside, before any other is. Where more
+    /// are found than it says, it was lost or files were added, so nothing tells whether one is
+    /// missing: a count above what is found keeps saying so.
+    fn count(&self) -> u32 {
+        if self.found > self.expected { self.found + 1 } else { self.expected }
+    }
+}
+
+/// Makes the floor file say what the files beside it do: after a crash while an image was being
+/// set aside, and where the file is lost and the images are not. The caller holds [`lock`], and
+/// calls this before a new image can be written.
+pub(crate) fn mend_floor(image_path: &Path) -> io::Result<()> {
+    let aside = set_aside_images(image_path)?;
+    let Some(height) = aside.highest else { return Ok(()) };
+    if aside.found > aside.expected || read_floor(image_path)?.is_some_and(|floor| floor.moving) {
+        write_floor(image_path, &Floor { height, images: aside.count(), moving: false })?;
+    }
+    Ok(())
+}
+
+fn parse_aside(rest: &str) -> Option<SetAside> {
+    let height_and_tag = |part: &str| {
+        let (height, tag) = part.split_once('-')?;
+        Some((BftHeight64(height.parse().ok()?), u64::from_str_radix(tag, 16).ok()?))
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    let &[changed, last, n, "img" | "journal"] = &parts[..] else { return None };
+    n.parse::<u32>().ok()?;
+    Some(SetAside { changed: height_and_tag(changed)?, last: height_and_tag(last)? })
+}
+
+/// Moves the image at `image_path` and its journal aside, under names that hold `signed`, and
+/// returns the image's new path. The caller holds [`lock`].
+///
+/// The image file is first made whole without its journal, and the journal moves first. A crash
+/// between the two moves then leaves a whole image, and a restart sets that aside again. Before
+/// either moves, the floor file holds the height ([`FLOOR_FILE_NAME`]).
+pub(crate) fn set_aside(image_path: &Path, key: [u8; 32], limits: Limits, signed: SetAside) -> io::Result<PathBuf> {
+    SigningImageFile::open(image_path, key, limits)
+        .and_then(|mut image| image.settle())
+        .map_err(|err| io::Error::other(format!("cannot settle the signing image: {err:?}")))?;
+    let SetAside { changed, last } = signed;
+    let named = |n: u32, extension: &str| {
+        image_path.with_file_name(format!("{ASIDE_PREFIX}{}-{:016x}.{}-{:016x}.{n}.{extension}", changed.0 .0, changed.1, last.0 .0, last.1))
+    };
+    let (image_aside, journal_aside) = (0..u32::MAX)
+        .map(|n| (named(n, "img"), named(n, "journal")))
+        .find(|(image, journal)| !present(image) && !present(journal))
+        .ok_or_else(|| io::Error::other("no name is free to set the signing image aside under"))?;
+    let already = set_aside_images(image_path)?;
+    let mut floor = Floor {
+        height: already.highest.map_or(last.0, |highest| highest.max(last.0)),
+        images: already.count() + 1,
+        moving: true,
+    };
+    write_floor(image_path, &floor)?;
+    let journal_path = image_path.with_file_name(JOURNAL_FILE_NAME);
+    if present(&journal_path) {
+        fs::rename(&journal_path, &journal_aside)?;
+        sync_directory(&journal_path)?;
+    }
+    fs::rename(image_path, &image_aside)?;
+    sync_directory(image_path)?;
+    floor.moving = false;
+    write_floor(image_path, &floor)?;
+    Ok(image_aside)
+}
+
+/// The height the image at `image_path` is at, and the vote namespace its key signs under there.
+/// Tenderlink writes both before it signs at a height, so the key signed at none above. `None`
+/// where there is no image, or none of it has reached a height.
+pub(crate) fn last_signed(image_path: &Path, key: [u8; 32], limits: Limits) -> Result<Option<(BftHeight64, [u8; 32])>> {
+    let store = DurableStore::open_buffered(SigningImageFile::open(image_path, key, limits)?, limits)?;
+    let Some(descriptor) = store.descriptor() else { return Ok(None) };
+    let config = store.config().ok_or(Error::Corrupt)?;
+    Ok(Some((descriptor.height, config.domain())))
+}
+
+/// Leaves the image at `image_path` as a crash can once its journal is on the disk: with none of the
+/// bytes the journal holds. Returns whether there is a journal.
+#[cfg(test)]
+pub(crate) fn tear_last_replacement(image_path: &Path, key: [u8; 32], limits: Limits) -> bool {
+    let Ok(journal) = fs::read(image_path.with_file_name(JOURNAL_FILE_NAME)) else { return false };
+    let size = tenderlink::engine::durable::image_size(limits).unwrap();
+    let ranges = parse_journal(&journal, &key, size).unwrap().expect("the journal is whole");
+    let mut image = fs::read(image_path).unwrap();
+    for (range, _) in &ranges {
+        image[HEADER_LEN + range.start..HEADER_LEN + range.end].fill(0xa5);
+    }
+    fs::write(image_path, image).unwrap();
+    true
 }
 
 const IMAGE_MAGIC: [u8; 8] = *b"TLBFTIM\x01";
@@ -241,17 +464,7 @@ impl Files for DiskFiles {
     fn create(&mut self, part: Part, bytes: &[u8]) -> io::Result<()> {
         let i = part as usize;
         self.files[i] = None;
-        let path = &self.paths[i];
-        let mut temp_name = path.file_name().expect("a file name").to_owned();
-        temp_name.push(".new");
-        let temp_path = path.with_file_name(temp_name);
-        {
-            let mut temp = OpenOptions::new().write(true).create(true).truncate(true).open(&temp_path)?;
-            temp.write_all(bytes)?;
-            temp.sync_all()?;
-        }
-        std::fs::rename(&temp_path, path)?;
-        sync_directory(path)
+        write_whole(&self.paths[i], bytes)
     }
 }
 
@@ -296,6 +509,19 @@ impl<F: Files> SigningImageStore<F> {
             self.files.write_at(Part::Image, (HEADER_LEN + start) as u64, bytes)?; // usize fits u64
         }
         self.files.sync(Part::Image)
+    }
+
+    /// Writes into the image, synced, what only its journal holds, so that the image alone is all
+    /// of the record.
+    fn settle(&mut self) -> Result<()> {
+        let mut block = vec![0; self.block_size];
+        self.load(&mut block)?;
+        if let State::Present { redo: Some(redo) } = std::mem::replace(&mut self.state, State::Failed) {
+            self.write_image_ranges(redo.iter().map(|(range, bytes)| (range.start, &bytes[..])))
+                .map_err(|_| Error::Storage)?;
+        }
+        self.state = State::Unknown;
+        Ok(())
     }
 
     fn commit(&mut self, next: &[u8], changed: &[Range<usize>], redo: Option<Vec<(Range<usize>, Vec<u8>)>>) -> io::Result<()> {

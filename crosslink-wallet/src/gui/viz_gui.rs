@@ -406,8 +406,6 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
         return Vec::new();
     }
 
-    // A copy of `bc_confirmation_depth_sigma` that has to change with it.
-    const TMP_SIGMA: u64 = 3;
     match op {
         InteractiveVizOp::None => {},
 
@@ -426,7 +424,8 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
                 return Vec::new();
             }
 
-            let sigma_block = bc_at_h(state, state.bc_tip_height.saturating_sub(TMP_SIGMA));
+            let sigma = wallet::bft::PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma;
+            let sigma_block = bc_at_h(state, state.bc_tip_height.saturating_sub(sigma));
 
             let BlockId::Pow(snap_pow) = snap[0] else {
                 return Vec::new();
@@ -478,7 +477,7 @@ pub enum FakeChain {
 }
 
 /// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
-pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
+pub const FAKE_STALL_BASE: u64 = 31_104 - 31_104 % STAKING_PERIOD;
 pub const FAKE_STALL_LAG: u64 = 4_000;
 pub const FAKE_SYNC_BASE: u64 = 160_000;
 pub const FAKE_SYNC_TARGET: u64 = 262_880;

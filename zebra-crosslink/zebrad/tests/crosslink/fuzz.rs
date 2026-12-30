@@ -323,7 +323,7 @@ fn move_invalid_block(g: &mut FuzzGen, c: &mut Choices) {
 fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     let mut scratch = g.tip().clone();
     let valid = scratch.next_block(&g.miner.clone());
-    let mut bytes = valid.zcash_serialize_to_vec().expect("a generated block serializes");
+    let mut bytes = valid.zcash_serialize_with_signatures().expect("a generated block serializes");
     let flips = 1 + c.below(4);
     for _ in 0..flips {
         let i = c.below(bytes.len());
@@ -335,10 +335,10 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
         let cut = 1 + c.below(bytes.len() - 1);
         bytes.truncate(cut);
     }
-    let parses = Block::zcash_deserialize(&bytes[..]).is_ok_and(|b| b.coinbase_height().is_some());
+    let parses = Block::zcash_deserialize_with_signatures(&bytes[..]).is_ok_and(|b| b.coinbase_height().is_some());
     if parses && !c.unusual(64) {
         // Taken, it is a block the node holds by its hash, whatever later bytes claim that hash.
-        if let Ok(block) = Block::zcash_deserialize(&bytes[..]) {
+        if let Ok(block) = Block::zcash_deserialize_with_signatures(&bytes[..]) {
             g.maybe_held.insert(block.hash());
         }
         // Only loaded, not offered as itself by a peer: a node need not fetch an advertised block
@@ -356,7 +356,7 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     let claim = StpClaim::of(&valid).expect("a generated block has a coinbase height");
     let peer = g.next_fresh_peer;
     g.next_fresh_peer += 1;
-    let same = bytes == valid.zcash_serialize_to_vec().expect("a generated block serializes");
+    let same = bytes == valid.zcash_serialize_with_signatures().expect("a generated block serializes");
     // A claim to a hash the node may already hold is answered Known, without a fetch, whatever
     // the bytes behind it.
     let held = same || g.maybe_held.contains(&valid.hash());
@@ -1706,7 +1706,7 @@ impl EngineFuzz {
 
     /// A block on the tip naming the decision the tip cites with other bytes: signed again by
     /// another set of the finalizers, or at another round, or with a byte changed past the TFC
-    /// hash. It is refused for good, and the tip stays. Its miner is its own, so no block offered
+    /// hash. It is refused, and the tip stays. Its miner is its own, so no block offered
     /// later has its hash.
     fn recite(&mut self, c: &mut Choices) {
         let cited = self.cite.points_at_block_hash();
@@ -1738,7 +1738,7 @@ impl EngineFuzz {
         let miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([self.sides | 0x80; 20]));
         let refused = cited_block(&mut self.scene.gen.clone(), &miner, &[], &pointer);
         self.tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        self.tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
+        self.tf.push_instr_expect_rejection_reason(refusal_of_a_recited_pointer(&self.cite, &pointer), 0);
         self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
         self.recited += 1;
     }
@@ -2343,7 +2343,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut main: Vec<Option<Arc<Block>>> = vec![None];
     for instr in &TF::read_from_bytes(&bytes).expect("the scene reads back").instrs {
         if instr.kind == TFInstr::LOAD_POW {
-            let block = Block::zcash_deserialize(instr.data_slice(&bytes)).expect("the scene's blocks parse");
+            let block = Block::zcash_deserialize_with_signatures(instr.data_slice(&bytes)).expect("the scene's blocks parse");
             assert_eq!(block.coinbase_height().map(|h| h.0 as usize), Some(main.len()), "the scene loads one chain in order");
             main.push(Some(Arc::new(block)));
         }
@@ -2429,9 +2429,15 @@ fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_mes
     test_bytes(generate_engine(&mut directed_choices()));
 }
 
+/// Why a block naming its parent's TFC by `pointer` is refused, where its parent has `parents` and
+/// the two differ: a signature that differs alone is found bad only when it is checked.
+fn refusal_of_a_recited_pointer(parents: &FatPointerToTFC, pointer: &FatPointerToTFC) -> &'static str {
+    if pointer.vote_and_signers() == parents.vote_and_signers() { "signatures: " } else { "InvalidPointerHistory" }
+}
+
 /// The node took bft1 with SUPPLIED_FINALIZER's certificate at one round, and a PoW block cites
 /// bft1 with that finalizer's certificate at a later round, which the node does not hold. A child
-/// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
+/// naming bft1 with any other bytes is refused: the node's own certificate, a later round
 /// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
 /// the block the node mines from its own template, which must copy them. The draw picks the
 /// rounds, the children and their order.
@@ -2492,7 +2498,7 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
         side.next_block(&side_miner);
         let refused = point_tip_at_bft(&mut side, &pointer);
         tf.push_instr_load_pow(&refused, SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("InvalidPointerHistory", 0);
+        tf.push_instr_expect_rejection_reason(refusal_of_a_recited_pointer(&parents, &pointer), 0);
         tf.push_instr_expect_pow_tip(&tip.hash(), 0);
     }
 
@@ -2882,7 +2888,7 @@ fn swap_doorways(bytes: &[u8], seen: &std::collections::HashMap<usize, bool>, c:
     let mut heights: std::collections::HashMap<zebra_chain::block::Hash, u32> = Default::default();
     let mut eligible: Vec<usize> = Vec::new();
     for (i, instr) in tf.instrs.iter().enumerate() {
-        let block = (instr.kind == TFInstr::LOAD_POW).then(|| Block::zcash_deserialize(instr.data_slice(bytes)).ok()).flatten();
+        let block = (instr.kind == TFInstr::LOAD_POW).then(|| Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)).ok()).flatten();
         let ok = seen.contains_key(&i)
             && match instr.kind {
                 TFInstr::LOAD_POW => {
@@ -3379,56 +3385,65 @@ fn crosslink_fuzz_minimize() {
 
 // # Findings
 //
-// Each is a minimized fuzz input under crosslink-test-data/fuzz/. One still open is #[ignore]d
-// with its reason, so the suite stays green until it is fixed; its control shows the input means
+// Each is a minimized fuzz input, written out as the scene it is. Its control shows the scene means
 // what the finding says. A fixed one stays as a regression test.
 
-fn finding(name: &str) -> Vec<u8> {
-    let path = format!("{}/../crosslink-test-data/fuzz/{name}.zeccltf", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read(&path).unwrap_or_else(|err| panic!("{path}: {err}"))
-}
-
-/// Instruction 4 of the input: block 4 with the same header, and so the same hash, as the real
-/// one, but a body the node refuses (its auth data no longer matches the header's commitment).
-const POISON_INSTR: usize = 4;
-
-/// Found by the fuzzer, 2026-10-16 (seed 3). Blocks 1 to 3, then a copy of block 4 whose body was
-/// changed without changing its hash, which the node refuses; then the real block 4, which it
-/// commits, and the real block 5, which it refuses with the copy's error, word for word, though
-/// block 5 is valid (see the control). Everything built on block 5 then waits for a parent that
-/// never commits: a refused body leaves something behind, keyed by the hash it shares with the
-/// real block, that decides the next block's verdict.
+/// Found by the fuzzer, 2026-10-16 (seed 3). Blocks 1 to 3, then (with `copy`) a copy of block 4 with
+/// its header, and so its hash, that the node refuses; then the real block 4, which it commits, and
+/// the real block 5, which it refused with the copy's error, word for word, though block 5 is valid
+/// (see the control). Everything built on block 5 then waited for a parent that never commits: a
+/// refused copy left something behind, keyed by the hash it shares with the real block, that decided
+/// the next block's verdict.
 ///
 /// Cause (confirmed 2026-10-16): `WriteBlockWorkerTask::handle_commit` (zebra-state
 /// service/write.rs, from upstream Zebra) stores a failed block's error in `parent_error_map`
 /// under its hash, so that its children are refused without being validated. The copy's error is
 /// stored under block 4's hash. The real block 4 still commits, since only its parent's hash is
 /// looked up, but block 5's parent is block 4's hash, so block 5 gets the copy's error. A hash
-/// commits only to the header, and the copy failed for its body, so the error says nothing about
-/// block 4's children. Fixed by removing the hash from the map when a block with it commits. A
+/// commits only to the header, and the copy failed for what follows it, so the error says nothing
+/// about block 4's children. Fixed by removing the hash from the map when a block with it commits. A
 /// copy that arrives after the real block never reaches the map: ingest answers it as known.
-// @Todo: Record the input again: its blocks name parents by hashes that included the fat pointer.
-#[ignore]
-#[test]
-fn crosslink_fuzz_finding_refused_body_poisons_the_next_block() {
-    set_test_name(function_name!());
-    test_bytes(finding("refused_body_poisons_the_next_block"));
+///
+/// The copy cites another TFC, which only the header's commitment catches, so it is refused by the
+/// contextual checks that write to the map.
+fn refused_copy_then_the_next_block(copy: bool) -> Vec<u8> {
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 1..5 {
+        pow.push(gen.next_block(&miner));
+    }
+
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    for block in &pow[..3] {
+        tf.push_instr_load_pow(block, 0);
+    }
+    if copy {
+        let cited = next_signed_pos_at_round(&mut 0, &mut FatPointerToTFC::null(), &pow[..3], 0);
+        let refused = copy_citing(&pow[3], &cited.0.fat_ptr);
+        assert_eq!(refused.hash(), pow[3].hash(), "the copy shares the real block 4's hash");
+        tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment", 0);
+    }
+    tf.push_instr_load_pow(&pow[3], 0);
+    tf.push_instr_load_pow(&pow[4], 0);
+    tf.push_instr_expect_pow_tip(&pow[4].hash(), 0);
+    tf.write_to_bytes()
 }
 
-/// The same input without the refused copy: blocks 1 to 5 commit and 5 is the tip, so block 5 is
-/// valid, and in the finding it is the copy that makes the node refuse it.
-#[ignore]
 #[test]
-fn crosslink_fuzz_finding_refused_body_poisons_the_next_block_control() {
+fn crosslink_fuzz_finding_refused_copy_poisons_the_next_block() {
     set_test_name(function_name!());
-    let bytes = finding("refused_body_poisons_the_next_block");
-    let tf = TF::read_from_bytes(&bytes).expect("the finding reads");
-    let (poison, real) = (tf.instrs[POISON_INSTR], tf.instrs[POISON_INSTR + 1]);
-    let (poison, real) = (poison.data_slice(&bytes), real.data_slice(&bytes));
-    let (poison_block, real_block) = (Block::zcash_deserialize(poison).unwrap(), Block::zcash_deserialize(real).unwrap());
-    assert_eq!(poison_block.hash(), real_block.hash(), "the copy shares the real block 4's hash");
-    assert_ne!(poison, real, "but not its bytes");
-    test_bytes(without(&bytes, POISON_INSTR..POISON_INSTR + 1));
+    test_bytes(refused_copy_then_the_next_block(true));
+}
+
+/// The same scene without the refused copy: blocks 1 to 5 commit and 5 is the tip, so block 5 is
+/// valid, and in the finding it was the copy that made the node refuse it.
+#[test]
+fn crosslink_fuzz_finding_refused_copy_poisons_the_next_block_control() {
+    set_test_name(function_name!());
+    test_bytes(refused_copy_then_the_next_block(false));
 }
 
 // # Directed: a refused body must not condemn its header
@@ -3470,7 +3485,7 @@ fn claimed_garbage_then_real(serve: fn(Vec<u8>) -> Vec<u8>, reason: &str) -> Vec
     }
     let mut next = g.tip().clone();
     let real = next.next_block(&g.miner.clone());
-    let served = serve(real.zcash_serialize_to_vec().expect("a generated block serializes"));
+    let served = serve(real.zcash_serialize_with_signatures().expect("a generated block serializes"));
     g.tf.push_instr_recv_pow_claimed(StpClaim::of(&real).expect("a generated block has a height"), &served, FRESH_PEERS_FROM, SHOULD_FAIL);
     g.tf.push_instr_expect_rejection_reason(reason, 0);
     g.tf.push_instr_expect_node_alive(0);
@@ -4095,7 +4110,7 @@ fn generated_blocks(bytes: &[u8]) -> Vec<(u32, u32, Block)> {
         .iter()
         .filter(|instr| instr.kind == TFInstr::LOAD_POW)
         .filter_map(|instr| {
-            let block = Block::zcash_deserialize(instr.data_slice(bytes)).ok()?;
+            let block = Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)).ok()?;
             Some((instr.flags, block.coinbase_height()?.0, block))
         })
         .collect()
@@ -4166,7 +4181,7 @@ fn bond_spend_kinds(bytes: &[u8]) -> [bool; 4] {
         if instr.kind != TFInstr::LOAD_POW {
             continue;
         }
-        let Ok(block) = Block::zcash_deserialize(instr.data_slice(bytes)) else { continue };
+        let Ok(block) = Block::zcash_deserialize_with_signatures(instr.data_slice(bytes)) else { continue };
         let Some(height) = block.coinbase_height() else { continue };
         parents.insert(block.hash(), (height.0, block.header.previous_block_hash));
         for tx in &block.transactions[1..] {

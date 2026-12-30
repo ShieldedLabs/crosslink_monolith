@@ -35,7 +35,7 @@ pub mod tests;
 
 pub use commitment::{
     ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Commitment, CommitmentError,
-    fat_pointer_digest, fat_pointer_signatures_digest, fat_pointer_signers_digest, BFT_INFO_SIZE,
+    fat_pointer_digest, BFT_INFO_SIZE,
     CHAIN_HISTORY_ACTIVATION_RESERVED,
 };
 pub use hash::Hash;
@@ -44,7 +44,7 @@ pub use header::{
     Header, CROSSLINK_BLOCK_VERSION, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
-pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES, MAX_BLOCK_BYTES_WITHOUT_SIGNATURES};
+pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES, MAX_BLOCK_SIGNATURE_BYTES};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;

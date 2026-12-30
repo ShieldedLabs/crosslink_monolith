@@ -16,7 +16,7 @@ use crate::components::With;
 
 /// Namespace shared by the chain cache and the default durable seed location.
 // A build uses the same chain name for both locations.
-pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261230"; // @Nightly
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261231"; // @Nightly
 // pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with

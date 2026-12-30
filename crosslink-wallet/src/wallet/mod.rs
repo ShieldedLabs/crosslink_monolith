@@ -1759,12 +1759,12 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
 
     let txid = new_tx.txid;
     // find if there's an existing height/transaction for this txid
-    // NOTE: we ignore staking here because we don't track if they're ours properly without
-    // signatures, and we always spend for fee or receive in orchard with them
     let new_totals = new_tx.totals(false);
+    // `read_full_tx` leaves a staking action on a transaction only if the action is ours.
     if (new_totals.spent_note_count == 0 &&
         new_totals.recv_note_count == 0 &&
-        new_totals.sent_note_count == 0)
+        new_totals.sent_note_count == 0 &&
+        new_tx.staking_action.is_none())
     {
         // not our transaction; ignore
         return;
@@ -1896,6 +1896,9 @@ pub struct ManualAccount {
     pub fully_detected_h: BlockHeight,
     pub fully_decoded_h: BlockHeight,
     pub ufvk: UnifiedFullViewingKey,
+    /// Tells our bonds from everyone else's: a viewing key can't, as nothing public ties a bond's
+    /// key to the account that derived it.
+    pub bond_sk: Option<BondSpendingKey>,
     pub birthday: BlockHeight,
     pub balance_changes: Vec<(BlockHeight, data_api::AccountBalance)>, // TODO: account for mempool
 
@@ -2139,8 +2142,6 @@ impl ManualWallet {
 
     fn build_tx_from_prep<P: Parameters>(network: P, prep: BuildPrep) -> Result<TxBuildResult, String> {
         let tz = Timer::scope_("build_tx_from_prep", tracing::enabled!(tracing::Level::DEBUG));
-        let prep_fee = prep.fee_required();
-
         let BuildPrep{
             block_h, build_config,
             t_keys, s_keys, o_keys,
@@ -2178,13 +2179,6 @@ impl ManualWallet {
         if let Some(staking_action) = staking_action {
             txb.put_staking_action(staking_action, staking_signing_key);
         }
-
-        if let Ok(txb_fee) = txb.get_fee(&zip317::FeeRule::standard()) {
-            if prep_fee.is_err() || &txb_fee != prep_fee.as_ref().unwrap() {
-                tracing::warn!(name: "wallet.fee_mismatch", "WARNING: fees calculated in 2 ways don't match: {txb_fee:?} vs {prep_fee:?}");
-            }
-        }
-
 
         //-- VERY EXPENSIVE TX CREATION (PARTICULARLY IF SHIELDED OUTPUT)
         use rand_chacha::ChaCha20Rng;
@@ -2427,32 +2421,6 @@ impl ManualWallet {
 
 
         //- SPENDS
-        // TODO: use fee_required with our own data directly
-        fn calc_fee<P: Parameters>(txb: &TxBuilder<P, ()>, prep: &BuildPrep) -> Option<u64> {
-            let prep_fee = prep.fee_required();
-
-            {
-                // NOTE: comparison is only a warning while we're using P2SH, which the
-                // zip317 standard doesn't account for — the estimates legitimately
-                // disagree on P2SH-spending txs (e.g. the miner's shield), and prep's
-                // higher estimate just overpays the minimum fee, which is valid.
-                let txb_fee = txb.get_fee(&zip317::FeeRule::standard());
-                let agree = (prep_fee.is_err() && txb_fee.is_err()) ||
-                    (prep_fee.as_ref().ok() == txb_fee.as_ref().ok());
-                if !agree {
-                    tracing::debug!(name: "wallet.fee_estimate_mismatch", "fee estimate mismatch (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
-                }
-            }
-
-            match prep_fee {
-                Ok(zats) => Some(zats.into_u64()),
-                Err(err) => {
-                    tracing::warn!(name: "wallet.fee_calculation_failed", error = ?err);
-                    None
-                }
-            }
-        }
-
         let target_send = t.sent_zats.into_u64() + s.sent_zats.into_u64() + b.sent_zats.into_u64();
         let mut total_spend = b.spent_zats.into_u64(); // TODO: maybe treat as WalletTxPart (but t actions are slightly distinct from spends...)
         // Every pool's spendable values, in the order the options prefer them. A pool with no
@@ -2551,7 +2519,7 @@ impl ManualWallet {
 
         // The builder accepts only the exact fee, and a change output can raise it, so without
         // change the inputs must match one total exactly, and with it they must reach another.
-        let no_change_spend = target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+        let no_change_spend = target_send + prep.fee_required().map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
         let min_spend = target_send + prep.fee_with_outputs(prep.o_outputs.len() + 1).map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
         let change = match total_spend.cmp(&min_spend) {
             _ if total_spend == no_change_spend => Zatoshis::ZERO,
@@ -2576,6 +2544,15 @@ impl ManualWallet {
                 change
             }
         };
+
+        // A fee the builder disagrees with fails the build, so refuse here, before the notes are
+        // reserved and the send shows as under way.
+        let builder_fee = txb.get_fee(&zip317::FeeRule::standard()).map_err(|_| "Could not calculate transaction fee.".to_string())?.into_u64();
+        let paid_fee = total_spend - target_send - change.into_u64();
+        if paid_fee != builder_fee {
+            tracing::error!(name: "wallet.fee_mismatch", paid_fee, builder_fee, "The prepared transaction pays a fee the builder refuses.");
+            return Err(format!("The wallet prepared a fee of {paid_fee} zats, but the transaction needs exactly {builder_fee}."));
+        }
 
         tx.tx = WalletTx {
             part_flags: TxParts::FULL_TX,
@@ -3716,6 +3693,14 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         }
     }
 
+    // A staking action is ours if it creates a bond whose key we derive, or if this wallet built the
+    // tx: it spent our coin or note, or our OVK opens one of its outputs (a claim's change). A tx
+    // that only pays us is not ours (#295).
+    let we_built_it = t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0;
+    let bond_sk = wallet.accounts[account_i].bond_sk.as_ref();
+    let staking_action = tx.staking_action().filter(|action| we_built_it || action.bond_terms().zip(bond_sk).is_some_and(
+        |((target, amount_zats, bond_salt), bond_sk)| bond_sk.recover_signing_key(&target, amount_zats, &bond_salt, action.unique_pubkey()).is_some()));
+
     let new_tx = WalletTx {
         account_id: 0,
         txid,
@@ -3727,9 +3712,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         memo,
         is_coinbase,
         status,
-        // Keep the staking action only if this wallet built the tx: it spent our coin or note, or our
-        // OVK opens one of its outputs (a claim's change). A tx that only pays us is not ours (#295).
-        staking_action: tx.staking_action().filter(|_| t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0),
+        staking_action,
     };
 
     update_insert_i(&wallet.txs, insert_i, block_h);
@@ -4230,6 +4213,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         let account = ManualAccount {
             ufvk: usk.to_unified_full_viewing_key(),
+            bond_sk: usk.bond().cloned(),
             birthday: BlockHeight(0),
             balance_changes: vec![(BlockHeight(0), data_api::AccountBalance::ZERO)],
             fully_decoded_h: BlockHeight(0),
@@ -6648,7 +6632,7 @@ mod tests {
         let rseed = (0u8..=255).find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option()).unwrap();
         let note = orchard::Note::from_parts(recipient, orchard::value::NoteValue::from_raw(1_000_000_000), rho, rseed, orchard::note::NoteVersion::V3).unwrap();
         let account = ManualAccount {
-            ufvk, birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk, bond_sk: usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
@@ -7209,7 +7193,7 @@ mod tests {
             let k = spent.len();
             assert!(k >= 1 && k <= MAX_IRONWOOD_SPENDS, "{what}: {k} inputs");
             assert_eq!(spent[..], order[..k], "{what}: not the largest eligible notes in order");
-            let actual_fee = prepared_ironwood_builder_fee(prep);
+            let actual_fee = prepared_builder_fee(prep);
             assert_eq!(actual_fee, prep.fee_required().unwrap().into_u64(), "{what}");
             assert_eq!(quote.as_ref().ok(), Some(&actual_fee), "{what}: the quote priced a different fee");
             assert!(best(k) >= amount + actual_fee, "{what}: underfunded");
@@ -7276,9 +7260,14 @@ mod tests {
     }
 
     /// Replays preparation into the real transaction builder, without proving or networking.
-    fn prepared_ironwood_builder_fee(prep: &BuildPrep) -> u64 {
-        assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty());
+    fn prepared_builder_fee(prep: &BuildPrep) -> u64 {
         let mut txb = TxBuilder::new(TEST_NETWORK, LRZBlockHeight::from_u32(prep.block_h), prep.build_config.clone());
+        for input in &prep.t_inputs {
+            txb.add_transparent_input(input.clone());
+        }
+        for output in &prep.t_outputs {
+            txb.add_transparent_output(&output.dst, output.zats).unwrap();
+        }
         for spend in &prep.o_inputs {
             txb.add_ironwood_spend::<zip317::FeeError>(spend.fvk.clone(), spend.note.note, spend.witness_merkle_path.clone()).unwrap();
         }
@@ -7289,6 +7278,154 @@ mod tests {
             txb.put_staking_action(action.clone(), prep.staking_signing_key);
         }
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
+    }
+
+    /// Prepares random sends and staking actions of every kind, paid from random notes and coins of
+    /// either pool or both, to random outputs. The fee the wallet estimates for each is the fee the
+    /// real builder charges, the transaction's values leave exactly that fee, and where the GUI
+    /// previews the fee, the preview is the same.
+    #[tokio::test]
+    async fn estimated_fee_is_the_builders_for_every_transaction_kind() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        println!("estimated_fee_is_the_builders_for_every_transaction_kind seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+
+        // Prepared transactions of each kind, in the order of the match below.
+        let mut kinds = [0usize; 7];
+        let (mut both_pools, mut staked_coins, mut to_p2sh, mut no_change, mut previewed, mut refused) = (0, 0, 0, 0, 0, 0);
+        for _ in 0..300 {
+            let value = |rng: &mut ChaCha20Rng| match rng.random_range(0..5) {
+                0 => rng.random_range(1..=2 * marginal_fee()),
+                1 => rng.random_range(10_000..1_000_000u64),
+                _ => rng.random_range(10_000_000..10_000_000_000u64),
+            };
+            let notes: Vec<u64> = (0..rng.random_range(1..=MAX_IRONWOOD_SPENDS + 4)).map(|_| value(&mut rng)).collect();
+            let max_coins = if rng.random_ratio(1, 4) { MAX_TRANSPARENT_SPENDS + 5 } else { 8 };
+            let coins: Vec<u64> = (0..rng.random_range(0..=max_coins)).map(|_| value(&mut rng)).collect();
+            let (mut wallet, usk, tree, addr) = funding_fixture(&notes);
+            let (t_addr, p2sh, _) = addrs_from_account(&wallet.accounts[0], 0).unwrap();
+            wallet.accounts[0].utxos = coins.iter().enumerate().map(|(i, &value)| Txo {
+                recv_h: BlockHeight(10), spent_h: BlockHeight(0), id: OutPoint::new(rng.random(), i as u32), value: Zatoshis::from_u64(value).unwrap(),
+                t_addr: if rng.random_ratio(1, 10) { p2sh } else { t_addr }, is_coinbase: false,
+            }).collect();
+
+            let kind = rng.random_range(0..kinds.len());
+            let bond_salt = BondSalt(rng.random());
+            let finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let bond_zats = match kind {
+                1 => 10u64.pow(rng.random_range(0..=10)),
+                _ if rng.random_ratio(1, 4) => rng.random_range(1..=4 * marginal_fee()),
+                _ => rng.random_range(1..=10_000_000_000),
+            };
+            let signing_key = usk.bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, bond_zats, &bond_salt);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let signature = bft::BondSignature::NIL;
+            let spends = TxId::from_bytes(rng.random());
+            let action = match kind {
+                0 => None,
+                1 => Some(StakingAction::Create { amount_zats: bond_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }),
+                2 => Some(StakingAction::ConvertFinalizerReward {
+                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats: bond_zats,
+                    last_conversion: spends, finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
+                }),
+                3 => Some(StakingAction::PublishHotKey(Arc::new(bft::hot_key::HotKeyCertificate {
+                    chain_id: rng.random(), key_version: rng.random(), hot_key: bft::scheme::PublicKey::Blincs(rng.random()),
+                    cold_key: bft::scheme::ColdPublicKey::Blincs(rng.random()), intent_commitment: rng.random(),
+                    cold_signature: bft::scheme::ColdSignature::Blincs(Box::new(rng.random())),
+                }))),
+                4 => Some(StakingAction::Unbond { unique_pubkey, signature, spends }),
+                5 => Some(StakingAction::Redelegate { unique_pubkey, signature, from_finalizer: finalizer, to_finalizer: finalizer, spends }),
+                _ => {
+                    // The wallet withdraws only a bond that it saw unbonded.
+                    wallet.txs.push(WalletTx { txid: spends, h: BlockHeight(FUNDED_TIP - 1), status: TxStatus::OnBc, part_flags: TxParts::FULL_TX,
+                        staking_action: Some(StakingAction::Unbond { unique_pubkey, signature, spends }), ..WalletTx::EMPTY });
+                    Some(StakingAction::Withdraw { amount_zats: bond_zats, unique_pubkey, signature, spends })
+                }
+            };
+            let withdrawn = if kind == 6 { bond_zats } else { 0 };
+            let bonded = if kind == 1 { bond_zats } else { 0 };
+
+            let pools = match rng.random_range(0..5) {
+                0 => vec![TxPool::Transparent],
+                1 => vec![TxPool::Transparent, TxPool::Ironwood(&tree)],
+                2 => vec![TxPool::Ironwood(&tree), TxPool::Transparent],
+                3 if kind == 6 => vec![],
+                _ => vec![TxPool::Ironwood(&tree)],
+            };
+            let available = withdrawn + pools.iter().map(|pool| match pool {
+                TxPool::Transparent => coins.iter().sum::<u64>(),
+                TxPool::Ironwood(_) => notes.iter().sum(),
+            }).sum::<u64>();
+            // Each output's value, and its transparent address, or None for an Ironwood one.
+            let more_outputs = if rng.random_ratio(1, 2) { 0 } else { rng.random_range(0..=3) };
+            let mut outputs: Vec<(u64, Option<TransparentAddress>)> = (0..usize::from(kind == 0) + more_outputs).map(|_| {
+                let dst = match rng.random_range(0..4) {
+                    0 => Some(TransparentAddress::PublicKeyHash(rng.random())),
+                    1 => Some(TransparentAddress::ScriptHash(rng.random())),
+                    _ => None,
+                };
+                let max_zats = (available >> rng.random_range(0..20)).max(1);
+                (rng.random_range(1..=max_zats), dst)
+            }).collect();
+
+            // The second attempt sends what the first left as change, less what the change cost.
+            for attempt in 0..2 {
+                let built: Vec<TxOutput> = outputs.iter().map(|&(zats, dst)| {
+                    let zats = Zatoshis::from_u64(zats).unwrap();
+                    match dst {
+                        Some(dst) => TxOutput::Transparent { dst, zats },
+                        None => TxOutput::Ironwood { ovk: None, dst: addr, zats, memo: MemoBytes::empty() },
+                    }
+                }).collect();
+                let ironwood_outputs = outputs.iter().filter(|(_, dst)| dst.is_none()).count();
+                // The GUI previews an Ironwood send of one output, and a stake.
+                let preview = (matches!(pools[..], [TxPool::Ironwood(_)]) && outputs.len() == ironwood_outputs && [(0, 1), (1, 0)].contains(&(kind, outputs.len())))
+                    .then(|| wallet.funding(if kind == 1 { bond_zats } else { outputs[0].0 }, kind == 1));
+                let opts = TxOptions { src_pools: &pools, staking_action: action.clone(), staking_signing_key: (kind != 3).then_some(signing_key) };
+                let mut tx = ProposedTx::EMPTY;
+                let result = wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &built, &usk, &opts);
+                if let Some(preview) = &preview {
+                    assert_eq!(preview.is_ok(), result.is_ok(), "preview {preview:?}, build {result:?}");
+                }
+                if let Err(error) = result {
+                    // A payment of nothing that can't afford its fee gets the last of these.
+                    assert!(["Insufficient", "Merge notes explicitly", "Amount must be greater than zero"].iter().any(|why| error.contains(why)), "{error}");
+                    assert!(wallet.reserved_orchard_nfs.is_empty());
+                    refused += 1;
+                    break;
+                }
+
+                let prep = tx.prep.as_ref().unwrap();
+                let fee = prepared_builder_fee(prep);
+                assert_eq!(prep.fee_required().unwrap().into_u64(), fee, "kind {kind}, {} coins, {} notes, outputs {outputs:?}", prep.t_inputs.len(), prep.o_inputs.len());
+                if let Some(preview) = preview {
+                    assert_eq!(preview.unwrap(), fee);
+                    previewed += 1;
+                }
+                let spent = prep.t_inputs.iter().map(|input| input.coin().value().into_u64()).sum::<u64>()
+                    + prep.o_inputs.iter().map(|spend| spend.note.note.value().inner()).sum::<u64>();
+                let paid = prep.t_outputs.iter().map(|output| output.zats.into_u64()).sum::<u64>()
+                    + prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum::<u64>();
+                assert_eq!(spent + withdrawn, paid + bonded + fee, "kind {kind}, outputs {outputs:?}");
+
+                kinds[kind] += 1;
+                both_pools += usize::from(!prep.t_inputs.is_empty() && !prep.o_inputs.is_empty());
+                staked_coins += usize::from(kind != 0 && !prep.t_inputs.is_empty());
+                to_p2sh += usize::from(outputs.iter().any(|(_, dst)| matches!(dst, Some(TransparentAddress::ScriptHash(_)))));
+                no_change += usize::from(prep.o_outputs.len() == ironwood_outputs);
+
+                if attempt == 1 || outputs.is_empty() { break; }
+                let sent: u64 = outputs.iter().map(|&(zats, _)| zats).sum();
+                let without_change = prep.fee_with_outputs(ironwood_outputs).unwrap().into_u64();
+                outputs[0].0 += spent + withdrawn - bonded - sent - without_change;
+                wallet.reserved_orchard_nfs.clear();
+            }
+        }
+        let counts = format!("prepared of each kind {kinds:?}, both pools {both_pools}, staked with coins {staked_coins}, to P2SH {to_p2sh}, no change {no_change}, previewed {previewed}, refused {refused}");
+        println!("{counts}");
+        assert!(kinds.iter().all(|&n| n > 5) && both_pools > 3 && staked_coins > 10 && to_p2sh > 10 && no_change > 20 && previewed > 3 && refused > 5,"{counts}");
     }
 
     #[tokio::test]
@@ -7333,7 +7470,7 @@ mod tests {
                     let prep = tx.prep.as_ref().unwrap();
                     assert_eq!(prep.o_inputs.len(), count);
                     assert_eq!(prep.o_outputs.len(), usize::from(!staking) + usize::from(change > 0));
-                    let actual_fee = prepared_ironwood_builder_fee(prep);
+                    let actual_fee = prepared_builder_fee(prep);
                     assert_eq!(actual_fee, expected_fee);
                     assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
                     assert_eq!(wallet.reserved_orchard_nfs.len(), count);
@@ -7359,7 +7496,7 @@ mod tests {
         let prep = send.prep.as_ref().unwrap();
         assert_eq!(prep.o_inputs.len(), 3);
         assert_eq!(prep.fee_required().unwrap().into_u64(), fee);
-        assert_eq!(prepared_ironwood_builder_fee(prep), fee);
+        assert_eq!(prepared_builder_fee(prep), fee);
         assert_eq!(eligible(&wallet).0, 18);
         for spend in &prep.o_inputs { assert!(wallet.reserved_orchard_nfs.contains(&spend.note.nf)); }
         let mut send2 = ProposedTx::EMPTY;
@@ -7412,7 +7549,7 @@ mod tests {
         assert_eq!(prep.o_inputs.len(), 20);
         assert_eq!(prep.o_outputs.len(), 1);
         assert_eq!(prep.o_outputs[0].dst, addr);
-        let actual_fee = prepared_ironwood_builder_fee(prep);
+        let actual_fee = prepared_builder_fee(prep);
         assert_eq!(actual_fee, 20 * marginal_fee());
         assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
         assert_eq!(prep.o_outputs[0].zats.into_u64(), 1_000_000_000 - actual_fee);
@@ -7565,7 +7702,7 @@ mod tests {
         let bond = bond_tx.staking_action().unwrap();
 
         let account = ManualAccount {
-            ufvk: victim_usk.to_unified_full_viewing_key(), birthday: BlockHeight(0), balance_changes: vec![],
+            ufvk: victim_usk.to_unified_full_viewing_key(), bond_sk: victim_usk.bond().cloned(), birthday: BlockHeight(0), balance_changes: vec![],
             fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
             recv_txos: vec![], utxos: vec![], stxos: vec![],
             recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
@@ -7607,6 +7744,118 @@ mod tests {
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
         assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
         assert!(claimed.staking_action.is_some());
+    }
+
+    /// Wallets restored from their seeds read transactions that hold a Create or a Convert and no
+    /// coin or note that they know of, except that some pay one of them. Exactly the owner of each
+    /// bond keeps its action, recovers its signing key and shows its stake. A bond whose published
+    /// terms are not the ones its key was derived from has no owner.
+    #[test]
+    fn a_restored_wallet_finds_its_bonds_from_the_action_alone() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        println!("a_restored_wallet_finds_its_bonds_from_the_action_alone seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let usks: Vec<UnifiedSpendingKey> = (0..4).map(|_| UnifiedSpendingKey::from_seed(&TEST_NETWORK, &rng.random::<[u8; 32]>(), zip32::AccountId::ZERO).unwrap()).collect();
+        let mut wallets: Vec<(ManualWallet, PreparedKeys)> = usks.iter().map(|usk| {
+            let (mut wallet, _, _, _) = note_fixture();
+            wallet.accounts[0].ufvk = usk.to_unified_full_viewing_key();
+            wallet.accounts[0].bond_sk = usk.bond().cloned();
+            let keys = PreparedKeys::from_ufvk_all(&wallet.accounts[0].ufvk);
+            (wallet, keys)
+        }).collect();
+        let mut owned = vec![Vec::new(); usks.len()];
+        let (mut creates, mut converts, mut altered_terms, mut paid_a_stranger_to_the_bond) = (0, 0, 0, 0);
+        for i in 0..200u32 {
+            let owner = rng.random_range(0..usks.len());
+            let mut finalizer = bft::FinalizerAddress { cold_key_hash: rng.random(), intent_secret: rng.random() };
+            let mut bond_salt = BondSalt(rng.random());
+            let create = rng.random();
+            let amount_zats = if create { 10u64.pow(rng.random_range(0..=12)) } else { rng.random_range(1..=1_000_000_000_000) };
+            let signing_key = usks[owner].bond().unwrap().derive_signing_key(&finalizer.cold_key_hash, amount_zats, &bond_salt);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+            let altered = rng.random_ratio(1, 5);
+            if altered {
+                let bit = 1u8 << rng.random_range(0..8);
+                let byte = rng.random_range(0..32);
+                if rng.random() { finalizer.cold_key_hash[byte] ^= bit; } else { bond_salt.0[byte] ^= bit; }
+            }
+            let signature = bft::BondSignature::NIL;
+            let action = if create {
+                StakingAction::Create { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer, signature }
+            } else {
+                StakingAction::ConvertFinalizerReward {
+                    unique_pubkey, signature, bond_salt, this_finalizer: bft::PubKeyID(finalizer.cold_key_hash), amount_zats,
+                    last_conversion: TxId::from_bytes(rng.random()), finalizer_signature: bft::scheme::TaggedSignature::ed25519(rng.random()),
+                }
+            };
+
+            // One of the wallets' seeds pays, from a coin that no wallet was told of. The payment is
+            // transparent, so the transaction needs no proof.
+            let payer = &usks[rng.random_range(0..usks.len())];
+            let (pubkey, privkey) = transparent_keys_from_usk(payer, 0).unwrap();
+            let mut t_keys = TransparentSigningSet::new();
+            t_keys.add_key(privkey);
+            let paid = rng.random_ratio(1, 2).then(|| rng.random_range(0..usks.len()));
+            let dst = match paid {
+                Some(paid) => p2pkh_from_ufvk(&wallets[paid].0.accounts[0].ufvk, 0).unwrap(),
+                None => TransparentAddress::PublicKeyHash(rng.random()),
+            };
+            let t_outputs = vec![ProposedTransparentOutput { dst, zats: Zatoshis::from_u64(rng.random_range(1..1_000_000_000)).unwrap() }];
+            let fee = zip317_fee([InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V7))], &t_outputs, 0, 0, true).unwrap().into_u64();
+            let coin = Zatoshis::from_u64(t_outputs[0].zats.into_u64() + if create { amount_zats } else { 0 } + fee).unwrap();
+            let coin = TxOut::new(coin, p2pkh_from_ufvk(&payer.to_unified_full_viewing_key(), 0).unwrap().script().into());
+            let prep = BuildPrep {
+                block_h: FUNDED_TIP + 1,
+                build_config: BuildConfig::Standard {
+                    sapling_anchor: None, orchard_anchor: None, ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                    orchard_padding: BundlePadding::DEFAULT, ironwood_padding: BundlePadding::DEFAULT,
+                },
+                t_keys, s_keys: vec![], o_keys: vec![],
+                t_inputs: vec![TransparentInputInfo::from_parts(OutPoint::new(rng.random(), i), coin, SpendInfo::P2pkh { pubkey }).unwrap()],
+                t_outputs, o_inputs: vec![], o_outputs: vec![],
+                staking_action: Some(action), staking_signing_key: Some(signing_key),
+            };
+            let built = ManualWallet::build_tx_from_prep(TEST_NETWORK, prep).unwrap();
+            let tx = built.transaction();
+
+            let mined_h = BlockHeight(FUNDED_TIP + 1 + rng.random_range(0..50));
+            let in_mempool_first = rng.random_ratio(1, 3);
+            for (w, (wallet, keys)) in wallets.iter_mut().enumerate() {
+                if in_mempool_first {
+                    read_full_tx(wallet, 0, keys, BlockHeight::MEMPOOL, tx, &mut 0, TxStatus::OnBc).unwrap();
+                }
+                read_full_tx(wallet, 0, keys, mined_h, tx, &mut 0, TxStatus::OnBc).unwrap();
+                let kept: Vec<&WalletTx> = wallet.txs.iter().filter(|kept| kept.txid == tx.txid()).collect();
+                let bond_sk = usks[w].bond().unwrap();
+                if w == owner && !altered {
+                    assert_eq!(kept.len(), 1, "wallet {w} keeps its own bond once");
+                    assert_eq!((kept[0].h, &kept[0].staking_action), (mined_h, &tx.staking_action()));
+                    let recovered = wallet.bond_signing_key(unique_pubkey, bond_sk).unwrap();
+                    assert_eq!(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&recovered)), unique_pubkey.0);
+                    owned[w].push((unique_pubkey.0, amount_zats));
+                } else {
+                    assert_eq!(kept.len(), usize::from(paid == Some(w)), "wallet {w} keeps the transaction only if it is paid");
+                    assert!(kept.iter().all(|kept| kept.staking_action.is_none()), "wallet {w} took a bond that is not its own");
+                    assert!(wallet.bond_signing_key(unique_pubkey, bond_sk).is_err());
+                    paid_a_stranger_to_the_bond += usize::from(paid == Some(w));
+                }
+            }
+            creates += usize::from(create && !altered);
+            converts += usize::from(!create && !altered);
+            altered_terms += usize::from(altered);
+        }
+        for ((wallet, _), owned) in wallets.iter().zip(&mut owned) {
+            let (bonded, unbonding) = stake_positions(&wallet.txs, &TEST_CHAIN_ID);
+            let mut shown: Vec<_> = bonded.iter().map(|(bond, _, zats)| (bond.pk.0, *zats)).collect();
+            shown.sort();
+            owned.sort();
+            assert_eq!(&shown, owned);
+            assert!(unbonding.is_empty());
+        }
+        let counts = format!("creates {creates}, converts {converts}, altered terms {altered_terms}, paid a stranger to the bond {paid_a_stranger_to_the_bond}");
+        println!("{counts}");
+        assert!(creates > 40 && converts > 40 && altered_terms > 10 && paid_a_stranger_to_the_bond > 20, "{counts}");
     }
 
     #[test]

@@ -53,7 +53,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Extension rule.** The TFC a proof-of-work block's fat pointer names is at least as late in the BFT chain as the one its parent names. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
-**Fat pointer.** The part of a proof-of-work block that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
+**Fat pointer.** The name of a trailing finality certificate in a proof-of-work block, with the finalizer signatures that decided it, which travel beside the block. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
 
 **Fat-pointer history.** The list of the fat pointers that the blocks of a proof-of-work branch carry, or that the TFCs of the BFT chain carry, committed to by the root of a Merkle tree. Defined in [Trailing Finality § Fat-pointer histories](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer-histories). Code: `History`, in `fat_pointer_history`.
 
@@ -133,7 +133,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Roster.** The finalizers whose votes count at a BFT height, with their stake: the largest by stake, up to a fixed number. Also called the voting roster, beside the rewards roster that splits the finalizer commission of a block. Defined in [Staking § Rosters](zips/draft-shieldedlabs-crosslink-staking.md#rosters). Code: `VotingRoster`, `active_roster_max_n`.
 
-**Signer bitmap.** The part of a fat pointer that names its signers: 16 bytes, one bit for each of 128 roster positions, set at each signer's position, followed by the signatures in roster order. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
+**Signer bitmap.** The part of a fat pointer that names its signers: 16 bytes, one bit for each of 128 roster positions, set at each signer's position. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
 
 **Slash fork.** A hard fork that users adopt by configuring their nodes: it terminates named finalizers, removes them from the voting roster and burns the bonds delegated to them. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 

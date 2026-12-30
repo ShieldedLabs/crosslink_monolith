@@ -10,15 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from citations.history_check import H, ZERO, check, root
 from citations import history_verify as verify
 
-G, B, T, S = (c * 64 for c in '1234')
+G, B, T = (c * 64 for c in '123')
 
 def restore(block, count=0, leaf='-', claimed=None):
     return f'Restore {block} {count} {leaf} {claimed or root("PoW", [])}\n'
 
-def leaf_at(height, signature=S, bitmap=1):
+def leaf_at(height, bitmap=1):
     return (bytes.fromhex(T) + height.to_bytes(8, 'little')
-            + (1 << 31).to_bytes(4, 'little') + bitmap.to_bytes(32, 'little')
-            + bytes.fromhex(signature)).hex()
+            + (1 << 31).to_bytes(4, 'little') + bitmap.to_bytes(16, 'little')).hex()
 
 def pow_record(block, parent, leaf, before=(), height=1):
     """Build consistent hashes without enforcing citation order."""
@@ -29,14 +28,13 @@ def pow_record(block, parent, leaf, before=(), height=1):
     crosslink = H(b'ZcashCLHistoryV1', bytes.fromhex(claimed), ZERO)
     commitment = H(b'ZcashBlockCommit', ZERO, ZERO, crosslink).hex()
     if leaf == '-':
-        pointer, signature, signers = '-', '-', '-'
+        pointer, signers = '-', '-'
     else:
         raw = bytes.fromhex(leaf)
-        signature = raw[76:].hex()
-        pointer = f'{raw[:32].hex()}:{int.from_bytes(raw[32:40], "little")}:0:{signature}'
-        bitmap = int.from_bytes(raw[44:76], 'little')
-        signers = ','.join(str(i) for i in range(256) if bitmap & (1 << i))
-    row = f'PoW {height} {block} {parent} {pointer} {T} {signature} {signers} {len(after)} {leaf} {claimed} {ZERO.hex()} {ZERO.hex()} {commitment}\n'
+        pointer = f'{raw[:32].hex()}:{int.from_bytes(raw[32:40], "little")}:0:{T}'
+        bitmap = int.from_bytes(raw[44:], 'little')
+        signers = ','.join(str(i) for i in range(128) if bitmap & (1 << i))
+    row = f'PoW {height} {block} {parent} {pointer} {signers} {len(after)} {leaf} {claimed} {ZERO.hex()} {ZERO.hex()} {commitment}\n'
     return row, after, claimed
 
 def cited_block():
@@ -64,7 +62,7 @@ class HistoryTests(unittest.TestCase):
     def test_restore_checks_the_exact_retained_leaf(self):
         row, leaf, claimed = cited_block()
         self.assertEqual(check(row + restore(B, 1, leaf, claimed), genesis=G), 2)
-        for altered in ('-', '00' * 108):
+        for altered in ('-', '00' * 60):
             with self.subTest(leaf=altered), self.assertRaisesRegex(ValueError, 'wrong restored'):
                 check(row + restore(B, 1, altered, claimed), genesis=G)
 
@@ -119,7 +117,7 @@ class PoWStepTests(unittest.TestCase):
         return a + b
 
     def test_same_height_certificate_change_is_rejected_with_consistent_roots(self):
-        rows = self.pair(leaf_at(1), leaf_at(1, '6' * 64, 2))
+        rows = self.pair(leaf_at(1), leaf_at(1, 2))
         with self.assertRaisesRegex(ValueError, 'advance cited height'):
             check(rows, genesis=G)
 
@@ -147,7 +145,7 @@ class PoWStepTests(unittest.TestCase):
 
     def test_alternative_certificates_are_allowed_on_sibling_branches(self):
         a, _, ar = pow_record(B, G, leaf_at(1))
-        b, _, br = pow_record('5' * 64, G, leaf_at(1, '6' * 64, 2))
+        b, _, br = pow_record('5' * 64, G, leaf_at(1, 2))
         self.assertNotEqual(ar, br)
         self.assertEqual(check(a+b, genesis=G), 2)
 
@@ -158,16 +156,15 @@ def bft_record(leaf, before=(), height=None):
         after.append(leaf)
     claimed = root('BFT', after)
     if leaf == '-':
-        pointer, signature, signers = '-', '-', '-'
+        pointer, signers = '-', '-'
         height = 0 if height is None else height
     else:
         raw = bytes.fromhex(leaf)
         cited = int.from_bytes(raw[32:40], 'little')
         height = cited + 1 if height is None else height
-        signature = raw[76:].hex()
-        pointer = f'{raw[:32].hex()}:{cited}:0:{signature}'
+        pointer = f'{raw[:32].hex()}:{cited}:0:{T}'
         signers = '0'
-    return f'BFT {height} {B} {G} 3 {pointer} {T} {signature} {signers} {len(after)} {leaf} {claimed} {claimed}\n', after
+    return f'BFT {height} {B} {G} 3 {pointer} {signers} {len(after)} {leaf} {claimed} {claimed}\n', after
 
 
 class BFTStepTests(unittest.TestCase):
@@ -188,7 +185,7 @@ class BFTStepTests(unittest.TestCase):
 
     def test_changed_same_height_predecessor_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'exactly one height'):
-            check(self.pair(leaf_at(1), leaf_at(1, '6' * 64, 2)))
+            check(self.pair(leaf_at(1), leaf_at(1, 2)))
 
     def test_null_predecessor_is_only_allowed_for_genesis(self):
         row, _ = bft_record('-')
@@ -206,7 +203,7 @@ class BFTStepTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     def reorg_rows(self):
         a, _, _ = pow_record(B, G, leaf_at(1))
-        b, history, br = pow_record('5' * 64, G, leaf_at(1, '6' * 64, 2))
+        b, history, br = pow_record('5' * 64, G, leaf_at(1, 2))
         c, advanced, _ = pow_record('7' * 64, '5' * 64, leaf_at(2), history)
         tfc1, bft = bft_record(leaf_at(0))
         tfc2, _ = bft_record(leaf_at(1), bft)

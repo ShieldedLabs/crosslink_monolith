@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use peer_networking::{
     initial_peer, InitialPeer, PeerAction, PeerManager, PeerProtocol, CRYPTO_MAGIC,
-    CAPABILITY_BLOCKS_WITHOUT_SIGNATURES, CAPABILITY_CERTIFICATE_PROOFS, CAPABILITY_FLYCLIENT,
-    PACKET_TYPE_HELLO, PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
+    CAPABILITY_CERTIFICATE_PROOFS, CAPABILITY_FLYCLIENT, PACKET_TYPE_HELLO,
+    PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
     PACKET_TYPE_WANT_HOLE_PUNCH, PROTOCOL_VERSION,
 };
 pub use peer_networking::{
@@ -97,10 +97,8 @@ const PACKET_TYPE_BFT_REQ_WITHOUT_SIGNATURES:       u8 = 0x49;
 const PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES: u8 = 0x4A;
 const PACKET_TYPE_CERT_SIGNATURES_REQ:              u8 = 0x4B;
 const PACKET_TYPE_CERT_SIGNATURES:                  u8 = 0x4C;
-const PACKET_TYPE_BLOCK_REQ_WITHOUT_SIGNATURES:     u8 = 0x4D;
-const PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES:   u8 = 0x4E;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
-const_assert!(PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
+const_assert!(PACKET_TYPE_CERT_SIGNATURES & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 /// Process-local identities for observed native history sessions. Raw transport
 /// identities and packet bodies remain private, and disconnected entries are dropped.
@@ -179,8 +177,6 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_BFT_DECISIONS_WITHOUT_SIGNATURES as usize] = "BFT_DECISIONS_WITHOUT_SIGNATURES";
     names[PACKET_TYPE_CERT_SIGNATURES_REQ              as usize] = "CERT_SIGNATURES_REQ";
     names[PACKET_TYPE_CERT_SIGNATURES                  as usize] = "CERT_SIGNATURES";
-    names[PACKET_TYPE_BLOCK_REQ_WITHOUT_SIGNATURES     as usize] = "BLOCK_REQ_WITHOUT_SIGNATURES";
-    names[PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES   as usize] = "BLOCK_CHUNK_WITHOUT_SIGNATURES";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -795,9 +791,6 @@ const BFT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// proves whole runs of heights once they are decided, and a node at the tip has to propose and
 /// build blocks with certificates that have signatures.
 const BFT_HEIGHTS_ASKED_IN_FULL: u64 = 16;
-/// Bytes of stored decisions read at most to answer one request for decisions without signatures,
-/// whose answer is far smaller than what is read for it.
-const BFT_WITHOUT_SIGNATURES_READ_BUDGET: usize = 16 << 20;
 /// A peer's advertised BFT length counts towards holding tenderlink back only if it answered a
 /// BFT_REQ of ours this recently: a length nobody serves holds nothing.
 const BFT_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
@@ -809,24 +802,14 @@ fn heights_from(from: u64) -> impl Iterator<Item = zcash_primitives::bft::BftHei
     (from..).map(zcash_primitives::bft::BftHeight64)
 }
 
-/// The answer to a request for `count` decisions from `from` on without their signatures, of the
-/// `available` this node has decided from there. Each decision goes with the certificate the next
-/// TFC carries for it, where there is a next one: that is the one proofs cover.
-fn decisions_without_signatures(
-    db: &crate::service::finalized_state::ZebraDb,
-    from: zcash_primitives::bft::BftHeight,
-    count: u32,
-    available: u64,
-) -> Option<Vec<u8>> {
-    let with_next = u64::from(count).saturating_add(1).min(available) as u32;
-    let decisions = db.bft_decisions(from, with_next, BFT_WITHOUT_SIGNATURES_READ_BUDGET);
-    // The last one read is sent only with nothing after it to read, or nothing else to send.
-    let last_too = decisions.len() == 1 || decisions.len() as u64 == available;
-    let sent = (decisions.len() - usize::from(!last_too && !decisions.is_empty())).min(count as usize);
-    (sent > 0).then(|| {
-        let carried = |i: usize| decisions.get(i + 1).map_or(&decisions[i].fat_pointer, |next| &next.block.previous_block_fat_ptr);
+/// The answer to a request for `count` decisions from `from` on without their signatures. Each goes
+/// with the certificate stored for it, which below the tip is the one the next TFC commits to and
+/// proofs cover.
+fn decisions_without_signatures(db: &crate::service::finalized_state::ZebraDb, from: zcash_primitives::bft::BftHeight, count: u32) -> Option<Vec<u8>> {
+    let decisions = db.bft_decisions(from, count, bft_sync::DECISIONS_MESSAGE_BUDGET, false);
+    (!decisions.is_empty()).then(|| {
         bft_sync::bft_decisions_without_signatures_packet(
-            heights_from(u64::from(from.0)).zip(0..sent).map(|(height, i)| (height, &decisions[i].block, carried(i))),
+            heights_from(u64::from(from.0)).zip(&decisions).map(|(height, d)| (height, &d.block, &d.fat_pointer)),
         )
     })
 }
@@ -1367,12 +1350,23 @@ impl SliceWrite for HeightAndHashOr0 {
 struct PeerPowBlockRequest {
     height_hash: HeightAndHashOr0,
     offset: u32,
+    with_signatures: bool, // whether the certificate's signatures are to follow the block
 }
+
+fn read_bool(buf: &mut &[u8]) -> Option<bool> {
+    match u8::read_from(buf)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 impl SliceRead for PeerPowBlockRequest {
     fn read_from(buf: &mut &[u8]) -> Option<Self> {
         Some(Self{
             height_hash: SliceRead::read_from(buf)?,
             offset: SliceRead::read_from(buf)?,
+            with_signatures: read_bool(buf)?,
         })
     }
 }
@@ -1381,6 +1375,7 @@ impl SliceWrite for PeerPowBlockRequest {
         let mut o = 0;
         o += self.height_hash.write_to(&mut buf[o..]);
         o += self.offset.write_to(&mut buf[o..]);
+        o += u8::from(self.with_signatures).write_to(&mut buf[o..]);
         o
     }
 }
@@ -1389,7 +1384,7 @@ impl SliceWrite for PeerPowBlockRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PeerPowBlockDownload {
     height_hash: HeightAndHashOr0,
-    without_signatures: bool, // which of the two forms was asked for
+    with_signatures: bool, // whether the certificate's signatures were asked for too
     reassembly: BlockReassembly, // accumulates block fragments across (re)requests
     last_modified: std::time::Instant,
     timeout_strikes: u8, // quiet periods survived; fragments reset it (see dl-init timeout)
@@ -1405,7 +1400,7 @@ impl Default for PeerPowBlockDownload {
     fn default() -> Self {
         Self {
             height_hash: HeightAndHashOr0::default(),
-            without_signatures: false,
+            with_signatures: true,
             reassembly: BlockReassembly::default(),
             last_modified: clock(),
             timeout_strikes: 0,
@@ -1424,6 +1419,7 @@ pub struct PeerPowBlockResponseChunkHdr {
     // (simpler: always send this; hyper-fitted: only send on first)
     size: u32,
     height_hash: HeightAndHashOr0, // expects non-0 hash
+    with_signatures: bool, // as the request asked
 } // followed by hdr? and then actual block data
 
 impl SliceRead for PeerPowBlockResponseChunkHdr {
@@ -1432,6 +1428,7 @@ impl SliceRead for PeerPowBlockResponseChunkHdr {
             offset: SliceRead::read_from(buf)?,
             size: SliceRead::read_from(buf)?,
             height_hash: SliceRead::read_from(buf)?,
+            with_signatures: read_bool(buf)?,
         })
     }
 }
@@ -1441,19 +1438,20 @@ impl SliceWrite for PeerPowBlockResponseChunkHdr {
         o += self.offset.write_to(&mut buf[o..]);
         o += self.size.write_to(&mut buf[o..]);
         o += self.height_hash.write_to(&mut buf[o..]);
+        o += u8::from(self.with_signatures).write_to(&mut buf[o..]);
         o
     }
 }
 
 const BLOCK_DOWNLOADS_N: usize = 32;
 
-/// Largest block payload one BLOCK_CHUNK message carries. It is a whole consensus-max block,
-/// so a block answers a request in one STP message; the offset/size header and reassembly
-/// stay so a request can still resume from a prefix.
-const BLOCK_RESPONSE_MAX_PAYLOAD: usize = zebra_chain::block::MAX_BLOCK_BYTES_WITHOUT_SIGNATURES as usize;
-const_assert!(BLOCK_RESPONSE_MAX_PAYLOAD as u64 >= zebra_chain::block::MAX_BLOCK_BYTES);
+/// Largest block payload one BLOCK_CHUNK message carries. It is a whole consensus-max block and
+/// the signatures of a certificate that every seat signed, so a block answers a request in one STP
+/// message; the offset/size header and reassembly stay so a request can still resume from a prefix.
+const BLOCK_RESPONSE_MAX_PAYLOAD: usize =
+    zebra_chain::block::MAX_BLOCK_BYTES as usize + zebra_chain::block::MAX_BLOCK_SIGNATURE_BYTES;
 /// Largest BLOCK_CHUNK message: payload plus type byte and chunk header.
-const BLOCK_RESPONSE_MAX_MESSAGE: usize = BLOCK_RESPONSE_MAX_PAYLOAD + 1 + 4 + 4 + 4 + 32;
+const BLOCK_RESPONSE_MAX_MESSAGE: usize = BLOCK_RESPONSE_MAX_PAYLOAD + 1 + 4 + 4 + 4 + 32 + 1;
 const_assert!(BLOCK_RESPONSE_MAX_MESSAGE <= tenderlink::transport::MAX_MESSAGE_SIZE);
 
 /// First BLOCK_REQ retry for a slot that has seen no data, doubling per attempt up to the cap.
@@ -1531,9 +1529,9 @@ fn block_download_expired(dl: &mut PeerPowBlockDownload, now: std::time::Instant
 /// more copies by itself.
 ///
 /// Limit: a node that catches up asks a peer for up to `BLOCK_DOWNLOADS_N` blocks at once. When they
-/// are the largest, a link slower than about 930 kB/s does not bring them all in this time, so its
+/// are the largest, a link slower than about 960 kB/s does not bring them all in this time, so its
 /// peer is marked `is_unreliable` although it answers every request.
-pub const BLOCK_REQUEST_OVERDUE: std::time::Duration = block_response_deadline(MAX_REQUEST_DUPLICATES_N as u64 * zebra_chain::block::MAX_BLOCK_BYTES);
+pub const BLOCK_REQUEST_OVERDUE: std::time::Duration = block_response_deadline((MAX_REQUEST_DUPLICATES_N * BLOCK_RESPONSE_MAX_PAYLOAD) as u64);
 /// With no block committed for this long, the chain waits for the next one.
 pub const SYNC_STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(8);
 
@@ -1665,7 +1663,7 @@ fn admit_block_response(queued: &QueuedBlockResponses, hash: Hash, offset: u32, 
 
 /// Reassembles one block from BLOCK_CHUNK fragments. The buffer never grows past the
 /// fragment ends the caller admits, and the caller bounds those by the declared size, which
-/// is itself bounded by `MAX_BLOCK_BYTES`.
+/// is itself bounded by `BLOCK_RESPONSE_MAX_PAYLOAD`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BlockReassembly {
     pub buf: Vec<u8>,
@@ -1748,7 +1746,7 @@ impl BlockDownloads {
         if dl_i < self.slots.len() {
             self.slots[dl_i] = PeerPowBlockDownload {
                 height_hash,
-                without_signatures: false,
+                with_signatures: true,
                 reassembly: BlockReassembly::default(),
                 last_modified: clock(),
                 timeout_strikes: 0,
@@ -2162,25 +2160,17 @@ pub fn status_packet(queued: &[Hash], chains: &NearTipChains, tip_height_overrid
     Vec::from(&buf[..o])
 }
 
-/// The most bytes of a block in the form with its certificate's signatures or the one without.
-fn max_block_bytes(without_signatures: bool) -> u64 {
-    if without_signatures {
-        zebra_chain::block::MAX_BLOCK_BYTES_WITHOUT_SIGNATURES
-    } else {
-        zebra_chain::block::MAX_BLOCK_BYTES
-    }
-}
-
-/// The BLOCK_CHUNK packets that answer a request for `serialized` from `offset` on.
+/// The BLOCK_CHUNK packets that answer a request for `serialized`, a block and its certificate's
+/// signatures, from `offset` on.
 ///
 /// A valid block fits in one STP message. Delivery is best effort, so keep the
 /// download slot, backoff and timeout. Resume partial transfers at the end of
 /// the highest contiguous prefix.
 pub fn block_chunk_packets(serialized: &[u8], height: u32, hash: Hash, offset: usize) -> Vec<Vec<u8>> {
-    chunk_packets(PACKET_TYPE_BLOCK_CHUNK, serialized, height, hash, offset)
+    chunk_packets(serialized, true, height, hash, offset)
 }
 
-fn chunk_packets(packet_type: u8, serialized: &[u8], height: u32, hash: Hash, offset: usize) -> Vec<Vec<u8>> {
+fn chunk_packets(serialized: &[u8], with_signatures: bool, height: u32, hash: Hash, offset: usize) -> Vec<Vec<u8>> {
     let total_size: u32 = serialized.len().try_into().unwrap();
     let height_hash = HeightAndHashOr0 { height: block::Height(height), hash_or_0: hash };
 
@@ -2190,10 +2180,11 @@ fn chunk_packets(packet_type: u8, serialized: &[u8], height: u32, hash: Hash, of
             offset: (offset + chunk_i * BLOCK_RESPONSE_MAX_PAYLOAD) as u32,
             size: total_size,
             height_hash,
+            with_signatures,
         };
         let mut hdr_buf = [0u8; BLOCK_RESPONSE_MAX_MESSAGE - BLOCK_RESPONSE_MAX_PAYLOAD];
         let mut o = 0;
-        o += packet_type.write_to(&mut hdr_buf[o..]);
+        o += PACKET_TYPE_BLOCK_CHUNK.write_to(&mut hdr_buf[o..]);
         o += hdr.write_to(&mut hdr_buf[o..]);
         let mut packet = Vec::with_capacity(o + chunk.len());
         packet.extend_from_slice(&hdr_buf[..o]);
@@ -2204,12 +2195,11 @@ fn chunk_packets(packet_type: u8, serialized: &[u8], height: u32, hash: Hash, of
 }
 
 /// A zero hash asks by height alone.
-fn block_request_packet(height_hash: HeightAndHashOr0, without_signatures: bool, offset: u32) -> Vec<u8> {
-    let packet_type = if without_signatures { PACKET_TYPE_BLOCK_REQ_WITHOUT_SIGNATURES } else { PACKET_TYPE_BLOCK_REQ };
+fn block_request_packet(height_hash: HeightAndHashOr0, with_signatures: bool, offset: u32) -> Vec<u8> {
     let mut buf = [0u8; JUMBO_FRAG_SIZE];
     let mut o = 0;
-    o += packet_type.write_to(&mut buf[o..]);
-    o += PeerPowBlockRequest { height_hash, offset }.write_to(&mut buf[o..]);
+    o += PACKET_TYPE_BLOCK_REQ.write_to(&mut buf[o..]);
+    o += PeerPowBlockRequest { height_hash, offset, with_signatures }.write_to(&mut buf[o..]);
     Vec::from(&buf[..o])
 }
 
@@ -2220,13 +2210,24 @@ fn height_or_max(read_state: &ReadState, hash: Hash) -> Height {
     read_state.known_block(hash).map_or(Height(u32::MAX), |known| known.height)
 }
 
-/// `(height, hash, offset)` if `packet` is a BLOCK_REQ. A zero hash asks by height alone.
+/// `block` with its certificate's signatures, if it or this node's database has them. They are as
+/// unverified as the block's own.
+fn with_stored_signatures(read_state: &ReadState, mut block: std::sync::Arc<Block>) -> std::sync::Arc<Block> {
+    if !block.holds_signatures() {
+        let pointer = read_state.db_clone().with_stored_signatures(block.fat_pointer_to_tfc.clone());
+        std::sync::Arc::make_mut(&mut block).fat_pointer_to_tfc = pointer;
+    }
+    block
+}
+
+/// `(height, hash, offset)` if `packet` is a BLOCK_REQ for a block and its certificate's signatures.
+/// A zero hash asks by height alone.
 pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
     let mut msg = packet;
     if u8::read_from(&mut msg)? != PACKET_TYPE_BLOCK_REQ {
         return None;
     }
-    let request = PeerPowBlockRequest::read_from(&mut msg)?;
+    let request = PeerPowBlockRequest::read_from(&mut msg).filter(|request| request.with_signatures)?;
     Some((request.height_hash.height.0, request.height_hash.hash_or_0, request.offset))
 }
 
@@ -2450,15 +2451,16 @@ fn known_outcome(read_state: &ReadState, hash: Hash) -> Option<IngestOutcome> {
 //   every peer's copy fails the same way. The hash goes unrequested from every peer until
 //   `retry_at`, and longer after each strike, so a bad block that many honest peers hold is not
 //   downloaded from each of them in turn.
-// - The copy: the bytes are not the ones the header commits to. The hash covers only the header,
-//   so any peer can serve such a copy of an honest block, and no honest peer does. It says nothing
-//   about the block, so no other peer waits. The merkle root, the height and the seats of the
-//   certificate's signers are checked when the copy arrives (`check_served_block`), and a peer whose
-//   copy fails one of them is dropped. The block
-//   commitment, which covers signatures, proofs and the fat pointer, needs the parent's histories,
-//   so it is checked once the parent is committed; until then such a copy keeps its hash's place in
-//   the queue. A block whose own commitment is wrong looks the same as such a copy, so no other peer
-//   waits for it either.
+// - The copy: the bytes are not the ones the header commits to, or the certificate's signatures,
+//   which no header commits to, do not verify. The hash covers only the header, so any peer can
+//   serve such a copy of an honest block, and no honest peer does. It says nothing about the block,
+//   so no other peer waits. The merkle root, the height and the seats of the certificate's signers
+//   are checked when the copy arrives (`check_served_block`), and a peer whose copy fails one of
+//   them is dropped. The block commitment, which covers the transactions' signatures and proofs and
+//   the fat pointer's vote and signers, needs the parent's histories, so it and the certificate's
+//   signatures are checked once the parent is committed; until then such a copy keeps its hash's
+//   place in the queue. A block whose own commitment is wrong looks the same as such a copy, so no
+//   other peer waits for it either.
 //
 // Either way the peers that served it are not asked for the hash again while the entry lives, and
 // each failure renews the entry, so a hash costs at most one bad copy per connection until
@@ -2964,7 +2966,7 @@ pub fn sync(
                         continue;
                     }
 
-                    blocks_to_commit.push((hash, block));
+                    blocks_to_commit.push((hash, with_stored_signatures(&read_state, block)));
                     fates.insert(hash, BlockFate { reply: Some(reply), trusted, ..Default::default() });
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
@@ -3032,8 +3034,8 @@ pub fn sync(
             let backlog = if is_synthetic { None } else { Some(network_thread_handle.send_backlog_bytes(*connection_key, Channel::Bulk).unwrap_or(0)) };
             peer.queued_block_responses.forget_if_drained(backlog);
         }
-        for (connection_key, hash, height, offset, without_signatures) in &blocks_to_send {
-            let (hash, without_signatures) = (*hash, *without_signatures);
+        for (connection_key, hash, height, offset, with_signatures) in &blocks_to_send {
+            let (hash, with_signatures) = (*hash, *with_signatures);
             if !current_connections.iter().any(|(addr, _)| addr.connection_key() == *connection_key) {
                 if TRACE { tracing::info!("Can't send block that was queued for sending: Peer was disconnected: {connection_key:?}"); }
                 continue;
@@ -3045,7 +3047,7 @@ pub fn sync(
             let Ok(offset_u32) = u32::try_from(*offset) else { continue };
 
             let reserved = reserved_send_bytes.get(connection_key).copied().unwrap_or(0);
-            let needed = match serialized_blocks.peek(&(hash, without_signatures)) {
+            let needed = match serialized_blocks.peek(&(hash, with_signatures)) {
                 Some(serialized) => (serialized.len().saturating_sub(*offset) + BLOCK_RESPONSE_MAX_MESSAGE - BLOCK_RESPONSE_MAX_PAYLOAD) as u64,
                 None => BLOCK_RESPONSE_MAX_MESSAGE as u64, // unknown until serialized: assume the max
             };
@@ -3059,11 +3061,15 @@ pub fn sync(
                 ResponseAdmission::RecordFull | ResponseAdmission::NoBudget => { deferred_block_responses += 1; continue; }
             }
 
-            let Some(serialized_block) = serialized_blocks.get_or_insert_with((hash, without_signatures), || {
+            let Some(serialized_block) = serialized_blocks.get_or_insert_with((hash, with_signatures), || {
                 let block = read_state.block_from_any_chain(hash.into())
                     .inspect_err(|error| tracing::error!(%error, %hash, "a block a peer asked for is unreadable in the database"))
                     .ok()??;
-                let serialized = if without_signatures { block.zcash_serialize_without_signatures() } else { block.zcash_serialize_to_vec() };
+                let serialized = if with_signatures {
+                    with_stored_signatures(&read_state, block).zcash_serialize_with_signatures()
+                } else {
+                    block.zcash_serialize_to_vec()
+                };
                 let serialized = match serialized {
                     Ok(serialized) => serialized,
                     Err(error) => {
@@ -3071,7 +3077,7 @@ pub fn sync(
                         return None;
                     }
                 };
-                assert!(serialized.len() as u64 <= max_block_bytes(without_signatures), "Internal block is too big! {} B", serialized.len());
+                assert!(serialized.len() <= BLOCK_RESPONSE_MAX_PAYLOAD, "Internal block is too big! {} B", serialized.len());
                 Some(serialized)
             }) else { continue };
 
@@ -3091,8 +3097,7 @@ pub fn sync(
             }
             *reserved_send_bytes.entry(*connection_key).or_insert(0) += exact;
             peer.queued_block_responses.record(hash, offset_u32);
-            let packet_type = if without_signatures { PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES } else { PACKET_TYPE_BLOCK_CHUNK };
-            let packets = chunk_packets(packet_type, &serialized_block, *height, hash, *offset);
+            let packets = chunk_packets(&serialized_block, with_signatures, *height, hash, *offset);
             debug_assert_eq!(packets.iter().map(|p| p.len() as u64).sum::<u64>(), exact);
             for packet in packets {
                 bulk_packets_to_send.push((*connection_key, packet));
@@ -3125,9 +3130,9 @@ pub fn sync(
             let count = u64::from(count).min(available) as u32;
             let db = &block_writer.finalized_state.db;
             let packet = if without_signatures {
-                decisions_without_signatures(db, from_height, count, available)
+                decisions_without_signatures(db, from_height, count)
             } else {
-                let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
+                let decisions = db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET, true);
                 // This node may have taken a certificate on a proof. It answers with the heights below
                 // that, or not at all, and the requester asks another peer.
                 let whole = decisions.iter().take_while(|decision| decision.holds_signatures()).count();
@@ -3138,7 +3143,7 @@ pub fn sync(
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);
         }
-        // Signatures asked for by digest, under the same backpressure.
+        // Signatures asked for, under the same backpressure.
         for (connection_key, wanted) in signature_requests_to_serve.drain(..) {
             if !current_connections.iter().any(|(addr, _)| addr.connection_key() == connection_key) {
                 continue;
@@ -3150,10 +3155,7 @@ pub fn sync(
                 continue;
             }
             let db = &block_writer.finalized_state.db;
-            let decided = bft::decided_len();
-            let found = wanted.iter().filter(|wanted| wanted.height.0 < decided).filter_map(|wanted| {
-                db.bft_certificate_with_signatures(zcash_primitives::bft::BftHeight::try_from(wanted.height).ok()?, wanted.signatures_digest)
-            });
+            let found = wanted.iter().filter_map(|wanted| db.certificate_with_signatures(wanted));
             let Some(packet) = certificate_sync::signatures_packet(found) else { continue };
             *reserved += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
@@ -3469,8 +3471,8 @@ pub fn sync(
             };
 
             // Where a proof can stand for them, PoW blocks are asked for without their certificate's
-            // signatures. A proof does not show that the digest a block has in their place is
-            // theirs, so only of blocks buried past the reorg limit under work the peer has proven.
+            // signatures. Proofs come for blocks once they are final, so only blocks buried past the
+            // reorg limit under work the peer has proven are.
             // A proof of work leaves up to the last `SLACK_BLOCKS` below its tip unchecked.
             let blocks_by_proof = proof_threads.verifies() && !block_fallback.is_in_full(std::time::Instant::now()) && bft_runner.next_height_is_provable();
             const BURIED_UNDER_PROVEN_WORK: u32 = flyclient::SLACK_BLOCKS + crate::constants::MAX_BLOCK_REORG_HEIGHT;
@@ -3489,11 +3491,11 @@ pub fn sync(
 
             let mut count_of_peers_we_started_download_from = 0;
             'send_to_peers: for connection_key in peer_random_keys {
-                let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, is_unreliable, protocol, .. } = peers.get_mut(&connection_key).unwrap();
+                let Peer { origin: _, their_tree, their_queue, ref mut block_downloads, has_checkpoint_block, is_unreliable, .. } = peers.get_mut(&connection_key).unwrap();
                 let without_signatures_up_to = fly_peers
                     .get(&connection_key)
                     .and_then(|state| state.proven)
-                    .filter(|_| blocks_by_proof && protocol.capabilities() & CAPABILITY_BLOCKS_WITHOUT_SIGNATURES != 0)
+                    .filter(|_| blocks_by_proof)
                     .map_or(0, |proven| proven.tip_height.saturating_sub(BURIED_UNDER_PROVEN_WORK));
                 if count_of_peers_we_started_download_from >= MAX_PEERS_TO_INIT_DLS_FROM { break 'send_to_peers; }
                 let is_unreliable = *is_unreliable;
@@ -3655,7 +3657,7 @@ pub fn sync(
                                 } else {
                                     if places_taken < MAX_REQUEST_DUPLICATES_N {
                                         if let Some(dl_i) = block_downloads.insert(height_hash) {
-                                            block_downloads.slots[dl_i].without_signatures = height <= without_signatures_up_to;
+                                            block_downloads.slots[dl_i].with_signatures = height > without_signatures_up_to;
                                             active_block_dls += 1; // total in flight
                                             requests.note(false, is_unreliable); // duplicates of this block
                                             if TRACE { tracing::info!("Include request for near-tip   block @ {height}, {hash}, x{}! New DL count for peer: {}", requests.all, block_downloads.used_flags.count_ones()); }
@@ -3757,7 +3759,7 @@ pub fn sync(
 
                         tracing::debug!("Requesting height {} hash {} offset {offset} from peer {connection_key:?}", dl.height_hash.height.0, dl.height_hash.hash_or_0);
 
-                        packets_to_send.push((*connection_key, block_request_packet(dl.height_hash, dl.without_signatures, offset)));
+                        packets_to_send.push((*connection_key, block_request_packet(dl.height_hash, dl.with_signatures, offset)));
                     }
                 }
             }
@@ -4227,7 +4229,7 @@ pub fn sync(
                 let our_height = read_state.best_tip().map_or(0, |(h, _)| h.0);
                 peer.history_wanted = their_height < near_tip_start_height(our_height);
 
-            } else if packet_type == PACKET_TYPE_BLOCK_REQ || packet_type == PACKET_TYPE_BLOCK_REQ_WITHOUT_SIGNATURES {
+            } else if packet_type == PACKET_TYPE_BLOCK_REQ {
 
                 let Some(request) = some_or_kill!(PeerPowBlockRequest::read_from(&mut msg), "PeerPowBlockRequest read failed") else {
                     continue 'process_packets;
@@ -4249,14 +4251,12 @@ pub fn sync(
                 if height_hash.hash_or_0 != block::Hash([0;32])
                     && height_hash.height.0 != u32::MAX
                 {
-                    let without_signatures = packet_type == PACKET_TYPE_BLOCK_REQ_WITHOUT_SIGNATURES;
-                    blocks_to_send.push((connection_key, height_hash.hash_or_0, height_hash.height.0, request.offset as usize, without_signatures));
+                    blocks_to_send.push((connection_key, height_hash.hash_or_0, height_hash.height.0, request.offset as usize, request.with_signatures));
                 } else {
                     // by-height request for a block we don't have on the best chain; nothing to send
                     // println!("Height requested that doesn't exist on BC: {:?}", height_hash.height);
                 }
-            } else if packet_type == PACKET_TYPE_BLOCK_CHUNK || packet_type == PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES {
-                let without_signatures = packet_type == PACKET_TYPE_BLOCK_CHUNK_WITHOUT_SIGNATURES;
+            } else if packet_type == PACKET_TYPE_BLOCK_CHUNK {
                 let Some(hdr) = some_or_kill!(PeerPowBlockResponseChunkHdr::read_from(&mut msg), "failed to read PoW chunk header") else {
                     continue 'process_packets;
                 };
@@ -4270,7 +4270,7 @@ pub fn sync(
                     continue 'process_packets;
                 };
                 // A late answer to a request this slot has since been refilled over.
-                if peer.block_downloads.slots[dl_i].without_signatures != without_signatures {
+                if peer.block_downloads.slots[dl_i].with_signatures != hdr.with_signatures {
                     continue 'process_packets;
                 }
 
@@ -4348,7 +4348,7 @@ pub fn sync(
 
 
                 {
-                    if hdr.size as u64 > max_block_bytes(without_signatures) {
+                    if hdr.size as usize > BLOCK_RESPONSE_MAX_PAYLOAD {
                         kill!("peer tried to send a block larger than consensus allows: {}", hdr.size);
                         continue 'process_packets;
                     }
@@ -4447,13 +4447,10 @@ pub fn sync(
                 // tails can crowd legitimate blocks out of the queue.
                 if TRACE { tracing::info!("Block @ {alleged_height} hash {alleged_hash}, valid hash and height"); }
 
-                use zebra_chain::serialization::ZcashDeserializeInto;
-                let block = if without_signatures {
-                    Block::zcash_deserialize_without_signatures(block_data)
-                } else {
-                    block_data.zcash_deserialize_into::<Block>()
-                };
-                let Some(block) = some_or_kill!(block.ok(), "Failed to deserialize block") else {
+                let block = Block::zcash_deserialize_with_signatures(block_data)
+                    .ok()
+                    .filter(|block| block.holds_signatures() || !hdr.with_signatures);
+                let Some(block) = some_or_kill!(block, "Failed to deserialize block") else {
                     continue 'process_packets;
                 };
 
@@ -4566,7 +4563,7 @@ pub fn sync(
                 }
 
                 tracing::debug!(name: "block.queued", %hash);
-                blocks_to_commit.push((hash, std::sync::Arc::new(block)));
+                blocks_to_commit.push((hash, with_stored_signatures(&read_state, std::sync::Arc::new(block))));
                 fates.insert(hash, BlockFate { delivered_by: Some(connection_key), observation, ..Default::default() });
             } else if packet_type == PACKET_TYPE_HELLO {
                 let Some((version, capabilities)) = some_or_kill!(peer.protocol.receive_hello(msg), "Malformed HELLO") else {
@@ -4913,7 +4910,7 @@ pub fn sync(
                         network_trace::ancestry::record(|| {
                             let verdict = match &gate {
                                 None => "Defer",
-                                Some(crate::CrosslinkVerdict::Reject) => "Reject",
+                                Some(crate::CrosslinkVerdict::Reject | crate::CrosslinkVerdict::RejectSignatures) => "Reject",
                                 Some(crate::CrosslinkVerdict::Accept { .. }) => "Accept",
                             };
                             let previous = parent_fat_pointer.as_ref()
@@ -4929,12 +4926,16 @@ pub fn sync(
                             // Permanent, per the gate's own documentation. Drop it.
                             Some(crate::CrosslinkVerdict::Reject) => {
                                 let msg = match &parent_fat_pointer {
-                                    Some(parent_fp) if bft::names_parents_tfc_with_other_bytes(parent_fp, &child_fat_pointer) => {
-                                        "fat pointer names its parent's TFC with other bytes than its parent's pointer"
+                                    Some(parent_fp) if bft::names_parents_tfc_by_another_certificate(parent_fp, &child_fat_pointer) => {
+                                        "fat pointer names its parent's TFC by another certificate than its parent's pointer"
                                     }
-                                    _ => "fat pointer regressed, is too early, or does not carry a valid certificate",
+                                    _ => "fat pointer regressed, is too early, or names no quorum",
                                 };
                                 Err(("crosslink", BlockVerifyError { msg: msg.to_string(), misbehavior_score: 0 }, false))
+                            }
+                            // This copy's signatures are bad, and the block may have good ones.
+                            Some(crate::CrosslinkVerdict::RejectSignatures) => {
+                                Err(("signatures", BlockVerifyError { msg: "the fat pointer's signatures do not verify".to_string(), misbehavior_score: 0 }, false))
                             }
                             // `pos_payout` travels with the block to `Chain::push`: the gate is the
                             // only place that resolves the certificate and what it finalizes.
@@ -5078,10 +5079,13 @@ pub fn sync(
             }
             // The header checks read only what the hash covers. The body checks read what the merkle
             // root covers and the certificate's bitmap, and both held when the copy arrived. A copy
-            // that passed the commitment check is the one its header commits to. So only the
-            // commitment can blame the copy.
-            let is_bad_copy = matches!(&verdict, Err(("commitment", ..)))
-                && commitment_blames_the_copy(read_state.block_commitment_is_valid_for_parent(&block_arc));
+            // that passed the commitment check is the one its header commits to, but for the
+            // certificate's signatures. So only those and the commitment can blame the copy.
+            let is_bad_copy = match &verdict {
+                Err(("commitment", ..)) => commitment_blames_the_copy(read_state.block_commitment_is_valid_for_parent(&block_arc)),
+                Err(("signatures", ..)) => true,
+                _ => false,
+            };
             let delivered_by = settle_fate(&mut fates, &synthetic_peers, hash, outcome);
 
             // Here only a bad header gets the peer killed: the hash commits to the header and nothing
@@ -5169,7 +5173,7 @@ pub fn sync(
             });
             for peer in peers.values_mut() {
                 for dl_i in 0..peer.block_downloads.slots.len() {
-                    if peer.block_downloads.slot_is_used(dl_i) && peer.block_downloads.slots[dl_i].without_signatures {
+                    if peer.block_downloads.slot_is_used(dl_i) && !peer.block_downloads.slots[dl_i].with_signatures {
                         peer.block_downloads.remove(dl_i);
                     }
                 }
@@ -5808,7 +5812,7 @@ mod tests {
                 next_request = now + Duration::from_millis(300);
                 if block_request_due(&mut downloads.slots[slot], now, deadline) {
                     requests += 1;
-                    push_req.send_unreliable.push((to_resp, block_request_packet(downloads.slots[slot].height_hash, false, 0)));
+                    push_req.send_unreliable.push((to_resp, block_request_packet(downloads.slots[slot].height_hash, true, 0)));
                 }
                 first_requested = first_requested.or(downloads.slots[slot].first_requested);
                 assert_eq!(downloads.slots[slot].first_requested, first_requested, "anchor moved");

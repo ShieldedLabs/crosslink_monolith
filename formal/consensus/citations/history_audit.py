@@ -193,26 +193,22 @@ def expected_rows(readout, genesis, *, skip=False):
 
 
 def check_certificate(fields, leaf):
-    pointer, keys, signatures, positions = fields
+    pointer, positions = fields
     if pointer == "-":
         if any(value != "-" for value in (*fields, leaf)):
             raise ValueError("unexpected evidence for a null certificate")
         return
     raw = bytes.fromhex(leaf)
-    vote, bitmap, signature_digest = raw[:44], raw[44:60], raw[76:]
-    # The 128-seat certificate bitmap occupies the first half of the leaf's
-    # 32-byte field. The remaining bytes are padding.
-    if len(raw) != 108 or any(raw[60:76]):
+    vote, bitmap = raw[:44], raw[44:]
+    if len(raw) != 60:
         raise ValueError("invalid certificate leaf")
     signers = [str(8 * index + bit) for index, byte in enumerate(bitmap)
                for bit in range(8) if byte & (1 << bit)]
-    key_digest = H(b"ZcashCLFatPtrKey", bitmap)
-    pointer_digest = H(b"ZcashCLFatPtrCmt", vote, key_digest, signature_digest).hex()
+    pointer_digest = H(b"ZcashCLFatPtrCmt", raw).hex()
     height = int.from_bytes(vote[32:40], "little")
     round_number = int.from_bytes(vote[40:44], "little") & 0x7fff_ffff
     expected = f"{vote[:32].hex()}:{height}:{round_number}:{pointer_digest}"
-    if (pointer != expected or keys != key_digest.hex() or signatures != signature_digest.hex()
-            or positions != (",".join(signers) or "-")):
+    if pointer != expected or positions != (",".join(signers) or "-"):
         raise ValueError("certificate fields do not describe the recorded leaf")
 
 
@@ -229,13 +225,13 @@ def check_audit(rows, readout, genesis, *, skip=False):
         for number, (line, want) in enumerate(zip(lines, expected, strict=True), 1):
             f = line.split()
             if f[0] == "PoW":
-                got = (*f[:5], f[13] if want[-1] is not None else None)
-                check_certificate(f[4:8], f[9])
+                got = (*f[:5], f[11] if want[-1] is not None else None)
+                check_certificate(f[4:6], f[7])
                 if number > 1 and want == expected[number - 2] and line != lines[number - 2]:
                     raise ValueError("PoW preflight and admission disagree")
             elif f[0] == "BFT":
-                got = (*f[:3], f[5], f[12])
-                check_certificate(f[5:9], f[10])
+                got = (*f[:3], f[5], f[10])
+                check_certificate(f[5:7], f[8])
             else:
                 got = tuple(f[:3])
             if got != want:
@@ -254,7 +250,7 @@ def controls(rows, readout, genesis, *, skip=False):
         repeat = len(lines) - 4
         mined = repeat + 2
         altered = lines[repeat].split()
-        altered[8] = "2"
+        altered[6] = "2"
         variants.update({
             "reordered repeat and mined descendant": lines[:repeat] + lines[mined:] + lines[repeat:mined],
             "extra leaf on exact repeat": lines[:repeat] + [" ".join(altered)] * 2 + lines[mined:],
@@ -297,7 +293,7 @@ def sibling_controls(lines):
     restore = next(i for i, line in enumerate(lines) if line.startswith("Restore ")
                    and line.split()[2] == "1")
     first_sibling = lines[left].split()
-    wrong_branch = " ".join(("Restore", first_sibling[2], *first_sibling[8:11]))
+    wrong_branch = " ".join(("Restore", first_sibling[2], *first_sibling[6:9]))
     return {
         "reordered siblings": lines[:left] + lines[left + 2:left + 4] + lines[left:left + 2] + lines[left + 4:],
         "misleading certificate": lines[:left] + [" ".join(misleading)] * 2 + lines[left + 2:],

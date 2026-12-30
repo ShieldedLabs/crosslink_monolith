@@ -133,8 +133,8 @@ pub(crate) fn block_is_valid_for_recent_chain(
     Ok(())
 }
 
-/// Backups are replayed before the roster index exists. The cached bitmap
-/// is local to one previously admitted block and never enters live validation.
+/// Backups are replayed before the roster index exists. The leaf is that of one
+/// previously admitted block and never enters live validation.
 pub(super) enum PointerSource<'a> {
     Live(&'a crate::new_network::bft::BftChain),
     Backup(block::fat_pointer_history::Leaf),

@@ -21,7 +21,7 @@ use zebra_chain::{
     chain_tip::ChainTip,
     diagnostic::task::WaitForPanics,
     parameters::{Network, NetworkUpgrade},
-    serialization::{AtLeastOne, ZcashSerialize},
+    serialization::AtLeastOne,
     shutdown::is_shutting_down,
     work::equihash::{Solution, SolverCancelled},
 };
@@ -687,8 +687,8 @@ where
                 break;
             }
             let data = block
-                .zcash_serialize_to_vec()
-                .expect("serializing to Vec never fails");
+                .zcash_serialize_with_signatures()
+                .expect("a template has its certificate's signatures");
 
             match rpc.submit_block_with_session(HexData(data), Some(&session)).await {
                 Ok(SubmitBlockResponse::Accepted) => {

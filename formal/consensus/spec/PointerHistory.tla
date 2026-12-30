@@ -5,8 +5,8 @@ EXTENDS Naturals, Sequences
 \*
 \* These are the conditions a reviewer should check against the intended
 \* protocol. The bounded model and trace checker live in separate files.
-\* A leaf is the exact signed vote template, a bitmap in the cited height's
-\* ordered voting roster, and the digest of its ordered signatures.
+\* A leaf is the exact signed vote template and a bitmap in the cited height's
+\* ordered voting roster.
 \* Digest and bitmap construction are checked in the trace implementation.
 Null == [height |-> 999999, signers |-> "null"]
 SameCertificate(a, b) == a = b

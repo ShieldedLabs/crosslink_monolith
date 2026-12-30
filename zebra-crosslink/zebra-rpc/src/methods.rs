@@ -77,7 +77,7 @@ use zebra_chain::{
     },
     serialization::{
         BytesInDisplayOrder, DateTime32, Duration32, SerializationError, ZcashDeserialize,
-        ZcashDeserializeInto, ZcashSerialize,
+        ZcashSerialize,
     },
     subtree::NoteCommitmentSubtreeIndex,
     transaction::{self, SerializedTransaction, Transaction, UnminedTx},
@@ -1596,20 +1596,10 @@ where
         HexData(block_bytes): HexData,
         session: Option<&zebra_state::new_network::MiningSession>,
     ) -> Result<SubmitBlockResponse> {
-        // The block deserializer reads at most `MAX_BLOCK_BYTES` and reports anything longer
-        // as a truncated block. Checking the length first names the real problem.
-        if block_bytes.len() > zebra_chain::block::MAX_BLOCK_BYTES as usize {
-            tracing::warn!(
-                block_bytes = block_bytes.len(),
-                max_block_bytes = zebra_chain::block::MAX_BLOCK_BYTES,
-                "submit block failed: serialized block is over the block size limit"
-            );
-
-            return Ok(SubmitBlockErrorResponse::Rejected.into());
-        }
-
-        let block: Block = match block_bytes.zcash_deserialize_into() {
-            Ok(block_bytes) => block_bytes,
+        // Without the signatures, the sync loop looks for them among those this node has, and holds
+        // the block if it finds none.
+        let block = match Block::zcash_deserialize_with_signatures(&block_bytes) {
+            Ok(block) => block,
             Err(error) => {
                 tracing::info!(
                     ?error,
@@ -4009,8 +3999,6 @@ where
             "selecting transactions for the template from the mempool"
         );
 
-        // Fetched before selection because the fat pointer occupies header bytes that the
-        // transactions cannot use.
         let height = chain_info.tip_height.next().map_misc_error()?;
         let build_started = std::time::Instant::now();
 
@@ -4037,7 +4025,6 @@ where
             mempool_txs,
             mempool_tx_deps,
             Some(&coinbase_cache),
-            &fat_pointer,
             parent_nsm_value_balance,
         )
         .map_misc_error()?;
@@ -4553,7 +4540,7 @@ where
 
             let hex_proposal_block = HexData(
                 proposal_block
-                    .zcash_serialize_to_vec()
+                    .zcash_serialize_with_signatures()
                     .map_error(server::error::LegacyCode::default())?,
             );
 

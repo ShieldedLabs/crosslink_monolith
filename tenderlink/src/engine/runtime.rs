@@ -67,13 +67,13 @@ fn canonical_body(bytes: &[u8], height: BftHeight64, max_body: usize) -> bool {
         return false;
     }
     let mut remaining = bytes;
-    let Ok(block) = BftBlock::zcash_deserialize(&mut remaining) else {
+    let Ok(block) = BftBlock::read_proposal(&mut remaining) else {
         return false;
     };
     remaining.is_empty()
         && BftHeight64::from(block.height) == height
         && block
-            .zcash_serialize_to_vec()
+            .to_proposal_bytes()
             .is_ok_and(|encoded| encoded == bytes)
 }
 
@@ -2335,13 +2335,14 @@ pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: BftHe
     Ok((wire::encode_frame(frame, None, view.limits).map_err(core_error)?, id))
 }
 
-/// A status from a peer in `height` and `round` that holds no proposal there and asks for one
-/// frame. `prevote_quorum` is set so the node serves its proposal ahead of its prevote row.
+/// A status from a peer in `height` and `round` that holds no proposal and no vote there and asks
+/// for one frame. A node sends a peer no vote that its status says it holds. `prevote_quorum` is
+/// set so the node serves its proposal ahead of its prevote row.
 pub fn status_packet_wanting_the_proposal(view: &EngineView, height: BftHeight64, round: u64, sequence: u64) -> io::Result<Vec<u8>> {
     wire::encode_status(wire::WireStatus {
         sequence,
         request: Some(sequence),
-        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false, prevotes: u128::MAX, precommits: u128::MAX },
+        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false, prevotes: 0, precommits: 0 },
     })
     .map_err(core_error)
 }
@@ -3038,12 +3039,11 @@ mod tests {
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: vec![],
             headers: vec![],
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
-        .zcash_serialize_to_vec()
+        .to_proposal_bytes()
         .unwrap()
     }
 
@@ -3624,7 +3624,7 @@ mod tests {
         config.max_receive_per_tick = 1;
         network.rx_limit = ReceiveUsage {
             messages: 2,
-            bytes: 300,
+            bytes: 2 * wire::STATUS_BYTES,
         };
         network.rx_peer_limit = network.rx_limit;
         for (index, peer) in network.peers.iter_mut().enumerate() {
@@ -4050,7 +4050,7 @@ mod tests {
             snapshot.processed,
             MessageCounts {
                 messages: 1,
-                bytes: 144
+                bytes: wire::STATUS_BYTES as u64
             }
         );
         assert_eq!(
@@ -4310,7 +4310,7 @@ mod tests {
             offered.status,
             MessageCounts {
                 messages: 2,
-                bytes: 288
+                bytes: 2 * wire::STATUS_BYTES as u64
             }
         );
         // INIT's ENTER and the explicit PREVOTE each have two recipients.

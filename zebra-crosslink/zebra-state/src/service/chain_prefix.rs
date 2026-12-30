@@ -255,6 +255,11 @@ impl crate::ReadStateService {
             let block = super::read::block(best_chain.as_ref(), &self.db, Height(h).into())
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("no block at height {h}, below the best tip"))?;
+            if !block.holds_signatures() {
+                return Err(format!(
+                    "this node took the certificate of the block at height {h} on a proof and has no signatures for it, so it cannot export them"
+                ));
+            }
             blocks.push(block);
         }
         let decisions = self.db.bft_chain();

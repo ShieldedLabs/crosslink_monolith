@@ -216,11 +216,9 @@ ignores.
 | 0x47 | Certificate proof request | control | Asks for a proof of certificates. |
 | 0x48 | Certificate proof | bulk | The proof, with what it proves. |
 | 0x49 | BFT request without signatures | control | Asks for a range of decided heights without signatures. |
-| 0x4A | BFT decisions without signatures | bulk | Decided heights, each certificate with a digest of its signatures. |
-| 0x4B | Signatures request | control | Asks for the signatures of certificates, by digest. |
+| 0x4A | BFT decisions without signatures | bulk | Decided heights, each fat pointer without its signatures. |
+| 0x4B | Signatures request | control | Asks for the signatures of certificates, by their votes and signers. |
 | 0x4C | Signatures | bulk | Certificates with their signatures. |
-| 0x4D | Block request without signatures | control | Asks for a block without its certificate's signatures. |
-| 0x4E | Block chunk without signatures | bulk | Such a block, or the rest of one, its certificate with a digest of its signatures. |
 
 Types 0x0C to 0x0F are reserved for transaction relay.
 
@@ -238,15 +236,14 @@ After the handshake, each side sends a hello once.
 |---|---|---|---|
 | Type | 1 | byte | 0x07. |
 | Version | 2 | unsigned integer | The protocol version: 1 for the protocol described here. |
-| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. Bit 4: reads block requests without signatures. |
+| Capabilities | 8 | bit set | Bit 0: speaks Crosslink's extensions (types 0x40 to 0x7F). Bit 1: reserved. Bit 2: answers tip and proof requests. Bit 3: reads certificate proof requests. |
 
 A receiver MUST allow trailing bytes after the capabilities, so that a later version may append
 fields, and does not close the connection because the version differs: it uses the version only to
 tell a message of a later protocol from a malformed one. A node SHOULD NOT send a request of a type
 0x40 to 0x7F to a peer whose hello does not set bit 0, a tip or proof request to one whose hello
-does not set bit 2, a certificate proof request to one whose hello does not set bit 3, or a block
-request without signatures to one whose hello does not set bit 4. A node that has not yet received a
-peer's hello treats the peer as having no capabilities.
+does not set bit 2, or a certificate proof request to one whose hello does not set bit 3. A node that
+has not yet received a peer's hello treats the peer as having no capabilities.
 
 ## Peer addresses and discovery
 
@@ -356,27 +353,32 @@ A block request has the type byte 0x03 and
 |---|---|---|---|
 | Height | 4 | unsigned integer | The height of the block, or $2^{32} - 1$ if the requester does not know it. |
 | Hash | 32 | byte string | The hash of the block, or 32 zero bytes to ask by height alone. |
-| Offset | 4 | unsigned integer | The byte offset at which the answer starts; 0 to ask for the whole block. |
+| Offset | 4 | unsigned integer | The byte offset at which the answer starts; 0 to ask for all of it. |
+| Signatures | 1 | byte | 1 to ask for the signatures of the block's fat pointer with the block, 0 to ask for the block alone. |
+
+The *block data* is the serialized block and then, if the signatures byte is 1, the signatures of its
+fat pointer in increasing position, each with its scheme tag.
 
 A node that receives a request for a block it holds answers with a block chunk, on the bulk channel.
 If the hash is zero, it answers with the block at that height on its best chain, if it has one. If
 the height is $2^{32} - 1$, it puts the block's real height in the chunk. A node that does not hold
-the block sends nothing.
+the block, or lacks the signatures it is asked for, sends nothing.
 
 A block chunk has the type byte 0x02 and
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Offset | 4 | unsigned integer | The offset of this chunk's data in the serialized block. |
-| Size | 4 | unsigned integer | The size of the whole serialized block. |
+| Offset | 4 | unsigned integer | The offset of this chunk's data in the block data. |
+| Size | 4 | unsigned integer | The size of the whole block data. |
 | Height | 4 | unsigned integer | The block's height. |
 | Hash | 32 | byte string | The block's hash. |
-| Data | variable | bytes | The serialized block from the offset, or a part of that. |
+| Signatures | 1 | byte | The signatures byte of the request. |
+| Data | variable | bytes | The block data from the offset, or a part of that. |
 
-A block fits in a single message, so the sender sends the rest of the block from the requested
-offset in one chunk. A receiver MUST be able to take a block in several chunks, and may resume from
-the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a chunk
-of a block it did not ask for.
+The block data fits in a single message, so the sender sends the rest of it from the requested
+offset in one chunk. A receiver MUST be able to take block data in several chunks, and may resume
+from the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a
+chunk of a block it did not ask for, or whose signatures byte is not that of its request.
 
 A node MUST validate a block fully before it relays it. A node that receives a block that fails
 validation SHOULD drop the peer that sent it, and SHOULD ask a different peer for that hash.
@@ -443,9 +445,7 @@ one more than the one before, and none follows $2^{64} - 1$. Each decision is
 |---|---|---|---|
 | BFT height | 8 | unsigned integer | The height decided. |
 | TFC length | 4 | unsigned integer | The length of the next field. |
-| TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]), with an all-zero signer bitmap and no signatures in the certificate of its parent. |
-| Repeated signers | 16 | bitmap | The roster positions whose signature in the parent's certificate is the one at that position in the fat pointer of the decision before this one in the message. All zero in the first decision. |
-| Other signers | variable | bytes | The signer bitmap and signatures of the other signers of the parent's certificate, encoded as a certificate is. |
+| TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]). In the first decision, its parent signatures follow it. |
 | Fat pointer length | 4 | unsigned integer | The length of the fat pointer. |
 | Fat pointer | variable | bytes | The fat pointer to the TFC (see the fat pointer [^crosslink-finality-fat-pointer]). |
 
@@ -453,11 +453,10 @@ The certificate of a decision is its fat pointer.
 
 A decision MUST have a TFC with at least one header, since the snapshot of a TFC is the parent of
 its first header. A receiver MUST refuse a message with bytes after its last decision, a length that
-runs past the end of the message, a TFC that is not in canonical encoding or whose TFC field names a
-signer of its parent's certificate, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$ with that
-certificate restored. It MUST also refuse a repeated signer that the decision before does not have, a
-position among both the repeated and the other signers, and a signature among the other signers that
-the decision before has at that position.
+runs past the end of the message, a TFC that is not in canonical encoding, parent signatures whose
+digest is not the TFC's, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$ with its parent
+signatures. It MUST also refuse a decision after the first whose TFC has a parent fat pointer other
+than the fat pointer of the decision before.
 
 TODO: The encoding of the fat pointer under the post-quantum voting keys, whose signatures differ in size.
 

@@ -310,12 +310,11 @@ fn body(headers: usize) -> Vec<u8> {
         height: zcash_primitives::bft::BftHeight(1),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         fat_pointer_history_root: [0; 32],
-        fat_pointer_history_path: vec![],
         headers: vec![h; headers.min(1500)],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     }
-    .zcash_serialize_to_vec()
+    .to_proposal_bytes()
     .unwrap()
 }
 fn packet(tree: &Tree, body: &[u8], auth: Authentication, index: u32) -> Vec<u8> {
@@ -628,10 +627,10 @@ fn full_size_leaf_outgoing_one_and_nonzero_backlog_still_admits() {
     let mut n = Node::proposer(1048576);
     n.config.max_outgoing = 1;
     let initial = body(1);
-    let mut block = zcash_primitives::bft::BftBlock::zcash_deserialize(initial.as_slice()).unwrap();
+    let mut block = zcash_primitives::bft::BftBlock::read_proposal(initial.as_slice()).unwrap();
     // The solution's CompactSize length grows from one to five bytes.
     block.headers[0].solution = vec![19; (1 << 20) - initial.len() - 4];
-    let b = block.zcash_serialize_to_vec().unwrap();
+    let b = block.to_proposal_bytes().unwrap();
     assert_eq!(b.len(), 1 << 20);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     let ai = n

@@ -219,7 +219,7 @@ fn crosslink_branch_feedback_observer() {
         .tf
         .push_instr_expect_pos_chain_length(next_height as usize, 0);
     let bytes = std::fs::read(directory.join("mined.bin")).expect("actual GBT-mined PoW artifact");
-    let mined = Block::zcash_deserialize(bytes.as_slice()).expect("canonical mined PoW block");
+    let mined = Block::zcash_deserialize_with_signatures(bytes.as_slice()).expect("canonical mined PoW block");
     assert_eq!(mined.header.previous_block_hash, scene.left[3].hash());
     scene.tf.push_instr_load_pow(&mined, 0);
     scene.tf.push_instr_expect_pow_tip(&mined.hash(), 0);

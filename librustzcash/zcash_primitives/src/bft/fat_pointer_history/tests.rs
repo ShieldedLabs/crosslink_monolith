@@ -7,7 +7,7 @@ use rand_xorshift::XorShiftRng;
 
 use super::*;
 use crate::bft::{
-    scheme::TaggedSignature, tfc_body_id, BcBlockHeader, BftHeight, BftHeight64, BlockHeight64, HashKeys,
+    scheme::TaggedSignature, tfc_body_id, BcBlockHeader, BftHeight, BftHeight64, BlockHeight64, Certificate, HashKeys,
     PubKeyID, SlashForkConfig, TFCHash, TFC,
 };
 
@@ -39,8 +39,7 @@ fn exact_vote_and_ordered_roster_positions() {
         &fp.vote_for_block_without_finalizer_public_key
     );
     assert_eq!(&expected.bytes()[44..46], &[9, 2]);
-    assert_eq!(&expected.bytes()[46..76], &[0; 30]);
-    assert_eq!(&expected.bytes()[76..], &fp.certificate.signatures_digest());
+    assert_eq!(&expected.bytes()[46..], &[0; 14]);
 
     // A certificate names each seat once and in order, so a repeated or out-of-order seat has no
     // pointer; one nobody signed has no leaf above the genesis TFC.
@@ -60,7 +59,8 @@ fn exact_vote_and_ordered_roster_positions() {
     changed[63] ^= 1;
     signatures[1] = TaggedSignature::from_bytes(&changed).unwrap();
     other.certificate = Certificate::from_parts(*other.certificate.signer_bitmap(), signatures).unwrap();
-    assert_ne!(leaf(&other).unwrap().digest(), expected.digest());
+    assert_ne!(other, fp);
+    assert_eq!(leaf(&other).unwrap(), expected);
     assert!(leaf(&FatPointerToTFC::null()).is_none());
     assert!(leaf(&pointer(0, &[])).is_some());
 }
@@ -182,7 +182,6 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
         height: BftHeight(height),
         previous_block_fat_ptr: parent,
         fat_pointer_history_root: [0; 32],
-        fat_pointer_history_path: Vec::new(),
         headers,
         slashforks,
         do_not_include_until_bc_height: BlockHeight64(rng.random()),
@@ -191,69 +190,79 @@ fn random_tfc(rng: &mut XorShiftRng) -> TFC {
     tfc
 }
 
-/// No two bodies share an id, though the hash leaves the parent's certificate out: a body with
-/// anything but the committed certificate and path is refused, under an id of its own.
+/// No two bodies share an id, though the parent's signatures follow the bytes the hash covers: a
+/// body with any others is refused, under an id of its own. The TFC alone round-trips without them.
 #[test]
 fn fuzz_one_body_for_each_tfc_hash() {
     let seed = RandomState::new().hash_one(0_u8);
     println!("fuzz_one_body_for_each_tfc_hash seed {seed}");
     let mut rng = XorShiftRng::seed_from_u64(seed);
-    let [mut in_ledger, mut in_pointer, mut in_path, mut cut, mut extended, mut other_certificate] = [0; 6];
+    let [mut in_tfc, mut in_signatures, mut cut, mut extended, mut other_signatures] = [0; 5];
 
     for _ in 0..4000 {
         let tfc = random_tfc(&mut rng);
-        let bytes = tfc.zcash_serialize_to_vec().unwrap();
-        let mut ledger = Vec::new();
-        tfc.write_ledger_bytes(&mut ledger).unwrap();
-        assert_eq!(bytes[..ledger.len()], ledger[..]);
-        assert_eq!(TFC::from_canonical_bytes(&bytes).as_ref(), Some(&tfc));
+        let bytes = tfc.to_proposal_bytes().unwrap();
+        let alone = tfc.zcash_serialize_to_vec().unwrap();
+        assert_eq!(bytes[..alone.len()], alone[..]);
+        assert_eq!(TFC::from_proposal_bytes(&bytes).as_ref(), Some(&tfc));
+        let mut stored = TFC::from_canonical_bytes(&alone).unwrap();
+        assert_eq!(stored.blake3_hash(), tfc.blake3_hash());
+        let certificate = &tfc.previous_block_fat_ptr.certificate;
+        assert_eq!(stored.previous_block_fat_ptr.certificate.holds_signatures(), certificate.is_empty());
+        assert_eq!(stored.to_proposal_bytes().is_ok(), certificate.is_empty());
+        let mut stranger = tfc.previous_block_fat_ptr.clone();
+        stranger.certificate = random_certificate(&mut rng);
+        if stranger != tfc.previous_block_fat_ptr {
+            let before = stored.clone();
+            assert!(!stored.give_parent(&stranger));
+            assert_eq!(stored, before);
+        }
+        assert!(stored.give_parent(&tfc.previous_block_fat_ptr));
+        assert_eq!(stored, tfc);
         let id = tfc_body_id(&bytes);
         assert_eq!(id, tfc.blake3_hash());
         let mut hasher = HashKeys::default().value_id.hasher();
-        hasher.update(&ledger);
+        hasher.update(&alone);
         assert_eq!(id.0, *hasher.finalize().as_bytes());
 
-        let path_at = bytes.len() - 1 - 32 * tfc.fat_pointer_history_path.len();
         for _ in 0..8 {
             let mut changed = bytes.clone();
-            let mut ledger_changed = false;
-            match rng.random_range(0..6) {
-                kind @ 0..=2 => {
+            let mut tfc_changed = false;
+            match rng.random_range(0..5) {
+                kind @ 0..=1 => {
                     let (range, count) = match kind {
-                        0 => (0..ledger.len(), &mut in_ledger),
-                        1 => (ledger.len()..path_at, &mut in_pointer),
-                        _ => (path_at..bytes.len(), &mut in_path),
+                        1 if alone.len() < bytes.len() => (alone.len()..bytes.len(), &mut in_signatures),
+                        _ => (0..alone.len(), &mut in_tfc),
                     };
+                    tfc_changed = range.start == 0;
                     changed[rng.random_range(range)] ^= 1 << rng.random_range(0..8);
-                    ledger_changed = kind == 0;
                     *count += 1;
                 }
-                3 => {
+                2 => {
                     changed.truncate(rng.random_range(0..bytes.len()));
                     cut += 1;
                 }
-                4 => {
+                3 => {
                     changed.extend((0..rng.random_range(1..100)).map(|_| rng.random::<u8>()));
                     extended += 1;
                 }
                 _ => {
-                    let mut other = tfc.clone();
-                    other.previous_block_fat_ptr.certificate = random_certificate(&mut rng);
-                    if other == tfc {
+                    let other = random_certificate(&mut rng);
+                    if other.is_same(certificate) {
                         continue;
                     }
-                    assert_eq!(other.blake3_hash(), id);
-                    changed = other.zcash_serialize_to_vec().unwrap();
-                    other_certificate += 1;
+                    changed.truncate(alone.len());
+                    other.write_signatures(&mut changed).unwrap();
+                    other_signatures += 1;
                 }
             }
             assert_ne!(tfc_body_id(&changed), id);
-            if !ledger_changed {
-                assert!(TFC::from_canonical_bytes(&changed).is_none());
+            if !tfc_changed {
+                assert!(TFC::from_proposal_bytes(&changed).is_none());
             }
         }
     }
-    for count in [in_ledger, in_pointer, in_path, cut, extended, other_certificate] {
+    for count in [in_tfc, in_signatures, cut, extended, other_signatures] {
         assert!(count > 3000, "each kind of change is tried often: {count}");
     }
 }

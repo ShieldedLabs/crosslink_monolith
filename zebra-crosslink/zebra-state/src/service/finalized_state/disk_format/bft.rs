@@ -5,7 +5,7 @@
 //! stored: it is recomputed from the bonds at each block's snapshot, so a node can never load a
 //! validator set that disagrees with the votes, which travel by roster index.
 
-use zcash_primitives::bft::{TFC, FatPointerToTFC};
+use zcash_primitives::bft::{TFC, FatPointerToTFC, FAT_POINTER_LEN};
 
 use crate::service::finalized_state::disk_format::{FromDisk, IntoDisk};
 
@@ -27,22 +27,22 @@ impl FromDisk for BftHeight {
     }
 }
 
-/// A decided TFC, in its network serialization.
+/// A TFC with its parent's signatures after it, as [`TFC::to_proposal_bytes`] writes it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredTFC(pub TFC);
+pub struct StoredProposal(pub TFC);
 
-impl IntoDisk for StoredTFC {
+impl IntoDisk for StoredProposal {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.0.zcash_serialize_to_vec().expect("a decided TFC serializes")
+        self.0.to_proposal_bytes().expect("the TFC has its parent's signatures")
     }
 }
 
-impl FromDisk for StoredTFC {
+impl FromDisk for StoredProposal {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        StoredTFC(
-            TFC::zcash_deserialize(bytes.as_ref())
+        StoredProposal(
+            TFC::read_proposal(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }
@@ -68,6 +68,24 @@ impl FromDisk for StoredFatPointer {
             FatPointerToTFC::zcash_deserialize(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
+    }
+}
+
+/// The key of a certificate's signatures: [`FatPointerToTFC::vote_and_signers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CertificateKey(pub [u8; FAT_POINTER_LEN]);
+
+impl IntoDisk for CertificateKey {
+    type Bytes = [u8; FAT_POINTER_LEN];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.0
+    }
+}
+
+impl FromDisk for CertificateKey {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        CertificateKey(bytes.as_ref().try_into().expect("a certificate key is 60 bytes"))
     }
 }
 

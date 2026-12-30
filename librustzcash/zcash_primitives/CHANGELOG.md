@@ -13,9 +13,10 @@ workspace.
 ### Added
 - `bft::proof_input::{statement, prover_input, STATEMENT_BYTES}`
 - `bft::fat_pointer_history`, `bft::tfc_body_id` and `bft::Certificate::signatures_digest`
-- `bft::TFC::{fat_pointer_history_path, write_ledger_bytes, from_canonical_bytes,
-  history_root_holds_parent_pointer, set_parent_history}`. A TFC's hash is over its ledger bytes,
-  which name its parent by hash and hold no signatures.
+- `bft::TFC::{from_canonical_bytes, to_proposal_bytes, read_proposal, from_proposal_bytes,
+  give_parent, set_parent_history}` and `bft::Certificate::{write_signatures, read_signatures}`. A
+  TFC has its parent's certificate as the signers and the digest of their signatures, and a proposal
+  carries the signatures after the TFC.
 - `bft::finalizer_key_from_node_secret`
 - `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
   `wallet_basic_send` and `wallet_staking_action` RPCs return.

@@ -456,12 +456,11 @@ fn mock_body(height: u32, parent: FatPointerToBftBlock, headers: usize) -> io::R
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
-            fat_pointer_history_path: vec![],
             headers: (0..headers).map(|i| header(height, i)).collect(),
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
-        .zcash_serialize_to_vec()?,
+        .to_proposal_bytes()?,
     ))
 }
 fn verify_pointer(
@@ -494,7 +493,7 @@ fn validate_body(
         return false;
     }
     let mut bytes = &value.0[..];
-    let Ok(block) = BftBlock::zcash_deserialize(&mut bytes) else {
+    let Ok(block) = BftBlock::read_proposal(&mut bytes) else {
         return false;
     };
     if !bytes.is_empty()
@@ -508,7 +507,7 @@ fn validate_body(
             .iter()
             .enumerate()
             .all(|(i, h)| *h == header(block.height.0, i))
-        || block.zcash_serialize_to_vec().ok().as_deref() != Some(value.0.as_slice())
+        || block.to_proposal_bytes().ok().as_deref() != Some(value.0.as_slice())
     {
         return false;
     }

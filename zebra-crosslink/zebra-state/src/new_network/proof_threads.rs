@@ -96,7 +96,8 @@ impl OwnEntries {
         let chain = bft_chain().read().unwrap();
         let pointer = decided_block(&chain, height + 1)?.previous_block_fat_ptr.clone();
         let voting = chain.voting_rosters.get(height)?.clone();
-        Some(Entry { pointer, voting })
+        drop(chain);
+        Some(Entry { pointer: self.db.with_stored_signatures(pointer), voting })
     }
 
     fn next_pow(&mut self) -> Option<Entry> {

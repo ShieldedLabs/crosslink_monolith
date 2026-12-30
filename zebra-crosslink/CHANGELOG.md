@@ -75,16 +75,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 37.2.0: finalizer addresses are 48-byte zfinv2 addresses, a
-  stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
+- The state database format is 40.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
+  stored block's fat pointer is its fixed part and a signer bitmap, a roster
   snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
   key, in roster order and whatever slash forks the node is configured with, and the key versions
   of the others, and the `pow_certificate_history` column family holds the proof-of-work
-  certificate history's roots by height and its frontier. A decided TFC or fat pointer whose
-  certificate was taken on a proof is stored with a digest in place of the signatures, in
-  `bft_block_without_signatures_by_height` or `bft_fat_pointer_without_signatures_by_height`, and
-  so is the fat pointer in the row of a PoW block taken on a proof.
-  A 36.x or older database is not opened or converted; the node starts a new one and resyncs.
+  certificate history's roots by height and its frontier. A decided TFC is stored with the digest
+  of its parent's signatures. The signatures of every certificate, a TFC's or a PoW block's, are in
+  the `certificate_signatures` column family alone, by the fat pointer's 60 bytes; a certificate
+  taken on a proof has none there.
+  A 39.x or older database is not opened or converted; the node starts a new one and resyncs.
 - A node follows a reorganization up to 1000 blocks deep, as Zebra does, where the limit was 99.
   A network must leave more than 1000 blocks between the height that picks the first roster and the
   height where BFT starts. A custom test network with a smaller gap does not start. Nightly leaves
@@ -113,13 +113,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   what a finalizer signs in a proposal, have changed. Tenderlink's memory is bounded.
 - A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
   only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
-  one is left in place, unused). `BFT_DECISIONS` items are the height, the block, its parent's
-  certificate and the fat pointer, without the proposal-signature count, the valid round or the
-  proposal signatures. A signature in the parent's certificate that repeats one of the decision
-  before is sent once. The `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix
+  one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
+  pointer, without the proposal-signature count, the valid round or the proposal signatures. The
+  signatures of the first block's parent follow it, and every later block's parent certificate is
+  the decision before. The `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix
   files no longer carry proposal signatures, and a file from an older release does not load. An
   imported prefix TFC above the genesis is admitted on its certificate's quorum. Merge only for a
   new chain.
+- A PoW block's bytes have the first 60 bytes of its fat pointer, everywhere: on the disk, between
+  peers and over RPC. The finalizers' signatures follow the block where they are sent with it, and
+  do not count toward the block size limit. `getblock` with verbosity 0 returns the block without
+  them, and `submitblock` takes the block with or without them. The block request and block chunk
+  messages say in one byte whether the signatures are wanted. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
   `crosslink-node` that wallets pin from STP discovery. Use `lightwalletd.tls_cert_file`,
   `lightwalletd.tls_key_file` and `lightwalletd.tls_server_name` for your own certificate, or
@@ -161,9 +166,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   and asks peers for proofs while it syncs and checks them. It does both in processes of its own
   executable, `zebrad certificate-proofs`, at a lower priority. Proofs need BLINCS hot keys. A
   syncing node fetches decided TFCs, and PoW blocks buried 2000 deep, without signatures, and takes
-  a proof in their place; with no proof it fetches the signatures. It cannot give the raw bytes of a
-  block it holds without signatures: `getblock` with verbosity 0 and the indexer return an error for
-  one.
+  a proof in their place; with no proof it fetches the signatures.
 - On x86-64, zebrad needs a CPU with AVX2, BMI2, FMA, AES and PCLMULQDQ (Intel Haswell, AMD Zen, or
   later). It checks at start and names what is missing.
 - `explicit_bft_intent_counter` in `[state]`, for development: the intent counter an earlier

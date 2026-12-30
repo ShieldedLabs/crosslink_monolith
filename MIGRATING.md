@@ -13,7 +13,7 @@ Conventions:
 - Trailing Finality Certificate (TFC) = one block of the BFT chain. It finalizes a PoW block.
 - Finalizer = a node that votes on TFCs. Roster = the finalizers that hold stake, largest first.
 - Bond = an amount of cTAZ locked by a staking action and delegated to a finalizer.
-- Fat pointer = the bytes in a PoW block that name a TFC and carry the finalizers' signatures over it.
+- Fat pointer = the 60 bytes in a PoW block that name a TFC and its signers. The signers' signatures travel beside the block.
 - 1 cTAZ (the test coin) = 100,000,000 zats.
 
 ## Contents
@@ -106,11 +106,11 @@ The source holds two sets of constants on adjacent lines marked `// @Nightly` an
 
 | Item | Old (`main`, Featurenet active) | New (`dev`, Nightly active) | Commented Featurenet line on `dev` | Where in the repo |
 |---|---|---|---|---|
-| Network magic in the default build | `ClT1` | `CNi5` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
-| Nightly magic | `CNi1` | `CNi5` | | same file, `CROSSLINK_NIGHTLYNET` |
+| Network magic in the default build | `ClT1` | `CNi6` | `ClT2` | `zebra-crosslink/zebra-chain/src/parameters/constants.rs` |
+| Nightly magic | `CNi1` | `CNi6` | | same file, `CROSSLINK_NIGHTLYNET` |
 | Featurenet magic | `ClT1` | `ClT2` | | same file, `CROSSLINK_FEATURENET` |
-| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261230` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
-| Chain directory name in the wallet app | | `crosslink_nightly_20261230` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
+| Chain directory name | `crosslink_featurenet_20261001` | `crosslink_nightly_20261231` | `crosslink_featurenet_20261001` | `CHAIN_DIRECTORY` in `zebra-crosslink/zebrad/src/config.rs` |
+| Chain directory name in the wallet app | | `crosslink_nightly_20261231` | | `NODE_CHAIN_DIRECTORY` in `crosslink-wallet/src/wallet/config.rs` |
 | Old chain directory that the node imports from | `crosslink_featurenet_20260929_staking3d` | none (`OLD_CHAIN_DIRECTORY` deleted) | | `zebra-crosslink/zebrad/src/config.rs` |
 
 What to do: replace the magic and the directory name wherever your tooling writes or parses them. The chain directory is appended to the state cache directory.
@@ -351,19 +351,19 @@ These subcommands remain: `copy-state`, `export-chain`, `generate`, `import-chai
 
 | Item | Old | New | Where in the repo |
 |---|---|---|---|
-| Format, major version | 32 | 39 (`39.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
+| Format, major version | 32 | 40 (`40.0.0`) | `zebra-crosslink/zebra-state/src/constants.rs` |
 | Bond column family | `delegation_bond_by_key` | `bond_by_key` | `zebra-crosslink/zebra-state/src/service/finalized_state/` |
-| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `bft_block_without_signatures_by_height`, `bft_fat_pointer_without_signatures_by_height`, `balance_by_pq_key` | same directory |
+| New column families | | `pow_certificate_history`, `finalizer_hot_key_by_id`, `finalizer_hot_key_certificate_by_id_version`, `finalizer_last_conversion_by_key`, `certificate_signatures`, `balance_by_pq_key` | same directory |
 
-An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v39`) and names.
+An old database is neither opened nor converted. What to do: let the node sync from genesis. A tool that reads RocksDB directly has to use the new directory (`v40`) and names.
 
-The database can store a block or a TFC without its signatures. A node does so when it syncs from peers that prove their certificates. A hybrid build never does.
+A `bft_block_by_height` row is the TFC's encoding, with the digest of its parent's signatures. A `bft_fat_pointer_by_height` row is the fat pointer without its signatures: hash (32), height (8), round (4), bitmap (16). A `block_header_by_height` row ends with the same 60 bytes for a block of version 5 or above. All signatures are in `certificate_signatures`: the key is those 60 bytes, the value is the signatures, lowest position first, each with its scheme tag. A certificate that the node took on a proof has no row there. A node takes certificates on proofs when it syncs from peers that prove them. A hybrid build never does. Nothing deletes a `certificate_signatures` row.
 
 ### Files beside the seed
 
 | Old | New | What to do |
 |---|---|---|
-| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. |
+| `tenderlink.wal` | `tenderlink.img`, `tenderlink.journal`, `tenderlink.lock` | Back up and move `secret.seed`, `tenderlink.img`, `tenderlink.journal`, and any `tenderlink.floor` and `tenderlink.aside.*` files together. |
 
 These two files (the signing image) record what the finalizer's key signed. Never delete them to make a stuck node sign: that can make the key sign one height twice, which a slash fork can punish. A node whose seed is missing refuses to create a new seed while either file is there. Where: `FINALIZER_RECOVERY.md`, `tenderlink/src/engine/durable.rs`.
 
@@ -372,6 +372,7 @@ These two files (the signing image) record what the finalizer's key signed. Neve
 | Item | Old | New |
 |---|---|---|
 | Data of a `LOAD_POS` instruction | TFC, fat pointer, then the proposer's chunk signatures and their valid round | TFC, fat pointer. Signatures in an older file are skipped. |
+| Data of a `LOAD_POW` instruction | the block, old layout | the block, new layout, then the signatures of its fat pointer |
 | Reader and writer source | `zebra-crosslink/zebra-crosslink/src/test_format.rs` (main) | `zebra-crosslink/zebrad/src/crosslink/test_format.rs` |
 
 The blocks and TFCs inside an old file are in the old formats and belong to the old chain. Export new files.
@@ -434,9 +435,9 @@ Where: `crosslink-wallet/src/wallet/rpc.rs`. The wallet's server takes HTTP POST
 | `get_tfl_roster_zec` | `[pub_key, zec]` pairs | same shape; `pub_key` is the identity | Move to `get_tfl_roster_zats`. |
 | `get_tfl_fat_pointer_to_bft_chain_tip` | `"signatures": [{"pub_key", "vote_signature"}]` | `"certificate": {"signers", "signatures"}` | See the JSON below. |
 | `get_tfl_recency_status` | finalizers named by key and `zfinv1…` | same fields; finalizers named by identity and `zfin…` | Change the address parser. |
-| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; `fat_pointer_to_bft_block` is placed after the header, right before the transaction count. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
-| `getblock` with verbosity 0 | the raw block | same, or an error if the node holds the block without its certificate's signatures | Expect the error for old blocks. No setting makes a node fetch every signature. The indexer's gRPC has the same limit. |
-| `submitblock` | block of at most 100,000 bytes | block of at most 2,000,000 bytes, new layout. The reply is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout. Treat `inconclusive` as not decided yet. |
+| `getblocktemplate` | has `bftinfo`; the fat pointer was part of the header | `bftinfo` deleted; new `fatpointerhistoryroot`; `fatpointerdigest` is the Crosslink digest of that root; the first 60 bytes of `fat_pointer_to_bft_block` are placed after the header, right before the transaction count, and its signatures after the last transaction. The coinbase transaction has version 7. On a test network the node gives templates before it is synced. | Mining software that assembles blocks: see [Block format](#block-format). Check that the node is synced before you mine on it. |
+| `getblock` with verbosity 0 | the raw block | the raw block in the new layout, which has no finalizer signatures. The indexer's gRPC sends the same bytes. | Read 60 bytes of fat pointer after the header, then the transaction count. |
+| `submitblock`, and `getblocktemplate` in proposal mode | block of at most 100,000 bytes | block of at most 2,000,000 bytes in the new layout, then the signatures of its fat pointer, which do not count toward the limit: lowest position first, each with its scheme tag. Without them the node looks for them among those it has, and holds the block if it finds none. The reply of `submitblock` is `inconclusive` while the node holds the block until its parent or a TFC arrives, and `rejected` for a block over the size limit. | Submit the new layout with the signatures. Treat `inconclusive` as not decided yet. |
 | `getblocksubsidy` | one funding stream | `fundingstreams` has two entries, labelled `Electric Coin Company` and `Zcash Community Grants NU6`. The labels come from Zebra; both addresses belong to the test network. `miner` leaves out the staking half. | Read the list, and do not key on the labels. |
 | `getblockchaininfo`, `getblock` | `valuePools` has 6 entries | `valuePools` has 7: `transparent`, `sprout`, `sapling`, `orchard`, `lockbox`, `ironwood`, `fdldf`. New field `nsmValueBalance`, the balance of removed funds. Both leave out the staking pools, so `chainSupply` falls when people stake. | Look pools up by `id`. Do not read a fall in `chainSupply` as burned coins. |
 | `getblock`, `getrawtransaction`, verbose | | A version 7 transaction has `valuePoolDeltas`: a list of `{"bundleType", "bundleVariant", "value", "valueZat"}`, with types 0 transparent, 1 coinbase, 2 Sapling, 3 Orchard, 4 Ironwood, 5 fee, 6 voluntary removal, and 7 to 9 as in [Action bodies](#action-bodies). A version 7 coinbase has `coinbase`: `{"blockHeight", "blockSubsidy", "blockSubsidyZat", "lockboxDeposits", "coinbaseData"}`. Post-quantum transparent inputs and outputs are in `pqvin` and `pqvout`. | Staking amounts can be read from `valuePoolDeltas`. Decode the raw transaction for the bond key and the finalizer. |
@@ -458,7 +459,7 @@ A roster member as JSON:
 
 The roster RPCs return every finalizer with stake at the newest TFC's snapshot, sorted largest first. The voting roster is the first 100 of those that have a usable published hot key and that no slash fork terminated. The JSON does not say which members have a hot key.
 
-A fat pointer as JSON. A node that took the certificate on a proof has no signatures: `signatures` is then empty, and `signatures_digest` holds 64 hex characters.
+A fat pointer as JSON. A node that took the certificate on a proof has no signatures: `signatures` is then empty. In a TFC's `previous_block_fat_ptr`, `signatures_digest` then holds 64 hex characters.
 
 ```json
 {
@@ -565,12 +566,11 @@ An ordinary node operator changes only the config. This section is for crawlers,
 | `PROTOCOL_VERSION` of peer packets | 1 | 1 | `zebra-crosslink/peer-networking/src/protocol.rs` |
 | Capability `1<<1` (`CAPABILITY_BFT_VALID_ROUND`) | sent | deleted | same file |
 | Capability `1<<3` (`CAPABILITY_CERTIFICATE_PROOFS`) | | sent: the node reads messages 0x47, 0x49 and 0x4B | same file |
-| Capability `1<<4` (`CAPABILITY_BLOCKS_WITHOUT_SIGNATURES`) | | sent: the node reads message 0x4D | same file |
 | Messages `0x47` and `0x48` | | a request for a proof of certificates, and the proof. Sent only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/proof_sync.rs` |
-| Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each certificate as its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
-| Messages `0x4B` and `0x4C` | | a request for signatures by BFT height and digest, and the certificates with them. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
-| Messages `0x4D` and `0x4E` | | the block request `0x03` and block chunk `0x02` with another type byte, for a block whose certificate is its 16-byte bitmap and a 32-byte digest of its signatures. The request goes only to peers with capability `1<<4`. A node that holds a block only in that form does not answer `0x03` for it. | `zebra-crosslink/zebra-state/src/new_network.rs` |
-| Message `0x42` | each decision is its height, TFC and fat pointer, then its proposal signatures | each decision is its height; the TFC with nobody signed in its parent's certificate; a 16-byte bitmap of that certificate's signatures that are the ones in the fat pointer of the decision before; the certificate of its other signers; and the fat pointer. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
+| Messages `0x49` and `0x4A` | | a request for decided TFCs without signatures, and the TFCs, each with its 60-byte fat pointer: hash, height, round, bitmap. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
+| Messages `0x4B` and `0x4C` | | a request for signatures by 60-byte fat pointer, and the fat pointers with their signatures. The request goes only to peers with capability `1<<3`. | `zebra-crosslink/zebra-state/src/new_network/certificate_sync.rs` |
+| Block request `0x03` and block chunk `0x02` | | each header ends with one more byte: 1 = the signatures of the block's fat pointer follow the block, 0 = the block alone. The chunk repeats the request's byte, and its offset and size count the signatures. A node that lacks the signatures does not answer a request for them. | `zebra-crosslink/zebra-state/src/new_network.rs` |
+| Message `0x42` | each decision is its height, TFC and fat pointer, then its proposal signatures | each decision is its height, its TFC and its fat pointer. The signatures of the first TFC's parent follow that TFC, inside its length; the parent of each later TFC is the fat pointer before it. A node that took a certificate on a proof does not answer `0x41` from that height on. | `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs` |
 | `CURRENT_NETWORK_PROTOCOL_VERSION` | 170,169 | 170,210 | `zebra-crosslink/zebra-network/src/constants.rs` |
 | Finality message tags | `main`'s own packet format | hello `0xB0`, status `0xB1`, frame `0xB2`, outlined `0xB3`, body request, response and acknowledgement `0xB4`, `0xB5`, `0xB6`; version byte 2 | `tenderlink/src/engine/wire.rs` |
 
@@ -593,7 +593,7 @@ What to do: put finalizers you run in different address groups, or connect them 
 | Part | Old | New |
 |---|---|---|
 | Header | version, previous hash, Merkle root, commitments, time, difficulty, nonce, Equihash solution, **fat pointer** | version, previous hash, Merkle root, commitments, time, difficulty, nonce, Equihash solution |
-| After the header | transaction count, transactions | fat pointer (when the logical version is 5 or more), transaction count, transactions |
+| After the header | transaction count, transactions | fat pointer without its signatures, 60 bytes (when the logical version is 5 or more), transaction count, transactions |
 | Block hash | SHA-256d over the header with the fat pointer | SHA-256d over the header, ending at the Equihash solution |
 | Rust field | `Header.fat_pointer_to_tfc` | `Block.fat_pointer_to_tfc` |
 
@@ -609,14 +609,13 @@ The certificate history is a Merkle tree of depth 32 over the fat pointers of th
 
 | Item | Bytes |
 |---|---|
-| Leaf input (108 bytes) | first 44 bytes of the fat pointer ‖ 16-byte signer bitmap ‖ 16 zero bytes ‖ S |
-| S | BLAKE2b-256, personalization `ZcashCLFatPtrSig`, over all tagged signatures in order |
+| Leaf input (60 bytes) | first 44 bytes of the fat pointer ‖ 16-byte signer bitmap |
 | Leaf | BLAKE2b-256, personalization `ZcashCLFPLeafV01`, over the leaf input |
 | Node, PoW history | BLAKE2b-256, personalization `ZcashCLPoWFPNode`, over left ‖ right |
 | Node, BFT history | BLAKE2b-256, personalization `ZcashCLBFTFPNode`, over left ‖ right |
 | Empty leaf | 32 zero bytes |
 
-A null fat pointer adds no leaf. A block that cites the same TFC as its parent carries its parent's fat pointer byte for byte and adds no leaf.
+A null fat pointer adds no leaf. A block that cites the same TFC as its parent carries the same 60 bytes and adds no leaf. A block commits to no signature of its fat pointer: a copy with an invalid one is refused, and the block's hash stays good.
 
 ## Fat pointer and TFC formats
 
@@ -633,7 +632,7 @@ A null fat pointer adds no leaf. A block that cites the same TFC as its parent c
 - Bit `i % 8` of bitmap byte `i / 8`, counted from the least significant bit, is roster position `i`.
 - The roster is sorted by stake, largest first; equal stakes by identity, largest first.
 - The null fat pointer is 60 zero bytes.
-- A signature on this network has tag 4 and 6,657 bytes with its tag. So a fat pointer has `60 + 6657 × signers` bytes, and up to 665,760 bytes with 100 signers. In a hybrid build it has tag 3 and 2,485 bytes, and a fat pointer up to 248,560.
+- A signature on this network has tag 4 and 6,657 bytes with its tag. So a fat pointer with its signatures has `60 + 6657 × signers` bytes, and up to 665,760 bytes with 100 signers. In a hybrid build a signature has tag 3 and 2,485 bytes, and a fat pointer up to 248,560. A PoW block has the first 60 bytes only.
 - A bit at position 100 or above is refused. `CERTIFICATE_SEATS` is 128.
 
 Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src/bft.rs`.
@@ -644,18 +643,16 @@ Where: `FatPointerToTFC` and `Certificate` in `librustzcash/zcash_primitives/src
 |---|---|---|---|
 | 1 | version, u32 LE | by upgrade | 0 (`TFC_VERSION`) |
 | 2 | height, u32 LE | height + 1 below version 2, height from version 2 | height, counted from 0 |
-| 3 | previous TFC | its fat pointer, old format | its hash (32), the first 32 bytes of its fat pointer |
+| 3 | previous TFC | its fat pointer, old format | 92 bytes of its fat pointer: hash (32), height (8), round (4), bitmap (16), digest of the signatures (32) |
 | 4 | `fat_pointer_history_root`, 32 bytes | | always |
 | 5 | reserved, u32 LE | 0 | |
 | 6 | header count, u32 LE | 4 | 4 |
 | 7 | PoW headers | each with its fat pointer | each ends at the Equihash solution |
 | 8 | slash fork count, u8, then slash forks | from version 2 | always |
 | 9 | `do_not_include_until_bc_height`, u64 LE | from version 2 | always |
-| 10 | the rest of the previous TFC's fat pointer | | from byte 32 of the new format on: height, round, bitmap, signatures |
-| 11 | history path: count, u8, then that many 32-byte hashes | | always |
 
-- TFC hash = BLAKE3 in keyed mode over fields 1 to 9 (old: over all of the bytes). The signatures in field 10 are outside the hash; the history root commits to them. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
-- The history path holds the left siblings on the way from the previous TFC's leaf, at position height − 1, up to the history root, lowest first: one for each bit set in height − 1. It is empty in the genesis TFC. Where: `root_from_path` in `librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs`.
+- TFC hash = BLAKE3 in keyed mode over these bytes. The digest in field 3 is BLAKE2b-256, personalization `ZcashCLFatPtrSig`, over all tagged signatures in order. The key is the 32-byte output of BLAKE3 key derivation with context `BFT Value ID` over empty input. JSON shows the hash as plain hex, in stored order.
+- The signatures of the previous TFC's certificate travel beside the TFC. A proposal's value is the TFC and then those signatures, lowest position first, each with its scheme tag; a finalizer refuses it unless their digest is the one in field 3.
 - The finalized PoW block (the snapshot) is the block that the first header names as its previous block.
 - The genesis TFC has height 0, round 0 and no signatures. Every node derives it from its own PoW chain.
 - A TFC's snapshot is strictly above its parent's snapshot, except in a child of the genesis TFC, which may repeat it.
@@ -940,13 +937,13 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 
 ### E. A whole TFC and its certificate
 
-1. Parse the TFC. Serialize it again; the bytes must be equal. Rebuild the history root from the previous fat pointer and the history path; it must equal `fat_pointer_history_root`. Skip this and a changed signature goes unnoticed, since the hash leaves signatures out.
+1. Parse the TFC. Serialize it again; the bytes must be equal.
 2. Compute the TFC hash (see [TFC](#tfc)). It must equal the first 32 bytes of the fat pointer.
 3. The fat pointer's height must equal the TFC's height, and its precommit bit must be set.
 4. Every set bit must be below the roster's length.
 5. Verify each signature with list C. One bad signature makes the certificate invalid.
 6. Add up the stake of the signers. Require `3 × signed > 2 × total`, where total is the stake of the voting roster (at most 100 members).
-7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and verify that one the same way.
+7. Check that the TFC's previous fat pointer names the hash of the TFC below it, and that its 92 bytes are those of the certificate you hold for that TFC. Verify that one the same way.
 8. Check the four headers: each names the one before it, each has valid proof of work.
 9. Check `fat_pointer_history_root` against the BFT certificate history through the previous TFC.
 10. Stop at the genesis TFC (height 0). It has no signatures. Derive it yourself: its headers are the PoW headers at heights h1 + 1 to h1 + 4.
@@ -1014,7 +1011,7 @@ This file was written from the source. Its instructions were not carried out ste
 
 1. **Featurenet on `dev`.** The commented Featurenet line for `CHAIN_DIRECTORY` still says `crosslink_featurenet_20261001`, the old chain's name. The name and heights that a released Featurenet build will use are not settled in the code.
 2. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
-3. **Syncing by proof.** A sync by proof, and messages `0x4D` and `0x4E`, have not been run on a live network.
+3. **Syncing by proof.** A sync by proof has not been run on a live network.
 4. **Hot keys over RPC.** No RPC or gRPC method that returns a finalizer's hot key was found. Index PublishHotKey actions.
 5. **Log event names.** Both lists come from a search of single-line log calls and can miss some.
 6. **Wallet RPC access control.** No authentication was seen in `crosslink-wallet/src/wallet/rpc.rs`. It was not tested.
