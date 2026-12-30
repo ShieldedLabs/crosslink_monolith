@@ -406,13 +406,34 @@ fn dial_after_an_incoming_hello(hello: bool) {
         )
     };
     if hello {
+        // Plain sockets carry the packet, so its answer shows that the caller holds the handshake.
+        // A pump's first pass can take longer than any short fixed time, and then sends nothing.
+        let receive = |socket: &UdpSocket, pump: &mut Pump| {
+            socket.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut packet = [0; 2048];
+            loop {
+                pump.run_for(Duration::from_millis(2));
+                match socket.recv(&mut packet) {
+                    Ok(size) => return packet[..size].to_vec(),
+                    Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+                }
+                assert!(Instant::now() < until, "no handshake packet");
+            }
+        };
+        let tap = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let mut tap_address = caller_address.clone();
+        tap_address.port = tap.local_addr().unwrap().port();
         let (mut half, mut half_pump) = start_peer();
         half.service(NetworkThreadPush {
-            initiate_connections: vec![caller_address],
+            initiate_connections: vec![tap_address],
             ..Default::default()
         });
-        half_pump.run_for(Duration::from_millis(5));
-        caller_pump.run_for(Duration::from_millis(5));
+        let packet = receive(&tap, &mut half_pump);
+        drop((half, half_pump));
+        let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+        socket.send_to(&packet, (Ipv6Addr::LOCALHOST, caller_address.port)).unwrap();
+        receive(&socket, &mut caller_pump);
     }
     let (_peer, mut peer_pump) = start_peer();
     let mut dial = |caller: &mut NetworkThreadHandle, now: Instant| {
