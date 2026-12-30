@@ -1,0 +1,14 @@
+# Written by ../tiers/generate.sh.
+[package]
+name = "dispatch"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+isa.workspace = true
+verifier.workspace = true
+base = { package = "lean_vm_core", path = "../prover/lean_vm_core" }

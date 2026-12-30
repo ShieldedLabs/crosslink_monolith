@@ -1,0 +1,15 @@
+[package]
+name = "pcs"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+parallel.workspace = true
+primitives.workspace = true
+fiat_shamir_prover.workspace = true
+tracing.workspace = true
+verifier.workspace = true

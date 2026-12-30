@@ -2,7 +2,7 @@
 
 A quorum proof shows that finalizers with more than two thirds of a roster's stake signed one certificate.
 A chain step checks the chain's proof so far and one quorum proof, and adds the certificate's line to a list.
-The chain's proof stays the size of one quorum proof.
+A chain's proof is as large as one quorum proof, whatever the chain's length.
 
 This is an unaudited experiment. It is outside every consensus rule.
 

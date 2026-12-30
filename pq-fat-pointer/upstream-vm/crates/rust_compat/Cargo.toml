@@ -1,0 +1,5 @@
+[package]
+name = "rust_compat"
+version.workspace = true
+edition.workspace = true
+publish = false

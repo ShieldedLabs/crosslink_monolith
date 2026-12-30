@@ -10,14 +10,14 @@ native-blake3 = { path = "../native-blake3" }
 anyhow = "1"
 pq-statement = { path = "../statement" }
 tracing = "0.1"
-isa = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-verifier = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-fiat_shamir_prover = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-zkdsl_compiler = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-lean_vm_core = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-dispatch = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
-primitives = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+isa = { path = "../upstream-vm/crates/isa" }
+verifier = { path = "../upstream-vm/crates/verifier" }
+keccak256 = { path = "../upstream-vm/crates/keccak256" }
+fiat_shamir_prover = { path = "../upstream-vm/crates/prover/fiat_shamir_prover" }
+zkdsl_compiler = { path = "../upstream-vm/crates/zkdsl_compiler" }
+lean_vm_core = { path = "../upstream-vm/crates/prover/lean_vm_core" }
+dispatch = { path = "../upstream-vm/crates/dispatch" }
+primitives = { path = "../upstream-vm/crates/prover/primitives" }
 
 [dev-dependencies]
 blake3 = "1.8"

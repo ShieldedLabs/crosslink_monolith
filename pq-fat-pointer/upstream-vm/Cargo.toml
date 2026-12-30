@@ -1,0 +1,55 @@
+[workspace]
+members = [
+    "crates/dispatch",
+    "crates/isa",
+    "crates/keccak256",
+    "crates/verifier",
+    "crates/zkdsl_compiler",
+    "crates/prover/fiat_shamir_prover",
+    "crates/prover/keccak_gkr",
+    "crates/prover/lean_vm_core",
+    "crates/prover/parallel",
+    "crates/prover/pcs",
+    "crates/prover/primitives",
+    "crates/rust_compat",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.rust]
+# `scripts/tier-rustc` sets it on the CPU tiers' copies.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(leanvm_tier)', 'cfg(feature, values("cpu_tiers"))'] }
+
+# Numeric kernels legitimately index by loop variable and take many arguments.
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+
+[workspace.dependencies]
+rust_compat = { path = "crates/rust_compat" }
+verifier = { path = "crates/verifier" }
+keccak256 = { path = "crates/keccak256" }
+fiat_shamir_prover = { path = "crates/prover/fiat_shamir_prover" }
+isa = { path = "crates/isa" }
+zkdsl_compiler = { path = "crates/zkdsl_compiler" }
+parallel = { path = "crates/prover/parallel" }
+primitives = { path = "crates/prover/primitives" }
+pcs = { path = "crates/prover/pcs" }
+keccak_gkr = { path = "crates/prover/keccak_gkr" }
+lean_vm_core = { path = "crates/prover/lean_vm_core" }
+dispatch = { path = "crates/dispatch" }
+libc = "0.2"
+rand = "0.9"
+sha3 = "0.11"
+tikv-jemalloc-sys = "0.7"
+tikv-jemallocator = "0.7"
+tracing = "0.1.26"
+tracing-forest = { version = "0.3.0", features = ["ansi", "smallvec"] }
+tracing-subscriber = { version = "0.3.23", features = ["std", "env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

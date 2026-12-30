@@ -1,0 +1,17 @@
+[package]
+name = "keccak_gkr"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rust_compat.workspace = true
+parallel.workspace = true
+primitives.workspace = true
+pcs.workspace = true
+fiat_shamir_prover.workspace = true
+tracing.workspace = true
+verifier.workspace = true
