@@ -291,6 +291,16 @@ pub struct PoolValues {
     pub unbonding: u64,
 }
 
+/// What one block left, for a caller that stores the pool: see [`SharePool::oldest_block_rows`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockRows<B, F> {
+    pub pool: PoolRow<F>,
+    /// Every bond the block changed: its active row and its unbonding row, either `None`.
+    pub bonds: Vec<(B, Option<Bond<F>>, Option<Unbonding<F>>)>,
+    /// Every finalizer the block changed, `None` where it holds nothing now.
+    pub fins: Vec<(F, Option<Fin>)>,
+}
+
 /// The pool's scalars and rosters as a caller stores them: see [`SharePool::from_rows`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolRow<F> {
@@ -1627,6 +1637,81 @@ impl<B: Key, F: Key> SharePool<B, F> {
         me
     }
 
+    /// The rows the oldest block the journal holds left: the pool row as that block ended, and
+    /// every bond and finalizer it changed, as it left them (`None` where it removed one). What a
+    /// caller that stores the pool writes when it finalizes that block, before
+    /// [`Self::forget_oldest_block`].
+    ///
+    /// A row the block changed is as it left it until a later block changes it, so it is the
+    /// value the first later change found (its undo record), or the row now if none changed it.
+    pub fn oldest_block_rows(&self) -> BlockRows<B, F> {
+        let journal = self.journal.as_ref().expect("journaling is on");
+        let oldest = journal.front().expect("a block was recorded");
+        let mut bonds: BTreeMap<B, (Option<Bond<F>>, Option<Unbonding<F>>)> = BTreeMap::new();
+        let mut fins: BTreeMap<F, Option<Fin>> = BTreeMap::new();
+        // Both rows of every bond the block touched: a side it left alone may still have been
+        // changed by a later block, and is then read from that block's record like the other.
+        let mut keys = BTreeSet::new();
+        for undo in &oldest.entries {
+            match undo {
+                Undo::Bond(b, _) | Undo::Unbonding(b, _) => {
+                    keys.insert(*b);
+                }
+                Undo::Fin(f, _) => {
+                    fins.insert(*f, None);
+                }
+            }
+        }
+        let (mut bond_done, mut unbonding_done, mut fin_done) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for record in journal.iter().skip(1) {
+            for undo in &record.entries {
+                match undo {
+                    Undo::Bond(b, old) if keys.contains(b) && bond_done.insert(*b) => {
+                        bonds.entry(*b).or_insert((None, None)).0 = *old;
+                    }
+                    Undo::Unbonding(b, old) if keys.contains(b) && unbonding_done.insert(*b) => {
+                        bonds.entry(*b).or_insert((None, None)).1 = *old;
+                    }
+                    Undo::Fin(f, old) if fins.contains_key(f) && fin_done.insert(*f) => {
+                        fins.insert(*f, *old);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // A side no later block changed is as it is now.
+        for b in &keys {
+            let entry = bonds.entry(*b).or_insert((None, None));
+            if !bond_done.contains(b) {
+                entry.0 = self.bonds.get(b).copied();
+            }
+            if !unbonding_done.contains(b) {
+                entry.1 = self.unbondings.get(*b);
+            }
+        }
+        for (f, row) in fins.iter_mut() {
+            if !fin_done.contains(f) {
+                *row = self.fins.get(f).copied();
+            }
+        }
+        let pool = match journal.get(1) {
+            Some(next) => PoolRow {
+                total: next.total,
+                burned_frac: next.burned_frac,
+                shares: next.shares,
+                unit: next.unit,
+                group_r: next.group_r,
+                group_i: next.group_i,
+                group_n: next.group_n,
+                burned: next.burned,
+                roster: next.roster.clone(),
+                paid_roster: next.paid_roster.clone(),
+            },
+            None => self.pool_row(),
+        };
+        BlockRows { pool, bonds: bonds.into_iter().map(|(b, (bond, unbonding))| (b, bond, unbonding)).collect(), fins: fins.into_iter().collect() }
+    }
+
     /// Forgets the oldest block's undo record, once that block can no longer be undone.
     pub fn forget_oldest_block(&mut self) {
         let journal = self.journal.as_mut().expect("journaling is on");
@@ -1661,6 +1746,39 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.burned += whole;
         self.burned_frac += exact & ((1u128 << fb) - 1);
         u64::try_from(whole).expect("a bank is within MAX_MONEY")
+    }
+
+    /// An active bond's value read from stored rows alone, as [`Self::value`] reads it from the
+    /// pool those rows store.
+    pub fn value_from_rows(opts: Options, pool: &PoolRow<F>, bond: &Bond<F>) -> u64 {
+        assert!(!opts.virtual_offset, "stored rows hold no virtual holder");
+        let worth = Self::worth_from_row(pool, up(bond.shares, bond.unit, pool.unit));
+        u64::try_from(worth >> opts.total_frac_bits).expect("a bond's value is within MAX_MONEY")
+    }
+
+    /// A finalizer's bank read from stored rows alone, as [`Self::bank`] reads it.
+    pub fn bank_from_rows(opts: Options, pool: &PoolRow<F>, fin: &Fin) -> u64 {
+        assert!(!opts.virtual_offset, "stored rows hold no virtual holder");
+        let fin = fin.materialize(pool.group_i, pool.unit);
+        let fb = opts.total_frac_bits;
+        u64::try_from((Self::worth_from_row(pool, fin.bank_shares) + fin.idle(fb)) >> fb).expect("a bank is within MAX_MONEY")
+    }
+
+    /// A finalizer's stake read from stored rows alone, as [`Self::stake`] reads it, under a
+    /// policy whose idle banks count (the node's).
+    pub fn stake_from_rows(opts: Options, pool: &PoolRow<F>, fin: &Fin) -> u64 {
+        assert!(!opts.virtual_offset, "stored rows hold no virtual holder");
+        let fin = fin.materialize(pool.group_i, pool.unit);
+        let fb = opts.total_frac_bits;
+        u64::try_from((Self::worth_from_row(pool, fin.line()) + fin.idle(fb)) >> fb).expect("a stake is within MAX_MONEY")
+    }
+
+    fn worth_from_row(pool: &PoolRow<F>, shares: u128) -> u128 {
+        if pool.shares == 0 {
+            0
+        } else {
+            mul_div(shares, pool.total, pool.shares, &mut 0)
+        }
     }
 
     /// Finalizer `f`'s stake (voting power) now: its bonds and bank, rounded down once.

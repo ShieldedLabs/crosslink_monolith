@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bond_accel::lifecycle::Unbonding;
-use bond_accel::share_pool::{Bond, Fin, Options, PoolRow, SharePool};
+use bond_accel::share_pool::{BlockRows, Bond, Fin, Options, PoolRow, SharePool};
 use bond_accel::workload::{apply_action, resolve_conversions, Action, Block, Spec};
 use bond_accel::Policy;
 use rand::{RngExt, SeedableRng};
@@ -46,6 +46,27 @@ impl Store {
             };
         }
         self.pool = Some(m.pool_row());
+    }
+
+    /// Writes what one finalized block left, as the node's finalized state does.
+    fn write_block(&mut self, rows: BlockRows<u32, u32>) {
+        for (b, bond, unbonding) in rows.bonds {
+            match bond {
+                Some(row) => self.bonds.insert(b, row),
+                None => self.bonds.remove(&b),
+            };
+            match unbonding {
+                Some(row) => self.unbondings.insert(b, row),
+                None => self.unbondings.remove(&b),
+            };
+        }
+        for (f, fin) in rows.fins {
+            match fin {
+                Some(row) => self.fins.insert(f, row),
+                None => self.fins.remove(&f),
+            };
+        }
+        self.pool = Some(rows.pool);
     }
 
     fn load(&self, policy: Policy) -> SharePool {
@@ -110,6 +131,15 @@ fn check_values(m: &SharePool, store: &Store, flow: &Flow, at: &str) {
     let owed = v.delegated as u128 + v.banks as u128 + v.unbonding as u128;
     assert!(owed + flow.left <= flow.entered, "{at}: the pools hold {owed} and {} left, but only {} entered", flow.left, flow.entered);
     assert!(owed <= m.ledger().held, "{at}: the pools hold more than the ledger");
+    // Reads from the stored rows alone agree with the pool's.
+    let pool = store.pool.as_ref().expect("written");
+    for (&b, row) in &store.bonds {
+        assert_eq!(<SharePool>::value_from_rows(Options::node(), pool, row), m.value(b), "{at}: bond {b} read from its row");
+    }
+    for (&f, row) in &store.fins {
+        assert_eq!(<SharePool>::bank_from_rows(Options::node(), pool, row), m.bank(f), "{at}: bank {f} read from its row");
+        assert_eq!(<SharePool>::stake_from_rows(Options::node(), pool, row), m.stake(f), "{at}: stake {f} read from its row");
+    }
 }
 
 fn run(spec: &Spec, slash_banks: bool, seed: u64) {
@@ -122,7 +152,9 @@ fn run(spec: &Spec, slash_banks: bool, seed: u64) {
     let mut states: Vec<(SharePool, Store, Flow)> = vec![(m.clone(), Store::default(), Flow::default())];
     let mut flow = Flow::default();
     let mut shadow: Option<(SharePool, u32)> = None;
-    let (mut slashes, mut reorgs, mut shadows) = (0, 0, 0);
+    let (mut slashes, mut reorgs, mut shadows, mut finalized) = (0, 0, 0, 0);
+    // What a finalized state holds: written only from the rows each block left as it ages out.
+    let mut final_store = Store::default();
     for (h, block) in blocks.iter().enumerate() {
         let slash = if slash_banks && rng.random::<f64>() < 0.02 {
             let banked: Vec<u32> = store.fins.keys().copied().filter(|&f| m.bank(f) > 0).collect();
@@ -177,14 +209,22 @@ fn run(spec: &Spec, slash_banks: bool, seed: u64) {
             check_values(&m, &store, &flow, &format!("{at}, after a reorg of {d}"));
         }
         if states.len() > 64 {
-            // Older blocks are final: their undo records go, as the node drops them.
+            // Older blocks are final: the rows the oldest left are written, and its undo record
+            // goes, as the node does.
+            final_store.write_block(m.oldest_block_rows());
+            let left = &states[1].1;
+            assert_eq!(final_store.pool, left.pool, "{at}: the finalized pool row");
+            assert_eq!(final_store.bonds, left.bonds, "{at}: the finalized bond rows");
+            assert_eq!(final_store.unbondings, left.unbondings, "{at}: the finalized unbonding rows");
+            assert_eq!(final_store.fins, left.fins, "{at}: the finalized finalizer rows");
+            finalized += 1;
             states.remove(0);
             m.forget_oldest_block();
         }
     }
     let (rows_b, rows_f) = (store.bonds.len() + store.unbondings.len(), store.fins.len());
     println!(
-        "{}: {} blocks, {slashes} banks slashed, {} conversions refused, {reorgs} reorgs, {shadows} rebuilt pools run 20 blocks, {rows_b} bond and {rows_f} finalizer rows at the end",
+        "{}: {} blocks, {slashes} banks slashed, {} conversions refused, {reorgs} reorgs, {shadows} rebuilt pools run 20 blocks, {finalized} blocks finalized from their rows, {rows_b} bond and {rows_f} finalizer rows at the end",
         spec.name,
         blocks.len(),
         flow.refused.len()
