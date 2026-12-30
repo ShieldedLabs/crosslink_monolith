@@ -82,6 +82,21 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 7. To be on the roster of BFT height 1, have both the bond and the hot key on chain at or below height `h1`, which is 76,032. Later, a finalizer votes from the first BFT height whose roster snapshot has both, usually minutes after the hot key is mined.
 8. Check that your votes count. The node logs `bft.pq_stats` when it completes a certificate: `signed_as_version` is the hot key version you published, and your `identity` appears in `signer_ids`. A certificate needs only a quorum, so some leave you out.
 9. Back up `secret.seed`, `tenderlink.img` and `tenderlink.journal` together. Never run one seed on two machines. Read `FINALIZER_RECOVERY.md`.
+10. To stop being a finalizer, take all stake off your address. Unconverted rewards count as stake, so a finalizer whose bonds are all unbonded keeps a small seat.
+    1. Turn the rewards into a bond, on any day. `getfinalizerrewardbalance` on the node gives the amount as `balance`. Do it at least `STAKING_ACTION_DELAY` blocks before the staking day you leave on, so that this bond can be unbonded on the same day as the others:
+
+        ```sh
+        curl http://127.0.0.1:18237 -d '{"id":1,"method":"wallet_staking_action","params":[{"ConvertFinalizerReward":{"amount_zats":167345}}]}'
+        ```
+
+    2. On the staking day, unbond each of your bonds. `wallet_staking_positions` lists them under `active`, with the bond key as `pk`. People who delegated to you unbond or redelegate their own bonds.
+
+        ```sh
+        curl http://127.0.0.1:18237 -d '{"id":1,"method":"wallet_staking_action","params":[{"Unbond":{"bond_key":"..."}}]}'
+        ```
+
+    3. Keep the node running until `get_tfl_roster_zats` shows almost no `voting_power` for your identity. Until then the quorum counts on your vote. The rewards earned since step 1 stay as a very small stake.
+    4. On a later staking day, send `{"Withdraw":{"bond_key":"..."}}` for each bond. It needs `STAKING_ACTION_DELAY` blocks after the unbond, and the unbond must be final. `withdrawable` in `wallet_staking_positions` lists every unbonded bond, including those that still have to wait.
 
 ### Block explorer or indexer
 
@@ -1048,7 +1063,7 @@ Every rule of NU7 and NU8 holds from block 1. Where: `zebra-crosslink/zebra-chai
 
 ## Unknown or unverified
 
-This file was written from the source. The lists for a [node operator](#node-operator) and a [finalizer operator](#finalizer-operator) were carried out on Nightly on 2026-12-30, on Windows, with a new config and a new seed: the finalizer joined the roster and its votes were counted. Editing an old config and moving an old seed were not part of that. The other instructions were not carried out step by step.
+This file was written from the source. The lists for a [node operator](#node-operator) and a [finalizer operator](#finalizer-operator) were carried out on Nightly on 2026-12-30, on Windows, with a new config and a new seed: the finalizer joined the roster and its votes were counted. Of the steps for leaving, one unbond and one conversion of rewards were mined; the withdrawal and the unbond of a converted bond were not tried. Editing an old config and moving an old seed were not part of that. The other instructions were not carried out step by step.
 
 1. **Release height.** `ESTIMATED_RELEASE_HEIGHT` is 0 on `dev`. A release may set another value.
 2. **Syncing by proof.** A new node synced 1,300 blocks of Nightly in two minutes on 2026-12-30. It took nearly all certificates in TFCs on proofs, and most of those in PoW blocks with their signatures. A longer chain and a roster of more than three were not tried.
